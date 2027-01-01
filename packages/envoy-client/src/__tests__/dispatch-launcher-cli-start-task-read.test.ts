@@ -119,10 +119,17 @@ describe("task start reads task from Dispatch", () => {
     );
     expect(receivedUrl).toContain("/api/internal/agents/test-session-1/task");
   });
-  test("interrupted response body: exits 1", async () => {
+  test("a repeatedly interrupted 200 exhausts one deadline", async () => {
     const dir = tempDir();
     const { socketPath } = taskStartSocket(dir);
     const { io, stderr } = collectIo();
+    const clock = createFakeTimers();
+    const delays: number[] = [];
+    io.sleepImpl = async (ms) => {
+      delays.push(ms);
+      clock.advance(ms);
+    };
+    io.timerImpl = clock.timer;
     io.fetchImpl = async () => {
       const headers = new Headers({ "Content-Type": "application/json" });
       return new Response(
@@ -145,7 +152,8 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("invalid response");
+    expect(stderr.join("")).toContain("timed out");
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 64000]);
   });
   test("429 retries and eventually succeeds", async () => {
     const dir = tempDir();
@@ -352,7 +360,7 @@ describe("task start reads task from Dispatch", () => {
   test("plain text 404 preserves body in error message", async () => {
     const dir = tempDir();
     const { socketPath } = taskStartSocket(dir);
-    const { io, stderr, stdout } = collectIo();
+    const { io, stderr } = collectIo();
     io.fetchImpl = async () => new Response("route unavailable", { status: 404 });
     const code = await runTaskStartCommand(
       ["task", "start"],
@@ -463,15 +471,15 @@ describe("task start reads task from Dispatch", () => {
     expect(code).toBe(1);
     expect(stderr.join("")).toContain("invalid launch");
   });
-  test("saved report from earlier launch: notice on stderr before task text", async () => {
+  test("saved report from earlier launch: notice before task text on stdout", async () => {
     const dir = tempDir();
     const reportKey = "earlier-report-key";
     const savedReport = {
       v: 1,
       key: reportKey,
       kind: "report",
-      method: "POST",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
       body: "{}",
       issue: "INFRA-100",
       attempt: "attempt-abc",
@@ -482,7 +490,7 @@ describe("task start reads task from Dispatch", () => {
     };
     writeFileSync(join(dir, `${reportKey}.json`), JSON.stringify(savedReport));
     const { socketPath } = taskStartSocket(dir);
-    const { io, stdout, stderr: stderrArr } = collectIo();
+    const { io, stdout, stderr } = collectIo();
     io.fetchImpl = async () =>
       new Response(
         JSON.stringify({
@@ -505,12 +513,13 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(0);
-    const errText = stderrArr.join("");
+    expect(stderr).toEqual([]);
+    const errText = stdout.join("");
     expect(errText).toContain("An earlier start of this work saved a report that does not count.");
     expect(errText).toContain(reportKey);
     expect(errText).toContain("dispatch report");
     const output = stdout.join("");
-    expect(output).toContain("do the task");
+    expect(output.endsWith("\ndo the task")).toBe(true);
   });
   test("no saved report: task text output unchanged", async () => {
     const dir = tempDir();
@@ -571,8 +580,8 @@ describe("task start reads task from Dispatch", () => {
       v: 1,
       key: reportKey,
       kind: "report",
-      method: "POST",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/report",
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
       body: "{}",
       issue: "INFRA-100",
       attempt: "attempt-abc",

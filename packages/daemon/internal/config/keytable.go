@@ -342,7 +342,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "worker_backends", Default: "every role runs on Oh My Pi", RequiredBy: "no",
-			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. The architect, controller and roles defined in an issue plan run on Oh My Pi.",
+			Description: "The phase workers that use another backend. Every role defaults to Oh My Pi (`omp`). Claude Code (`claude`) runs phase workers, and the architect and the controller where `acp_roles` names them. Codex (`codex`) runs only the built-in implementer. Configure its Responses gateway with `LEGION_CODEX_BASE_URL` and `LEGION_CODEX_MODEL`. `LEGION_CODEX_TAGS_COMMAND`, when set, is a shell command each Codex launch runs once in its own environment; Codex sends what it prints as the gateway's `x-litellm-tags` request header, and a command that fails or prints a control character stops the launch. Under tmux, `LEGION_CODEX_TOKEN_FILE` names an absolute gateway bearer-token file. Project-wide Codex under Kubernetes requires a microVM profile with `keep_volume: true` and a rotating service account token projected at `/var/run/operator/token`. A controller that a person starts runs on Oh My Pi. A role that a plan or a repository defines runs the program of the built-in role of its type where `acp_roles` names that role, and Oh My Pi otherwise.",
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
@@ -461,7 +461,7 @@ var topLevelKeys = func() []keyDescriptor {
 		{
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
 			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. Under Kubernetes and actors the role's launcher ends its shim when this grace runs out, so the shim's own stop must fit inside it, and the loader refuses a shorter value than that stop needs.",
-			Positive:    &positiveKey{Value: 10, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
+			Positive:    &positiveKey{Value: 20, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
 		},
 		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",

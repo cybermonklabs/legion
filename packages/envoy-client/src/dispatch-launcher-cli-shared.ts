@@ -1,7 +1,16 @@
-import type { QueryPullRequest } from "./dispatch-launcher-commit-check";
 import { launcherSocketPath } from "./dispatch-launcher-identity";
-import type { DeadlineTimer } from "./dispatch-launcher-task-start";
 import { LauncherSocket } from "./launcher-client";
+
+export interface DeadlineTimer {
+  schedule(ms: number, fn: () => void): { cancel(): void };
+}
+
+export const defaultDeadlineTimer: DeadlineTimer = {
+  schedule(ms, fn) {
+    const id = setTimeout(fn, ms);
+    return { cancel: () => clearTimeout(id) };
+  },
+};
 
 export const LAUNCHER_COMMAND_TIMEOUT_MS = 35_000;
 
@@ -19,20 +28,21 @@ export function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
   label: string,
-  abort?: () => void
+  abort?: () => void,
+  timerImpl: DeadlineTimer = defaultDeadlineTimer
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    const timer = timerImpl.schedule(ms, () => {
       abort?.();
       reject(new LauncherTimeoutError(`${label}: no answer in ${ms} ms`));
-    }, ms);
+    });
     promise.then(
       (value) => {
-        clearTimeout(timer);
+        timer.cancel();
         resolve(value);
       },
       (error) => {
-        clearTimeout(timer);
+        timer.cancel();
         reject(error);
       }
     );
@@ -83,10 +93,7 @@ export interface LauncherCliIo {
   readonly fetchImpl?: (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
   readonly sleepImpl?: (ms: number) => Promise<void>;
   readonly timerImpl?: DeadlineTimer;
-  readonly reportTimeoutMs?: number;
   readonly readText?: (path: string) => string;
-  readonly resolveGitRemote?: (repository: string) => string;
-  readonly queryPullRequest?: QueryPullRequest;
 }
 
 export function validateIdentityStrings(

@@ -30,11 +30,12 @@ function reportFields(overrides?: Partial<SavedReportFields>): SavedReportFields
 }
 
 function waitFields(overrides?: Partial<SavedWaitFields>): SavedWaitFields {
+  const key = overrides?.key ?? crypto.randomUUID();
   return {
-    key: crypto.randomUUID(),
+    key,
     kind: "wait",
     method: "PUT",
-    path: `/api/v2/issues/TEST-1/workflow/waits/${crypto.randomUUID()}`,
+    path: `/api/v2/issues/TEST-1/workflow/waits/${key}`,
     body: JSON.stringify({ task_wait: { waiting_on: "approval" } }),
     own_job: true,
     issue: "TEST-1",

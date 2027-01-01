@@ -545,6 +545,13 @@ describe("task start reads task from Dispatch", () => {
     const { socketPath } = taskStartSocket(dir);
     const secretToken = "xdp_live_body_interrupt";
     const { io, stderr } = collectIo();
+    const clock = createFakeTimers();
+    io.timerImpl = clock.timer;
+    const delays: number[] = [];
+    io.sleepImpl = async (ms) => {
+      delays.push(ms);
+      clock.advance(ms);
+    };
     io.fetchImpl = async () =>
       new Response(
         new ReadableStream({
@@ -565,7 +572,8 @@ describe("task start reads task from Dispatch", () => {
       io
     );
     expect(code).toBe(1);
-    expect(stderr.join("")).toContain("invalid response");
+    expect(stderr.join("")).toContain("timed out");
+    expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 64000]);
     expect(stderr.join("")).not.toContain(secretToken);
   });
   test("credential at truncation boundary is fully redacted", async () => {

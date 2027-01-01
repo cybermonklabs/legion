@@ -11,6 +11,7 @@ import {
   listPendingReports,
   listPendingRequests,
   listPendingWaits,
+  newestUncountedReport,
   newIdempotencyKey,
   readSavedAnswer,
   readSavedRequest,
@@ -43,7 +44,7 @@ function sampleReport(overrides: Partial<SavedReportFields> = {}): SavedReportFi
     key: newIdempotencyKey(),
     kind: "report",
     method: "PUT",
-    path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+    path: `/api/v2/issues/INFRA-100/runs/${overrides.attempt ?? "attempt-1"}/reports`,
     body: JSON.stringify({ status: "DONE", text: "All passed." }),
     issue: "INFRA-100",
     attempt: "attempt-1",
@@ -180,16 +181,51 @@ describe("saveRequest and readSavedRequest", () => {
     expect(parsedBody.task_wait.wake_at).toBe("2026-12-29T12:00:00Z");
   });
 
-  test("an older wait retains its body without an ownership flag or number", () => {
+  test("a wait may omit its sequence number but must specify whether it is the agent's job", () => {
     const dir = tempDir();
     const { own_job: _flag, ...fields } = sampleWait();
     const file = join(dir, `${fields.key}.json`);
     writeFileSync(file, JSON.stringify({ v: 1, ...fields }));
+    expect(() => readSavedRequest(file)).toThrow("own_job");
+    expect(listPendingWaits(dir)).toEqual([]);
+    writeFileSync(file, JSON.stringify({ v: 1, ...fields, own_job: false }));
     const read = readSavedRequest(file);
     expect(read.body).toBe(fields.body);
-    expect(read.own_job).toBeUndefined();
+    expect(read.kind === "wait" && read.own_job).toBe(false);
     expect(read.number).toBeUndefined();
     expect(listPendingWaits(dir)).toEqual([file]);
+  });
+
+  test("invalid launch, verb, path, time and byte count cannot identify a saved request", () => {
+    const dir = tempDir();
+    const wait = sampleWait();
+    const file = join(dir, `${wait.key}.json`);
+    for (const change of [
+      { launch: 0 },
+      { method: "GET" },
+      { path: wait.path + "/other" },
+      { own_job: 1 },
+      { saved_at: "tomorrow" },
+      { number: -1 },
+      { body: "x".repeat(983_040) },
+    ]) {
+      writeFileSync(file, JSON.stringify({ v: 1, ...wait, ...change }));
+      expect(() => readSavedRequest(file)).toThrow();
+    }
+  });
+
+  test("a redirect, a committed key and a missing replay body keep the request pending", () => {
+    const dir = tempDir();
+    const report = saveRequest(dir, sampleReport());
+    for (const [status, code] of [
+      [302, ""],
+      [409, "KEY_COMMITTED"],
+      [200, "ANSWER_NOT_KEPT"],
+    ] as const) {
+      const answer = { status, body: JSON.stringify({ code }), at: new Date().toISOString() };
+      writeFileSync(join(dir, `${report.key}.answer.json`), JSON.stringify(answer));
+      expect(listPendingReports(dir)).toEqual([join(dir, `${report.key}.json`)]);
+    }
   });
 
   for (const field of ["method", "path"] as const) {
@@ -252,6 +288,52 @@ describe("saveRequest and readSavedRequest", () => {
     const read = readSavedRequest(filePath);
     expect(read.key).toBe(fields.key);
   });
+
+  test("throws when launch is a string instead of a number", () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    writeFileSync(
+      join(dir, `${key}.json`),
+      JSON.stringify({
+        v: 1,
+        key,
+        kind: "report",
+        method: "PUT",
+        path: "/api/v2/issues/INFRA-1/runs/attempt-1/reports",
+        body: "{}",
+        issue: "INFRA-1",
+        attempt: "attempt-1",
+        launch: "5",
+        binding_id: "b-1",
+        session: "s-1",
+        saved_at: "2026-12-28T00:00:00Z",
+      })
+    );
+    expect(() => readSavedRequest(join(dir, `${key}.json`))).toThrow("launch");
+  });
+
+  test("throws when launch is a floating-point number", () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    writeFileSync(
+      join(dir, `${key}.json`),
+      JSON.stringify({
+        v: 1,
+        key,
+        kind: "report",
+        method: "PUT",
+        path: "/api/v2/issues/INFRA-1/runs/attempt-1/reports",
+        body: "{}",
+        issue: "INFRA-1",
+        attempt: "attempt-1",
+        launch: 1.5,
+        binding_id: "b-1",
+        session: "s-1",
+        saved_at: "2026-12-28T00:00:00Z",
+      })
+    );
+    expect(() => readSavedRequest(join(dir, `${key}.json`))).toThrow("launch");
+  });
 });
 
 describe("saveAnswer and readSavedAnswer", () => {
@@ -265,6 +347,18 @@ describe("saveAnswer and readSavedAnswer", () => {
     expect(read?.status).toBe(200);
     expect(read?.body).toBe('{"ok":true}');
     expect(read?.at).toBe("2026-12-28T06:52:42Z");
+  });
+
+  test("a coded 403 after login cannot settle a saved request", () => {
+    const dir = tempDir();
+    const key = newIdempotencyKey();
+    const at = new Date().toISOString();
+    saveAnswer(dir, key, {
+      status: 403,
+      body: JSON.stringify({ code: "RUN_REPORT_FORBIDDEN" }),
+      at,
+    });
+    expect(readSavedAnswer(dir, key)).toBeUndefined();
   });
 
   test("returns undefined when no answer exists", () => {
@@ -308,8 +402,8 @@ describe("isFinalAnswer (follows retriesUnderKey)", () => {
     expect(isFinalAnswer(409, "KEY_IN_FLIGHT")).toBe(false);
   });
 
-  test("409 KEY_COMMITTED is final (handled separately with receipt GET)", () => {
-    expect(isFinalAnswer(409, "KEY_COMMITTED")).toBe(true);
+  test("409 KEY_COMMITTED needs a retry under the same key", () => {
+    expect(isFinalAnswer(409, "KEY_COMMITTED")).toBe(false);
   });
 });
 
@@ -326,15 +420,15 @@ describe("isKeyCommitted", () => {
 
 describe("isAnswerNotKept", () => {
   test("true for replayed 2xx with ANSWER_NOT_KEPT code", () => {
-    expect(isAnswerNotKept(200, true, { code: "ANSWER_NOT_KEPT" })).toBe(true);
+    expect(isAnswerNotKept(200, "ANSWER_NOT_KEPT")).toBe(true);
   });
 
-  test("false when not replayed", () => {
-    expect(isAnswerNotKept(200, false, { code: "ANSWER_NOT_KEPT" })).toBe(false);
+  test("non-200 success without replay information also stays pending", () => {
+    expect(isAnswerNotKept(202, "ANSWER_NOT_KEPT")).toBe(true);
   });
 
   test("false for non-2xx", () => {
-    expect(isAnswerNotKept(409, true, { code: "ANSWER_NOT_KEPT" })).toBe(false);
+    expect(isAnswerNotKept(409, "ANSWER_NOT_KEPT")).toBe(false);
   });
 });
 
@@ -367,6 +461,35 @@ describe("listPendingReports", () => {
     expect(pending).toHaveLength(1);
     expect(pending[0]).toContain(report.key);
   });
+
+  test("a malformed answer file does not hide a report from pending", () => {
+    const dir = tempDir();
+    const report = sampleReport();
+    saveRequest(dir, report);
+    writeFileSync(join(dir, `${report.key}.answer.json`), "not valid json\n");
+    const pending = listPendingReports(dir);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toContain(report.key);
+  });
+
+  test("an answer file with missing required fields does not hide a report", () => {
+    const dir = tempDir();
+    const report = sampleReport();
+    saveRequest(dir, report);
+    writeFileSync(join(dir, `${report.key}.answer.json`), JSON.stringify({}) + "\n");
+    const pending = listPendingReports(dir);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toContain(report.key);
+  });
+
+  test("a valid answer file correctly hides a report from pending", () => {
+    const dir = tempDir();
+    const report = sampleReport();
+    saveRequest(dir, report);
+    saveAnswer(dir, report.key, { status: 200, body: '{"ok":true}', at: new Date().toISOString() });
+    const pending = listPendingReports(dir);
+    expect(pending).toHaveLength(0);
+  });
 });
 
 describe("listPendingWaits", () => {
@@ -379,6 +502,88 @@ describe("listPendingWaits", () => {
     const pending = listPendingWaits(dir);
     expect(pending).toHaveLength(1);
     expect(pending[0]).toContain(wait.key);
+  });
+});
+
+describe("newestUncountedReport", () => {
+  test("a 2xx ANSWER_NOT_KEPT answer does not count", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-1", launch: 1 });
+    saveRequest(dir, report);
+    saveAnswer(dir, report.key, {
+      status: 200,
+      body: JSON.stringify({ code: "ANSWER_NOT_KEPT" }),
+      at: new Date().toISOString(),
+    });
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).not.toBeUndefined();
+    expect(newest).toContain(report.key);
+  });
+
+  test("a 2xx historical answer does not count", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-1", launch: 1 });
+    saveRequest(dir, report);
+    saveAnswer(dir, report.key, {
+      status: 200,
+      body: JSON.stringify({ status: "historical" }),
+      at: new Date().toISOString(),
+    });
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).not.toBeUndefined();
+    expect(newest).toContain(report.key);
+  });
+
+  test("a 2xx with a kept answer counts (not returned)", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-1", launch: 1 });
+    saveRequest(dir, report);
+    saveAnswer(dir, report.key, {
+      status: 200,
+      body: JSON.stringify({ status: "accepted" }),
+      at: new Date().toISOString(),
+    });
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).toBeUndefined();
+  });
+
+  test("a non-2xx answer does not count", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-1", launch: 1 });
+    saveRequest(dir, report);
+    saveAnswer(dir, report.key, {
+      status: 409,
+      body: JSON.stringify({ code: "KEY_COMMITTED" }),
+      at: new Date().toISOString(),
+    });
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).not.toBeUndefined();
+    expect(newest).toContain(report.key);
+  });
+
+  test("a report without an answer does not count", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-1", launch: 1 });
+    saveRequest(dir, report);
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).not.toBeUndefined();
+    expect(newest).toContain(report.key);
+  });
+
+  test("excludes reports from a different attempt", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-other", launch: 1 });
+    saveRequest(dir, report);
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).toBeUndefined();
+  });
+
+  test("excludes reports from current or later launch", () => {
+    const dir = tempDir();
+    const report = sampleReport({ attempt: "attempt-1", launch: 2 });
+    saveRequest(dir, report);
+    const newest = newestUncountedReport(dir, "attempt-1", 2);
+    expect(newest).toBeUndefined();
   });
 });
 

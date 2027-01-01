@@ -30,17 +30,12 @@ describe("dispatch task start: monotonic deadline regressions", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      {
-        scheme: "Bearer" as const,
-        async headers(_method?: string, _url?: string, _session?: string, _signal?: AbortSignal) {
-          clock.advance(80_000);
-          return { Authorization: "Bearer tok" };
+      async () => ({
+        config: {
+          url: "http://localhost:9999",
+          credential: fakeCredential({ delayFn: () => clock.advance(80_000) }),
         },
-        secret() {
-          return "";
-        },
-      },
+      }),
       [],
       async () => {
         callCount++;
@@ -62,8 +57,7 @@ describe("dispatch task start: monotonic deadline regressions", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         return {
@@ -92,8 +86,7 @@ describe("dispatch task start: monotonic deadline regressions", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -121,8 +114,7 @@ describe("dispatch task start: monotonic deadline regressions", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -149,8 +141,7 @@ describe("dispatch task start: monotonic deadline regressions", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -184,8 +175,7 @@ describe("dispatch task start: 401 no-retry regression", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -212,8 +202,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -245,8 +234,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -271,8 +259,7 @@ describe("dispatch task start: retry exhaustion with deadline", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         callCount++;
@@ -298,8 +285,7 @@ describe("dispatch task start: rejection race and timer lifetime", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => {
         clock.advance(TASK_START_TIMEOUT_MS + 1_000);
@@ -331,8 +317,7 @@ describe("dispatch task start: rejection race and timer lifetime", () => {
 
     const result = await authenticatedTaskStart(
       SESSION_ID,
-      "http://localhost:9999",
-      fakeCredential(),
+      async () => ({ config: { url: "http://localhost:9999", credential: fakeCredential() } }),
       [],
       async () => new Response("unavailable", { status: 503 }),
       undefined,
@@ -381,4 +366,23 @@ describe("dispatch task start: query string parsed with URLSearchParams", () => 
     expect(values).toContain("same:1");
     expect(values).toContain("same:2");
   });
+});
+
+test("a login read that never finishes shares the 90-second task deadline", async () => {
+  const clock = createFakeTimers();
+  let requests = 0;
+  const pending = authenticatedTaskStart(
+    SESSION_ID,
+    () => new Promise<never>(() => {}),
+    [],
+    async () => {
+      requests++;
+      return Response.json(VALID_200_BODY);
+    },
+    undefined,
+    clock.timer
+  );
+  clock.advance(90_000);
+  expect(await pending).toEqual({ ok: false, reason: "task start: timed out" });
+  expect(requests).toBe(0);
 });

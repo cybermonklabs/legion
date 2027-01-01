@@ -45,7 +45,7 @@ describe("report saves report to store before sending", () => {
     };
 
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ status: "DONE", text: "All passed." })],
+      ["--body", JSON.stringify({ summary: "DONE", body: "All passed." })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -94,7 +94,7 @@ describe("report saves report to store before sending", () => {
     };
 
     await runReportCommand(
-      ["--body", JSON.stringify({ status: "DONE" })],
+      ["--body", JSON.stringify({ summary: "DONE" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -146,7 +146,7 @@ describe("report saves report to store before sending", () => {
     io.fetchImpl = async () => new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
 
     await runReportCommand(
-      ["--body", JSON.stringify({ status: "DONE" })],
+      ["--body", JSON.stringify({ summary: "DONE" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -187,7 +187,7 @@ describe("report saves report to store before sending", () => {
 
     const { io, stderr } = collectIo();
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ status: "DONE" })],
+      ["--body", JSON.stringify({ summary: "DONE" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -214,7 +214,7 @@ describe("report saves report to store before sending", () => {
 
     const { io, stdout, stderr } = collectIo();
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ status: "DONE" })],
+      ["--body", JSON.stringify({ summary: "DONE" })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
     );
@@ -371,7 +371,7 @@ describe("saved files validate against @legion/contracts/launcher schemas", () =
 
     const { io } = collectIo();
     await runReportCommand(
-      ["--body", JSON.stringify({ status: "DONE", findings: [] })],
+      ["--body", JSON.stringify({ summary: "DONE", failed_tasks: [] })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
     );

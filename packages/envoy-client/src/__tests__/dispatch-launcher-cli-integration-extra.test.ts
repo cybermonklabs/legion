@@ -153,7 +153,7 @@ describe("spawned dispatch command integration", () => {
 
     writeStartedTask(savedDir);
     const result = await spawnDispatch(
-      ["report", "--body", JSON.stringify({ outcome: "completed" })],
+      ["report", "--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         HOME: dir,
@@ -223,7 +223,7 @@ describe("spawned dispatch command integration", () => {
     writeStartedTask(dir, { attempt: "", binding_id: "bind-1", session: "s-1" });
 
     const result = await spawnDispatch(
-      ["report", "--body", JSON.stringify({ outcome: "completed" })],
+      ["report", "--body", JSON.stringify({ summary: "completed" })],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
@@ -249,14 +249,14 @@ describe("spawned dispatch command integration", () => {
     const { socketPath } = mockLauncherSocket(dir);
     writeStartedTask(dir);
 
-    const result1 = await spawnDispatch(["report", "--body", JSON.stringify({ outcome: "a" })], {
+    const result1 = await spawnDispatch(["report", "--body", JSON.stringify({ summary: "a" })], {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
       HOME: dir,
       PATH: process.env["PATH"] ?? "",
     });
     expect(result1.code).toBe(0);
 
-    const result2 = await spawnDispatch(["report", "--body", JSON.stringify({ outcome: "b" })], {
+    const result2 = await spawnDispatch(["report", "--body", JSON.stringify({ summary: "b" })], {
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
       HOME: dir,
       PATH: process.env["PATH"] ?? "",
@@ -739,7 +739,7 @@ describe("broker credential loopback in task start", () => {
 
     const { io, stdout, stderr } = collectIo();
     const code = await runReportCommand(
-      ["--body", JSON.stringify({ report: "data" })],
+      ["--body", JSON.stringify({ summary: "data" })],
       { [LAUNCHER_SOCKET_VARIABLE]: socketPath },
       io
     );

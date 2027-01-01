@@ -14,66 +14,27 @@ import {
 import { dirname, join } from "node:path";
 import { retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
 
-const SAVED_VERSION = 1;
+import {
+  LAUNCHER_SAVED_ANSWER_SUFFIX,
+  LAUNCHER_SAVED_REQUEST_SUFFIX,
+  LauncherSavedAnswerSchema,
+  type LauncherSavedReport,
+  LauncherSavedReportSchema,
+  type LauncherSavedWait,
+  LauncherSavedWaitSchema,
+  LAUNCHER_SAVED_REQUEST_BYTES as SAVED_REQUEST_SIZE_LIMIT,
+  LAUNCHER_SAVED_VERSION as SAVED_VERSION,
+  type LauncherSavedAnswer as SavedAnswer,
+  type LauncherSavedRequest as SavedRequest,
+} from "@legion/contracts/launcher";
+
+export { SAVED_REQUEST_SIZE_LIMIT, type SavedAnswer, type SavedRequest };
+export type SavedReportFields = Omit<LauncherSavedReport, "v" | "number">;
+export type SavedWaitFields = Omit<LauncherSavedWait, "v" | "number">;
+export type SavedRequestFields = SavedReportFields | SavedWaitFields;
 const PRIVATE_DIR = 0o700;
 const PRIVATE_FILE = 0o600;
 const TASK_FILE = "task.json";
-
-export interface SavedReportFields {
-  readonly key: string;
-  readonly kind: "report";
-  readonly method: string;
-  readonly path: string;
-  readonly body: string;
-  readonly issue: string;
-  readonly attempt: string;
-  readonly launch: number;
-  readonly binding_id: string;
-  readonly session: string;
-  readonly saved_at: string;
-}
-
-export interface SavedWaitFields {
-  readonly key: string;
-  readonly kind: "wait";
-  readonly method: string;
-  readonly path: string;
-  readonly body: string;
-  readonly own_job: boolean;
-  readonly issue: string;
-  readonly attempt: string;
-  readonly launch: number;
-  readonly binding_id: string;
-  readonly session: string;
-  readonly saved_at: string;
-}
-
-export type SavedRequestFields = SavedReportFields | SavedWaitFields;
-
-export interface SavedRequest {
-  readonly v: typeof SAVED_VERSION;
-  readonly key: string;
-  readonly kind: "report" | "wait";
-  readonly method: string;
-  readonly path: string;
-  readonly body: string;
-  readonly own_job?: boolean;
-  readonly issue: string;
-  readonly attempt: string;
-  readonly launch: number;
-  readonly binding_id: string;
-  readonly session: string;
-  readonly saved_at: string;
-  readonly number?: number;
-}
-
-export interface SavedAnswer {
-  readonly status: number;
-  readonly body: string;
-  readonly at: string;
-}
-
-export const SAVED_REQUEST_SIZE_LIMIT = 983_040;
 
 export function isHistoricalStatus(bodyText: string): boolean {
   try {
@@ -131,11 +92,11 @@ export function reportSubmitPath(savedPath: string): string {
 }
 
 function savedRequestFile(savedDir: string, key: string): string {
-  return join(savedDir, `${key}.json`);
+  return join(savedDir, key + LAUNCHER_SAVED_REQUEST_SUFFIX);
 }
 
 function savedAnswerFile(savedDir: string, key: string): string {
-  return join(savedDir, `${key}.answer.json`);
+  return join(savedDir, key + LAUNCHER_SAVED_ANSWER_SUFFIX);
 }
 
 function syncFd(filePath: string): void {
@@ -166,24 +127,30 @@ export function newIdempotencyKey(): string {
   return randomUUID();
 }
 
-function maxSavedNumber(savedDir: string): number {
-  if (!existsSync(savedDir)) return 0;
-  let max = 0;
+class UnsafeSequence extends Error {}
+
+function* savedRequests(savedDir: string) {
+  if (!existsSync(savedDir)) return;
   for (const file of readdirSync(savedDir)) {
-    if (!file.endsWith(".json") || file.endsWith(".answer.json") || file.endsWith(".tmp")) {
+    if (
+      file === TASK_FILE ||
+      !file.endsWith(LAUNCHER_SAVED_REQUEST_SUFFIX) ||
+      file.endsWith(LAUNCHER_SAVED_ANSWER_SUFFIX)
+    )
       continue;
-    }
-    if (file === TASK_FILE) continue;
-    const filePath = join(savedDir, file);
+    const path = join(savedDir, file);
     try {
-      const request = readSavedRequest(filePath);
-      if (request.kind !== "report" && request.kind !== "wait") continue;
-      const n = request.number;
-      if (typeof n === "number" && Number.isInteger(n) && n > max) {
-        max = n;
-      }
-    } catch {}
+      const request = readSavedRequest(path);
+      if (file === request.key + LAUNCHER_SAVED_REQUEST_SUFFIX) yield { path, request };
+    } catch (error) {
+      if (error instanceof UnsafeSequence) throw error;
+    }
   }
+}
+
+function maxSavedNumber(savedDir: string): number {
+  let max = 0;
+  for (const { request } of savedRequests(savedDir)) max = Math.max(max, request.number ?? 0);
   return max;
 }
 
@@ -206,43 +173,53 @@ export function saveRequest(savedDir: string, request: SavedRequestFields): Save
       `saved request is ${byteLength} bytes, which exceeds the ${SAVED_REQUEST_SIZE_LIMIT} byte limit`
     );
   }
+  validRequest(saved);
   writeAtomicSync(savedRequestFile(savedDir, request.key), content);
   return saved;
 }
 
+function validRequest(parsed: unknown): SavedRequest {
+  if (typeof parsed !== "object" || parsed === null)
+    throw new Error("saved request is not an object");
+  const schema =
+    "kind" in parsed && parsed.kind === "wait"
+      ? LauncherSavedWaitSchema
+      : LauncherSavedReportSchema;
+  const result = schema.safeParse(parsed);
+  if (!result.success) {
+    if (
+      "number" in parsed &&
+      typeof parsed.number === "number" &&
+      parsed.number > Number.MAX_SAFE_INTEGER &&
+      schema.safeParse({ ...parsed, number: 1 }).success
+    )
+      throw new UnsafeSequence("saved request number exceeds Number.MAX_SAFE_INTEGER");
+    const field = result.error.issues[0]?.path[0];
+    if (typeof field === "string" && !(field in parsed))
+      throw new Error(`saved request missing field ${field}`);
+    throw new Error(`invalid saved request field ${String(field ?? "record")}`);
+  }
+  const request = result.data;
+  if (!isSafeKey(request.key))
+    throw new Error("saved request key is not a safe filename component");
+  if (request.method !== "PUT") throw new Error("invalid saved request method");
+  const expected =
+    request.kind === "report"
+      ? `/api/v2/issues/${request.issue}/runs/${request.attempt}/reports`
+      : waitPath(request.issue, request.key);
+  if (
+    request.path !== expected ||
+    !(request.kind === "report" ? isAllowedReportPath(expected) : isAllowedWaitPath(expected))
+  ) {
+    throw new Error("invalid saved request path");
+  }
+  return request;
+}
+
 export function readSavedRequest(filePath: string): SavedRequest {
-  const text = readFileSync(filePath, "utf8");
-  const parsed: unknown = JSON.parse(text);
-  if (typeof parsed !== "object" || parsed === null) {
-    throw new Error(`saved request is not an object: ${filePath}`);
-  }
-  if (!("v" in parsed) || parsed.v !== SAVED_VERSION) {
-    throw new Error(`saved request has unsupported version: ${filePath}`);
-  }
-  const always = [
-    "key",
-    "kind",
-    "method",
-    "path",
-    "body",
-    "issue",
-    "attempt",
-    "launch",
-    "binding_id",
-    "session",
-    "saved_at",
-  ] as const;
-  for (const field of always) {
-    if (!(field in parsed)) {
-      throw new Error(`saved request missing field ${field}: ${filePath}`);
-    }
-  }
-  const record = parsed as Record<string, unknown>;
-  const key = record["key"];
-  if (typeof key !== "string" || !isSafeKey(key)) {
-    throw new Error(`saved request key is not a safe filename component: ${filePath}`);
-  }
-  return parsed as SavedRequest;
+  const bytes = readFileSync(filePath);
+  if (bytes.length > SAVED_REQUEST_SIZE_LIMIT) throw new Error("saved request exceeds byte limit");
+  return validRequest(JSON.parse(bytes.toString("utf8")));
 }
 
 export function saveAnswer(savedDir: string, key: string, answer: SavedAnswer): void {
@@ -253,19 +230,30 @@ export function saveAnswer(savedDir: string, key: string, answer: SavedAnswer): 
 }
 
 export function readSavedAnswer(savedDir: string, key: string): SavedAnswer | undefined {
-  const filePath = savedAnswerFile(savedDir, key);
-  if (!existsSync(filePath)) return undefined;
-  const text = readFileSync(filePath, "utf8");
-  const parsed: unknown = JSON.parse(text);
-  if (typeof parsed !== "object" || parsed === null) return undefined;
-  if (!("status" in parsed) || typeof parsed.status !== "number") return undefined;
-  if (!("body" in parsed) || typeof parsed.body !== "string") return undefined;
-  if (!("at" in parsed) || typeof parsed.at !== "string") return undefined;
-  return { status: parsed.status, body: parsed.body, at: parsed.at };
+  if (!isSafeKey(key)) return undefined;
+  try {
+    const result = LauncherSavedAnswerSchema.safeParse(
+      JSON.parse(readFileSync(savedAnswerFile(savedDir, key), "utf8"))
+    );
+    if (!result.success) return undefined;
+    const answer = result.data;
+    let code: string | undefined;
+    try {
+      const body: unknown = JSON.parse(answer.body);
+      if (body && typeof body === "object" && "code" in body && typeof body.code === "string")
+        code = body.code;
+    } catch {}
+    return isFinalAnswer(answer.status, code) ? answer : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function isFinalAnswer(status: number, code: string | undefined): boolean {
-  if (status === 401) return false;
+  if (status < 200 || status >= 600 || (status >= 300 && status < 400) || status === 401)
+    return false;
+  if (status === 403 && code?.trim()) return false;
+  if (isKeyCommitted(status, code) || isAnswerNotKept(status, code)) return false;
   return !retriesUnderKey(status, code);
 }
 
@@ -273,78 +261,25 @@ export function isKeyCommitted(status: number, code: string | undefined): boolea
   return status === 409 && code === "KEY_COMMITTED";
 }
 
-export function isAnswerNotKept(status: number, replayed: boolean, body: unknown): boolean {
-  return (
-    replayed &&
-    status >= 200 &&
-    status < 300 &&
-    typeof body === "object" &&
-    body !== null &&
-    Reflect.get(body, "code") === "ANSWER_NOT_KEPT"
-  );
+export function isAnswerNotKept(status: number, code: string | undefined): boolean {
+  return status >= 200 && status < 300 && code === "ANSWER_NOT_KEPT";
 }
 
-export function listPendingRequests(savedDir: string): string[] {
-  if (!existsSync(savedDir)) return [];
-  const files = readdirSync(savedDir);
+export function listPendingRequests(savedDir: string, kind?: SavedRequest["kind"]): string[] {
   const pending: string[] = [];
-  for (const file of files) {
-    if (!file.endsWith(".json") || file.endsWith(".answer.json") || file.endsWith(".tmp")) {
-      continue;
-    }
-    if (file === TASK_FILE) {
-      continue;
-    }
-    const key = file.slice(0, -5);
-    if (!existsSync(savedAnswerFile(savedDir, key))) {
-      pending.push(join(savedDir, file));
-    }
+  for (const { path, request } of savedRequests(savedDir)) {
+    if (kind !== undefined && request.kind !== kind) continue;
+    if (readSavedAnswer(savedDir, request.key) === undefined) pending.push(path);
   }
   return pending;
 }
 
 export function listPendingReports(savedDir: string): string[] {
-  if (!existsSync(savedDir)) return [];
-  const files = readdirSync(savedDir);
-  const result: string[] = [];
-  for (const file of files) {
-    if (!file.endsWith(".json") || file.endsWith(".answer.json") || file.endsWith(".tmp")) {
-      continue;
-    }
-    if (file === TASK_FILE) {
-      continue;
-    }
-    const key = file.slice(0, -5);
-    if (existsSync(savedAnswerFile(savedDir, key))) continue;
-    const filePath = join(savedDir, file);
-    try {
-      const request = readSavedRequest(filePath);
-      if (request.kind === "report") result.push(filePath);
-    } catch {}
-  }
-  return result;
+  return listPendingRequests(savedDir, "report");
 }
 
 export function listPendingWaits(savedDir: string): string[] {
-  if (!existsSync(savedDir)) return [];
-  const files = readdirSync(savedDir);
-  const result: string[] = [];
-  for (const file of files) {
-    if (!file.endsWith(".json") || file.endsWith(".answer.json") || file.endsWith(".tmp")) {
-      continue;
-    }
-    if (file === TASK_FILE) {
-      continue;
-    }
-    const key = file.slice(0, -5);
-    if (existsSync(savedAnswerFile(savedDir, key))) continue;
-    const filePath = join(savedDir, file);
-    try {
-      const request = readSavedRequest(filePath);
-      if (request.kind === "wait") result.push(filePath);
-    } catch {}
-  }
-  return result;
+  return listPendingRequests(savedDir, "wait");
 }
 
 function compareSavedOrder(a: SavedRequest, b: SavedRequest): number {
@@ -372,57 +307,29 @@ function reportDoesNotCount(savedDir: string, request: SavedRequest): boolean {
   return false;
 }
 
-export function newestUncountedReport(
+function newestEarlier(
   savedDir: string,
   attempt: string,
-  currentLaunch: number
+  currentLaunch: number,
+  kind: SavedRequest["kind"]
 ): string | undefined {
-  if (!existsSync(savedDir)) return undefined;
-  const candidates: Array<{ path: string; request: SavedRequest }> = [];
-  for (const file of readdirSync(savedDir)) {
-    if (!file.endsWith(".json") || file.endsWith(".answer.json") || file.endsWith(".tmp")) {
+  let newest: { path: string; request: SavedRequest } | undefined;
+  for (const item of savedRequests(savedDir)) {
+    const { request } = item;
+    if (request.kind !== kind || request.attempt !== attempt || request.launch >= currentLaunch)
       continue;
-    }
-    if (file === TASK_FILE) continue;
-    const filePath = join(savedDir, file);
-    try {
-      const request = readSavedRequest(filePath);
-      if (request.kind !== "report") continue;
-      if (request.attempt !== attempt) continue;
-      if (request.launch >= currentLaunch) continue;
-      if (!reportDoesNotCount(savedDir, request)) continue;
-      candidates.push({ path: filePath, request });
-    } catch {}
+    if (kind === "report" && !reportDoesNotCount(savedDir, request)) continue;
+    if (!newest || compareSavedOrder(request, newest.request) > 0) newest = item;
   }
-  if (candidates.length === 0) return undefined;
-  candidates.sort((a, b) => compareSavedOrder(a.request, b.request));
-  return candidates[candidates.length - 1]!.path;
+  return newest?.path;
 }
 
-export function newestEarlierWait(
-  savedDir: string,
-  attempt: string,
-  currentLaunch: number
-): string | undefined {
-  if (!existsSync(savedDir)) return undefined;
-  const candidates: Array<{ path: string; request: SavedRequest }> = [];
-  for (const file of readdirSync(savedDir)) {
-    if (!file.endsWith(".json") || file.endsWith(".answer.json") || file.endsWith(".tmp")) {
-      continue;
-    }
-    if (file === TASK_FILE) continue;
-    const filePath = join(savedDir, file);
-    try {
-      const request = readSavedRequest(filePath);
-      if (request.kind !== "wait") continue;
-      if (request.attempt !== attempt) continue;
-      if (request.launch >= currentLaunch) continue;
-      candidates.push({ path: filePath, request });
-    } catch {}
-  }
-  if (candidates.length === 0) return undefined;
-  candidates.sort((a, b) => compareSavedOrder(a.request, b.request));
-  return candidates[candidates.length - 1]!.path;
+export function newestUncountedReport(savedDir: string, attempt: string, currentLaunch: number) {
+  return newestEarlier(savedDir, attempt, currentLaunch, "report");
+}
+
+export function newestEarlierWait(savedDir: string, attempt: string, currentLaunch: number) {
+  return newestEarlier(savedDir, attempt, currentLaunch, "wait");
 }
 
 export function removeSavedPair(savedDir: string, key: string): void {
