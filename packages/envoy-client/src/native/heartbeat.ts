@@ -174,13 +174,13 @@ function taken(
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
         const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
-        const pause = Math.max(wait(state.tries, random), named);
+        const notBefore = Math.max(state.notBefore, now + named);
         return {
           ...state,
           open: undefined,
           presences,
-          againAt: now + pause,
-          notBefore: now + named,
+          againAt: Math.max(now + wait(state.tries, random), notBefore),
+          notBefore,
         };
       }
       const quiet = {

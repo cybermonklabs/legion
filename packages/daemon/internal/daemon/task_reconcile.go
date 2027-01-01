@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -339,6 +340,17 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				return err
 			}
 		}
+		if hint.Reload && !snapshot.Open && snapshot.Status == record.DoneStatus {
+			if err := q.judgeHeldCloseAgain(ctx, snapshot, readEvent); err != nil {
+				return err
+			}
+		}
+		closesAsRoot := snapshot.Parent == nil
+		if !closesAsRoot && (hint.Kind == "result.retracted" || hint.Kind == "issue.closed" || hint.Kind == "result.recorded") {
+			if closesAsRoot, err = q.closesOnItsOwn(ctx, snapshot.Issue, snapshot.Parent.Issue, hint.Kind == "issue.closed"); err != nil {
+				return err
+			}
+		}
 		switch {
 		case hint.Kind == intake.StopReachedEventType && snapshot.Status == record.DoneStatus:
 			q.work.log.Info("issue worker: a stop notice reached an issue Dispatch shows done; it applies nothing",
@@ -347,10 +359,10 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			err = q.applyStopReached(ctx, hint, readEvent)
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint, readEvent)
-		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
+		case closesAsRoot && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot, readEvent)
-		case snapshot.Parent != nil && (hint.Kind == "result.retracted" || !snapshot.Open &&
+		case !closesAsRoot && (hint.Kind == "result.retracted" || !snapshot.Open &&
 			snapshot.Status == record.DoneStatus && hint.Kind == "result.recorded"):
 			err = q.applyTaskChildResult(ctx, snapshot, hint, readEvent)
 		case hint.Lifecycle && !resumed:
@@ -370,6 +382,11 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		}
 		if err != nil {
 			return err
+		}
+		if hint.ParentChanged || hint.Kind == "issue.updated" {
+			if err := q.applyTaskTreeEvidence(ctx, snapshot, hint, readEvent); err != nil {
+				return err
+			}
 		}
 		if snapshot.Open && before < snapshot.Revision {
 			var applied int64
@@ -445,10 +462,129 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 	return nil
 }
 
+func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
+	if !snapshot.Open || len(q.lifecycleHandlers) == 0 || q.work.records == nil || !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+		return nil
+	}
+	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issue whose Dispatch event may move it out of its tree", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, hint.Issue)
+	})
+	if err != nil || recorded == nil || !hint.ParentChanged && !mayLeaveItsTree(*recorded) {
+		return err
+	}
+	change, fact, err := intake.ReadTaskIssueChange(ctx, readEvent, hint)
+	if err != nil || change.RemovedLabel || !fact.HandedOver || !change.ParentChanged && !fact.AncestorsKnown {
+		return err
+	}
+	if snapshot.Revision > fact.Seq {
+		superseded, err := intake.TaskParentSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision)
+		if err != nil || superseded {
+			return err
+		}
+	}
+	if fact, err = q.work.withCurrentAncestors(ctx, *recorded, fact); err != nil {
+		return err
+	}
+	if change.ParentChanged && !fact.StatusChanged {
+		if !snapshot.PositionalPlan() {
+			fact.Blockers = nil
+		}
+		if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+			return err
+		}
+		if _, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...); err != nil {
+			return err
+		}
+		if recorded, err = q.work.recordOf(ctx, hint.Issue); err != nil || recorded == nil || !mayLeaveItsTree(*recorded) {
+			return err
+		}
+	}
+	if left, err := q.eventShowsLeft(ctx, *recorded, fact); err != nil || !left {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, "tree-leave", intake.DispatchEventID(hint.Event), intake.TreeLeave{Issue: fact}, q.lifecycleHandlers...)
+	return err
+}
+
+func mayLeaveItsTree(issue record.Issue) bool {
+	return !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase != "" && issue.Phase != phase.Done && issue.StoppedBy == ""
+}
+
+func (q *taskIssueQueue) eventShowsLeft(ctx context.Context, member record.Issue, fact intake.DispatchIssue) (bool, error) {
+	if !fact.AncestorsKnown || fact.Parent == "" && !fact.ParentKnown {
+		return false, nil
+	}
+	if q.work.engine == nil {
+		return true, nil
+	}
+	return q.work.leftTree(ctx, member, fact.Parent, fact.Ancestors)
+}
+
+func (w *workflowRuntime) leftTree(ctx context.Context, member record.Issue, parent string, ancestors []string) (bool, error) {
+	return store.ReadOnly(ctx, w.pool, "read whether a Dispatch event puts "+member.Key+" outside its tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return w.engine.LeftTree(ctx, tx, member, parent, ancestors)
+	})
+}
+
+func (w *workflowRuntime) withCurrentAncestors(ctx context.Context, member record.Issue, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	if w.engine == nil || !issue.HandedOver || !issue.AncestorsKnown || issue.Parent == "" && !issue.ParentKnown || !mayLeaveItsTree(member) {
+		return issue, nil
+	}
+	if left, err := w.leftTree(ctx, member, issue.Parent, issue.Ancestors); err != nil || !left {
+		return issue, err
+	}
+	shown, err := w.dispatch.IssueRow(ctx, member.Key)
+	if dispatch.Missing(err) {
+		return w.chainUnread(member, issue, member.Key), nil
+	}
+	if err != nil {
+		return issue, fmt.Errorf("read %s from Dispatch before its event %d moves it out of its tree: %w", member.Key, issue.Seq, err)
+	}
+	if !shown.HandedOver || shown.Status == "" || record.OutOfWorkflow(shown.Status) {
+		w.log.Info("workflow: Dispatch's current row shows a member without the legion label or out of the workflow, so its event does not move it out of its tree",
+			"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "current_seq", shown.LastSeq, "labelled", shown.HandedOver, "current_status", shown.Status)
+		issue.Ancestors, issue.AncestorsKnown = nil, false
+		return issue, nil
+	}
+	parent := intake.ParentKey(shown.Parent)
+	var chain []string
+	for ancestor := parent; ancestor != "" && ancestor != member.Key && !slices.Contains(chain, ancestor); {
+		chain = append(chain, ancestor)
+		row, err := w.dispatch.IssueRow(ctx, ancestor)
+		if dispatch.Missing(err) {
+			return w.chainUnread(member, issue, ancestor), nil
+		}
+		if err != nil {
+			return issue, fmt.Errorf("read %s from Dispatch, an ancestor of %s, before its event %d moves it out of its tree: %w", ancestor, member.Key, issue.Seq, err)
+		}
+		ancestor = intake.ParentKey(row.Parent)
+	}
+	still := parent == issue.Parent
+	if still {
+		if still, err = w.leftTree(ctx, member, parent, chain); err != nil {
+			return issue, err
+		}
+	}
+	if !still {
+		w.log.Info("workflow: a Dispatch event's ancestors put a member outside its tree and Dispatch's current chain does not, so the event does not move it",
+			"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "ancestors", issue.Ancestors, "current_parent", parent, "current_chain", chain)
+		issue.Ancestors, issue.AncestorsKnown = nil, false
+	}
+	return issue, nil
+}
+
+func (w *workflowRuntime) chainUnread(member record.Issue, issue intake.DispatchIssue, missing string) intake.DispatchIssue {
+	w.log.Info("workflow: Dispatch no longer serves an issue on a member's current chain, so its event does not move it out of its tree",
+		"issue", member.Key, "tree", member.Tree, "seq", issue.Seq, "parent", issue.Parent, "missing", missing)
+	issue.Ancestors, issue.AncestorsKnown = nil, false
+	return issue
+}
+
 const (
-	todoBeforeHoldLine   = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
-	todoNotMoveLine      = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
-	todoStoppedAgainLine = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
+	todoBeforeHoldLine    = "task custody: a todo no later than the event that holds the issue in its own log leaves the hold"
+	todoNotMoveLine       = "task custody: an event that is not the issue's own authorized move back to todo leaves the hold"
+	todoStoppedAgainLine  = "task custody: a stop of the root after its todo in its own log holds it again, so the todo leaves the hold"
+	todoVerifiedCloseLine = "task custody: the daemon's todo for a person leaves the hold of a root at its verified close, which only a person's own todo admits again"
 )
 
 // provenHold is the event that holds an issue, by the sequence of that event in the issue's own log.
@@ -930,6 +1066,53 @@ func (q *taskIssueQueue) applyTaskCloseObservation(ctx context.Context, hint int
 	return nil
 }
 
+func (q *taskIssueQueue) closesOnItsOwn(ctx context.Context, key, parent string, closing bool) (bool, error) {
+	if q.work.records == nil {
+		return false, nil
+	}
+	return store.ReadOnly(ctx, q.work.pool, "read whether "+key+" closes as a tree root or outside the tree of its Dispatch parent task", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		recorded, err := q.work.records.Issue(ctx, tx, key)
+		if err != nil || recorded == nil {
+			return false, err
+		}
+		if root := claim.IsTreeRoot(recorded.Key, recorded.Tree); root || !closing {
+			return root, nil
+		}
+		bound, err := q.work.records.Issue(ctx, tx, parent)
+		return bound != nil && bound.Tree != recorded.Tree, err
+	})
+}
+
+func (q *taskIssueQueue) judgeHeldCloseAgain(ctx context.Context, snapshot dispatch.WorkflowSnapshot, readEvent taskIssueEventRead) error {
+	if q.work.records == nil || len(q.lifecycleHandlers) == 0 || snapshot.People == nil || snapshot.People.Status.Value != record.DoneStatus ||
+		snapshot.People.Status.Changed == nil {
+		return nil
+	}
+	delivered := taskDeliveredCommits(snapshot)
+	closed := snapshot.People.Status.Changed
+	if len(delivered) == 0 || closed.EventID <= 0 || closed.Sequence <= 0 {
+		return nil
+	}
+	recorded, err := q.work.recordOf(ctx, snapshot.Issue)
+	if err != nil || recorded == nil || !workflow.HeldAgentClose(*recorded, closed.Sequence) {
+		return err
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, intake.IssueHint{Issue: snapshot.Issue, Kind: "issue.closed", Event: closed.EventID, Revision: closed.Sequence})
+	if err != nil {
+		return err
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok || issue.Key != snapshot.Issue || issue.Seq != closed.Sequence {
+		return nil
+	}
+	issue.DeliveredCommits = delivered
+	q.work.log.Info("issue worker: Dispatch shows a delivery for an agent's done the record kept in verifying, so the done is judged again",
+		"issue", issue.Key, "seq", issue.Seq, "revision", snapshot.Revision, "delivered", delivered)
+	id := fmt.Sprintf("held-close:%s:%d:%d", issue.Key, issue.Seq, snapshot.Revision)
+	_, err = intake.ApplyFact(intake.WithHeldCloseJudged(ctx, issue.Key, issue.Seq), q.work.pool, "dispatch", id, issue, q.lifecycleHandlers...)
+	return err
+}
+
 func (q *taskIssueQueue) applyTaskChildResult(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	fact, err := intake.ReadTaskIssueFact(ctx, readEvent, hint)
 	if err != nil {
@@ -1005,12 +1188,30 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
-	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil && closed.Parent == "" &&
-		snapshot.Issue == closed.Key && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
-		closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+	if closed, ok := fact.(intake.DispatchIssue); ok && snapshot.Issue == closed.Key {
+		if closed.VerifiedCloseAt != nil && closed.Parent == "" && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
+			closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+		}
+		closed.DeliveredCommits = taskDeliveredCommits(snapshot)
 		fact = closed
 	}
 	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
+}
+
+func taskDeliveredCommits(snapshot dispatch.WorkflowSnapshot) []string {
+	var commits []string
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Delivered && attempt.Report != nil && attempt.Report.Commit != "" {
+			commits = append(commits, attempt.Report.Commit)
+		}
+	}
+	for _, pull := range snapshot.PullRequests {
+		if pull.State == "merged" && pull.Protected && pull.Head != "" {
+			commits = append(commits, pull.Head)
+		}
+	}
+	slices.Sort(commits)
+	return slices.Compact(commits)
 }
 
 func heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseRetro {
@@ -1091,7 +1292,9 @@ func (q *taskIssueQueue) recoverTaskRootReopen(ctx context.Context, snapshot dis
 		closeRevision, closedAt = fact.Seq, fact.VerifiedCloseAt
 	}
 	recovered, err := intake.ReadTaskReopenRecovery(ctx, q.work.dispatch.EventsPage, issue.Key, closeRevision, through, *closedAt)
-	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
+	// A complete history whose authorized reopen no person's todo follows yet (only the daemon's own
+	// todo, say) admits nothing: the recovery waits for that person's todo, which comes as its own event.
+	if errors.Is(err, intake.ErrTaskRootMembershipChanged) || errors.Is(err, intake.ErrTaskReopenNotAdmitted) {
 		return nil, false, errTaskRootAdmissionMoved
 	}
 	if err != nil {
@@ -1316,7 +1519,18 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		}
 		fact.TaskRootHistory = history
 	}
-	reopen := change.Resumed && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	reopen := (change.Resumed || change.OwnTodo) && snapshot.Open && !dispatch.Parked(snapshot.Status) && snapshot.Status != "triage"
+	if reopen && !change.Resumed {
+		// The daemon's own todo that a person asked for (an own-write asker that names the person, as
+		// for the person's approval of the root's primary spec) clears the stop in the custody write as
+		// the person's own todo does, so it asks for the root's history first too: else the custody
+		// write would clear the stop while admission refuses that todo, and the root would stand
+		// unstopped at its old generation. The custody write still settles who asked for the todo.
+		var err error
+		if reopen, err = q.askedTodoReadsHistory(ctx, fact); err != nil {
+			return false, err
+		}
+	}
 	if reopen && snapshot.Parent != nil {
 		// A root that began, which Legion records with no parent, asks for its history before a todo
 		// re-admits it (TaskRootNeedsHistory), also where Dispatch now shows it under a parent task:
@@ -1376,7 +1590,26 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
+	todoSuperseded := false
+	if !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
+		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision, intake.IssueHint{})
+		if err != nil {
+			return false, err
+		}
+		todoSuperseded = slices.ContainsFunc(later, func(event intake.TaskMissedEvent) bool {
+			life := event.Lifecycle
+			// A managing parent's park stops work beneath the child and leaves the child's own hold alone.
+			return event.Notice != nil || life != nil && !life.Change.ParentParked &&
+				taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change)
+		})
+	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return false, err
+	}
+	if todoSuperseded {
+		// The listing may offer the todo and the later stop as separate events. Settle the todo's
+		// delivery without applying its custody or workflow writes.
+		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
@@ -1509,6 +1742,16 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if current, err = records.Issue(ctx, tx, hint.Issue); err != nil || current == nil {
 				return err
 			}
+			// Only a person's own todo after an authorized reopen admits a root at its verified close
+			// (intake.ReadTaskReopenRecovery), so the daemon's todo for a person leaves that root's stop:
+			// else admission would refuse the todo and the root would stand unheld at its old generation.
+			if asked && current.VerifiedClosedRoot() {
+				held := current.StoppedBy
+				pg.OnCommit(ctx, func() {
+					q.work.log.Info(todoVerifiedCloseLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
+				})
+				return nil
+			}
 			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
 			// this write clears never leaves the issue unheld outside its tree.
 			if !workflow.TodoMoveClearsStop(*current, issue) {
@@ -1636,6 +1879,22 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 		newest := askers[len(askers)-1]
 		return newest.Person != "" && newest.Status == "todo", nil
 	})
+}
+
+// askedTodoReadsHistory says that the daemon's own todo of an issue stopped here may be the write a
+// person asked for (personMayHaveAskedTodo), on an issue that Legion holds no verified close of. Only a
+// person's own todo after an authorized reopen admits a root after its verified close
+// (intake.ReadTaskReopenRecovery), and the daemon's todo is no such todo, so that root's recovery waits
+// for the person's todo.
+func (q *taskIssueQueue) askedTodoReadsHistory(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	closed, err := store.ReadOnly(ctx, q.work.pool, "read whether Legion holds a verified close of the issue", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		issue, err := q.work.records.Issue(ctx, tx, fact.Key)
+		return issue != nil && issue.VerifiedClosedRoot(), err
+	})
+	if err != nil || closed {
+		return false, err
+	}
+	return q.personMayHaveAskedTodo(ctx, fact)
 }
 
 // sessionResumesOwnStop reports whether a session's todo on a child clears a stop: only the stop that

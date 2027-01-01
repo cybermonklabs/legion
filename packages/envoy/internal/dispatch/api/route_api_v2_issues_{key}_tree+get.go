@@ -58,6 +58,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ask's current answer, superseded on each row of the branch names it, and superseded_answers on an ask lists each answer " +
 			"that has one. Its state is settled where a person agreed to it or the branch holds no requirement that is not gone, " +
 			"and proposed while a requirement of the branch waits for a person's agreement. " +
+			"A comment that is not deleted, and an open ask but an approval request, carries words_revision, the revision of its words: " +
+			"send it in the PATCH that edits them, and the edit is refused where they changed since. " +
 			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
 			"that attempt for each such mention, as the comment's own read gives it. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +

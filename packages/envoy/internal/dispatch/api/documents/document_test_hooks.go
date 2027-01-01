@@ -33,6 +33,27 @@ type residentRooms struct {
 	Rooms []string `json:"rooms"`
 }
 
+type roomLimitInput struct {
+	Full bool `json:"full" required:"true"`
+}
+
+func (s *Server) holdRoomLimit(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.RequireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	var input roomLimitInput
+	if err := core.DecodeJSONTestHook(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := hooks.HoldRoomLimit(input.Full); err != nil {
+		core.WriteDocumentTestHookError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 type liveAskAttributes struct {
 	Blocks map[string]pmdoc.BlockValues `json:"blocks"`
 }

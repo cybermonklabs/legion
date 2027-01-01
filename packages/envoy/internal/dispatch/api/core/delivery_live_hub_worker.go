@@ -159,10 +159,10 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	h.mu.Lock()
 	spec, epoch, heard := view.spec, g.epoch, g.heard
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
+	h.hooks.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: cause})
 
 	read, err := h.read(g, view, spec, epoch)
-	h.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
+	h.hooks.note(deliveryHubNote{what: "recompute read", view: spec.key, cause: cause, through: read.seq})
 
 	classes := spec.classes()
 	code, message, refused := classes.reads.refusal(err)
@@ -264,7 +264,7 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 		return read, err
 	}
 	read.seq, read.changedAt = head.Seq, head.At
-	h.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
+	h.hooks.note(deliveryHubNote{what: "recompute position", view: spec.key, through: read.seq})
 	h.mu.Lock()
 	view.readingSeq, view.reading = read.seq, true
 	for sub := range view.subs {
@@ -421,7 +421,7 @@ func (h *DeliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	view.computing = true
 	spec, settings, pop, pipe := view.spec, view.settings, view.pop, view.pipe
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
+	h.hooks.note(deliveryHubNote{what: "recompute begin", view: spec.key, cause: deliveryCauseExpiry})
 
 	now := h.Clock.Now()
 	var times deliveryRecomputeTimes
@@ -486,7 +486,7 @@ func (h *DeliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, start
 		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
 		ms(board.cards), ms(board.priority), ms(board.telemetry), ms(board.wait), ms(other),
 		recomputeMarks(marks))
-	h.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
+	h.hooks.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause, sent: sent})
 }
 
 func recomputeMarks(marks map[string]int) string {

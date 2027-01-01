@@ -173,6 +173,7 @@ export interface DocumentAtBlock {
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
   readonly isClosed: boolean;
+  readonly onBusy: () => void;
   readonly onUnavailable: () => void;
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
@@ -224,10 +225,14 @@ function useDocumentAtBlock({
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
+  const [busy, setBusy] = useState<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const refused = unavailable === artifactId;
   const failed =
-    failedUnread(artifactQuery) || failedUnread(textQuery) || (refused && textQuery.isError);
+    busy === artifactId ||
+    failedUnread(artifactQuery) ||
+    failedUnread(textQuery) ||
+    (refused && textQuery.isError);
   const showsDocument = !failed && artifact !== undefined;
   useEffect(() => {
     if (refused && !textQuery.isError) setUnavailable(undefined);
@@ -300,12 +305,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
       cancelBlockScroll();
+      setBusy(undefined);
     };
   }, [item, openAt]);
 
@@ -319,6 +325,7 @@ function useDocumentAtBlock({
 
   const queryClient = useQueryClient();
   const retry = () => {
+    setBusy(undefined);
     setUnavailable(undefined);
     void queryClient.refetchQueries({
       predicate: ({ state }) => state.status === "error",
@@ -338,6 +345,7 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
+    onBusy: () => setBusy(artifactId),
     onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
     ready:
@@ -378,6 +386,7 @@ function PaneDocument({
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
+      onBusy={document.onBusy}
       onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={

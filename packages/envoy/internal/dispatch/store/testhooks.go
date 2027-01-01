@@ -152,7 +152,7 @@ func (p *Pool) WritersWaitingForTest() (inLine, inMemory int) {
 			seen[writer] = true
 			switch writer.state {
 			case turnWaiting:
-				if len(writer.waits) == len(writer.order) {
+				if writer.step || len(writer.waits) == len(writer.order) {
 					inMemory++
 				}
 			case turnInLine:

@@ -336,8 +336,7 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 type OutsideTeam int
 
 const (
-	OutsideTeamNone OutsideTeam = iota
-	OutsideTeamOfTake
+	OutsideTeamOfTake OutsideTeam = iota + 1
 	OutsideTeamOfRun
 	OutsideTeamWithAttempt
 )
