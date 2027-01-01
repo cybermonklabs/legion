@@ -1149,6 +1149,10 @@ Its agent registers a plan, takes a task of another issue and asks for the close
 Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
 Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
 
+`acp_roles` takes `controller` only with `controller: daemon`, because a controller that a person starts runs in that person's own Oh My Pi.
+Such a controller reads the state and acts on agents with the `legion controller` commands.
+The daemon records its session itself and sends it the start message through Envoy, again and again until the session takes it.
+
 ## The full run of `main`
 
 GitHub runs no full suite.
@@ -1472,7 +1476,7 @@ A step that names a role neither Legion, the plan nor a role file of the reposit
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 
 `role_types` lists additional type labels in the deployment's settings. It does not limit the types a plan block or repository role file can name: any label that follows the role grammar is valid.
-`worker_backends` takes Legion's issue roles alone, `role_config_files` takes those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
+`worker_backends` and `role_config_files` take Legion's issue roles and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
@@ -1500,10 +1504,10 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`).
-A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
+Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or `controller`.
+A role left out runs on Oh My Pi, and so does a controller that a person starts.
 Each value is `omp`, `claude`, or `codex`.
-Claude Code runs the phase workers under either runtime, and the architect where `acp_roles` names it.
+Claude Code runs the phase workers under either runtime, and the architect and the controller where `acp_roles` names them.
 Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
 Codex runs the implementer alone.
 The loader refuses a role on a harness that cannot run it and names both.
@@ -2137,7 +2141,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   runtime. After two launches of one session in a row end before the session finishes a turn — a
   death the daemon charges, before or after ready, or a retirement at the registration deadline —
   the next launch starts a fresh session. `controller_session_max_age_hours` (72 by default, `0`
-  off) is how old the session, read from its id, may grow before a launch the daemon makes of it
+  off) is how old the session may grow, read from its ID, or counted from its first registration
+  where its ID tells no time, as with Claude Code, before a launch the daemon makes of it
   starts a fresh session instead of resuming it: every launch of the controller that no
   operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a
   stale-plugin refresh's, the keeper's start or retry, and the boot relaunch of an unfinished

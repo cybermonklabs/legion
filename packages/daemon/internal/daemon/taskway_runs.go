@@ -66,6 +66,8 @@ type taskwayRuns struct {
 	refusals      *taskCustodyRefusals
 	decideClaim   func(ctx context.Context, token claim.Token, ev supervise.Event) error
 	opening       agentOpening
+
+	controllerOpened chan struct{}
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
@@ -97,7 +99,9 @@ type agentStateOfPod struct {
 	state  taskway.AgentState
 }
 
-func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyRefusals{}} }
+func newTaskwayRuns() *taskwayRuns {
+	return &taskwayRuns{refusals: &taskCustodyRefusals{}, controllerOpened: make(chan struct{}, 1)}
+}
 
 type taskCustodyRefusals struct {
 	mu       sync.Mutex
@@ -746,9 +750,15 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st)
-	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
-	if w.taskIssues == nil {
-		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
+	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) {
+		w.claimReady(c)
+		p.agentRuns.opensController(c)
+	}}
+	opening.registered = func(_ context.Context, c supervise.Claim) {
+		if w.taskIssues == nil {
+			w.prepareReport(c)
+		}
+		p.agentRuns.opensController(c)
 	}
 	p.agentRuns.opens(opening)
 	_, registry, _ := p.agentRuns.held()

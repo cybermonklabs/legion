@@ -58,6 +58,7 @@ type Options struct {
 	OperatorToken        string
 	StateToken           string
 	Controller           ControllerStore
+	ControllerLock       *sync.Mutex
 	Steps                []record.DesignStep
 	Deployment           plan.Deployment
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
@@ -166,7 +167,7 @@ type server struct {
 	backend              func(role claim.Role) runtime.Backend
 	agentRun             func(claim.Token, uint64) bool
 	agentOrders          AgentOrders
-	controllerMu         sync.Mutex
+	controllerMu         *sync.Mutex
 	tokens               appauth.Source
 	served               func(ghrepo.Repository) bool
 	renames              ghrepo.Renames
@@ -260,6 +261,7 @@ func newServer(opts Options) *server {
 		project:              opts.Project,
 		dispatchProject:      opts.DispatchProject,
 		controller:           opts.Controller,
+		controllerMu:         cmp.Or(opts.ControllerLock, new(sync.Mutex)),
 		steps:                opts.Steps,
 		deployment:           opts.Deployment,
 		repositoryRoles:      opts.RepositoryRoles,

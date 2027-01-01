@@ -62,7 +62,7 @@ func TestValidateSpawnSpecRefusesWhatNoRuntimeCouldHonour(t *testing.T) {
 			s.Role, s.Claim, s.Backend = claim.RoleArchitect, "legion-omp-legion-43-architect", BackendClaude
 		}, "spawn legion-omp-legion-43-architect: the architect does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
 			"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
-			"The architect runs on it where acp_roles names the architect"},
+			"The architect and the controller run on it where acp_roles names them"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := spawnSpec()
@@ -156,7 +156,7 @@ func TestValidateSpawnSpecHoldsTheControllersLaunchToItsOwnShape(t *testing.T) {
 		{"on Claude Code", func(s *SpawnSpec) { s.Backend = BackendClaude },
 			"spawn legion-omp-controller: the controller does not run on claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: " +
 				"the architect's loop and the controller's are proven only on Oh My Pi; Legion's live proofs cover the phase workers' loops on Claude Code. " +
-				"The architect runs on it where acp_roles names the architect"},
+				"The architect and the controller run on it where acp_roles names them"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := controllerSpec()

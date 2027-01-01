@@ -321,6 +321,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testpool",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],
