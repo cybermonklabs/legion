@@ -9,6 +9,7 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { endWords } from "../run-states";
 import { type RunModel, RunView, TurnView } from "./PlanCard";
 import { changePlan, planRow } from "./plan-fixture";
+import { resultWords } from "./result-words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -295,4 +296,33 @@ test("in Ask every row waits and no row gives a reason", () => {
   const turn = drawn(turnModel({ phase: "review", plan: changePlan([planRow(0)]) }));
   expect(turn.textContent).not.toContain("Waits for you");
   expect(turn.textContent).not.toContain("passed review");
+});
+
+test("a run whose sign-in ended counts its changes once, in its end line, and not again in the plan's foot", () => {
+  const plan = changePlan(
+    [
+      planRow(0, { state: "done" }),
+      planRow(1, { issue: "DEMO-16", item: "DEMO-16", state: "approved" }),
+    ],
+    { state: "approved" }
+  );
+  const made = resultWords(plan);
+  const { container } = renderWithQueries(
+    <MemoryRouter>
+      <RunView
+        model={turnModel({
+          failure: {
+            action: { label: "Continue", run: nothing },
+            own: false,
+            text: `Stopped because your sign-in ended. ${made}.`,
+          },
+          phase: "result",
+          plan,
+        })}
+        viewRef={null}
+      />
+    </MemoryRouter>
+  );
+  expect(container.querySelector("[data-plan-end]")?.textContent).toContain(made);
+  expect(container.querySelector("[data-plan-foot]")?.textContent).not.toContain(made);
 });

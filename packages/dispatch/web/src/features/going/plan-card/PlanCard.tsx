@@ -1358,16 +1358,23 @@ function PlanFoot({
       break;
     default: {
       const { undo } = model;
+      const result = resultWords(plan);
+      const saidAbove =
+        undo === undefined &&
+        plan.state !== "rejected" &&
+        model.failure?.text.includes(result) === true;
       body = (
         <>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <span className={textPrimaryOnSurface}>
-              {undo !== undefined
-                ? undoneWords(rows, plan, undo)
-                : plan.state === "rejected"
-                  ? `${resultWords(plan)}. You discarded the rest.`
-                  : resultWords(plan)}
-            </span>
+            {saidAbove ? null : (
+              <span className={textPrimaryOnSurface}>
+                {undo !== undefined
+                  ? undoneWords(rows, plan, undo)
+                  : plan.state === "rejected"
+                    ? `${result}. You discarded the rest.`
+                    : result}
+              </span>
+            )}
             {notMade === undefined || undo !== undefined ? null : (
               <span className={`text-xs ${dangerText}`} data-plan-not-made="">
                 {notMade}
