@@ -64,6 +64,38 @@ func selectedClaimWorkCall(records *Postgres, seed string, want SelectedClaimWor
 	}
 }
 
+const (
+	bindPreparedRead    = "store Store.BindPreparedTaskPod"
+	restorePreparedRead = "store Store.RestorePreparedTaskBinding"
+	exitPreparedRead    = "store Store.RecordPreparedTaskExit"
+	preparedFenceIssue  = "A-17"
+	preparedFenceRun    = "11000000-0000-4000-8000-000000000001"
+)
+
+var preparedFenceLocator = runtime.Locator{
+	Runtime: runtime.RuntimeSandbox, Claim: "legion-test-a-17-implementer",
+	Incarnation: runtime.SandboxIncarnation("prepared-pod", 1),
+	Sandbox: &runtime.SandboxLocator{Namespace: "test", Name: "prepared", PodUID: "prepared-pod",
+		Container: runtime.IssuePodContainer, Generation: 1},
+}
+
+func preparedFenceLaunch(number uint64) store.SavedTaskLaunch {
+	launch := store.SavedTaskLaunch{
+		TaskLaunch: claim.TaskLaunch{Issue: preparedFenceIssue, Task: "build", Attempt: preparedFenceRun, Launch: number},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: preparedFenceRun,
+			BindingID: fmt.Sprintf("22000000-0000-4000-8000-%012d", number)},
+		Claim: preparedFenceLocator.Claim,
+	}
+	if number >= 2 {
+		launch.PreparedPod = &preparedFenceLocator
+	}
+	if number == 3 {
+		launch.ProcessGeneration = preparedFenceLocator.Sandbox.Generation
+		launch.Session = "prepared-session"
+	}
+	return launch
+}
+
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	const taskID = "a"
 	const rowID = "f152995c-de90-4632-9abd-93ce64e33c20"
@@ -220,6 +252,16 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"store Store.GatewayClassesOf": func(ctx context.Context, _ pgx.Tx) error {
 			_, err := st.GatewayClassesOf(ctx, testpg.Project, []string{"A-1"})
 			return err
+		},
+		bindPreparedRead: func(ctx context.Context, _ pgx.Tx) error {
+			return st.BindPreparedTaskPod(ctx, preparedFenceLaunch(1), preparedFenceLocator)
+		},
+		restorePreparedRead: func(ctx context.Context, _ pgx.Tx) error {
+			return st.RestorePreparedTaskBinding(ctx, preparedFenceLaunch(2))
+		},
+		exitPreparedRead: func(ctx context.Context, _ pgx.Tx) error {
+			return st.RecordPreparedTaskExit(ctx, preparedFenceLaunch(3),
+				runtime.Observation{Kind: runtime.Gone, Locator: preparedFenceLocator, At: time.Now()})
 		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
@@ -927,10 +969,15 @@ func TestEachActorOwnerMethodRunsInTheFactsTransaction(t *testing.T) {
 func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name string, call readCall) bool {
 	t.Helper()
 	trees, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
+	run := readUnder
+	prepared := name == bindPreparedRead || name == restorePreparedRead || name == exitPreparedRead
+	if prepared {
+		run = readWithPreparedTasks
+	}
 	mark := trace.Mark()
-	sent, err := readUnder(st, trace, &exclusive, call)
-	if errors.Is(err, treelock.ErrNeedsExclusive) {
-		t.Errorf("%s under Exclusive(): %v, want no refusal", name, err)
+	sent, err := run(st, trace, &exclusive, call)
+	if errors.Is(err, treelock.ErrNeedsExclusive) || (prepared && err != nil) {
+		t.Errorf("%s under Exclusive(): %v, want successful custody check or no fence refusal", name, err)
 	}
 	refuses, empty := slices.Contains(silentRefusals, name), slices.Contains(silentEmpty, name)
 	switch {
@@ -956,7 +1003,7 @@ func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name 
 		fenced = true
 	}
 	mark = trace.Mark()
-	_, err = readUnder(st, trace, &trees, call)
+	_, err = run(st, trace, &trees, call)
 	for _, read := range trace.Since(mark) {
 		if read.Refused {
 			t.Errorf("%s under ForTrees(A) sent a read of tree state across the project, or one the trace cannot class: %s. "+
@@ -966,12 +1013,15 @@ func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name 
 	if fenced && !errors.Is(err, treelock.ErrNeedsExclusive) {
 		t.Errorf("%s reads tree state across the project, and under ForTrees(A) answers %v, want %v", name, err, treelock.ErrNeedsExclusive)
 	}
+	if prepared && !fenced && err != nil {
+		t.Errorf("%s under ForTrees(A): %v, want a successful custody check", name, err)
+	}
 	if sent == 0 && errors.Is(err, treelock.ErrNeedsExclusive) {
 		t.Errorf("%s holds the read fence's guard (it answers %v under ForTrees(A)) and sent no statement under Exclusive(), so the test "+
 			"cannot see the read it guards: give it arguments that reach its SQL in argumentCalls", name, err)
 	}
-	if _, err := readUnder(st, trace, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) {
-		t.Errorf("%s with nothing taken: %v, want no refusal", name, err)
+	if _, err := run(st, trace, nil, call); errors.Is(err, treelock.ErrNeedsExclusive) || (prepared && err != nil) {
+		t.Errorf("%s with nothing taken: %v, want successful custody check or no fence refusal", name, err)
 	}
 	return fenced
 }
@@ -1213,6 +1263,53 @@ func TestSelectedClaimRefreshGuardsItsEligibilityReadEvenWhenNothingQualifies(t 
 			t.Errorf("eligibility under the publication exception: sent %d statements, error %v; want %d and no error", sent, err, want)
 		}
 	}
+}
+
+func readWithPreparedTasks(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), readBound)
+	defer cancel()
+	rollback := errors.New("roll back the prepared task fixture")
+	var sent int
+	var result error
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, 'A', 'TEST', 'prepared task', 'implementing', 1, 'in_progress', 'A', 1)`, preparedFenceIssue); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'test', 'A', $2, 'implementer', 1, '', '', 'queued', 0, 0, 0, 0)`,
+			preparedFenceLocator.Claim, preparedFenceIssue); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into task_issue_custody (issue, team_run) values ($1, $2::uuid)`, preparedFenceIssue, preparedFenceRun); err != nil {
+			return err
+		}
+		for number := uint64(1); number <= 3; number++ {
+			launch := preparedFenceLaunch(number)
+			if _, err := tx.Exec(ctx, `insert into task_agent_launches
+				(issue, task_key, attempt, launch, binding_id, claim_token, team_run, session, process_generation, prepared_pod)
+				values ($1, $2, $3::uuid, $4, $5::uuid, $6, $7::uuid, $8, $9, $10::jsonb)`,
+				launch.Issue, launch.Task, launch.Attempt, launch.Launch, launch.BindingID, launch.Claim, launch.TeamRun,
+				launch.Session, launch.ProcessGeneration, launch.PreparedPod); err != nil {
+				return err
+			}
+		}
+		treelock.HeldOf(ctx).MarkRunner()
+		if scope != nil {
+			if err := treelock.Take(ctx, tx, *scope); err != nil {
+				return err
+			}
+		}
+		before := trace.Sent()
+		result = read(ctx, tx)
+		sent = trace.Sent() - before
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		return sent, err
+	}
+	return sent, result
 }
 
 func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, read readCall) (sent int, err error) {
