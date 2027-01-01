@@ -221,7 +221,28 @@ async function byTouch(
     viewport: { height: 900, width },
   });
   try {
-    await read(await context.newPage());
+    const page = await context.newPage();
+    const info = test.info();
+    const profilePresses =
+      info.title.startsWith("by touch, the fold toggle of each group heading") ||
+      info.title.startsWith('by touch, "+N", "Show fewer" and "Start next"');
+    if (profilePresses && browser.browserType().name() === "chromium") {
+      const profiler = await context.newCDPSession(page);
+      await profiler.send("Profiler.enable");
+      await profiler.send("Profiler.start");
+      try {
+        await read(page);
+      } finally {
+        const { profile } = await profiler.send("Profiler.stop");
+        await info.attach(`press-area-${width}.cpuprofile`, {
+          body: JSON.stringify(profile),
+          contentType: "application/json",
+        });
+        await profiler.detach();
+      }
+    } else {
+      await read(page);
+    }
   } finally {
     await context.close();
   }
