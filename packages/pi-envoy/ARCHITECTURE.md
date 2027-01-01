@@ -316,7 +316,7 @@ claude-envoy is the same design for Claude Code.
   Each of the other three signs makes the statement `incomplete` without the session that was left, since those words do not come from it.
 
 - The session's own part of that chain comes from the host's manager (`getHeader`, `getEntries`), since a host that keeps its sessions in a database, as in a Legion pod, has no file of them.
-  The host's list proves nothing where the host left out a record that it could not parse, or has closed the session and emptied the list.
+  The host's list proves nothing where the host left out a record that it could not parse, refuses to give its entries, or has closed the session and emptied the list.
   A host that does not count the records it left out has its session's file read instead.
 
 - The parents' part comes from their session files, which the plugin reads itself.
