@@ -318,7 +318,7 @@ function DetailsDrawer({
       active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
         : null;
-    if (!leavesFocus && openedByCallNow.current !== false) {
+    if (!leavesFocus) {
       closeButton.current?.focus({ preventScroll: true });
     }
     const closeOnEscape = (event: KeyboardEvent) => {
