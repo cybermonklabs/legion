@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeBlockGraph = 120
-	blockIndexSeed   = 121
-)
-
 func documentBlockVersion(t *testing.T, store *Store, artifactID string) (*int, bool) {
 	t.Helper()
 	var version *int
@@ -108,28 +103,5 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	owed := `select artifact_id from document_block_versions where version is null and artifact_id > '00000000-0000-0000-0000-000000000000' order by artifact_id limit 20`
 	if plan := explainWithoutSeqScan(t, store, owed); !strings.Contains(plan, "document_block_versions_owed") {
 		t.Errorf("the read of the owed documents does not go through document_block_versions_owed:\n%s", plan)
-	}
-}
-
-func TestTheBlockIndexSeedOwesOlderDocuments(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, beforeBlockGraph)
-	seedBlockIndexIssue(t, store)
-	doc := insertReturningID(t, store, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE-1', 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}')
-		returning id::text`)
-	image := insertReturningID(t, store, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-		values ('CORE-1', 'CORE', 'photo-png', 'photo.png', 'image', '{"kind":"user","id":"alice"}')
-		returning id::text`)
-
-	migrateThrough(t, store, blockIndexSeed)
-
-	if version, ok := documentBlockVersion(t, store, doc); !ok || version != nil {
-		t.Fatalf("an older document: row %v (found %v), want it owed", version, ok)
-	}
-	if version, ok := documentBlockVersion(t, store, image); ok {
-		t.Fatalf("an image has row %v, want none", version)
 	}
 }

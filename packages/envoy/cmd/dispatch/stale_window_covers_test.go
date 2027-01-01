@@ -24,6 +24,8 @@ func restartWindowMembershipRepair(ctx context.Context, t *testing.T, database *
 	}
 }
 
+// TestOneServersOwnLoopCorrectsStaleWindowCovers: the server under test also takes the older search
+// upkeep's columns out of embeddings, before or after its repair, so no comparison of a row holds them.
 func TestOneServersOwnLoopCorrectsStaleWindowCovers(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -98,11 +100,12 @@ func TestOneServersOwnLoopCorrectsStaleWindowCovers(t *testing.T) {
 	}
 	readWindows := func() map[string]windowRow {
 		t.Helper()
-		rows, err := database.Pool.Query(ctx, `select e.id, e.covers, e.text_snapshot, (to_jsonb(e) - 'covers')::text,
+		rows, err := database.Pool.Query(ctx, `select e.id, e.covers, e.text_snapshot, (to_jsonb(e) - $2::text[])::text,
 			e.ctid::text || ' ' || e.xmin::text,
 			e.embedding is not null and e.embedded_hash is not distinct from e.content_hash
 				and e.content_hash = encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex')
-			from embeddings e where e.kind = 'document_block' and split_part(e.id, '#', 1) = $1::uuid::text`, document)
+			from embeddings e where e.kind = 'document_block' and split_part(e.id, '#', 1) = $1::uuid::text`, document,
+			[]string{"covers", "next_attempt_at", "attempt_count", "confirmed_failures", "dead", "dead_model"})
 		if err != nil {
 			t.Fatalf("read the document's windows: %v", err)
 		}

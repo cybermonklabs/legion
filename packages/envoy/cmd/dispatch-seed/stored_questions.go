@@ -29,7 +29,7 @@ type storedQuestion struct {
 //
 // It leaves each ask owed its windows (windows_owed_at), as a create does, and the Dispatch that
 // serves the database writes them. That Dispatch can be older than this command, and its database
-// then lacks objects that this command needs, which it makes and drops again (laterObjects).
+// then lacks a column that this command needs, which it adds and drops again (withRuleColumn).
 //
 // It refuses a question whose cut or whole text writes a mention (writesMention): revision 1 is
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
@@ -42,7 +42,7 @@ func StoreQuestions(ctx context.Context, databaseURL string, r io.Reader) (int, 
 	}
 	defer database.Pool.Close()
 	stored := 0
-	err = withLaterObjects(ctx, database, func() (err error) {
+	err = withRuleColumn(ctx, database, func() (err error) {
 		stored, err = storeQuestions(ctx, database, r)
 		return err
 	})

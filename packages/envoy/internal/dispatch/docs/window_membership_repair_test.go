@@ -231,6 +231,15 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
 	}
+	if left := membershipReasons(t, database); len(left) == 0 {
+		t.Fatal("no owner waits for the repair when the older upkeep goes")
+	}
+	if _, err := database.RetireSearchUpkeep(ctx); err != nil {
+		t.Fatalf("drop the older upkeep beside the repair: %v", err)
+	}
+	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
+		t.Fatalf("after the removal %q of the older upkeep stand, %v", standing, err)
+	}
 	finishMembership(t, database, service)
 	if got := searchableWindows(t, database); !slices.Equal(got, want) {
 		t.Errorf("after the repair the windows are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

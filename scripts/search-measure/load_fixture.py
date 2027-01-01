@@ -38,7 +38,6 @@ DEFAULT_ASSIGNEE = "search-measure-fixture@example.invalid"
 
 
 QUEUE_TABLES = (
-    "embeddings_pending",
     "document_block_versions_owed",
     "item_blocks_owed",
     "search_term_queue",

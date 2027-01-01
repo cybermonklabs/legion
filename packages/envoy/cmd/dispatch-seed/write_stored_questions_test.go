@@ -154,6 +154,7 @@ func TestStoreQuestionsLeavesTheWindowsToTheServer(t *testing.T) {
 	exec("make the slot function raise", `
 		create or replace function public.search_upkeep_touch_slots(p_slots int[]) returns void
 		language plpgsql as $$ begin raise exception 'this database has no window slots'; end $$`)
+	exec("drop the column rule", `alter table refs_forms_owed drop column rule`)
 	line, err := json.Marshal(storedQuestion{ID: id, Question: whole})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +165,9 @@ func TestStoreQuestionsLeavesTheWindowsToTheServer(t *testing.T) {
 	if owed, windows := read(); !owed || strings.Contains(windows, whole) {
 		t.Fatalf("after StoreQuestions the ask is owed its windows: %t, and they hold %q; want them owed, of the cut", owed, windows)
 	}
+	requireNoRuleColumn(t, database)
 
+	exec("put the column rule back", `alter table refs_forms_owed add column rule bigint not null default 1`)
 	exec("put the slot function back", slots)
 	pass()
 	if owed, windows := read(); owed || !strings.Contains(windows, whole) {
