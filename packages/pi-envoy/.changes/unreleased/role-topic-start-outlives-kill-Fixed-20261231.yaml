@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A post on a topic that comes with a role (`ENVOY_ROLE_TOPICS`) is no longer
+  lost when the process is killed just after it takes the role. The start time
+  of the topic is saved before the listener is asked for the topic, and the
+  next process of the session shows each post stored since then.
+time: 2026-12-31T18:00:00Z
+custom:
+    Issue: INFRA-8612

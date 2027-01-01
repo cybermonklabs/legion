@@ -4,17 +4,24 @@ set -euo pipefail
 keep() {
   local status=$? out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR} path
   local paths=(docs/site/media/.work/harness docs/site/media/.work/failed-shots)
+  local outputs=(docs/site/dist docs/site/media/.work/time-elements)
+  local shots=(docs/site/public/media/dispatch docs/site/public/media/legion)
+  if ((status == 0)); then
+    for path in "${outputs[@]}"; do
+      if [[ ! -d $path ]]; then
+        printf 'bazel-build.sh: missing output %s\n' "$path" >&2
+        status=1
+      fi
+    done
+    for path in "${shots[@]}"; do
+      if [[ ! -d $path || -z $(find "$path" -type f -name '*.png' -size +0c -print -quit) ]]; then
+        printf 'bazel-build.sh: no screenshot in %s\n' "$path" >&2
+        status=1
+      fi
+    done
+  fi
   if [[ ${DOCS_SITE_KEEP_SITE:-} == 1 ]]; then
-    local site_paths=(docs/site/dist docs/site/public/media docs/site/media/.work/time-elements)
-    if ((status == 0)); then
-      for path in "${site_paths[@]}"; do
-        if [[ ! -d $path ]]; then
-          printf 'bazel-build.sh: missing output %s\n' "$path" >&2
-          status=1
-        fi
-      done
-    fi
-    paths+=("${site_paths[@]}")
+    paths+=(docs/site/dist docs/site/public/media docs/site/media/.work/time-elements)
   fi
   for path in "${paths[@]}"; do
     [[ -e $path ]] || continue

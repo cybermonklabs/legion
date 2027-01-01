@@ -56,6 +56,7 @@ func capturedTools(t *testing.T) func(context.Context, ...string) ([]byte, error
 }
 
 func TestTheReadsParseGitHubsCompareAndTagAnswers(t *testing.T) {
+	t.Parallel()
 	rel := githubRelease{run: capturedTools(t)}
 	ctx := context.Background()
 	for _, row := range []struct {

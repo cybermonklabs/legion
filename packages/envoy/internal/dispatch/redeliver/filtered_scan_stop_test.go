@@ -32,7 +32,7 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		defer conn.Close()
 		const bucket = "filtered_stop"
 		_, err = conn.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(m *natsgo.Msg) {
-			if err := m.Respond([]byte(`{"config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
+			if err := m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
 				t.Errorf("answer the empty stream read: %v", err)
 			}
 		})

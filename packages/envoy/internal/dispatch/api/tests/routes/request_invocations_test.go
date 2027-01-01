@@ -168,12 +168,15 @@ func TestInvocationFirstClaimWaitsForItsMetadataLock(t *testing.T) {
 
 func TestAReportStepKeepsADecisionOfItsOwn(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewReportProviderReplayFixture(t, apitest.SettlementPull+3, http.StatusNotFound)
+	const number = apitest.SettlementPull + 3
+	f := testserver.NewReportObservationReplayFixture(t, number, false)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	f.ObservePull(t, repositoryID, pullID+1)
 	key, invocation := uuid.NewString(), "report-invocation-"+uuid.NewString()
 	apitest.RequireRefused(t, f.Serve(f.Request(t, key)), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	f.CheckKeptRefusals(t, key, 1)
 
-	f.AnswerPull(http.StatusOK)
+	f.ObservePull(t, repositoryID, pullID)
 	step := func() *http.Request {
 		request := f.Request(t, key)
 		request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)

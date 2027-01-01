@@ -62,6 +62,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var workingCopyArg func(record.Issue, string) string
 	var takeTask api.TaskTaker
 	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
+	var wakeTaskIssue func(context.Context, string) error
+	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
+	var reconcilesTaskIssue func(string) bool
+	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof, int64, bool, uint64) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -73,6 +77,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		if workflow.taskIssues == nil {
 			claimRegistered = workflow.prepareReport
+		} else {
+			wakeTaskIssue = workflow.wakeTaskIssue
+			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
+			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
@@ -100,8 +108,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		keeper.release = p.release
 		keeper.recordLaunchesIn(s.runtime, st)
 		keeper.ticks = p.keeperTicks
+		keeper.reads = p.launchReads
 	}
-	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
+
 	ready := &servingLatch{}
 	state := stateSource(cfg, st, records, startedAt, s, p, catchUps, stateRun, workflow == nil)
 	if workflow != nil {
@@ -139,7 +148,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
-		ProductionCheckRole:  new(string(cfg.Projects[cfg.Project].ProductionCheck)),
 		RepositoryRoles:      repositoryRoles,
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
@@ -164,11 +172,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Dispatch:             client,
 		TakeTask:             takeTask,
 		Tokens:               tokens,
-		RepositoryVisibility: visibility.read,
 		Served:               p.repositories.servesRepository,
 		RepositoryRenames:    cfg.RepositoryRenames,
 		Serving:              p.repositories.serving,
-		PrivateNameRulesFile: cfg.PrivateNameRulesFile,
 		LeakCheck:            cfg.LeakCheck,
 		GitHubAPI:            githubAPI,
 		Grants:               grants,
@@ -185,7 +191,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ClaimActivity:        st,
 		ProjectReleaseHolds:  p.release.held,
 		ProjectRelease:       newProjectReleaser(s, st, workflow),
-		GateRegistrationRead: p.gateRegistrationRead,
+		WakeTaskIssue:        wakeTaskIssue,
+		TaskRetryIssues:      taskRetryIssues,
+		ReconcilesTaskIssue:  reconcilesTaskIssue,
+		EndStoppedTaskLaunch: endStoppedTaskLaunch,
 		Acceptance:           acceptance,
 		ClaimTasks:           claimTasks,
 		ClaimTaskWorkingCopy: claimTaskWorkingCopy,
@@ -212,6 +221,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		return nil
 	})
 	if quota != nil {
+		quota.server.Handler = withKeptVolumeMetrics(quota.server.Handler, cfg.Project, keptVolumesOf(s.runtime))
 		address := quota.listener.Addr().String()
 		s.log.Info("github quota metrics listening", "address", address)
 		group.Go(func() error {

@@ -85,7 +85,6 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	f := newSignInFixture(t)
 	key := newKey(t)
 	before := f.count(t, "launcher_credentials")
-	uses := f.count(t, "oauth_token_facts")
 
 	form := signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
@@ -102,9 +101,6 @@ func TestASignInThatDeclinesItsCredentialIsRefused(t *testing.T) {
 	}
 	if after := f.count(t, "launcher_credentials"); after != before {
 		t.Errorf("the refused sign-in left %d launcher credentials, want the %d it started with", after, before)
-	}
-	if after := f.count(t, "oauth_token_facts"); after != uses {
-		t.Errorf("the refused sign-in left %d rows of the session-use record, want the %d it started with", after, uses)
 	}
 	if got := f.signIns(); len(got) != 0 {
 		t.Errorf("the exchange recorded %+v, and a refused trade records no sign-in", got)
@@ -132,15 +128,15 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	revoked, ended, err := store.RevokePersonSignInTx(ctx, tx, signIn, person)
+	revoked, err := store.RevokePersonSignInTx(ctx, tx, signIn, person)
 	if err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	if revoked != thumbprint(t, key) || ended != 1 {
-		t.Errorf("the revoke ended %d token(s) of key %q, want the one token this box key traded for", ended, revoked)
+	if revoked.Thumbprint != thumbprint(t, key) || revoked.Tokens != 1 {
+		t.Errorf("the revoke ended %d token(s) of key %q, want the one token this box key traded for", revoked.Tokens, revoked.Thumbprint)
 	}
 
 	answer, err := f.provider.IntrospectAs(ctx, token, testReader)

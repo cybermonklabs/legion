@@ -17,7 +17,11 @@ func TestUnchangedWindowPassesKeepResultsLivePastAnHour(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return stable, nil }
+	w.h.Evaluator.Load = func(_ context.Context, _ string, now time.Time) (mergewindow.Snapshot, error) {
+		snapshot := stable
+		snapshot.GitHubReadinessCompleteAt = &now
+		return snapshot, nil
+	}
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	for range 4 {

@@ -11,13 +11,15 @@
 // the same build records the failure again without reading the notes. A failure that another
 // build, or a later write of the source's sync, recorded does not count. It does not remember a
 // failed GitHub read or a failed projection. A push the delivery intake hands to the importer marks
-// each source of its repository and branch for the next pass in the database before the intake
-// acknowledges it, and the import that covers the push clears the mark. While the delivery intake
-// holds its durable, the five-minute pass leaves out a source whose latest sync succeeded for an
-// hour after that sync, and one whose latest sync refused its notes, of any build, while no push
-// marks it; so a push that no import covered, because the process stopped or was killed or the
-// import failed, is imported by the next pass of any process. A push that never reaches the
-// importer, because the delivery durable lost it or the intake gave up handing it over after the
-// database refused every mark, leaves a source whose notes were refused as it is until its next
-// push or a person's sync (the Refresh button or `dispatch architecture-sync`).
+// each source of its repository and branch for the next pass in the intake's transaction, which
+// also claims the push's delivery and commits before the intake acknowledges the push, and the
+// push's import starts only once that transaction has committed (Importer.Pushed); the import that
+// covers the push clears the mark. While the delivery intake holds its durable, the five-minute pass
+// leaves out a source whose latest sync succeeded for an hour after that sync, and one whose latest
+// sync refused its notes, of any build, while no push marks it; so a push that no import covered,
+// because the process stopped or was killed or the import failed, is imported by the next pass of
+// any process. A push that never reaches the importer, because the delivery durable lost it or
+// every try of its transaction failed until the delivery reconcile gave the kept push up, leaves a
+// source whose notes were refused as it is until its next push or a person's sync (the Refresh
+// button or `dispatch architecture-sync`).
 package architecture

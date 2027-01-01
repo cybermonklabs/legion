@@ -346,7 +346,7 @@ export async function readSnippet(
 ): Promise<SnippetRead> {
   const params = new URLSearchParams({ blob: query.blob, from: String(query.from) });
   if (query.to !== undefined) params.set("to", String(query.to));
-  const url = `${options.origin ?? dispatchOrigin()}/api/v${options.version ?? 1}/repositories/${repo}/snippet?${params}`;
+  const url = `${options.origin ?? dispatchOrigin()}/api/v${options.version ?? 2}/repositories/${repo}/snippet?${params}`;
   const started = Date.now();
   const response = await context.request.get(url, {
     headers: options.process === undefined ? {} : pinnedTo(options.process),
@@ -464,7 +464,7 @@ export type GithubAging =
     }
   | { readonly kind: "token"; readonly githubUserId: number; readonly expiresInMs: number }
   | { readonly kind: "pending_link"; readonly person: string; readonly ageMs: number }
-  | { readonly kind: "read_claim"; readonly repository: string };
+  | { readonly kind: "read_claim" };
 
 export async function ageGithubState(
   aging: GithubAging,

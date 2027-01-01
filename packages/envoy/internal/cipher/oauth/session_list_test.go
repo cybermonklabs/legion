@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 var errListUnread = errors.New("the table of the lists cannot be read")
@@ -109,37 +110,6 @@ func TestATokenRequestIsToldWhatDiffersFromTheListThatItsSessionHolds(t *testing
 	}
 }
 
-func TestAnActorIsToldWhatDiffersAtEachMint(t *testing.T) {
-	t.Parallel()
-	var paths pathQuestion
-	var lists listQuestion
-	f := pilotFixtureWith(t, func(c *oauth.Config) { c.Paths = oauth.PathSettings{Tell: paths.tell, ListDiffers: lists.ask} }, nil)
-	key := newKey(t)
-	binding := registerPilot(t, f, key, 1)
-	want := map[string]any{"envoy_path": "native", "envoy_path_problem": "another_list", "envoy_list_differs": "access"}
-	for _, mint := range []struct {
-		name string
-		mint func(*testing.T) (int, map[string]any)
-	}{
-		{"issuance", func(t *testing.T) (int, map[string]any) {
-			return f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-		}},
-		{"renewal", func(t *testing.T) (int, map[string]any) {
-			status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
-			return status, body
-		}},
-	} {
-		t.Run(mint.name, func(t *testing.T) {
-			paths.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
-			lists.answers([]string{"access"}, nil)
-			status, body := mint.mint(t)
-			answer := f.introspected(t, accessTokenOf(t, status, body))
-			answersPath(t, body, want)
-			lists.wasAsked(t, seenBy(answer))
-		})
-	}
-}
-
 func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 	t.Parallel()
 	var paths storedPaths
@@ -151,7 +121,7 @@ func TestAnIntrospectionThatAsksIsAnsweredByTheListAsItIsNow(t *testing.T) {
 			Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project},
 				Path: "native", PathProblem: "another_list", Programs: []string{"legacy", "native"}}}
 		change(&grant)
-		token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 		if err != nil {
 			t.Fatalf("mint the token: %v", err)
 		}

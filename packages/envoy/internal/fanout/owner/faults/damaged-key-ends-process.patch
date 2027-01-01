@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -116,7 +116,7 @@
+ 	tries, err := p.move(run, seen, take, over)
+ 	for slice, unread := range errs {
+ 		if unread != nil {
+-			tries[slice] = try{due: true, answered: true, refused: unread}
++			tries[slice] = try{due: true}
+ 		}
+ 	}
+ 	return tries, errors.Join(append(errs, err)...)

@@ -20,7 +20,7 @@ func noRoleRig(t *testing.T) *idleRig {
 		t.Fatalf("fail the planner: %v", err)
 	}
 	implementer := supervise.Claim{Token: mustClaimToken(t, rig.issue.Key, claim.RoleImplementer), Project: "legion",
-		Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1,
+		Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		ServingGeneration: 1, State: supervise.StateQueued,
 		Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
 	if _, err := rig.st.PutClaim(ctx, implementer); err != nil {

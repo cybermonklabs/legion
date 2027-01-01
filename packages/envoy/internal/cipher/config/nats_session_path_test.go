@@ -70,6 +70,7 @@ func TestTheSettingsOfTheSessionPathsRefuse(t *testing.T) {
 		"native-alone":        {NATSSessionProfilesVariable, "native"},
 		"another-order":       {NATSSessionProfilesVariable, "native,legacy"},
 		"no-session-id":       {NATSNativeSessionsVariable, "ses_a ses.b"},
+		"no-id-of-native":     {NATSNativeSessionsVariable, "ses_a ses:b"},
 		"too-many-sessions":   {NATSNativeSessionsVariable, namedSessions(MaxNATSNativeSessions + 1)},
 		"unknown-path":        {NATSNewSessionPathVariable, "ended"},
 		"two-lines":           {NATSNativeInstallVariable, "tool 1.2.3\nor later"},
@@ -122,4 +123,48 @@ func TestTheSessionPathsStandInForNoSettingOfTheHub(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, edge[NATSServicesVariable], entryTexts(cfg.NATS.Services))
 	require.Equal(t, "tool 1.2.3", cfg.NATS.SessionPaths.Install)
+}
+
+func TestThePathsThatTodaysServersLetIn(t *testing.T) {
+	t.Parallel()
+	const offered, native = "legacy,native", "nats://hub-c.example:4222"
+	legacyAlone := []sessionpath.Path{sessionpath.Legacy}
+	user, account, curve, _ := natsSeeds(t)
+	for name, row := range map[string]struct {
+		paths, profiles, native string
+		want                    []sessionpath.Path
+		refusal                 []string
+	}{
+		"unset":                                 {profiles: offered},
+		"both":                                  {paths: " legacy,native ", profiles: offered},
+		"legacy beside new servers":             {paths: "legacy", profiles: offered, native: native, want: legacyAlone},
+		"legacy while native is not offered":    {paths: "legacy", want: legacyAlone},
+		"legacy while the paths are restored":   {paths: "legacy", profiles: "restore", want: legacyAlone},
+		"legacy while native is let in nowhere": {paths: "legacy", profiles: offered, refusal: []string{NATSSessionProfilesVariable, NATSPathsLetInVariable, NativeNATSURLsVariable}},
+		"without legacy":                        {paths: "native", profiles: offered, native: native, refusal: []string{NATSPathsLetInVariable, "without legacy"}},
+		"a path that nobody knows":              {paths: "legacy,other", native: native, refusal: []string{NATSPathsLetInVariable}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := validEnv()
+			maps.Copy(e, map[string]string{
+				"BROKER_NATS_URLS": "nats://hub-a.example:4222", "BROKER_NATS_LEGION_PROJECTS": "FIXTURE", "BROKER_NATS_LISTENER_MACHINE_IDS": "edge-a",
+				"BROKER_NATS_SEED_FILE": user, "BROKER_NATS_ISSUER_SEED_FILE": account, "BROKER_NATS_XKEY_SEED_FILE": curve,
+				NATSPathsLetInVariable: row.paths, NATSSessionProfilesVariable: row.profiles, NativeNATSURLsVariable: row.native,
+			})
+			got, err := Load(env(e))
+			if row.refusal == nil {
+				require.NoError(t, err)
+				require.Equal(t, row.want, got.NATS.PathsLetIn)
+				return
+			}
+			for _, part := range row.refusal {
+				require.ErrorContains(t, err, part)
+			}
+		})
+	}
+	for paths, refused := range map[string]bool{"legacy": false, "native": true} {
+		_, err := sessionPathSettings(map[string]string{NATSPathsLetInVariable: paths, NATSSessionProfilesVariable: offered})
+		require.Equal(t, refused, err != nil, "a broker without a hub, with %s=%s: %v", NATSPathsLetInVariable, paths, err)
+	}
 }

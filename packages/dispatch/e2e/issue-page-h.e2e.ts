@@ -1,7 +1,10 @@
 /** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
  *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
-import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
+import {
+  dueDateControlName,
+  dueDateTextControlName,
+} from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
@@ -40,10 +43,12 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { listOf } from "./filters";
+import { listOf, pickFromList } from "./filters";
+import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
+  detailsControl,
   filterRow,
   gotoIssue,
   issuePage,
@@ -52,6 +57,7 @@ import {
   openDetails,
   openMenu,
   phase,
+  presetToggle,
   viewportAt,
 } from "./issue-page";
 import {
@@ -89,8 +95,9 @@ import {
 } from "./issue-page-h";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger } from "./issue-page-p";
+import { assigneeTrigger, expectHeaderDrawn, priorityTrigger } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
+import { pendingWrites } from "./keyed-writes";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -853,6 +860,30 @@ test("Add's menu opens in view in the page's colours, and End, a name and Tab mo
   });
 });
 
+test("Add's menu keeps its mark on the entry in focus once another person fills in a property above it", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    const entry = (name: string) => openMenu(page).getByRole("menuitem", { exact: true, name });
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await expect(entry(PROPERTY_LABELS.labels)).toBeVisible();
+    await page.keyboard.type(PROPERTY_LABELS.repository);
+    await expect(entry(PROPERTY_LABELS.repository)).toBeFocused();
+    await patchIssue(seeded.keys.two, { labels: ["filled-in"] });
+    await expect(entry(PROPERTY_LABELS.labels), "Labels stayed in the menu").toHaveCount(0);
+    await nextFrames(page);
+    await expect(entry(PROPERTY_LABELS.repository), "the focus moved").toBeFocused();
+    await expect(
+      openMenu(page).locator("[data-highlighted]"),
+      "the mark is not on the entry in focus"
+    ).toHaveText(PROPERTY_LABELS.repository);
+  });
+});
+
 for (const width of [1440, 1024]) {
   test(`on a touch screen ${width} px wide each entry of Add's menu is 44 px high and the menu is whole in view`, async ({
     browser,
@@ -877,6 +908,112 @@ for (const width of [1440, 1024]) {
       expect(heights).toEqual(heights.map(() => 44));
       await expect(menu).toBeInViewport({ ratio: 1 });
       await expect(entries.last(), "the last entry is cut off").toBeInViewport({ ratio: 1 });
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const width of [390, 1366]) {
+  // SLOW(>=2s): Details' seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide a section's heading, the due date and the repository in Details take a press over 44 px`, async ({
+    browser,
+  }) => {
+    const seeded = await seedDetailsIssue();
+    const { one } = seeded.keys;
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${one}/conversation`);
+      await expectHeaderDrawn(page);
+      await expect(filterRow(page), "the page draws no row of views").toBeVisible();
+      await openDetails(page);
+      const tap = async (control: Locator, across: number, away: number) => {
+        await control.scrollIntoViewIfNeeded();
+        const box = await control.boundingBox();
+        if (box === null) throw new Error("Details lost a control");
+        await page.touchscreen.tap(box.x + box.width * across, box.y + box.height / 2 + away);
+      };
+
+      const heading = marginSectionDisclosure(page, "development");
+      let open = true;
+      await expect(heading).toHaveAttribute("aria-expanded", "true");
+      const gap = await heading.evaluate((button) => {
+        const row = button.closest("section")?.getBoundingClientRect();
+        const sign = button.closest("h2")?.querySelector('[aria-hidden="true"]');
+        if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
+        return [
+          row.right - button.getBoundingClientRect().right,
+          sign.getBoundingClientRect().left - row.left,
+        ];
+      });
+      expect(
+        gap,
+        "the heading does not end, or its sign does not start, where the row does"
+      ).toEqual([expect.closeTo(0, 0), expect.closeTo(0, 0)]);
+      for (const across of [0.1, 0.98]) {
+        for (const away of [-21, 21]) {
+          await tap(heading, across, away);
+          open = !open;
+          await expect(
+            heading,
+            `a tap ${away} px from the heading's middle, ${across} of its width along, does not work it`
+          ).toHaveAttribute("aria-expanded", String(open));
+        }
+      }
+
+      const row = detailsRow(page, PROPERTY_LABELS.repository);
+      const repositoryWords = row.getByRole("button", {
+        exact: true,
+        name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: { CONTROL_LABELS } }),
+      });
+      const repository = row.getByRole("combobox", { exact: true, name: repoControlName(one) });
+      const dueDateRow = detailsRow(page, PROPERTY_LABELS.due_date);
+      const dueDateWords = dueDateRow.getByRole("button", {
+        exact: true,
+        name: dueDateTextControlName(one, { dueDate: null, words: { CONTROL_LABELS } }),
+      });
+      const dueDate = dueDateRow.getByLabel(dueDateControlName(one), { exact: true });
+      for (const [what, words, box] of [
+        ["due date", dueDateWords, dueDate],
+        ["repository", repositoryWords, repository],
+      ] as const) {
+        for (const away of [-21, 21]) {
+          await tap(words, 0.5, away);
+          await expect(
+            box,
+            `a tap ${away} px from the middle of the ${what}'s words opens no box`
+          ).toBeFocused();
+          await page.keyboard.press("Escape");
+          await expect(words).toBeFocused();
+        }
+      }
+      await repositoryWords.tap();
+      await expect(repository).toBeFocused();
+      for (const away of [-21, 21]) {
+        await tap(repository, 0.5, away);
+        await nextFrames(page);
+        await expect(
+          repository,
+          `a tap ${away} px from the middle of the repository's box takes the focus out of it`
+        ).toBeFocused();
+      }
+      const clear = row.getByRole("button", {
+        exact: true,
+        name: `Clear the repository of ${one}`,
+      });
+      await clear.scrollIntoViewIfNeeded();
+      expect(
+        await clear.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + 1));
+        }),
+        "the repository's box takes the presses on the top of the button under it"
+      ).toBe(true);
     } finally {
       await context.close();
     }
@@ -1020,7 +1157,10 @@ test("each control in Details saves and reads back", async ({ browser }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     const reopen = async (key: string) => {
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      const path = `/issues/${key}/conversation`;
+      await page.goto(path, { waitUntil: "commit" });
+      await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
+      await issueRead(page, path);
       await openDetails(page);
     };
 
@@ -1127,7 +1267,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
-    await reopen(two);
+    await presetToggle(page, "conversation").focus();
+    await openDetails(page);
     await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })
@@ -1318,18 +1459,20 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     );
 
     await patchIssue(two, { status: "done" });
+    expect((await getIssue(two)).labels ?? []).toEqual([]);
     await reopen(two);
     await closeDetails(page);
     await page.keyboard.press("l");
     await nextFrames(page);
-    await expect(marginShell(page), "l opened Details on a closed issue").toBeHidden();
+    await expect(marginShell(page), "l opened Details on a Done issue with no labels").toBeHidden();
     await openDetails(page);
     await expect(
       detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
-        name: labelsControlName(two, { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
+        name: "Edit labels",
+        exact: true,
       }),
-      "a closed issue's labels can be edited"
-    ).toBeDisabled();
+      "a Done issue with no labels offers an active label picker"
+    ).toHaveAttribute("aria-disabled", "true");
     await expect(addControl(page), "a closed issue draws the add control").toHaveCount(0);
   });
 });
@@ -2190,7 +2333,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
+      const { pathname, searchParams } = new URL(request.url());
+      const included = searchParams.getAll("include").flatMap((names) => names.split(","));
+      if (pathname === `/api/v2/issues/${one}` && included.includes("legion")) {
         legionReads.push(request.url());
       }
     });
@@ -2393,7 +2538,56 @@ test("a marked card that reaches Details after the reader's first act leaves Det
   }
 });
 
-// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+// SLOW(>=2s): the issue page loads at a phone's width and Details opens.
+test("at 390 px Add lists Assignee, which closes Details and opens the header's list of people @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    await addControl(page).click();
+    await openMenu(page)
+      .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.assignee })
+      .click();
+    await expect(details, "Add's Assignee left Details open over the header").toBeHidden();
+    await expect(
+      listOf(assigneeTrigger(page, two)),
+      "Add's Assignee opened no list of the header's assignee control"
+    ).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): two issue pages load at a phone's width, a write is refused and Details opens.
+test("at 390 px a refused change can be read and discarded in the corner while Details is open @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { three, two } = seeded.keys;
+    await refuseChanges(page, two);
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await pickFromList(priorityTrigger(page, two), /^P2/);
+    await expect(page.getByRole("alert").filter({ hasText: "Move refused" })).toBeVisible();
+    await gotoIssue(page, `/issues/${three}/conversation`);
+    const refused = pendingWrites(page);
+    await expect(refused).toContainText(two);
+    await detailsControl(page).click();
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    await expect(assigneeTrigger(page, three), "the page behind Details is read").toHaveCount(0);
+    const discard = refused.getByRole("button", { exact: true, name: "Discard" });
+    await expect(discard, "a screen reader cannot reach the refused change").toBeVisible();
+    await discard.press("Enter");
+    await expect(refused).toHaveCount(0);
+    await expect(details, "the press in the corner closed Details").toBeVisible();
+  });
+});
+
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails.
 test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
@@ -2401,10 +2595,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     const { two } = seeded.keys;
     await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
-      });
+      return route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 });
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);

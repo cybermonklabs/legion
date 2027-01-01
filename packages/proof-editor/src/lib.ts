@@ -67,7 +67,7 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
 import type { Awareness } from "y-protocols/awareness";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
@@ -92,8 +92,10 @@ import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
+import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
+  accessOf,
   commentOnSelection,
   defineSelection,
   dispatchActionBarPlugin,
@@ -140,9 +142,10 @@ import {
 } from "./file-insertion";
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
-import { foldAnchor } from "./fold-anchor";
+import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
@@ -205,6 +208,7 @@ import {
   withLocalUndoKeys,
   withSharedUndoKeys,
 } from "./shared-undo";
+import { tabStaysPlugin } from "./tab-stays";
 import {
   liveTableCellSchemas,
   noneInHeaderCells,
@@ -238,6 +242,7 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { CursorPlace, CursorReturn } from "./cursor-place";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type { OpenLink } from "./dispatch-link-open";
 export type {
@@ -265,7 +270,9 @@ export type {
   PendingPicture,
   RetryPlace,
 } from "./file-insertion";
+export type { EditorLineHosts, LineHost } from "./line-hosts";
 export type { LinkPreviewDrawer } from "./link-previews";
+export { documentContainsSnapshot } from "./parking";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -300,14 +307,13 @@ export {
   AnchoredBlockView,
   type AskStateOf,
   askBlockEditingPlugin,
+  type DrawnBlock,
   editingAskBlockPos,
   portalSlot,
   readingsInOpenAsks,
   readingsInOpenAsksPlugin,
   SlottedBlockView,
 } from "./typed-block-views";
-
-const FOCUS_SCROLL: ScrollIntoViewOptions = { behavior: "auto", block: "center" };
 
 export interface ProofEditorUser {
   name: string;
@@ -322,6 +328,7 @@ export interface CreateProofEditorOptions {
   undo?: "shared" | "local";
   onMarkAction?: (action: MarkAction) => void | Promise<void>;
   onDefine?: () => void;
+  onQuoteReply?: (view: EditorView, selection: Range) => void;
   onMarkClick?: (markId: string) => void;
   onMarkHover?: (markId: string | null) => void;
   heatMapMode?: HeatMapMode;
@@ -361,7 +368,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     markId: string,
     kind: SelectionBarActionKind,
     quote: string,
-    placement: RecordMarkPlacement | null
+    placement: RecordMarkPlacement | "apart" | null
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
@@ -370,7 +377,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusComment(anchor: {
     mark_id?: string;
     occurrence?: number;
-    placement?: RecordMarkPlacement;
+    placement?: RecordMarkPlacement | "apart";
     quote: string;
   }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
@@ -379,6 +386,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   setActiveBlocks(blockIds: readonly string[]): void;
   setBlockMarks(marks: readonly BlockMark[]): void;
   setChangeDecorations(decorations: ChangeDecorations): void;
+  setLineHosts(hosts: EditorLineHosts | null): void;
   setReferences(references: EditorReferences | null): void;
   setReferencePicker(picker: EditorReferencePicker | null): void;
   insertReference(insertion: ReferenceInsertion): boolean;
@@ -387,6 +395,8 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  quoteSourceSnapshot(): string | undefined;
+  returnCursor(place: CursorPlace, options: { readonly reveal: boolean }): CursorReturn;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -480,6 +490,8 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
 export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
+  cursorPlace(): CursorPlace | undefined;
+  returnCursor: ProofEditorHandle["returnCursor"];
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
    *  composition's text and a paste put off past it among it, and answers once `saved` says that
@@ -536,9 +548,7 @@ const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
 
 const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
 
-const gfmPreset = outlinerGfm
-  .filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin))
-  .map((plugin) => (plugin === tableEditingPlugin ? proofTableEditingPlugin : plugin));
+const gfmPreset = outlinerGfm.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
 
 async function theConstruction(
   root: HTMLElement,
@@ -563,7 +573,17 @@ async function theConstruction(
     .use(commonmarkPreset)
     .use(linkedImageSchemas(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
-    .use(gfmPreset)
+    .use(
+      gfmPreset.map((plugin) =>
+        plugin === tableEditingPlugin
+          ? proofTableEditingPlugin(
+              proofMarks && opts.onQuoteReply !== undefined
+                ? (view) => accessOf(view) === "read"
+                : undefined
+            )
+          : plugin
+      )
+    )
     .use(
       milkdownRemarkPlugins({
         rawHtml: "refuse",
@@ -615,6 +635,7 @@ async function theConstruction(
         by: opts.user.name,
         onMarkAction: opts.onMarkAction,
         onDefine: opts.onDefine,
+        onQuoteReply: opts.onQuoteReply,
       })
     );
 
@@ -638,16 +659,17 @@ async function theConstruction(
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)
     .use(recordMarkHistoryPlugin)
-    // A paste or a drop of a copy of a record's marked words does not bring its mark
-    // (./record-mark-copies.ts), and a paste during a composition goes in once it ends
-    // (./composition-paste.ts)
+    // ./record-mark-copies.ts decides whether a pasted or dropped copy of a record's marked words
+    // brings its mark, and a paste during a composition goes in once it ends (./composition-paste.ts)
     .use(recordMarkCopiesPlugin)
     .use(compositionPastePlugin)
     .use(editorHighlightsPlugin)
     .use(editorChangeDecorationsPlugin)
+    .use(lineHostsPlugin)
     .use(referenceDecorationsPlugin)
     .use(referencePickerPlugin)
     .use(listTabPlugin)
+    .use(tabStaysPlugin)
     .use(outlinerFoldsPlugin)
     .use(outlinerActionsPlugin(opts.blockSchema))
     .use(outlinerControlsPlugin)
@@ -818,7 +840,7 @@ async function theConstruction(
       markId: string,
       kind: SelectionBarActionKind,
       quote: string,
-      placement: RecordMarkPlacement | null
+      placement: RecordMarkPlacement | "apart" | null
     ): RemarkOutcome {
       if (view.isDestroyed) return { refused: "gone" };
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
@@ -846,7 +868,7 @@ async function theConstruction(
           : resolveRecordMarkRange(state, markId, quote, placement ?? null);
       const position =
         marked !== undefined && !("refused" in marked)
-          ? marked.from
+          ? marked[0].from
           : occurrence === undefined
             ? undefined
             : quotePosition(state.doc, { occurrence, quote });
@@ -860,12 +882,16 @@ async function theConstruction(
       view.focus();
     },
     focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
+      if (view.isDestroyed) return false;
       const escaped = cssEscapeAttrValue(markId);
       const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
       if (elements.length === 0) return false;
-      if (reveal) revealFoldsAt(view, elements[0]);
+      if (reveal) {
+        revealFoldsAt(view, elements[0]);
+        openSourceAround(elements[0]);
+      }
       // `features/doc/refocus-when-settled.ts`).
-      foldAnchor(elements[0]).scrollIntoView(FOCUS_SCROLL);
+      scrollAnchorIntoView(elements[0]);
       pulseHighlight(view, "mark", markId);
       return true;
     },
@@ -875,7 +901,7 @@ async function theConstruction(
       if (element === null) return false;
       if (reveal) revealFoldsAt(view, element);
       // The editor's own focus scroll again, for a block, at its fold where one still hides it.
-      foldAnchor(element).scrollIntoView(FOCUS_SCROLL);
+      scrollAnchorIntoView(element);
       pulseHighlight(view, "block", blockId);
       return true;
     },
@@ -890,6 +916,9 @@ async function theConstruction(
     },
     setChangeDecorations(decorations: ChangeDecorations): void {
       applyChangeDecorations(view, decorations);
+    },
+    setLineHosts(hosts) {
+      setLineHosts(view, hosts);
     },
     setReferences(references: EditorReferences | null): void {
       applyReferences(view, references);
@@ -924,6 +953,16 @@ async function theConstruction(
       }
       return null;
     },
+    quoteSourceSnapshot() {
+      const sync: { doc: Y.Doc; snapshot?: unknown; prevSnapshot?: unknown } | undefined =
+        ySyncPluginKey.getState(view.state);
+      if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null)
+        return undefined;
+      let bytes = "";
+      for (const byte of Y.encodeSnapshot(Y.snapshot(sync.doc))) bytes += String.fromCharCode(byte);
+      return btoa(bytes);
+    },
+    returnCursor: (place, options) => returnCursor(view, place, options),
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);
     },
@@ -998,7 +1037,9 @@ async function theConstruction(
 
   return {
     bind,
+    cursorPlace: () => cursorPlace(view),
     destroy: () => handle.destroy(),
+    returnCursor: handle.returnCursor,
     saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,

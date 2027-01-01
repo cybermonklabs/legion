@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -139,6 +140,15 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 			f.t.Error("opened the same project release twice")
 		}
 		answer = dispatch.TaskRelease{Task: "build", ReleaseID: *id}
+	case "PUT " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1/execution":
+		var execution report.LaunchExecution
+		if err := json.NewDecoder(r.Body).Decode(&execution); err != nil || f.opened.Load() || execution.TeamRun != f.launch.TeamRun ||
+			execution.BindingID != f.launch.BindingID || execution.EndedAt == nil {
+			f.t.Errorf("launch end = %+v, %v, want the exact end before the open", execution, err)
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		answer = struct{}{}
 	case "GET " + issuePath + "/runs/" + custodyTestAttempt + "/launches/1":
 		if r.URL.Query().Get("task") != "build" || r.Header.Get("X-Dispatch-Task-Session") != releaseCustodySession ||
 			r.Header.Get("X-Dispatch-Task-Binding") != f.launch.BindingID || r.Header.Get("X-Dispatch-Task-Team") != f.launch.TeamRun {
@@ -160,12 +170,12 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 func (f *projectReleaseCustodyFixture) process(state supervise.ClaimState, saveLocator bool) (supervise.Claim, runtime.Locator) {
 	f.t.Helper()
 	ctx := f.t.Context()
-	life, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	const boot = "project-release-worker-boot"
-	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
+	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
 	loc, err := f.rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, Generation: c.Generation, BootToken: boot})
@@ -424,7 +434,7 @@ func TestProjectTaskOpenRefusesConfirmedLaunchWithoutLocalProof(t *testing.T) {
 	w := &workflowRuntime{bootStore: f.store, outbox: &outbox{supervisor: f.rig.sup}}
 	closed := dispatch.TaskRelease{Task: "build", ReleaseID: custodyTestRelease, ClosedAt: &f.closeAt,
 		Launches: []dispatch.TaskLaunchEnd{{Attempt: custodyTestAttempt, Number: 2}}}
-	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed)
+	err := w.openTaskGrant(t.Context(), f.client, custodyTestIssue, f.launch.TeamRun, closed, true)
 	if !errors.Is(err, store.ErrTaskCustodyChanged) || f.opened.Load() {
 		t.Fatalf("release without a durable local row returned %v and opened = %t", err, f.opened.Load())
 	}

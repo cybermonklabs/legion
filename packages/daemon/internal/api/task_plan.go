@@ -39,8 +39,8 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	}
 	attempt := s.outsidePlanAttempt(*current, grant)
 	if attempt != "" {
-		machine, ok := s.claimHolds(grant)
-		if !ok || machine.Claim().Session != grant.Session {
+		held, ok := s.claimHolds(grant)
+		if !ok || held.Session != grant.Session {
 			s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 			return
 		}
@@ -69,11 +69,10 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 	selected, ok := s.putRegisteredTaskPlan(w, r, client, issue, id, dispatch.TaskPlanWrite{
 		PlanAttempt: attempt, ArchitectSession: session,
 		Generation: generation, Source: "owner", Group: group, Tasks: tasks,
-		ProductionCheckRole: s.productionCheckRole,
-		Cancellations:       req.Cancellations,
-		Transfers:           req.Transfers,
-		Archives:            req.Archives,
-		PlanDocument:        &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
+		Cancellations: req.Cancellations,
+		Transfers:     req.Transfers,
+		Archives:      req.Archives,
+		PlanDocument:  &dispatch.PlanDocument{ArtifactID: given.ArtifactID, Version: given.Version},
 	})
 	if !ok {
 		return
@@ -151,16 +150,19 @@ func localPlanAttempt(current dispatch.WorkflowSnapshot, issue string) string {
 	return ""
 }
 
-func (s *server) outsidePlanSnapshot(ctx context.Context, issue string, grant credential.Grant) *dispatch.WorkflowSnapshot {
+// outsidePlanSnapshot reads the Dispatch workflow snapshot of issue where issue is not the grant's.
+// It answers the snapshot it read, nil where Dispatch did not answer the read, and whether the
+// grant's team holds that snapshot's plan task.
+func (s *server) outsidePlanSnapshot(ctx context.Context, issue string, grant credential.Grant) (*dispatch.WorkflowSnapshot, bool) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok || issue == grant.Issue {
-		return nil
+		return nil, false
 	}
 	current, err := client.WorkflowSnapshot(ctx, issue)
-	if err != nil || current.Issue != issue || s.outsidePlanAttempt(current, grant) == "" {
-		return nil
+	if err != nil || current.Issue != issue {
+		return nil, false
 	}
-	return &current
+	return &current, s.outsidePlanAttempt(current, grant) != ""
 }
 
 func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant credential.Grant) string {
@@ -176,6 +178,53 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 		}
 	}
 	return ""
+}
+
+// planChanges answers, in the selected plan's order, the ids of the tasks of the selected plan in
+// current, the issue's workflow snapshot, that the task plan in version of the document artifactID
+// changes or removes. It answers none where Dispatch does not answer a read of the version or the
+// version is no task plan the daemon can relay.
+func (s *server) planChanges(r *http.Request, current dispatch.WorkflowSnapshot, artifactID string, version int) []string {
+	issue := current.Issue
+	if current.Plan == nil {
+		return nil
+	}
+	unanswered := &heldAnswer{header: http.Header{}}
+	approval, ok := s.documentOfIssue(unanswered, r, artifactID, issue, registerPlanRoute, version)
+	if !ok || version > approval.LatestVersion {
+		return nil
+	}
+	given, _, ok := s.planAt(unanswered, r, artifactID, dispatch.DocumentRef(issue, approval.Primary, approval.Slug), version, issue)
+	if !ok || !given.TaskForm() {
+		return nil
+	}
+	tasks, refusals := s.authoredTasks(given)
+	if len(refusals) != 0 {
+		return nil
+	}
+	next := make(map[string]dispatch.WorkflowTask, len(tasks))
+	for _, task := range tasks {
+		next[task.ID] = task
+	}
+	var changed []string
+	for _, held := range current.Plan.Tasks {
+		if task, kept := next[held.ID]; !kept || !sameTaskDefinition(held, task) {
+			changed = append(changed, held.ID)
+		}
+	}
+	return changed
+}
+
+// sameTaskDefinition reports whether two tasks run the same way, whatever their document text.
+func sameTaskDefinition(a, b dispatch.WorkflowTask) bool {
+	return a.Role == b.Role && a.Type == b.Type && a.Agent == b.Agent && a.Model == b.Model &&
+		slices.Equal(a.Needs, b.Needs) && a.ChildIssue == b.ChildIssue && slices.Equal(a.Attests, b.Attests) &&
+		equalPointed(a.Workspace, b.Workspace) && equalPointed(a.Merges, b.Merges) &&
+		a.Repository == b.Repository && a.PullRequest == b.PullRequest
+}
+
+func equalPointed[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, blocks []dispatch.DocumentBlock) {

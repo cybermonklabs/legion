@@ -43,6 +43,7 @@ func stateReadServer(stateToken string, opts Options) (http.Handler, *atomic.Int
 	base.Project, base.DispatchProject = testProject, testDispatchProject
 	base.OperatorToken, base.StateToken = testOperatorToken, stateToken
 	base.Supervisor, base.Controller, base.BootTokens = opts.Supervisor, opts.Controller, opts.BootTokens
+	base.ControllerLaunched = opts.ControllerLaunched
 	return NewServer("127.0.0.1", 0, base).Handler, reads
 }
 
@@ -59,7 +60,7 @@ func readState(handler http.Handler, path string, header http.Header) *httptest.
 func readerHeader(token string, claim claim.Token) http.Header {
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	if claim != "" {
-		header.Set(stateClaimHeader, string(claim))
+		header.Set("Legion-Claim", string(claim))
 	}
 	return header
 }
@@ -174,6 +175,55 @@ func TestStateReadsAdmitARegisteredClaimAndTheController(t *testing.T) {
 				t.Errorf("%s: GET %s = %d, want 403: %s", name, path, got.Code, got.Body)
 			}
 		}
+	}
+}
+
+// The commands of the controller have the secret that it was started with, and not the one of its registration.
+func TestStateReadsAdmitTheSecretThatThePresentControllerWasStartedWith(t *testing.T) {
+	t.Parallel()
+	project := claim.ControllerToken(testProject)
+	for _, tc := range []struct {
+		name     string
+		launched bool
+		start    func(h *harness, before string) string
+	}{
+		{"a person starts the controller", false, func(h *harness, _ string) string { return h.mintedSecret() }},
+		{"the daemon launches the controller", true, func(h *harness, before string) string {
+			if before != "" {
+				h.relaunch(project)
+				return h.bootToken(project)
+			}
+			_, boot := h.launchController()
+			return boot
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newControllerHarness(t, tc.launched)
+			first := tc.start(h, "")
+			h.registeredController(first, "ses_first")
+			agent, worker := h.launch("LEGION-208", claim.RoleImplementer)
+			h.ready(agent, "ses_worker", 1)
+			handler, _ := stateReadServer(testStateToken, Options{Supervisor: h.supervisor, Controller: h.store, BootTokens: h.tokens, ControllerLaunched: tc.launched})
+			reads := func(when string, token claim.Token, secret string, want int) {
+				t.Helper()
+				for _, path := range stateReadPaths {
+					if got := readState(handler, path, readerHeader(secret, token)); got.Code != want {
+						t.Errorf("%s: GET %s = %d, want %d: %s", when, path, got.Code, want, got.Body)
+					}
+				}
+			}
+
+			reads("the present controller", project, first, http.StatusOK)
+			reads("the controller's secret as a worker's", agent, first, http.StatusForbidden)
+			reads("the controller's secret without its claim", "", first, http.StatusForbidden)
+			reads("a worker's boot token as the controller's", project, worker, http.StatusForbidden)
+
+			second := tc.start(h, first)
+			reads("the controller that a later start replaced", project, first, http.StatusForbidden)
+			h.registeredController(second, "ses_first")
+			reads("the later controller", project, second, http.StatusOK)
+		})
 	}
 }
 

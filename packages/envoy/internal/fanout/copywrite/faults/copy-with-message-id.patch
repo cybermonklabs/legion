@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -596,6 +596,7 @@
+ 		msg := &nats.Msg{Subject: subject, Header: nats.Header(lines), Data: req.copy.Body}
+ 		msg.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(pos.condition, 10))
+ 		msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, mailbox(req.copy.Session)+"*")
++		msg.Header.Set(jetstream.MsgIDHeader, req.copy.MessageID)
+ 		sent := time.Now()
+ 		r.At = sent.UnixNano()
+ 		ack, err := unanswered.Write(w.ctx, w.js, msg, w.cfg.Stream, pos.seq, w.cfg.RequestTimeout)

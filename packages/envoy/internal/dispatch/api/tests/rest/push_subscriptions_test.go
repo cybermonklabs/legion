@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -16,9 +17,9 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
@@ -68,11 +69,12 @@ func TestPushSubscriptionRefusesAnUnknownEndpoint(t *testing.T) {
 		{"configured HTTP outside loopback", "http://other.example.test/device", "Device", 400},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			code := ""
+			response := apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(row.endpoint, row.label))
 			if row.want == 400 {
-				code = "PUSH_ENDPOINT_REFUSED"
+				apitest.RequireRefused(t, response, row.want, "PUSH_ENDPOINT_REFUSED")
+			} else {
+				apitest.WantStatus(t, "push response", response, row.want)
 			}
-			apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(row.endpoint, row.label)), row.want, code)
 		})
 	}
 	if got := pushEndpoints(t, database, "alice"); !slices.Equal(got, []string{"http://127.0.0.1:17117/device", apitest.PushTestEndpoint}) {
@@ -86,7 +88,7 @@ func TestPushSubscriptionRejectsInvalidKeyAndLongEndpoint(t *testing.T) {
 	badKey := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
 	badKey["keys"].(map[string]string)["p256dh"] = base64.RawURLEncoding.EncodeToString(make([]byte, 65))
 	for _, body := range []map[string]any{badKey, apitest.PushTestBody(apitest.PushTestEndpoint+strings.Repeat("a", 2048), "Phone")} {
-		apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), http.StatusBadRequest, "INVALID_BODY")
+		apitest.RequireRefused(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), http.StatusBadRequest, "INVALID_BODY")
 	}
 	if got := pushEndpoints(t, database, "alice"); len(got) != 0 {
 		t.Errorf("registered %d invalid endpoints, want none", len(got))
@@ -111,24 +113,24 @@ func TestPushSubscriptionBelongsToTheSignedInPerson(t *testing.T) {
 		agent := apitest.NewDispatchRequest(t, row.method, row.path, row.body, "alice")
 		agent.Header.Set("Authorization", "Bearer agent-token")
 		agent.Header.Set("Origin", apitest.TestServerURL)
-		apitest.RequirePushAnswer(t, rig.Serve(agent), 403, "BROWSER_SIGN_IN_REQUIRED")
+		apitest.RequireRefused(t, rig.Serve(agent), 403, "BROWSER_SIGN_IN_REQUIRED")
 		broker := caller.Presenting(t, row.method, row.path, token, row.body)
 		broker.Header.Set("Origin", apitest.TestServerURL)
-		apitest.RequirePushAnswer(t, rig.Serve(broker), 403, "BROWSER_SIGN_IN_REQUIRED")
+		apitest.RequireRefused(t, rig.Serve(broker), 403, "BROWSER_SIGN_IN_REQUIRED")
 	}
 	if got := pushEndpoints(t, rig.Database, "alice"); len(got) != 0 {
 		t.Fatalf("a token stored endpoints: %v", got)
 	}
 
 	registered := apitest.PushTestRequest(t, rig.Handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body)
-	apitest.RequirePushAnswer(t, registered, 200, "")
+	apitest.WantStatus(t, "push response", registered, 200)
 	answer := apitest.DecodeBody[map[string]json.RawMessage](t, registered)
 	delete(answer, "write_recipients")
 	if len(answer) != 1 || string(answer["id"]) != fmt.Sprintf("%q", apitest.PushTestEndpointID) {
 		t.Fatalf("subscription registration answers %s, want only the base64url SHA-256 endpoint id besides write metadata", registered.Body.String())
 	}
 	del := apitest.PushSubscriptionsPath + "/" + apitest.PushTestEndpointID
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, rig.Handler, http.MethodDelete, del, "bob", apitest.TestServerURL, nil), 404, "PUSH_SUBSCRIPTION_NOT_FOUND")
+	apitest.RequireRefused(t, apitest.PushTestRequest(t, rig.Handler, http.MethodDelete, del, "bob", apitest.TestServerURL, nil), 404, "PUSH_SUBSCRIPTION_NOT_FOUND")
 	if got := pushEndpoints(t, rig.Database, "alice"); !slices.Equal(got, []string{apitest.PushTestEndpoint}) {
 		t.Fatalf("Bob's DELETE changed Alice's endpoints: %v", got)
 	}
@@ -143,7 +145,7 @@ func TestPushSubscriptionBelongsToTheSignedInPerson(t *testing.T) {
 	const bobLabel = "Tablet"
 	bobBody := apitest.PushTestBody(apitest.PushTestEndpoint, bobLabel)
 	bobBody["keys"] = map[string]string{"p256dh": bobKey, "auth": bobAuth}
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, rig.Handler, http.MethodPost, apitest.PushSubscriptionsPath, "bob", apitest.TestServerURL, bobBody), 200, "")
+	apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, rig.Handler, http.MethodPost, apitest.PushSubscriptionsPath, "bob", apitest.TestServerURL, bobBody), 200)
 	var login, origin, label, key, auth string
 	var generation int64
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select login, origin, device_label, p256dh, auth, session_generation from push_subscriptions where endpoint = $1`, apitest.PushTestEndpoint).Scan(&login, &origin, &label, &key, &auth, &generation); err != nil {
@@ -159,7 +161,7 @@ func TestPushSubscriptionBelongsToTheSignedInPerson(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists(select 1 from push_deliveries where login = 'alice' and endpoint = $1)`, apitest.PushTestEndpoint).Scan(&stale); err != nil || stale {
 		t.Fatalf("the endpoint retained Alice's delivery after reassignment: exists=%t err=%v", stale, err)
 	}
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, rig.Handler, http.MethodDelete, del, "bob", apitest.TestServerURL, nil), 204, "")
+	apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, rig.Handler, http.MethodDelete, del, "bob", apitest.TestServerURL, nil), 204)
 	if got := pushEndpoints(t, rig.Database, "bob"); len(got) != 0 {
 		t.Errorf("Bob's DELETE left endpoints: %v", got)
 	}
@@ -174,7 +176,7 @@ func TestACanonicalSubscriptionReplacesTheFormerOne(t *testing.T) {
 	pushSQL(t, database, `insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label)
 		values ($1, 'alice', 'key', 'auth', $4, 0, 'Phone'), ($2, 'alice', 'key', 'auth', $4, 0, 'Tablet'), ($3, 'bob', 'key', 'auth', $4, 0, 'Phone')`, old, other, bobs, pushTestFormerOrigin)
 	body := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), 200, "")
+	apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), 200)
 	if got := pushEndpoints(t, database, "alice"); !slices.Equal(got, []string{apitest.PushTestEndpoint, other}) {
 		t.Errorf("canonical registration left endpoints %v, want the new Phone and old Tablet", got)
 	}
@@ -189,12 +191,12 @@ func TestPushSubscriptionKeepsTheNewDeviceAndEvictsTheLeastRecentSuccess(t *test
 	const prefix = "https://fcm.googleapis.com/push/earlier-"
 	pushSQL(t, database, `insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label, last_success_at)
 		select $1 || n, 'alice', 'key', 'auth', $2, 0, 'Phone', now() - n * interval '1 hour' from generate_series(1, 20) n`, prefix, apitest.TestServerURL)
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")), 200, "")
+	apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")), 200)
 	if got := pushEndpoints(t, database, "alice"); len(got) != 20 || slices.Contains(got, prefix+"20") || !slices.Contains(got, apitest.PushTestEndpoint) {
 		t.Errorf("stored endpoints after 21st registration = %v, want the new endpoint and the 19 most recent successes", got)
 	}
 	const newest = "https://fcm.googleapis.com/push/newest"
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(newest, "Phone")), 200, "")
+	apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(newest, "Phone")), 200)
 	if got := pushEndpoints(t, database, "alice"); len(got) != 20 || slices.Contains(got, apitest.PushTestEndpoint) || !slices.Contains(got, newest) {
 		t.Errorf("stored endpoints after 22nd registration = %v, want the new endpoint and the 19 successes, not the untried device", got)
 	}
@@ -212,8 +214,8 @@ func TestFirstPushRegistrationBaselinesOnlyTheCallersCurrentWaits(t *testing.T) 
 		values ($1, 'PUSH-1', '{"kind":"user","id":"bob"}', 'Ship it?', 'alice'),
 		($2, 'PUSH-1', '{"kind":"user","id":"alice"}', 'Check it?', 'bob')`, aliceAsk, bobAsk)
 
-	apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath,
-		"alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")), http.StatusOK, "")
+	apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath,
+		"alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")), http.StatusOK)
 	var count, deliveries int
 	var baselinedAsk, login string
 	err := database.Pool.QueryRow(t.Context(), `select count(*), coalesce(min(ask_id::text), ''), coalesce(min(login), ''),
@@ -233,7 +235,7 @@ func TestStalePushRegistrationDoesNotReplaceNewerSession(t *testing.T) {
 	register := func(login string) {
 		t.Helper()
 		response := apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, login, apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
-		apitest.RequirePushAnswer(t, response, http.StatusOK, "")
+		apitest.WantStatus(t, "push response", response, http.StatusOK)
 	}
 	requireGeneration := func(login string, generation int64) {
 		t.Helper()
@@ -255,7 +257,7 @@ func TestStalePushRegistrationDoesNotReplaceNewerSession(t *testing.T) {
 	requireGeneration("alice", 8)
 	if err := pushstore.Put(t.Context(), database.Pool, pushstore.Subscription{
 		Endpoint: apitest.PushTestEndpoint, Login: "alice", SessionGeneration: 7, Origin: apitest.TestServerURL,
-	}, apitest.TestServerURL, nil, api.PushWaitingIDsForTest); err != nil {
+	}, apitest.TestServerURL, nil, platform.PushWaitingIDsForTest); err != nil {
 		t.Fatal(err)
 	}
 	requireGeneration("alice", 8)
@@ -277,7 +279,7 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		Endpoint: "https://fcm.googleapis.com/push/error-test", Login: "alice",
 		P256dh: "test-public-key", Auth: "test-auth-secret", Origin: apitest.TestServerURL,
 	}
-	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, api.PushWaitingIDsForTest)
+	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, platform.PushWaitingIDsForTest)
 	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
 		t.Fatalf("expected the test trigger's error with SQLSTATE %s", pgerrcode.RaiseException)
 	}
@@ -285,6 +287,61 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		if strings.Contains(err.Error(), value) {
 			t.Fatal("the returned storage error disclosed a device credential")
 		}
+	}
+}
+
+func TestAPushSubscriptionWriteThatConflictsRunsAgainAndTellsNoDeviceCredential(t *testing.T) {
+	body := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+	keys := body["keys"].(map[string]string)
+	for _, write := range []struct {
+		name, method, path, event, row string
+		conflicts, status              int
+		stored                         []string
+	}{
+		{"a registration that conflicts once", http.MethodPost, apitest.PushSubscriptionsPath, "insert", "new", 1, http.StatusOK, []string{apitest.PushTestEndpoint}},
+		{"a registration that conflicts each time", http.MethodPost, apitest.PushSubscriptionsPath, "insert", "new", 3, http.StatusServiceUnavailable, nil},
+		{"a removal that conflicts once", http.MethodDelete, apitest.PushSubscriptionsPath + "/" + apitest.PushTestEndpointID, "delete", "old", 1, http.StatusNoContent, nil},
+		{"a removal that conflicts each time", http.MethodDelete, apitest.PushSubscriptionsPath + "/" + apitest.PushTestEndpointID, "delete", "old", 3, http.StatusServiceUnavailable, []string{apitest.PushTestEndpoint}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			apitest.ExpectConflict(t)
+			logged := apitest.CaptureLog(t)
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{PushPublicKey: apitest.PushTestPublicKey, Logger: slog.Default()})
+			var sent any = body
+			if write.method == http.MethodDelete {
+				apitest.WantStatus(t, "push response", apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, body), http.StatusOK)
+				sent = nil
+			}
+			pushSQL(t, database, `create sequence push_writes`)
+			pushSQL(t, database, fmt.Sprintf(`create function conflict_on_push() returns trigger language plpgsql as $$
+				begin
+					if nextval('push_writes') <= %d then
+						raise exception using errcode = '40001', message = 'device ' || %[2]s.endpoint, detail = %[2]s.p256dh || ' ' || %[2]s.auth;
+					end if;
+					return %[2]s;
+				end
+			$$`, write.conflicts, write.row))
+			pushSQL(t, database, `create trigger conflict_on_push before `+write.event+` on push_subscriptions for each row execute function conflict_on_push()`)
+
+			response := apitest.PushTestRequest(t, handler, write.method, write.path, "alice", apitest.TestServerURL, sent)
+			if runs := apitest.CountRows(t, database, `select last_value from push_writes`); response.Code != write.status || runs != int64(min(write.conflicts+1, 3)) {
+				t.Fatalf("the write answered %d %s after %d runs, want %d after %d", response.Code, response.Body.String(), runs, write.status, min(write.conflicts+1, 3))
+			}
+			if write.status == http.StatusServiceUnavailable {
+				testserver.RequireWriteConflict(t, response, "")
+			}
+			if got := pushEndpoints(t, database, "alice"); !slices.Equal(got, write.stored) {
+				t.Errorf("stored endpoints = %v, want %v", got, write.stored)
+			}
+			if !strings.Contains(logged.String(), "a write met another in the database") {
+				t.Fatalf("the log holds no conflict, so it proves nothing:\n%s", logged.String())
+			}
+			for _, value := range []string{apitest.PushTestEndpoint, keys["p256dh"], keys["auth"]} {
+				if strings.Contains(logged.String(), value) || strings.Contains(response.Body.String(), value) {
+					t.Errorf("the log or the answer holds the device's text %q:\n%s\n%s", value, logged.String(), response.Body.String())
+				}
+			}
+		})
 	}
 }
 
@@ -323,9 +380,9 @@ func TestPushSubscriptionCannotInheritTheGenerationThatRevokedItsCookie(t *testi
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	apitest.RequirePushAnswer(t, register(apitest.PushTestEndpoint), 200, "")
+	apitest.WantStatus(t, "push response", register(apitest.PushTestEndpoint), 200)
 	revoke = true
-	apitest.RequirePushAnswer(t, register(apitest.PushTestEndpoint+"-after-logout"), 401, "NO_IDENTITY")
+	apitest.RequireRefused(t, register(apitest.PushTestEndpoint+"-after-logout"), 401, "NO_IDENTITY")
 	if got := pushEndpoints(t, database, login); !slices.Equal(got, []string{apitest.PushTestEndpoint}) {
 		t.Errorf("a request authenticated before logout registered for new pushes: %v", got)
 	}
@@ -336,20 +393,17 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 	for _, publicKey := range []string{"", apitest.PushTestPublicKey} {
 		t.Run(fmt.Sprintf("key configured: %t", publicKey != ""), func(t *testing.T) {
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{PushPublicKey: publicKey})
-			for _, version := range []string{"v1", "v2"} {
-				get := apitest.PushTestRequest(t, handler, http.MethodGet, "/api/"+version+"/me/push", "alice", "", nil)
-				apitest.RequirePushAnswer(t, get, 200, "")
-				got := apitest.DecodeBody[map[string]*string](t, get)
-				if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
-					t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
-				}
-				path := "/api/" + version + "/me/push-subscriptions"
-				good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
-				if publicKey == "" {
-					apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
-					continue
-				}
-				apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", "", good), 403, "ORIGIN_REFUSED")
+			get := apitest.PushTestRequest(t, handler, http.MethodGet, "/api/v2/me/push", "alice", "", nil)
+			apitest.WantStatus(t, "push response", get, 200)
+			got := apitest.DecodeBody[map[string]*string](t, get)
+			if key, present := got["public_key"]; !present || (publicKey == "" && key != nil) || (publicKey != "" && (key == nil || *key != publicKey)) {
+				t.Fatalf("GET me/push = %s, does not answer the configured key or explicit null", get.Body.String())
+			}
+			good := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
+			if publicKey == "" {
+				apitest.RequireRefused(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, good), 404, "PUSH_OFF")
+			} else {
+				apitest.RequireRefused(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", "", good), 403, "ORIGIN_REFUSED")
 				shortPublicKey := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
 				shortPublicKey["keys"].(map[string]string)["p256dh"] = "AA"
 				shortAuth := apitest.PushTestBody(apitest.PushTestEndpoint, "Phone")
@@ -371,8 +425,8 @@ func TestPushChecksItsOriginAndDeviceLabelAndAnswersWithItsConfiguredKey(t *test
 					{"missing endpoint", missingEndpoint},
 					{"missing keys", missingKeys},
 				} {
-					t.Run(version+" "+row.name, func(t *testing.T) {
-						apitest.RequirePushAnswer(t, apitest.PushTestRequest(t, handler, http.MethodPost, path, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
+					t.Run(row.name, func(t *testing.T) {
+						apitest.RequireRefused(t, apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, row.body), 400, "INVALID_BODY")
 					})
 				}
 			}

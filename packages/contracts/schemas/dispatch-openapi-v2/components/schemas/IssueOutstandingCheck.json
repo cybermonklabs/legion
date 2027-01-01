@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "check": {
+      "type": "string"
+    },
+    "result_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "check"
+  ],
+  "type": "object"
+}

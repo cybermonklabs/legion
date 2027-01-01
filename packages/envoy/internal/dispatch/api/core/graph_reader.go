@@ -3,7 +3,7 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
+
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
-
-func requireSearchViewer(viewer model.Viewer) error {
-	if viewer.Open == viewer.Restricted {
-		return errSearchWithoutViewer
-	}
-	return nil
-}
 
 func (s *Server) ActingReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, ok := s.AdmittedCaller(w, r)
@@ -44,25 +35,6 @@ func (s *Server) ActingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor, viewer, true
 }
 
-func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve ProjectResolver, missing error) bool {
-	_, viewer, ok := s.ActingViewer(w, r)
-	if !ok {
-		return false
-	}
-	stop := AuthTimeOf(r.Context()).Span()
-	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
-	stop()
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
-		return false
-	}
-	if project == "" || !viewer.Reads(project) {
-		s.WriteHandlerError(w, r, missing)
-		return false
-	}
-	return true
-}
-
 func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	caller, _, ok := AdmittedCallerOf(r)
 	if !ok {
@@ -71,8 +43,9 @@ func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	return s.ViewerAt(r.Context(), caller)
 }
 
-func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, ok := AdmittedCallerOf(r)
+// CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.
+func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return nil, ErrNoAdmittedCaller
 	}
@@ -97,9 +70,19 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 	return caller, nil
 }
 
+// StoreViewerOf is viewer for a read under the row policies, and for no write: HeldTo stays empty, since model.Viewer does not
+// carry the one project that a credential writes to.
+func StoreViewerOf(viewer model.Viewer) store.Viewer {
+	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
+}
+
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
 	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
-		return access.Resolve(asof.WithoutCut(ctx), q, caller)
+		read, err := access.Resolve(asof.WithoutCut(ctx), q, caller)
+		if err == nil {
+			access.KeepReader(ctx, read)
+		}
+		return read, err
 	})
 }
 
@@ -124,7 +107,7 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 	}
 	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
 	if listed := lazy.listed.Load(); listed != nil {
-		HoldListed(next, read, *listed)
+		HoldListed(next, lazy.Caller.Credential, read, *listed)
 	}
 	return withReadViewer(ctx, next), read, nil
 }
@@ -138,6 +121,7 @@ type LazyViewer struct {
 	Read   atomic.Bool  `json:"-" dispatch:"private"`
 	Viewer model.Viewer `json:"-" dispatch:"private"`
 	Err    error        `json:"-" dispatch:"private"`
+	epoch  <-chan struct{}
 	hold   atomic.Pointer[model.Viewer]
 	listed atomic.Pointer[string]
 }
@@ -178,10 +162,28 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 		return model.Viewer{}, ErrNoRequestViewer
 	}
 	lazy.once.Do(func() {
+		lazy.epoch = s.SocketAccess.Epoch()
 		lazy.Viewer, lazy.Err = s.ViewerOf(ctx, lazy.Caller)
 		lazy.Read.Store(true)
 	})
 	return lazy.Viewer, lazy.Err
+}
+
+// ViewerAfterWait is ctx's caller with their projects read again, for an answer that a wait held back, and the context that
+// carries them. It reads nothing while the caller saw every row and the access epoch of that read still stands.
+func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.epoch == s.SocketAccess.Epoch() {
+		return ctx, lazy.Viewer, nil
+	}
+	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	return ctx, viewer, ViewerReadRefusal(err)
+}
+
+// ViewerHidingRows is the caller's own view, and whether any row is hidden from it.
+func (s *Server) ViewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
+	viewer, err = s.RequestViewer(RequestWithViewer(r, caller).Context())
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
 func (s *Server) RequestReader(r *http.Request) model.Actor {

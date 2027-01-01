@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 )
 
-func testBedrockClient(server *httptest.Server, opts ...BedrockOption) *BedrockClient {
-	return NewBedrockWithConfig(embedtest.BedrockConfig(), append([]BedrockOption{WithBaseEndpoint(server.URL)}, opts...)...)
+func testBedrockClient(server *httptest.Server) *BedrockClient {
+	cfg := embedtest.BedrockConfig()
+	cfg.BaseEndpoint = &server.URL
+	return NewBedrockWithConfig(cfg)
 }
 
 func TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse(t *testing.T) {
@@ -132,7 +134,8 @@ func TestBedrockEmbedMarksACallThatRanOutOfTimeAnOutage(t *testing.T) {
 	server := hangingServer(t)
 	cfg := embedtest.BedrockConfig()
 	cfg.HTTPClient = &http.Client{Timeout: 100 * time.Millisecond}
-	client := NewBedrockWithConfig(cfg, WithBaseEndpoint(server.URL))
+	cfg.BaseEndpoint = &server.URL
+	client := NewBedrockWithConfig(cfg)
 	_, err := client.Embed(context.Background(), []string{"x"}, InputDocument)
 	if err == nil || !IsOutage(err) || IsThrottled(err) {
 		t.Fatalf("Embed error = %v (outage %v, throttled %v), want an outage and no throttle", err, IsOutage(err), IsThrottled(err))
@@ -203,13 +206,9 @@ func TestNewBedrockRefusesAnEmptyRegion(t *testing.T) {
 	}
 }
 
-func TestBedrockIdentityFollowsWithModel(t *testing.T) {
-	cfg := embedtest.BedrockConfig()
-	if got := NewBedrockWithConfig(cfg).Identity(); got != BedrockModel {
-		t.Errorf("default Identity() = %q, want %q", got, BedrockModel)
-	}
-	if got := NewBedrockWithConfig(cfg, WithModel("cohere.other-model")).Identity(); got != "cohere.other-model" {
-		t.Errorf("Identity() with WithModel = %q, want %q", got, "cohere.other-model")
+func TestBedrockIdentityIsItsModel(t *testing.T) {
+	if got := NewBedrockWithConfig(embedtest.BedrockConfig()).Identity(); got != BedrockModel {
+		t.Errorf("Identity() = %q, want %q", got, BedrockModel)
 	}
 }
 

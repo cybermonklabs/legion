@@ -1,6 +1,7 @@
 package githubapi
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -107,6 +108,65 @@ func TestAGitHub5xxIsServedFromTheKeptAnswerWithItsAge(t *testing.T) {
 	wantKeptPull(t, read(), "95") // Since the 304, not since the original 200.
 	*now = now.Add(20 * time.Second)
 	wantKeptPull(t, read(), "115") // The first 5xx neither removed nor revalidated the answer.
+}
+
+// titleReader hides what GitHub answers with its title, and nothing else.
+type titleReader string
+
+func (titleReader) Number(context.Context, string, int) (Sight, error) { return Seen, nil }
+
+func (titleReader) Commit(context.Context, string, string) (Sight, error) { return Seen, nil }
+
+func (hidden titleReader) Titled(_ context.Context, title, _ string) (Sight, error) {
+	if title == string(hidden) {
+		return Hidden, nil
+	}
+	return Seen, nil
+}
+
+// TestTheAgeIsThatOfTheAnswerSent: GitHub fails to answer a pull request that the proxy keeps. Read as
+// itself, it is sent with its age. Read as an issue that GitHub does answer, that answer is sent and has
+// no age. Hidden from the caller by the title that the kept answer alone gives, it is GitHub's 404 on both
+// paths, whose headers do not tell that it is kept.
+func TestTheAgeIsThatOfTheAnswerSent(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now, down := time.Now(), false
+	cache := clockedCache(&now)
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		if asPull := strings.Contains(r.URL.Path, "/pulls/"); down && asPull {
+			w.WriteHeader(http.StatusBadGateway)
+		} else if asPull {
+			answering(keptPull)(w, r)
+		} else {
+			answering(`{"title":"Kept issue","repository_url":"https://api.github.com/repos/acme/web","pull_request":{}}`)(w, r)
+		}
+	}
+	read := func(path string, reader Reader) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		proxyREST(response, httptest.NewRequest(http.MethodGet, Prefix+path, nil), client, nil, reader, cache)
+		return response
+	}
+	for _, path := range []string{upstreamPull, "repos/acme/web/issues/7"} {
+		if got := read(path, titleReader("")); got.Code != http.StatusOK || got.Header().Get("Age") != "" {
+			t.Fatalf("%s while GitHub answers: %d %s, Age %q", path, got.Code, got.Body, got.Header().Get("Age"))
+		}
+	}
+	now, down = now.Add(95*time.Second), true
+	for _, tc := range []struct {
+		path   string
+		reader titleReader
+		status int
+		age    string
+	}{
+		{upstreamPull, "", http.StatusOK, "95"},
+		{"repos/acme/web/issues/7", "", http.StatusOK, ""},
+		{upstreamPull, "Kept pull request", http.StatusNotFound, ""},
+		{"repos/acme/web/issues/7", "Kept pull request", http.StatusNotFound, ""},
+	} {
+		if got := read(tc.path, tc.reader); got.Code != tc.status || got.Header().Get("Age") != tc.age {
+			t.Errorf("%s with %q hidden while GitHub fails: %d %s, Age %q; want %d, Age %q", tc.path, string(tc.reader), got.Code, got.Body, got.Header().Get("Age"), tc.status, tc.age)
+		}
+	}
 }
 
 func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testing.T) {
@@ -351,5 +411,28 @@ func TestEach5xxAndEachKeptAnswerLogsOneWarn(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestEveryKindOfPathIsJudgedByItsAnswerOrSaysWhyNot: a pull request or an issue that only its own title
+// or branch ties to a hidden project is known as such once GitHub has answered, so its kind of path judges
+// the answer too. A kind whose first judgement is enough stands here with the reason, and a new kind
+// without the second one is refused until it does.
+func TestEveryKindOfPathIsJudgedByItsAnswerOrSaysWhyNot(t *testing.T) {
+	t.Parallel()
+	judgedBeforeTheRead := map[int]string{
+		checksGroup: "the commit is judged before the read, and the answer holds its check runs alone",
+		runsGroup:   "the commit is judged before the read, and the answer holds its workflow runs alone",
+	}
+	names := readable.SubexpNames()
+	for _, read := range kinds {
+		why, listed := judgedBeforeTheRead[read.group]
+		if judged := read.answeredSight != nil; judged == listed {
+			t.Errorf("the kind of path %q judges GitHub's answer: %t, and its reason not to is %q", names[read.group], judged, why)
+		}
+		delete(judgedBeforeTheRead, read.group)
+	}
+	for group := range judgedBeforeTheRead {
+		t.Errorf("a reason stands for %q, which no kind of path reads", names[group])
 	}
 }

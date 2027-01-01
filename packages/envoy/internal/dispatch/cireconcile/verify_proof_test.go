@@ -35,8 +35,8 @@ type proofWriter struct {
 	afterClear    func(bool)
 }
 
-func (w *proofWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, observations []contracts.CIObservation) (bool, error) {
-	changed, err := w.Writer.RecordHeadRuns(ctx, head, observations)
+func (w *proofWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, listing cirecord.HeadListing) (bool, error) {
+	changed, err := w.Writer.RecordHeadRuns(ctx, head, listing)
 	if err == nil && w.afterRuns != nil {
 		w.afterRuns()
 	}

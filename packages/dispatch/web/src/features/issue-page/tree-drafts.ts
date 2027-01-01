@@ -1,6 +1,3 @@
-import { referenceSpans } from "@legion/contracts/reference-spans";
-
-import { primarySpec, roleDocument } from "../../api/issue-cache";
 import type {
   Actor,
   ArtifactBlock,
@@ -8,7 +5,9 @@ import type {
   DecisionEntry,
   DisplayTree,
   IssueChild,
-} from "../../api/types";
+} from "@legion/contracts";
+import { referenceSpans } from "@legion/contracts/reference-spans";
+import { primarySpec, roleDocument } from "../../api/issue-cache";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
 import { blockPointers } from "../doc/block-pointers";
@@ -402,7 +401,13 @@ function addTurns(
     draft.author = turn.author;
     draft.parents = turn.replyTo === null ? [] : [turn.replyTo];
     draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: turn.kind });
-    draft.source = textSourceOf(turn.kind, turn.id, context.key, turn.questionDocument);
+    draft.source = textSourceOf(
+      turn.kind,
+      turn.id,
+      context.key,
+      turn.questionDocument,
+      turn.author.kind
+    );
     if (turn.deleted === null) {
       draft.text = turn.body;
       draft.tree = turn.bodyTree;

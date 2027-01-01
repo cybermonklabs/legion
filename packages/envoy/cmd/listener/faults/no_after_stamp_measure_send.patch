@@ -1,11 +1,11 @@
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
-@@ -801,7 +801,7 @@
- 			readers = contracts.SubjectProjects(contracts.RoleTopicPrefix + item.Role)
+@@ -790,7 +790,7 @@
+ 			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
  		}
- 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
--		if err := d.stampedTooLarge(item); err != nil {
-+		if err := error(nil); err != nil {
- 			wake()
- 			record.refuseBusUnavailable(w, err)
- 			return
+ 		if repeat == nil {
+-			if err := d.stampedTooLarge(item); err != nil {
++			if err := error(nil); err != nil {
+ 				wake()
+ 				record.refuseBusUnavailable(w, err)
+ 				return

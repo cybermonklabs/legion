@@ -118,8 +118,8 @@ func LockOwners(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 }
 
 func lockOwnersAt(ctx context.Context, tx pgx.Tx, level *ownerLockLevel, owners []Owner, read *guardedRead) error {
-	if turn := openingTurn(tx); turn != nil {
-		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, read)
+	if turn := openingTurn(tx); turn != nil && len(owners) > 0 {
+		return turn.take(ctx, tx, ownerTurnLocks(owners), level.mode, true, read)
 	}
 	watchLocks(tx, owners)
 	keys := lockKeys(owners)
@@ -211,11 +211,13 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 // QueueLockOwners queues LockOwners' primary acquisition without changing the legacy
 // binding of QueueLockOwner. what prefixes owner-named execution errors; failures
 // before a queued result identifies its statement retain WriteBatch's raw error.
+// Sent while BeginInTurn opens its transaction, the batch first takes the locks as LockOwners does.
 func QueueLockOwners(b *WriteBatch, what string, owners ...Owner) {
 	if len(owners) == 0 {
 		return
 	}
 	b.locks.add(owners...)
+	b.owners = append(b.owners, owners...)
 	keys := lockKeys(owners)
 	name := ownerLockExclusive.name(owners, keys)
 	if what != "" {
@@ -242,6 +244,8 @@ func lockKeys(owners []Owner) []string {
 const OwnersLockShared = ownersLockShared
 
 const OwnerLockStatement = ownersLock
+
+const OwnerLockTryStatement = ownersTryLock
 
 func LockOwnersShared(ctx context.Context, tx pgx.Tx, owners ...Owner) error {
 	if len(owners) == 0 {

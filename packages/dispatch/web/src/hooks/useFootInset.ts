@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 
 import { putTheBoxAt } from "../features/doc/readers-place";
+import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [
   { name: "page", room: true },
@@ -95,14 +96,16 @@ const watchedWidths = new Map<Element, number>();
 
 let layoutTimer: ReturnType<typeof setTimeout> | undefined;
 
+export const TYPING_SETTLE_MS = 500;
+
+let typedAt = Number.NEGATIVE_INFINITY;
+
+let typingTimer: ReturnType<typeof setTimeout> | undefined;
+
 function floatsOf(layer: FootLayer): Map<HTMLElement, Float> {
   const floats = layerFloats.get(layer) ?? new Map<HTMLElement, Float>();
   layerFloats.set(layer, floats);
   return floats;
-}
-
-function remPixels(): number {
-  return Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
 }
 
 function footOffset(bottom: number, screen: number): number {
@@ -503,6 +506,8 @@ function clearScrollers(): void {
   settleTimer = undefined;
   clearTimeout(layoutTimer);
   layoutTimer = undefined;
+  clearTimeout(typingTimer);
+  typingTimer = undefined;
   const forScroll = scrollAskedPass;
   scrollAskedPass = false;
   measureHeldFloats();
@@ -570,12 +575,33 @@ function followScrollNextFrame(): void {
 function passWhenScrollSettles(): void {
   settleTimer = undefined;
   scrollAskedPass = true;
-  clearNextFrame();
+  passUnlessTyping();
 }
 
 function passWhenLayoutSettles(): void {
   layoutTimer = undefined;
   clearNextFrame();
+}
+
+function passWhenTypingPauses(): void {
+  typingTimer = undefined;
+  clearNextFrame();
+}
+
+function holdForTyping(): void {
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(passWhenTypingPauses, TYPING_SETTLE_MS);
+}
+
+function passUnlessTyping(): void {
+  if (performance.now() - typedAt < TYPING_SETTLE_MS) holdForTyping();
+  else clearNextFrame();
+}
+
+function noteTyping(event: Event): void {
+  if (!(event instanceof InputEvent)) return;
+  typedAt = performance.now();
+  if (typingTimer !== undefined) holdForTyping();
 }
 
 function followLayoutResize(entries: readonly ResizeObserverEntry[]): void {
@@ -636,7 +662,7 @@ function followScrollEvent(event: Event): void {
   if (target instanceof Element && !lastChecked.has(target) && !askedChecks.has(target)) {
     askedChecks.add(target);
     scrollAskedPass = true;
-    clearNextFrame();
+    passUnlessTyping();
   }
   clearTimeout(settleTimer);
   settleTimer = setTimeout(passWhenScrollSettles, SCROLL_SETTLE_MS);
@@ -654,7 +680,7 @@ function addsOrRemovesAnElement({ addedNodes, removedNodes }: MutationRecord): b
 }
 
 function clearAfterElementsJoinOrLeave(records: readonly MutationRecord[]): void {
-  if (records.some(addsOrRemovesAnElement)) clearNextFrame();
+  if (records.some(addsOrRemovesAnElement)) passUnlessTyping();
 }
 
 function listenWhileNeeded(): void {
@@ -663,12 +689,14 @@ function listenWhileNeeded(): void {
   listening = wanted;
   if (wanted) {
     window.addEventListener("scroll", followScrollEvent, { capture: true, passive: true });
+    window.addEventListener("input", noteTyping, { capture: true, passive: true });
     window.addEventListener("resize", clearAfterResize);
     mutations ??= new MutationObserver(clearAfterElementsJoinOrLeave);
     mutations.observe(document.body, { childList: true, subtree: true });
     return;
   }
   window.removeEventListener("scroll", followScrollEvent, { capture: true });
+  window.removeEventListener("input", noteTyping, { capture: true });
   window.removeEventListener("resize", clearAfterResize);
   mutations?.disconnect();
   if (scrollFrame !== 0) cancelAnimationFrame(scrollFrame);
@@ -680,6 +708,8 @@ function listenWhileNeeded(): void {
   watchedWidths.clear();
   clearTimeout(layoutTimer);
   layoutTimer = undefined;
+  clearTimeout(typingTimer);
+  typingTimer = undefined;
   scrolledBoxes.clear();
   askedChecks.clear();
 }

@@ -1,9 +1,12 @@
 /** @stack real a question in the Conversation outline is answered with the Inbox's own ask
  *  component: an answer worded as a question gets the Inbox's choice and sends, a digit picks
- *  an option, Ask back and Decline are there, and the question's earlier replies show */
+ *  an option, Ask back and Decline are there, the question's earlier replies show, Define takes
+ *  words of the question its row draws, and one press of Rewrite sends one request */
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
+import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -191,6 +194,8 @@ async function movedOnlyByNewRow(
   const [, top, height] = after[added] ?? ["", 0, 0];
   const next = after[added + 1];
   const room = next === undefined ? height : next[1] - top;
+  const drawn = new Set(after.map(([id]) => id));
+  const gone = before.filter(([id]) => !drawn.has(id)).map(([id]) => `${id} is no longer drawn`);
   const wrong = after.flatMap(([id, now, tall], index) => {
     const was = before.find(([each]) => each === id);
     if (was === undefined) return [];
@@ -203,7 +208,7 @@ async function movedOnlyByNewRow(
     ];
   });
   expect(
-    wrong,
+    [...gone, ...wrong],
     `${shape}: no row moved or grew but by the room of the new row, ${room} px`
   ).toEqual([]);
   expect(room - height, `${shape}: the new row takes no more room than its own row`).toBeLessThan(
@@ -216,7 +221,7 @@ for (const [width, height] of [
   [390, 844],
 ] as const) {
   // SLOW(>=2s): one page load; the person asks back, then the session replies.
-  test(`tree-ask-back-still at ${width} px: asking back and the reply move no row but by the new row's own height, and the by-line says asked back until the reply`, async ({
+  test(`tree-ask-back-still at ${width} px: asking back and the reply move no row but by the new row's own height, and the label says asked back until the reply`, async ({
     page,
   }) => {
     const { id, key } = await seeded(page, `Ask back at ${width} px`, [
@@ -229,8 +234,10 @@ for (const [width, height] of [
     await page.setViewportSize({ height, width });
     await page.goto(`/issues/${key}/conversation?conversation=tree`);
     const question = rowOf(page, `ask/${id}`);
-    const state = question.locator("[data-tree-open-state]");
-    await expect(state).toHaveAttribute("data-tree-open-state", "unanswered");
+    const state = question.locator("[data-tree-label] [data-node-state]");
+    await expect(state).toHaveAttribute("data-node-state", "unanswered");
+    const waits = page.locator(`aside [data-tree-map="ask/${id}"] [role=img]`);
+    await expect(waits, "Contents marks the question as waiting").toHaveCount(1);
 
     const back = "Does a pause mean five seconds?";
     await question.locator("[data-ask-answer]").fill(back);
@@ -240,11 +247,12 @@ for (const [width, height] of [
     await expect(page.locator('[data-tree-row^="comment/"]').filter({ hasText: back })).toHaveCount(
       1
     );
-    await expect(state, "the by-line says the person asked back").toHaveAttribute(
-      "data-tree-open-state",
+    await expect(state, "the label says the person asked back").toHaveAttribute(
+      "data-node-state",
       "asked-back"
     );
-    await expect(state).toHaveText(/asked back$/u);
+    await expect(state).toHaveText(/Asked back$/u);
+    await expect(waits, "Contents marks a question that waits for the agent").toHaveCount(0);
     await page.waitForTimeout(300);
     await movedOnlyByNewRow(page, asked, "asking back");
 
@@ -259,11 +267,217 @@ for (const [width, height] of [
     await expect(
       page.locator('[data-tree-row^="comment/"]').filter({ hasText: reply })
     ).toHaveCount(1);
-    await expect(state, "the by-line says unanswered again").toHaveAttribute(
-      "data-tree-open-state",
+    await expect(state, "the label says open again").toHaveAttribute(
+      "data-node-state",
       "unanswered"
     );
+    await expect(waits, "Contents marks the question again").toHaveCount(1);
     await page.waitForTimeout(300);
     await movedOnlyByNewRow(page, replied, "the session's reply");
   });
 }
+
+const DEFINED = "row save";
+const MEANING = "The moment Dispatch keeps the words a writer left in a row.";
+
+interface Edges {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+interface Placed {
+  readonly defined: Edges;
+  readonly shown: Edges;
+}
+
+interface Still {
+  readonly ms: number;
+  readonly placed: Placed | null;
+}
+
+function restingPlace(scope: Locator, defined: string): Promise<Still> {
+  return scope.evaluate(async (root, wanted) => {
+    const read = () => {
+      const shown = document.querySelector("[data-define-popover]");
+      if (
+        shown === null ||
+        !shown.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      )
+        return null;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const at = node.textContent?.indexOf(wanted) ?? -1;
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, at);
+        range.setEnd(node, at + wanted.length);
+        const edges = ({ bottom, left, right, top }: DOMRect) => ({ bottom, left, right, top });
+        return {
+          defined: edges(range.getBoundingClientRect()),
+          shown: edges(shown.getBoundingClientRect()),
+        };
+      }
+      return null;
+    };
+    const start = performance.now();
+    let held = { at: start, placed: read() };
+    for (;;) {
+      const drawn = Promise.withResolvers<void>();
+      requestAnimationFrame(() => drawn.resolve());
+      setTimeout(drawn.resolve, 100);
+      await drawn.promise;
+      const now = performance.now();
+      const placed = read();
+      if (JSON.stringify(placed) !== JSON.stringify(held.placed)) held = { at: now, placed };
+      const watched = now - start;
+      if ((watched >= 1_000 && now - held.at >= 250) || watched >= 5_000)
+        return { ms: now - held.at, placed: held.placed };
+    }
+  }, defined);
+}
+
+function expectAtWords(placed: Placed | null, width: number): void {
+  if (placed === null)
+    throw new Error(
+      "no definition drawn, or no drawn text in the question holds the defined words"
+    );
+  const { defined, shown } = placed;
+  expect(shown.bottom - shown.top, "the definition is drawn with some height").toBeGreaterThan(0);
+  const below = shown.top - defined.bottom;
+  const above = defined.top - shown.bottom;
+  expect(
+    (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
+    `the definition stands just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
+  ).toBe(true);
+  expect(
+    Math.min(shown.right, defined.right) - Math.max(shown.left, defined.left),
+    `the definition stands across from the selected words, not to one side of them (the definition ${Math.round(shown.left)} to ${Math.round(shown.right)} px, the words ${Math.round(defined.left)} to ${Math.round(defined.right)} px)`
+  ).toBeGreaterThan(0);
+  expect(shown.left, "the definition stands in the page").toBeGreaterThanOrEqual(0);
+  expect(shown.right, "the definition stands in the page").toBeLessThanOrEqual(width);
+}
+
+async function dragOver(page: Page, scope: Locator, words: string): Promise<void> {
+  const ends = await scope.evaluate((root, wanted) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = node.textContent?.indexOf(wanted) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + wanted.length);
+      const lines = [...range.getClientRects()];
+      const first = lines[0];
+      const last = lines.at(-1);
+      if (first === undefined || last === undefined) break;
+      return {
+        end: { x: last.right - 1, y: (last.top + last.bottom) / 2 },
+        start: { x: first.left + 1, y: (first.top + first.bottom) / 2 },
+      };
+    }
+    throw new Error(`no drawn text under the scope holds ${JSON.stringify(wanted)}`);
+  }, words);
+  await page.mouse.move(ends.start.x, ends.start.y);
+  await page.mouse.down();
+  await page.mouse.move(ends.end.x, ends.end.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+for (const [width, height, touch] of [
+  [1440, 900, false],
+  [390, 844, true],
+] as const) {
+  test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
+    test.use({ hasTouch: touch, isMobile: touch });
+
+    // SLOW(>=2s): one page load; words of the question selected and defined from its menu.
+    test(`tree-ask-define at ${width} px: words selected in the question its row draws are defined from the question's menu, sent as the card sends them, and the definition stands at those words once the page is still`, async ({
+      page,
+    }) => {
+      await setModelRules([defineRule(DEFINED, MEANING, [])]);
+      const { id, key } = await seeded(page, `Define in place at ${width} px`, [
+        "On leave",
+        "After a pause",
+      ]);
+      await page.setViewportSize({ height, width });
+      const posted: unknown[] = [];
+      page.on("request", (request) => {
+        if (
+          request.method() === "POST" &&
+          new URL(request.url()).pathname === "/api/v2/definitions"
+        ) {
+          posted.push(request.postDataJSON());
+        }
+      });
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const question = rowOf(page, `ask/${id}`);
+      const press = (target: Locator) => (touch ? target.tap() : target.click());
+      await press(question.getByRole("radio", { name: /^On leave/ }));
+      const words = question.getByText("When does a row save?");
+      if (touch) {
+        await selectWords(words, DEFINED);
+      } else {
+        await dragOver(page, words, DEFINED);
+      }
+      await expect
+        .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
+        .toBe(DEFINED);
+      await press(question.locator("[data-ask-menu-button]"));
+      const item = page.locator('[data-ask-menu] [data-ask-menu-item="define"]');
+      await expect(
+        item,
+        "the selection in the row counts as words of the question"
+      ).toHaveAttribute("aria-disabled", "false");
+      await press(item);
+      const popover = page.locator("[data-define-popover]");
+      await expect(popover).toContainText(MEANING);
+      await expect(popover).toBeVisible();
+      expect(posted, "what the card sends: the selected words and the ask").toEqual([
+        { ask_id: id, words: [DEFINED] },
+      ]);
+      const rest = await restingPlace(words, DEFINED);
+      expect(
+        rest.ms,
+        "the definition and the defined words stand still for 250 ms within 5 s of the definition showing"
+      ).toBeGreaterThanOrEqual(250);
+      expectAtWords(rest.placed, width);
+    });
+  });
+}
+
+// SLOW(>=2s): one page load; one Rewrite press, the rewrite run to its end, then a second's wait.
+test("tree-ask-rewrite-once: one press of Rewrite in the question's menu sends one request, and the question is rewritten", async ({
+  page,
+}) => {
+  const { id, key } = await seeded(page, "Rewrite once in place", ["On leave", "After a pause"]);
+  await setModelRules([
+    rewriteRule(
+      await keptRewrite(id, (question) =>
+        question.replace("When does a row save?", "At what moment does a row save?")
+      )
+    ),
+  ]);
+  const sent: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "PUT" && path.startsWith(`/api/v2/asks/${id}/`)) sent.push(path);
+  });
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const question = rowOf(page, `ask/${id}`);
+  await question.getByRole("radio", { name: /^On leave/ }).click();
+  await question.locator("[data-ask-menu-button]").click();
+  const answered = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${id}/rewrite`
+  );
+  await page.locator('[data-ask-menu] [data-ask-menu-item="rewrite"]').click();
+  expect((await answered).status()).toBe(202);
+  await expect
+    .poll(async () => (await askNow(id)).rewrite?.state, { timeout: 30_000 })
+    .toBe("rewritten");
+  await page.waitForTimeout(1_000);
+  expect(sent, "one press, one request").toEqual([`/api/v2/asks/${id}/rewrite`]);
+});

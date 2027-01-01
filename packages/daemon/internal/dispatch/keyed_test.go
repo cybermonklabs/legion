@@ -28,9 +28,6 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		{name: "a 502", status: 502, echoed: true, want: Unsettled},
 		{name: "a 503 naming no key", status: 503, want: Unsettled},
 		{name: "a 503 of another code naming the key", status: 503, code: "DATABASE_UNAVAILABLE", echoed: true, want: Unsettled},
-		{name: "a 503 CHECK_STATES_UNSETTLED naming the key", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, want: Refused},
-		{name: "a replayed 503 CHECK_STATES_UNSETTLED", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, replayed: true, want: Refused},
-		{name: "a 503 CHECK_STATES_UNSETTLED naming no key", status: 503, code: "CHECK_STATES_UNSETTLED", want: Unsettled},
 		{name: "a 408", status: 408, echoed: true, want: Unsettled},
 		{name: "a 429", status: 429, echoed: true, want: Unsettled},
 		{name: "a key in flight", status: 409, code: IdempotencyKeyInFlight, echoed: true, want: Unsettled},
@@ -58,7 +55,7 @@ func TestAFreshStaleEpochNamingItsKeyIsUnsettledForTheDaemon(t *testing.T) {
 	}
 }
 
-func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
+func TestUnlandedIsACodedRefusalThatNoRetryChanges(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -71,8 +68,7 @@ func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 		{"unauthorized", http.StatusUnauthorized, "UNAUTHORIZED", false},
 		{"timeout", http.StatusRequestTimeout, "TIMEOUT", false},
 		{"rate limit", http.StatusTooManyRequests, "RATE_LIMIT", false},
-		{"stored keyed 503", http.StatusServiceUnavailable, CheckStatesUnsettled, false},
-		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+		{"unavailable", http.StatusServiceUnavailable, "UNAVAILABLE", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {
@@ -109,8 +105,8 @@ func TestSetStatusAtKeyedSendsItsKeyAndReadsItsEcho(t *testing.T) {
 
 	echo, status = true, http.StatusOK
 	written, err := client.SetStatusAtKeyed(context.Background(), read, "done", key)
-	if err != nil || written.Status != "done" || sent != key || VerdictOf(err) != Landed {
-		t.Fatalf("the answer naming the key = %#v, %v, sent key %q; want done, landed, under %q", written, err, sent, key)
+	if err != nil || written.Status != "done" || sent != key+":v2" || VerdictOf(err) != Landed {
+		t.Fatalf("the answer naming the key = %#v, %v, sent key %q; want done, landed, under %q", written, err, sent, key+":v2")
 	}
 	echo = false
 	if _, err = client.SetStatusAtKeyed(context.Background(), read, "done", key); VerdictOf(err) != Unsettled {

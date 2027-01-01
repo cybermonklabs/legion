@@ -29,6 +29,9 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 	summaries := make([]dispatch.IssueSummary, len(keys))
 	for i, key := range keys {
 		seedWaiting(t, pool, key, string(rune('A'+i)))
+		current := issue(t, pool, key)
+		current.LastDispatchSeq = 3
+		putIssue(t, pool, current)
 		summaries[i] = dispatch.IssueSummary{Key: key, Status: "todo", LastSeq: 3, BlockedBy: []string{blocker}}
 	}
 	seedNoRankRoute(t, pool)
@@ -76,8 +79,8 @@ func TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone(t *testi
 			blocked: waitsOnBlocker(named),
 		},
 		{
-			name:    "an older answer arrives late",
-			answers: map[string]answer{named: {revision: 2}, hidden: {revision: 2, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
+			name:    "an older answer that admits arrives after the current refusal",
+			answers: map[string]answer{named: {revision: 2, eligible: true}, hidden: {revision: 2, eligible: true, shown: []string{blocker}}, free: {revision: 2, eligible: true}},
 			slots:   []string{free},
 			waiting: []string{named, hidden},
 			blocked: waitsOnBlocker(named),
@@ -449,6 +452,103 @@ func TestPendingAdmissionWaitsForTheRankedIssueAndReleasesARefusedCheckout(t *te
 	}
 }
 
+// TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant holds a P0 todo issue to the same prerequisites as any
+// other: the cap is full, so the P0 issue may start outside it, but it first reserves a slot and asks Dispatch for
+// its grant, and takes the slot and its architect only on Dispatch's grant. A refusal, a missing label or a blocked
+// issue gives it neither, and the issue holding the cap keeps its slot throughout.
+func TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant(t *testing.T) {
+	t.Parallel()
+	const holder, urgent = "LEGION-1", "LEGION-9"
+	for _, tc := range []struct {
+		name                       string
+		unlabelled, blocked, grant bool
+	}{
+		{name: "Dispatch grants the P0 issue", grant: true},
+		{name: "Dispatch refuses the P0 issue's grant"},
+		{name: "the P0 issue has no Legion label", unlabelled: true, grant: true},
+		{name: "Dispatch blocks the P0 issue", blocked: true, grant: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			p0Holder(t, pool, holder, "A", record.P1)
+			p0Queued(t, pool, urgent, "B", record.P0, func(issue *record.Issue) {
+				issue.LastDispatchSeq, issue.HandedOver = 1, !tc.unlabelled
+			})
+			seedNoRankRoute(t, pool)
+			admission := quiet(t, 1)
+			granted := false
+			admission.UseTaskAdmission(func(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+				view := dispatch.WorkflowSnapshot{Issue: key, Project: testProject, Revision: 1, Open: true, Labeled: true,
+					Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true}}
+				if key == urgent {
+					view.Status, view.Labeled = "todo", !tc.unlabelled
+					if tc.blocked {
+						view.Admission = dispatch.WorkflowAdmission{BlockedBy: []string{"LEGION-2"}}
+					}
+					if granted {
+						view.Revision, view.Status = 2, "in_progress"
+					}
+				}
+				return view, nil
+			}, func(string) {})
+			var asked []record.SlotReservation
+			admission.UseTaskGrantFence(func(_ context.Context, reservation record.SlotReservation) (int64, error) {
+				asked = append(asked, reservation)
+				if !tc.grant {
+					return 0, nil
+				}
+				granted = true
+				return 2, nil
+			})
+			pass := func(ctx context.Context) {
+				t.Helper()
+				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := admission.ReadTaskAdmission(t.Context(), []string{holder, urgent})
+			pass(read)
+			reserved, err := store.ReadOnly(t.Context(), pool, "read the P0 reservation", record.NewStore().SlotReservations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdsSlot(t, pool, urgent) || architectStarts(t, pool, urgent) != 0 {
+				t.Fatal("the P0 issue took a slot or an architect before Dispatch's grant")
+			}
+			wantReserved := !tc.unlabelled && !tc.blocked
+			if wantReserved != (len(reserved) == 1) || len(reserved) > 1 || wantReserved &&
+				(reserved[0].Issue != urgent || !reserved[0].MoveToActive || reserved[0].Revision != 1) {
+				t.Fatalf("reservations = %+v, want one that moves %s to in_progress at revision 1 = %t", reserved, urgent, wantReserved)
+			}
+			checked, err := admission.ReadTaskGrantChecks(read, reserved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pass(checked)
+			if wantReserved != (len(asked) == 1) || len(asked) > 1 {
+				t.Fatalf("Dispatch was asked for the grants %+v, want one = %t", asked, wantReserved)
+			}
+			wantSlot := wantReserved && tc.grant
+			if got := holdsSlot(t, pool, urgent); got != wantSlot {
+				t.Fatalf("the P0 issue holds a slot = %t, want %t", got, wantSlot)
+			}
+			if starts, want := architectStarts(t, pool, urgent), map[bool]int{true: 1}[wantSlot]; starts != want {
+				t.Fatalf("the P0 issue has %d architect starts, want %d", starts, want)
+			}
+			if !holdsSlot(t, pool, holder) {
+				t.Fatal("the issue holding the cap lost its slot to the P0 issue")
+			}
+			if rows, err := store.ReadOnly(t.Context(), pool, "read reservations after the grant", record.NewStore().SlotReservations); err != nil || len(rows) != 0 {
+				t.Fatalf("reservations after Dispatch answered = %+v (%v), want none", rows, err)
+			}
+		})
+	}
+}
+
 func testReturnedSlotAuthority(t *testing.T) {
 	const root, member = "LEGION-900", "LEGION-901"
 	for _, tc := range []struct {
@@ -463,6 +563,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 		wantSlot        bool
 		pastReview      bool
 		endedNativeWait bool
+		waitPass        bool
 		mirrorCatchesUp bool
 		localAdvances   bool
 		localNewer      bool
@@ -470,6 +571,7 @@ func testReturnedSlotAuthority(t *testing.T) {
 		{name: "ready work returns", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true},
 		{name: "ready native work returns from a retained merge with no positional slot binding", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, pastReview: true},
 		{name: "a released native wait ended before its queued deadline", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, endedNativeWait: true},
+		{name: "admission runs from the wait read when released native work returns", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, endedNativeWait: true, waitPass: true},
 		{name: "the local mirror catches up to the already checked revision", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, mirrorCatchesUp: true},
 		{name: "local work advances within the same checked revision", parent: root, revision: 8, eligible: true, ready: true, wantSlot: true, localAdvances: true},
 		{name: "a newer local revision invalidates the checked grant", parent: root, revision: 8, eligible: true, ready: true, localNewer: true},
@@ -578,6 +680,9 @@ func testReturnedSlotAuthority(t *testing.T) {
 			runPass := func(ctx context.Context) {
 				t.Helper()
 				if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					if tc.waitPass {
+						return admission.ReconcileTaskWait(ctx, tx, TaskWaitFacts{Issue: member, Runnable: tc.ready, ReleasedForWait: true})
+					}
 					_, err := admission.Apply(ctx, tx, intake.ControllerTick{})
 					return err
 				}); err != nil {

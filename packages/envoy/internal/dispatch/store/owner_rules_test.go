@@ -1,28 +1,138 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
 func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	t.Parallel()
 	background := context.Background()
 	system, request := openRequestProbe(t)
-	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "POST /probe", []OwnerRule{probeRule})
-	begin := func(t *testing.T) pgx.Tx {
+	ctx := WithOwnerRules(WithViewer(background, Viewer{Sees: []string{"PUB"}}), "POST /probe", []ownerrule.Rule{probeRule})
+	for name, open := range map[string]func(*testing.T) (pgx.Tx, error){
+		"begin": func(*testing.T) (pgx.Tx, error) { return request.Begin(ctx) },
+		"begin in turn": func(*testing.T) (pgx.Tx, error) {
+			return request.BeginInTurn(ctx, lockEach(IssueOwner("TRN-1")))
+		},
+		"begin in turn, whose opening reads as the owner and runs twice": func(t *testing.T) (pgx.Tx, error) {
+			holder, err := system.Pool.BeginInTurn(background, lockEach(IssueOwner("TRN-1")))
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = holder.Rollback(background) }()
+			var owned, own [][]int
+			tx, err := request.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				if err := AsOwnerIn(ctx, tx, probeRule, func(q Queryer) error {
+					owned = append(owned, readProbe(t, ctx, q))
+					return nil
+				}); err != nil {
+					return err
+				}
+				own = append(own, readProbe(t, ctx, tx))
+				err := LockOwner(ctx, tx, IssueOwner("TRN-1"))
+				_ = holder.Rollback(background)
+				return err
+			})
+			if all, seen := [][]int{{1, 2, 3}, {1, 2, 3}}, [][]int{{1}, {1}}; err == nil && !(reflect.DeepEqual(owned, all) && reflect.DeepEqual(own, seen)) {
+				t.Errorf("the openings read %v as the owner and %v as the request, want %v and %v", owned, own, all, seen)
+			}
+			return tx, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireOwnerRules(t, ctx, func(t *testing.T) pgx.Tx {
+				tx, err := open(t)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(background) })
+				return tx
+			})
+		})
+	}
+	t.Run("pool owner read", func(t *testing.T) {
+		if err := AsOwnerIn(ctx, request, probeRule, func(q Queryer) error {
+			if got := readProbe(t, ctx, q); !slices.Equal(got, []int{1, 2, 3}) {
+				t.Fatal(got)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := readProbe(t, ctx, request); !slices.Equal(got, []int{1}) {
+			t.Fatal(got)
+		}
+	})
+	t.Run("a read queued on a transaction of the owner switches no role", func(t *testing.T) {
+		tx, err := system.Pool.Begin(background)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(background) }()
+		batch := &pgx.Batch{}
+		if err := QueueReadAsOwner(background, tx, batch, probeRule, func(b *pgx.Batch) { b.Queue(probeRows) }); err != nil || batch.Len() != 1 {
+			t.Fatalf("queued %d statements (%v), want the read alone", batch.Len(), err)
+		}
+	})
+	t.Run("a connection that breaks after a refused operation", func(t *testing.T) {
 		tx, err := request.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(background) })
-		return tx
-	}
+		defer func() { _ = tx.Rollback(background) }()
+		refused := errors.New("operation refused")
+		err = AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error {
+			var ended bool
+			if err := system.Pool.QueryRow(background, `select pg_terminate_backend($1, 10000)`, int32(BackendPID(tx))).Scan(&ended); err != nil || !ended {
+				t.Fatalf("the transaction's connection did not end: %v", err)
+			}
+			return refused
+		})
+		if err == nil || errors.Is(err, refused) || !strings.Contains(err.Error(), "give the transaction its role back") || !strings.Contains(err.Error(), refused.Error()) {
+			t.Errorf("AsOwner answered %v, want the lost role, with the operation's refusal as text alone", err)
+		}
+	})
+	t.Run("a read of the pool under a rule that is not declared", func(t *testing.T) {
+		undeclared := WithOwnerRules(ctx, "GET /probe", nil)
+		if err := AsOwnerIn(undeclared, request, probeRule, func(Queryer) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) {
+			t.Errorf("AsOwnerIn answered %v, want ErrOwnerRuleNotDeclared", err)
+		}
+	})
+	t.Run("system write phase keeps system role", func(t *testing.T) {
+		if err := pgx.BeginFunc(background, system.Pool, func(tx pgx.Tx) error {
+			if err := RunWrite(background, tx, func(b *WriteBatch) error {
+				QueueAsOwner(b, probeRule, func(b *WriteBatch) { b.Queue("", `insert into rls_probe values (20, 'PRIV')`) })
+				return nil
+			}); err != nil {
+				return err
+			}
+			var role string
+			if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil {
+				return err
+			}
+			if IsRequestRole(role) {
+				t.Fatal("system transaction became request role")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func requireOwnerRules(t *testing.T, ctx context.Context, begin func(*testing.T) pgx.Tx) {
+	t.Helper()
 	t.Run("transaction and nested operation restore on callback error", func(t *testing.T) {
 		tx := begin(t)
 		failure := errors.New("operation refused")
@@ -63,8 +173,9 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 	})
 	t.Run("failed SQL rolls back", func(t *testing.T) {
 		tx := begin(t)
-		if err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, `select 1/0`); return err }); err == nil {
-			t.Fatal("operation succeeded")
+		err := AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, `select 1/0`); return err })
+		if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+			t.Errorf("AsOwner answered %v, want the statement's own error", err)
 		}
 		if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("failed owner operation left transaction open: %v", err)
@@ -76,10 +187,15 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			if got := readProbe(t, ctx, q); !slices.Equal(got, []int{1, 2, 3}) {
 				t.Fatal(got)
 			}
-			if err := q.QueryRow(ctx, `select id from rls_probe where id = 99`).Scan(new(int)); !errors.Is(err, pgx.ErrNoRows) {
+			if err := q.QueryRow(ctx, `select id from rls_probe where id = $1`, 99).Scan(new(int)); !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatal(err)
 			}
-			return nil
+			return AsOwnerIn(ctx, q, probeRule, func(q Queryer) error {
+				if got := readProbe(t, ctx, q); !slices.Equal(got, []int{1, 2, 3}) {
+					t.Errorf("the rule inside the rule read %v, want every row", got)
+				}
+				return nil
+			})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -96,17 +212,21 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("pool owner read", func(t *testing.T) {
-		if err := AsOwnerIn(ctx, request, probeRule, func(q Queryer) error {
-			if got := readProbe(t, ctx, q); !slices.Equal(got, []int{1, 2, 3}) {
-				t.Fatal(got)
-			}
-			return nil
-		}); err != nil {
+	t.Run("a read queued as the owner leaves the rest of its batch to the request", func(t *testing.T) {
+		tx := begin(t)
+		var before, owned, after []int
+		into := func(ids *[]int) func(pgx.Row) error { return func(row pgx.Row) error { return row.Scan(ids) } }
+		batch := &pgx.Batch{}
+		batch.Queue(probeRows).QueryRow(into(&before))
+		if err := QueueReadAsOwner(ctx, tx, batch, probeRule, func(b *pgx.Batch) { b.Queue(probeRows).QueryRow(into(&owned)) }); err != nil {
 			t.Fatal(err)
 		}
-		if got := readProbe(t, ctx, request); !slices.Equal(got, []int{1}) {
-			t.Fatal(got)
+		batch.Queue(probeRows).QueryRow(into(&after))
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(before, []int{1}) || !slices.Equal(owned, []int{1, 2, 3}) || !slices.Equal(after, []int{1}) {
+			t.Fatalf("the batch read %v, then %v as the owner, then %v", before, owned, after)
 		}
 	})
 	t.Run("write phase restores before ordinary SQL", func(t *testing.T) {
@@ -135,6 +255,10 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		if err := AsOwner(undeclared, tx, probeRule, func(pgx.Tx) error { t.Error("undeclared callback ran"); return nil }); !errors.Is(err, ErrOwnerRuleNotDeclared) || !strings.Contains(err.Error(), "GET /probe") {
 			t.Fatal(err)
 		}
+		batch := &pgx.Batch{}
+		if err := QueueReadAsOwner(undeclared, tx, batch, probeRule, func(*pgx.Batch) { t.Error("undeclared callback ran") }); !errors.Is(err, ErrOwnerRuleNotDeclared) || batch.Len() != 0 {
+			t.Errorf("QueueReadAsOwner answered %v and queued %d statements, want ErrOwnerRuleNotDeclared and none", err, batch.Len())
+		}
 		if err := checkOwnerRule(undeclared, probeRule); !errors.Is(err, ErrOwnerRuleNotDeclared) {
 			t.Fatal(err)
 		}
@@ -147,26 +271,6 @@ func TestAnOwnerRuleRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
 		}
 		if got := readProbe(t, ctx, tx); slices.Contains(got, 30) {
 			t.Fatal("partial undeclared batch ran")
-		}
-	})
-	t.Run("system write phase keeps system role", func(t *testing.T) {
-		if err := pgx.BeginFunc(background, system.Pool, func(tx pgx.Tx) error {
-			if err := RunWrite(background, tx, func(b *WriteBatch) error {
-				QueueAsOwner(b, probeRule, func(b *WriteBatch) { b.Queue("", `insert into rls_probe values (20, 'PRIV')`) })
-				return nil
-			}); err != nil {
-				return err
-			}
-			var role string
-			if err := tx.QueryRow(background, `select current_user::text`).Scan(&role); err != nil {
-				return err
-			}
-			if role == RequestRole {
-				t.Fatal("system transaction became request role")
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
 		}
 	})
 }
@@ -191,7 +295,7 @@ type ownerCountingTx struct {
 	count *int
 }
 
-func (q ownerCountingTx) WithOwnerReads(ctx context.Context, rule OwnerRule, fn func(Queryer) error) error {
+func (q ownerCountingTx) WithOwnerReads(ctx context.Context, rule ownerrule.Rule, fn func(Queryer) error) error {
 	return AsOwnerIn(ctx, q.Tx, rule, func(authorized Queryer) error {
 		return fn(ownerCountingReader{Queryer: authorized, count: q.count})
 	})
@@ -201,7 +305,7 @@ func TestOwnerReadProviderPreservesTransactionDecorator(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, request := openRequestProbe(t)
-	ctx = WithOwnerRules(WithViewer(ctx, Viewer{Sees: []string{"PUB"}}), "GET /decorated", []OwnerRule{probeRule})
+	ctx = WithOwnerRules(WithViewer(ctx, Viewer{Sees: []string{"PUB"}}), "GET /decorated", []ownerrule.Rule{probeRule})
 	tx, err := request.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

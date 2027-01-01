@@ -397,7 +397,7 @@ func TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn(t *testing.T) {
 	}
 	cacheUsed := func(t *testing.T, comment string) bool {
 		t.Helper()
-		exec(t, "SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		return read(t, telemetrytest.Admin, "SELECT ProfileEvents['QueryConditionCacheMisses'] + ProfileEvents['QueryConditionCacheHits'] > 0 "+
 			"FROM system.query_log WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND user = '"+probe.User+"'") == "1"
 	}
@@ -454,7 +454,7 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 	t.Run("NoReuse", func(t *testing.T) {
 		hits := func(t *testing.T, comment string) string {
 			t.Helper()
-			exec(t, "SYSTEM FLUSH LOGS")
+			store.FlushLogs(t)
 			return read(t, telemetrytest.Admin, "SELECT groupArray(ProfileEvents['QueryConditionCacheHits']) FROM (SELECT * FROM system.query_log "+
 				"WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND query NOT LIKE '%system.query_log%' ORDER BY event_time_microseconds)")
 		}
@@ -471,7 +471,7 @@ VALUES ('%s', 'second', 3, '', '', 0, 0)`, at2))
 		for range 3 {
 			read(t, telemetrytest.Admin, control)
 		}
-		exec(t, "SYSTEM FLUSH LOGS")
+		store.FlushLogs(t)
 		reads, hit := 0, 0
 		answer := read(t, telemetrytest.Admin, "SELECT count(), sum(ProfileEvents['QueryConditionCacheHits']) FROM system.query_log "+
 			"WHERE position(query, '"+comment+"') > 0 AND type = 'QueryFinish' AND query NOT LIKE '%system.query_log%'")

@@ -8,6 +8,7 @@ interface ComposerEscapeInput {
   readonly dormant: boolean;
   readonly outlined: boolean;
   readonly replyTo: ReplyTarget | null;
+  readonly standing: boolean;
   readonly endTargetNow: RefObject<() => void>;
   readonly cancelReplyNow: RefObject<() => void>;
   readonly closeOrAskNow: RefObject<() => void>;
@@ -18,6 +19,7 @@ export function useComposerEscape({
   dormant,
   outlined,
   replyTo,
+  standing,
   endTargetNow,
   cancelReplyNow,
   closeOrAskNow,
@@ -34,6 +36,7 @@ export function useComposerEscape({
         return;
       }
       if (replyTo !== null) {
+        if (standing) return;
         event.preventDefault();
         cancelReplyNow.current();
         return;
@@ -43,5 +46,5 @@ export function useComposerEscape({
     };
     form.addEventListener("keydown", handleEscape);
     return () => form.removeEventListener("keydown", handleEscape);
-  }, [cancelReplyNow, closeOrAskNow, dormant, endTargetNow, formRef, outlined, replyTo]);
+  }, [cancelReplyNow, closeOrAskNow, dormant, endTargetNow, formRef, outlined, replyTo, standing]);
 }

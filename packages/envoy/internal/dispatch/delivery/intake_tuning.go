@@ -1,8 +1,8 @@
 package delivery
 
 import (
-	"cmp"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -11,33 +11,26 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type intakeTuning struct {
+	intakeHooks
+
 	repository              string
 	messageTimeout          time.Duration
 	maxAckPending           int
 	ackLanding              time.Duration
 	stopBudget              time.Duration
-	takeDeadline            clock.Deadline
-	hooks                   intakeHooks
 	clock                   intakeClock
 	callClock               intakeClock
-	mergedHeadClock         clock.Clock
 	headWriteMaxDeliveries  uint64
 	headWriteRedeliverAfter time.Duration
 	createDurable           func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error)
 	fallbackRetry           time.Duration
 	callWait                atomic.Int64
 	drainWait               atomic.Int64
-	stopArmed               atomic.Pointer[func()]
-	beforeRelease           atomic.Pointer[func()]
-	attempted               atomic.Pointer[func(d *heldDurable)]
-	retrying                atomic.Pointer[func(d *heldDurable, wait time.Duration)]
-	checked                 atomic.Pointer[func()]
-	awaitingSettings        atomic.Pointer[func()]
-	settingsWaiting         atomic.Pointer[func(retrying bool)]
-	recordWatchAttached     atomic.Pointer[func()]
+	metrics                 *intakeMetrics
 	log                     *slog.Logger
 }
 
@@ -49,7 +42,6 @@ func newIntakeTuning() *intakeTuning {
 		stopBudget:              intakeStopBudget,
 		clock:                   clock.Real(),
 		callClock:               clock.Real(),
-		mergedHeadClock:         clock.Real(),
 		headWriteMaxDeliveries:  headWriteMaxDeliveries,
 		headWriteRedeliverAfter: headWriteRedeliverAfter,
 		createDurable:           addDurable,
@@ -76,47 +68,83 @@ func WithIntakeRepository(repository string) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.repository = repository }
 }
 
-// WithTakeDeadline ends each try to take the durable's hold, its read and its take, at deadline in
-// place of production's bound from the try's start (intakeTuning.takeDeadline). Every process passes
-// it, and only a test process gives it a deadline other than the zero value
-// (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its own waits give up.
-func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
-	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+// WithMetrics counts its durables' starts moved back after the stream lost messages and the age of
+// their ack floors on registry. Without it, or with a nil registry, nothing is counted.
+func WithMetrics(registry *metrics.Registry) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.metrics = newIntakeMetrics(registry) }
 }
 
-// IntakeLimits lowers the delivery intake's head-write bounds for a test build of the server
-// (cmd/dispatch's build settings): the deliveries an envelope whose own write failed gets before
-// the intake keeps what failed or gives it up (headWriteMaxDeliveries), and the delay of each of
-// its hand-backs (headWriteRedeliverAfter). A zero field keeps production's bound, so the zero
-// IntakeLimits is production's.
-type IntakeLimits struct {
-	HeadWriteMaxDeliveries  uint64
-	HeadWriteRedeliverAfter time.Duration
+// intakeMetrics is what the GitHub intake and its held durables count. Its methods count nothing
+// on a nil *intakeMetrics.
+type intakeMetrics struct {
+	startPastEnd *metrics.Counter
+
+	mu        sync.Mutex
+	floorAges map[string]int64
 }
 
-// WithIntakeLimits runs the intakes under limits.
-func WithIntakeLimits(limits IntakeLimits) IntakeOption {
-	return func(tuning *intakeTuning) {
-		tuning.headWriteMaxDeliveries = cmp.Or(limits.HeadWriteMaxDeliveries, tuning.headWriteMaxDeliveries)
-		tuning.headWriteRedeliverAfter = cmp.Or(limits.HeadWriteRedeliverAfter, tuning.headWriteRedeliverAfter)
+// One registry gets one set of series however many intakes or tunings count on it.
+var intakeMetricsByRegistry sync.Map
+
+func newIntakeMetrics(registry *metrics.Registry) *intakeMetrics {
+	if registry == nil {
+		return nil
 	}
-}
-
-// WithMergedHeadClock sets the clock that the merged-head reader's settler key scan, bounded by
-// cistore.RecordWait, runs on: clock.Real() unless a test gives one, and when c is nil.
-func WithMergedHeadClock(c clock.Clock) IntakeOption {
-	return func(tuning *intakeTuning) {
-		if c != nil {
-			tuning.mergedHeadClock = c
+	made, _ := intakeMetricsByRegistry.LoadOrStore(registry, sync.OnceValue(func() *intakeMetrics {
+		m := &intakeMetrics{
+			startPastEnd: registry.NewCounter("dispatch_delivery_start_past_end_total",
+				"Take-over attempts that move a durable's start back to the stream's first message because the stream lost messages the durable was handed (a one-copy stream that ends before them, or a later message stored after the first answer); an attempt whose create fails and is retried counts again"),
+			floorAges: map[string]int64{},
 		}
+		registry.NewGaugeSetFunc("dispatch_delivery_ack_floor_age_seconds",
+			"Seconds since the stream stored the oldest message a held durable waits on (the first message the stream holds after its ack floor under its filters, read after the durable and not as one snapshot with it), by this process's clock, by durable; 0 when none is pending, when this process holds no durable, and after it stops or loses its hold; no series for a durable whose last check could not read the durable or that message, or found it delivering to another subscription",
+			m.floorAgeSamples)
+		return m
+	}))
+	return made.(func() *intakeMetrics)()
+}
+
+func (m *intakeMetrics) startedPastEnd(name string) {
+	if m != nil {
+		m.startPastEnd.Inc([2]string{"name", name}, [2]string{"moved_to", "first"})
 	}
+}
+
+func (m *intakeMetrics) ackFloorAge(name string, age time.Duration) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.floorAges[name] = int64(age / time.Second)
+}
+
+// noFloorAge drops the floor-age sample of durable name, for a check that could not read the age or
+// found the durable delivering to another subscription: the gauge then has no series for it, rather
+// than the sample of a check before.
+func (m *intakeMetrics) noFloorAge(name string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.floorAges, name)
+}
+
+func (m *intakeMetrics) floorAgeSamples() []metrics.GaugeSample {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	samples := make([]metrics.GaugeSample, 0, len(m.floorAges))
+	for name, age := range m.floorAges {
+		samples = append(samples, metrics.GaugeSample{Labels: [][2]string{{"name", name}}, Value: age})
+	}
+	return samples
 }
 
 func (t *intakeTuning) holdSchedule() (ttl, renew, poll time.Duration) {
-	if ttl, renew, poll, short := t.hooks.shortSchedule(); short {
-		return ttl, renew, poll
-	}
-	return intakeHoldTTL, intakeHoldRenew, durableBindInterval
+	ttl, renew, poll = intakeHoldTTL, intakeHoldRenew, durableBindInterval
+	t.runAfterHoldSchedule(&ttl, &renew, &poll)
+	return ttl, renew, poll
 }
 
 func tunedBy(options []IntakeOption) *intakeTuning {

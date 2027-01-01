@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
@@ -336,7 +336,9 @@ test("a recipient that took the message as its turn is offered no retry once its
   const page = renderBroadcast(broadcast([taken]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
-    expect(row.textContent).toContain("Failed: listener closed");
+    expect(row.textContent).toContain(
+      "Accepted as a turn of the live conversation. The attempt failed: listener closed"
+    );
     expect(within(row).queryByText(/deliver it twice/)).not.toBeInTheDocument();
     expect(within(row).queryAllByRole("button")).toHaveLength(0);
   } finally {
@@ -433,11 +435,12 @@ test("a failed attempt's retry row holds a mode the recipient does not take, and
   ]);
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
-    await waitFor(() =>
-      expect(within(row).getByRole("button", { name: "Use BTW instead" })).toBeDisabled()
-    );
-    expect(within(row).getByText(wholeText("Planner does not support BTW."))).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Retry" })).toBeEnabled();
+    const reason = "Planner does not support BTW.";
+    const refused = within(row).getByRole<HTMLButtonElement>("button", { name: "Use BTW instead" });
+    await waitFor(() => expect(heldNotDisabled(refused, "Use BTW instead")).toBe(true));
+    expect(refused).toHaveAccessibleDescription(reason);
+    expect(within(row).getByText(wholeText(reason))).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Retry" })).not.toHaveAttribute("aria-disabled");
   } finally {
     page.view.unmount();
     page.restore();

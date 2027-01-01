@@ -53,17 +53,18 @@
   flex-wrap: wrap;
   gap: 8px;
   width: min(420px, calc(100vw - 32px));
-  padding: 16px;
   transform: translateX(-50%);
-  border: 1px solid var(--color-border);
-  border-radius: 8px;
-  background: var(--color-surface);
-  color: var(--color-text);
-  box-shadow: 0 8px 32px var(--color-contents-shadow);
 }
 
 .proof-link-box > .proof-link-field {
   flex: 1 1 100%;
+}
+
+.proof-tab-stays {
+  position: fixed;
+  z-index: var(--layer-popup);
+  max-width: min(28rem, calc(100vw - 16px));
+  pointer-events: none;
 }
 
 @media (any-pointer: coarse) and (min-width: 48rem) {
@@ -325,8 +326,7 @@
   padding: 4px 8px;
   background: var(--color-selection-bar);
   color: var(--color-selection-bar-ink);
-  /* biome-ignore lint/plugin: the theme has no variable for a full round. */
-  border-radius: 9999px;
+  border-radius: 8px;
   border: 1px solid var(--color-selection-bar-tint);
   box-shadow: 0 6px 18px var(--color-contents-shadow);
   font-size: 12px;
@@ -337,7 +337,27 @@
   top: auto;
   bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   transform: translateX(-50%);
+  flex-wrap: wrap;
+  justify-content: center;
+  width: max-content;
   max-width: calc(100vw - 24px);
+}
+
+.dispatch-action-bar[data-touch="true"] button {
+  white-space: nowrap;
+}
+
+.dispatch-action-bar > [role="status"] {
+  max-width: 40ch;
+  padding-inline: 4px 8px;
+}
+
+.milkdown .ProseMirror .selectedCell {
+  background-color: color-mix(in oklab, Highlight 40%, transparent);
+}
+
+.milkdown .ProseMirror .selectedCell *::selection {
+  background-color: transparent;
 }
 
 span[data-dispatch="ask"] {

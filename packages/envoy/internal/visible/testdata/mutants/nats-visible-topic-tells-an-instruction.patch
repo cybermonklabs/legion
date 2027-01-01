@@ -1,0 +1,14 @@
+# nats-visible-topic-tells-an-instruction: a topic that any sender can write into a text makes a message vanish as an instruction to another session.
+# package: ./internal/visible/
+# must fail: TestJudge/instruction-topic-alone-names-the-replaced-session
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -555,7 +555,7 @@
+ 	if len(sessions) == 0 {
+ 		return false
+ 	}
+-	return slices.ContainsFunc([]string{c.frame.Subject(), c.origin}, func(subject string) bool {
++	return slices.ContainsFunc([]string{c.frame.Subject(), c.origin, c.text.Topic}, func(subject string) bool {
+ 		to := InputSession(subject)
+ 		return to != "" && slices.Contains(sessions, to)
+ 	})
