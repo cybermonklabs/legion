@@ -307,3 +307,49 @@ func TestALiveRootArchitectWhoseRowNamesNoEntryAsksAndIsRaisedItsFirstEntryAndQu
 			again.Entry, again.EntryRaisedAt, raised.Entry, raised.EntryRaisedAt)
 	}
 }
+
+func TestTheLiftOfAStopQueuesTheStepAnArchitectWasNotGivenAndRaisesNone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		seed   func(t *testing.T, pool *pgxpool.Pool) claim.Token
+		queued bool
+		sent   bool
+		starts int
+	}{
+		{name: "behind its step", sent: true, starts: 1,
+			seed: func(t *testing.T, pool *pgxpool.Pool) claim.Token {
+				return seedRootArchitect(t, pool, seededEntry-1, true)
+			}},
+		{name: "behind its step, whose start is queued", queued: true, starts: 1,
+			seed: func(t *testing.T, pool *pgxpool.Pool) claim.Token {
+				return seedRootArchitect(t, pool, seededEntry-1, true)
+			}},
+		{name: "that was given its step",
+			seed: func(t *testing.T, pool *pgxpool.Pool) claim.Token {
+				return seedRootArchitect(t, pool, seededEntry, true)
+			}},
+		{name: "with no recorded step", seed: seedRootArchitectOfNoEntry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			token := tc.seed(t, pool)
+			if tc.queued {
+				sendArchitectStartNow(t, pool, engine)
+			}
+			var sent bool
+			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				sent, err = engine.ArchitectStoppedEntry(ctx, tx, entryIssue, token)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if starts := architectStarts(t, pool); sent != tc.sent || len(starts) != tc.starts {
+				t.Fatalf("the lift of the stop of an architect %s sent a start: %t, and its starts are %+v; want %t and %d", tc.name, sent, starts, tc.sent, tc.starts)
+			}
+		})
+	}
+}
