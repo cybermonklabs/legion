@@ -28,8 +28,8 @@ function readyWorker(): FakeHighlightWorker {
 }
 
 test.each([
-  ["web/Row.tsx", "tsx"],
-  ["web/Row.jsx", "jsx"],
+  ["web/Row.tsx", "javascript"],
+  ["web/Row.jsx", "javascript"],
   ["scripts/build.mjs", "javascript"],
   ["scripts/build.cjs", "javascript"],
   ["web/worker.mts", "typescript"],

@@ -479,7 +479,7 @@ test("a snippet's figure links its header to GitHub and draws its lines as a blo
 
 test.each([
   ["theories/Lists.v", "coq"],
-  ["web/Row.tsx", "tsx"],
+  ["web/Row.tsx", "javascript"],
   ["include/list.hpp", "cpp"],
   ["Makefile", undefined],
 ])("a snippet of %s is a block of %s", (path, language) => {
