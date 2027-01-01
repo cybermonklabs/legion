@@ -12,7 +12,8 @@ import (
 
 type unnamedFact struct{ intake.DispatchIssue }
 
-func TestEachEventOfATypeTheWorkflowDoesNotNameLeavesOneErrorLineWithItsID(t *testing.T) {
+//nolint:paralleltest // slog.SetDefault changes the whole process's logger, which ApplyFact writes to.
+func TestAFactOfATypeTheWorkflowDoesNotNameLeavesOneErrorLine(t *testing.T) {
 	var logged bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelError})))
