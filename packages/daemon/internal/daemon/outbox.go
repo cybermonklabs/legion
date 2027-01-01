@@ -3295,7 +3295,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			r.log.Info("outbox start finished without launching: its claim is a tree root architect's that spent a failure budget, "+
 				"and only a person's retry or re-admission, or the controller's retry, starts it again",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "claim", token, "failure", machine.Claim().Failure, "entry", payload.Entry)
-			return r.owedRowDropped(ctx, issue.Key, payload)
+			return nil
 		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
