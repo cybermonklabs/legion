@@ -128,6 +128,10 @@ func twoReplicaStore(t *testing.T, fixture storeFixture, wait ddlWait) *telemetr
 				t.Fatalf("%s\x27s restored ledger differs from the embedded schema\x27s %d migrations:\n%s\nwant:\n%s", server, len(migrations), held, ledger.String())
 			}
 		}
+		admin := store.ServerClient(t, store.Servers()[0], telemetrytest.Admin)
+		if err := admin.Exec(t.Context(), "REVOKE INSERT ON events.bus_in FROM legion_bus_writer"); err != nil {
+			t.Fatalf("plant: revoke the event-bus grant: %v", err)
+		}
 		requireRestoredReplicasEqualLiveMigration(t, store)
 	}
 	applied := store.MigrateSchema(t)
