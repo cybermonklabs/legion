@@ -1,3 +1,4 @@
+import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -5,6 +6,7 @@ import {
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Badge, Field, Input, Kbd, Listbox, ListboxGroup, ListboxRow } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,9 +23,7 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
