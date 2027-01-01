@@ -25,7 +25,7 @@ bash scripts/e2e/issue-create-clients.sh
 
 It never runs on push or on a pull request and is not a required check.
 
-The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
+The script builds the previous release as the producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.
 It reuses that compiled driver and producer for the baseline and all eight independent controls.
 Controls run serially.
 Each real-process run keeps the receiver proof's `-test.timeout 12m` bound.
@@ -40,8 +40,8 @@ Bun uses `BUN_INSTALL_CACHE_DIR` and Playwright uses `PLAYWRIGHT_BROWSERS_PATH` 
 Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
 No container, deployed service or private credential is needed.
 
-`BASE_COMMIT` selects the compatible pre-migration producer, defaulting to `8d2eb38266121b187acf5710b430b5fb2e18a838`.
-That binary must support the real consent and personal-token APIs and must not carry migration `20261211035406`.
+`BASE_COMMIT` selects the producer, defaulting to `PREVIOUS_RELEASE_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`.
+That binary must support the real consent and personal-token APIs.
 `BASE_BIN`, `DISPATCH_BIN`, `BROKER_BIN`, `WEB_DIST`, `CHROMIUM` and `RELEASED_CLI_TGZ` can supply existing inputs.
 The controls still rebuild the components their patch touches from a private source copy.
 `--baseline-only` runs the real client matrix without the eight controls and does not represent the complete check.
@@ -57,10 +57,10 @@ Candidate Dispatch and broker binaries are unreleased source builds and are reco
 
 `TestIssueCreateClientsLive` uses `storetest.Empty`, `startDispatchProcessWith` and `issueCreateBroker` on one loopback database across three real server boots.
 
-1. The pre-migration producer boots first without migration `20261211035406` and mints all five old writing-token scope sets through `POST /api/v2/me/agent-tokens`, with no manual `agent_tokens` row seeding.
+1. The previous release boots first and mints all five writing-token scope sets without `issue-create` through `POST /api/v2/me/agent-tokens`, with no manual `agent_tokens` row seeding.
 The driver snapshots every `agent_tokens` scope row before the upgrade.
 
-2. The candidate's `migrate` applies migration `20261211035406`, its server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, and the driver verifies that every `agent_tokens` scope row matches the pre-migration snapshot.
+2. The candidate's `migrate` applies the migrations that the previous release lacks, its server boots with `DISPATCH_ISSUE_CREATE_SCOPE=off`, and the driver verifies that every `agent_tokens` scope row matches the snapshot.
 The verified released `@sjawhar/pi-envoy@21.115.0` CLI creates one issue per unchanged old token and records the wire status, user agent, issue list, actor metadata and durable counts.
 
 3. The candidate server boots with `DISPATCH_ISSUE_CREATE_SCOPE=on` and the built dashboard behind a streaming-capable Go reverse proxy.
@@ -96,7 +96,7 @@ This driver alone applies the other patches.
 | Patch | Mutation | Required failed live assertions |
 | --- | --- | --- |
 | `signin-scopes` | Removes `issue-create` from advertised `DISPATCH_SIGN_IN_SCOPES` while staying type-correct | `cli-consent-grants-exactly-issue-create` |
-| `old-constraint` | Removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) in migration `20261222194902`, the newest migration that sets it; a later migration that sets that constraint again puts `issue-create` back on the real migration path, so the patch must move to that migration | `api-v2-mint-issue-create-only` |
+| `old-constraint` | Appends a migration, later than every real one, that removes `issue-create` from the `agent_tokens.scopes` check constraint (`agent_tokens_scopes_check`) | `api-v2-mint-issue-create-only` |
 | `edit-drops` | Drops `issue-create` in `updateAgentTokenScopesFrom` (shared by v1 and v2 token PATCH) | `api-v2-restore-stored`, `api-v2-restored-v1-creates-once`, `api-v2-restored-v2-creates-once` |
 | `read-beside` | Omits `issue-create` from `tokenScopes` read-beside-write refusal | `api-v2-read-plus-issue-create-refuses` |
 | `p0` | Lets `issue-create` pass `makesP0WithoutScope` | `issue-create-only-v1-p0-refuses`, `issue-create-only-v2-p0-refuses` |

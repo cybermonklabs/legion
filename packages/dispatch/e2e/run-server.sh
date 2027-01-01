@@ -256,6 +256,8 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
+covered_migrations_build="${DISPATCH_E2E_COVERED_MIGRATIONS_BUILD:-}"
+
 spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 
 settle_delay="${DISPATCH_TEST_SETTLE_DELAY:-250ms}"
@@ -419,6 +421,11 @@ fi
 
 migrate_env=()
 if (cd "$envoy_dir" && env -i "${iap_env[@]}" "$server_bin" migrate --help >/dev/null 2>&1); then
+  if [ -n "$covered_migrations_build" ]; then
+    DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
+      bash "$run_server_dir/migrate-database.sh" \
+        "$covered_migrations_build/envoy-dispatch" "$database_url" "$covered_migrations_build/web"
+  fi
   DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
     bash "$run_server_dir/migrate-database.sh" \
       "$server_bin" "$database_url" "$web_dist" "${parent_status_rule_env[@]}" "${iap_env[@]}"

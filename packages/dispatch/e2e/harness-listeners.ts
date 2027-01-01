@@ -109,7 +109,7 @@ function dispatchListeners(): HarnessListener[] {
   } as const;
   const dispatchB = {
     ...dispatchServer,
-    env: inputs("b", webDistB, binaryB),
+    env: { ...inputs("b", webDistB, binaryB), DISPATCH_E2E_COVERED_MIGRATIONS_BUILD: "" },
     heldAhead,
     id: "dispatch-b",
     key: "dispatchB",

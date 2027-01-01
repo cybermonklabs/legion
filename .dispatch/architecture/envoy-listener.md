@@ -22,6 +22,7 @@ depends_on:
   envoy-client: runtime
   envoy-eventline: build
   envoy-intake: build
+  envoy-read-service: build
   envoy-role-service: build
   pi-envoy: runtime
   release-engineering: runtime

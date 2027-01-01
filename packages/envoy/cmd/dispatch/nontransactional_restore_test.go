@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -125,6 +126,18 @@ type restoreWireConnection struct {
 	gated      bool
 }
 
+type flushingReader struct {
+	from io.Reader
+	to   *bufio.Writer
+}
+
+func (r flushingReader) Read(b []byte) (int, error) {
+	if err := r.to.Flush(); err != nil {
+		return 0, err
+	}
+	return r.from.Read(b)
+}
+
 func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, network, upstream string, id int, migration pgmigrate.Migration) {
 	defer client.Close()
 	first, cancelRequest, err := restoreStartup(client)
@@ -170,8 +183,10 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 		client.Close()
 		<-clientDone
 	}()
+	forward := bufio.NewWriter(client)
+	answers := bufio.NewReader(flushingReader{server, forward})
 	for {
-		frame, err := restoreFrame(server)
+		frame, err := restoreFrame(answers)
 		if err != nil {
 			return
 		}
@@ -191,6 +206,9 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 		}
 		state.mu.Unlock()
 		if hold {
+			if err := forward.Flush(); err != nil {
+				return
+			}
 			g.mu.Lock()
 			if g.restoreConn == 0 {
 				g.restoreConn = id
@@ -205,7 +223,7 @@ func (g *restoreResponseGate) serve(ctx context.Context, client net.Conn, networ
 				return
 			}
 		}
-		if _, err := client.Write(frame); err != nil {
+		if _, err := forward.Write(frame); err != nil {
 			return
 		}
 	}
