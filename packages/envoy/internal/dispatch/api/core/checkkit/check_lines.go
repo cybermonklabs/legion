@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // CheckLinesAsk names one read of where each check of an issue stands. Reader is the person or the
@@ -149,6 +150,7 @@ func (read lineRead) now(ctx context.Context, ask CheckLinesAsk, repo core.Repos
 	defer finishLearning()
 	defer release()
 	reader := NewComparisonReader(read.server.Server, ask.At, ask.ReadOnly, map[string]core.RepositoryAnswer{ask.Issue: repo})
+	reader.ShareGitHubFacts(ctx)
 	reader.readsAhead = true
 	reader.resultBases = !named && slices.ContainsFunc(read.checks, func(check displaymodel.CheckBlock) bool {
 		return check.When == CheckWhenAfterMerge && len(read.groups[check.BlockID]) != 0
@@ -156,6 +158,7 @@ func (read lineRead) now(ctx context.Context, ask CheckLinesAsk, repo core.Repos
 	if err := read.wordsAhead(ctx, reader); err != nil {
 		return nil, err
 	}
+	ctx = store.WithBackgroundPass(ctx)
 	reader.Learn(ctx, read.grouped())
 	finishLearning()
 	want, err := read.choose(ctx, reader)

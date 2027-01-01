@@ -329,6 +329,20 @@ func TestALineLearnsThePullRequestThatGitHubAloneKnows(t *testing.T) {
 	r.beside(t, issue, "", true, false, nil)
 }
 
+func TestCheckLinesShareWhatGitHubAnsweredWithTheOtherReadsOfARequest(t *testing.T) {
+	t.Parallel()
+	r := newLinesRig(t, nil)
+	linesOpenIssue(t, r)
+	issue, _ := linesMergedIssue(t, r)
+	facts := checkkit.NewGitHubFacts()
+	if _, err := checkkit.Of(r.Served.Server).ReadCheckLines(checkkit.WithGitHubFacts(t.Context(), facts), checkkit.CheckLinesAsk{Issue: issue, Reader: model.Viewer{All: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts.Defaults)+len(facts.HoldAnswers)+len(facts.Commits) == 0 {
+		t.Error("the read of the lines kept no answer of GitHub for the other reads of its request")
+	}
+}
+
 func TestCheckLinesRefuseACommitThatTheyCannotJudgeAt(t *testing.T) {
 	t.Parallel()
 	r := newLinesRig(t, nil)
