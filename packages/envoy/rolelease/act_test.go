@@ -89,7 +89,6 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 		{"a session of its project", heldBy(), session("s2", "ACME"), private, native.LeaseResultLease},
 		{"a session that works elsewhere", works, session("s2", "ACME"), private, native.LeaseResultNoLease},
 		{"a session that works elsewhere, on a public project", works, session("s2", "ACME"), everyoneSees, native.LeaseResultLease},
-		{"a session that works elsewhere, while nobody can say on what", works, session("s2", "ACME"), nobodyKnows, native.LeaseResultUnavailable},
 		{"a session that names no project", projectless, session("s2", "ACME"), private, native.LeaseResultLease},
 		{"a session that names no project, through an edge listener", projectless, throughEdge, everyoneSees, native.LeaseResultNoLease},
 		{"a session of the edge listener's project, through it", heldBy(), throughEdge, everyoneSees, native.LeaseResultLease},
@@ -134,9 +133,9 @@ func TestTheHolderIsNamedOnlyToWhoSeesIt(t *testing.T) {
 	}
 }
 
-// TestAnUnknownStateLeavesTheEpochToWhoSeesTheHolder reads a role that is held while nobody can say whether its
-// holder is live.
-func TestAnUnknownStateLeavesTheEpochToWhoSeesTheHolder(t *testing.T) {
+// TestAnUnknownHolderLeavesTheEpochToASession reads a role that is held while nobody can say whether its holder is
+// live, and then one whose holder is live while nobody can say whether the session sees it.
+func TestAnUnknownHolderLeavesTheEpochToASession(t *testing.T) {
 	works := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = seeing("CORE") })
 	throughEdge := session("s2", "ACME")
 	throughEdge.Ceiling = seeing("ACME")
@@ -153,7 +152,7 @@ func TestAnUnknownStateLeavesTheEpochToWhoSeesTheHolder(t *testing.T) {
 		{"the holder itself, which no longer sees the project", heldBy(), session("s1", "CORE"), private, native.LeaseResultUnavailable, oldEpoch},
 		{"a listener that names nobody", heldBy(), rolelease.Caller{Kind: rolelease.CallerListener, SeesAll: true}, everyoneSees, native.LeaseResultUnavailable, oldEpoch},
 		{"a session that does not see the holder", works, session("s2", "ACME"), private, native.LeaseResultNoLease, 0},
-		{"a session, while nobody can say whether it sees the holder", works, session("s2", "ACME"), nobodyKnows, native.LeaseResultUnavailable, 0},
+		{"a session, while nobody can say whether it sees the holder", works, session("s2", "ACME"), nobodyKnows, native.LeaseResultUnavailable, oldEpoch},
 		{"a session, while nobody can say whether it sees the project", heldBy(), session("s2", "CORE"), nobodyKnows, native.LeaseResultUnavailable, 0},
 		{"a daemon", heldBy(), rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}, private, native.LeaseResultUnavailable, 0},
 		{"Dispatch", heldBy(), rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}, private, native.LeaseResultUnavailable, 0},
@@ -162,6 +161,10 @@ func TestAnUnknownStateLeavesTheEpochToWhoSeesTheHolder(t *testing.T) {
 		if read.Result != row.want || read.HolderEpoch != row.epoch || read.Holder != nil {
 			t.Errorf("%s: %+v with holder %+v", row.what, read, read.Holder)
 		}
+	}
+	read := rolelease.ReadHolder(facts(works, seen(0)), session("s2", "ACME"), nobodyKnows)
+	if read.Result != native.LeaseResultUnavailable || read.HolderEpoch != oldEpoch || read.Holder != nil {
+		t.Errorf("a session, while nobody can say whether it sees a holder that is live: %+v with holder %+v", read, read.Holder)
 	}
 }
 

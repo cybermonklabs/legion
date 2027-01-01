@@ -38,7 +38,7 @@ var ErrOtherAnswer = errors.New("the answer belongs to another request")
 // filter. A page that lists nothing has no subject to compare, so it passes.
 func RefuseCrossed(asked string, answered ...string) error {
 	for _, name := range answered {
-		if name != asked && !SubjectContains(asked, name) {
+		if name != asked && RefuseOutside(asked, name) != nil {
 			return fmt.Errorf("%w: asked for %q, answered for %q", ErrOtherAnswer, asked, name)
 		}
 	}
@@ -50,13 +50,6 @@ func RefuseCrossed(asked string, answered ...string) error {
 func RefusePartOf(counted, held uint64) error {
 	if counted < held {
 		return fmt.Errorf("%w: asked for each subject of a stream, and %d of %d are counted", ErrOtherAnswer, counted, held)
-	}
-	return nil
-}
-
-func refuseOlder(from, answered uint64) error {
-	if answered < from {
-		return fmt.Errorf("%w: asked from sequence %d on, answered at %d", ErrOtherAnswer, from, answered)
 	}
 	return nil
 }
@@ -99,7 +92,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		storedThenServers := message.Header.Values(nats.JSSubject)
 		answered = storedThenServers[len(storedThenServers)-1]
 	}
-	return message, RefuseCrossed(subject, answered)
+	return message, RefuseOutside(subject, answered)
 }
 
 type leaderEntry struct {
@@ -366,11 +359,15 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 				if err != nil {
 					return nil, err
 				}
-				return readStoredMessage[storedAnswer](stream, answer.Data)
+				message, err := readStoredMessage[storedAnswer](stream, answer.Data)
+				if err == nil && revision != 0 && message.Sequence != revision {
+					return nil, otherSequence(stream, revision, message.Sequence)
+				}
+				return message, err
 			})
 		})
 		if err == nil && revision == 0 {
-			err = RefuseCrossed(subject, message.Subject)
+			err = RefuseOutside(subject, message.Subject)
 		}
 		return message, err
 	})

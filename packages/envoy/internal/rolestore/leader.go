@@ -68,10 +68,10 @@ func askStreamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstre
 			if answer.Error != nil {
 				return jetstream.StreamInfo{}, answer.Error
 			}
-			if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
+			if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
 				return jetstream.StreamInfo{}, err
 			}
-			return answer.StreamInfo, bus.RefuseCrossed(stream, answer.Config.Name)
+			return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
 		})
 	})
 	if err != nil {

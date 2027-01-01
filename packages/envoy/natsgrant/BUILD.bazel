@@ -115,6 +115,8 @@ go_test(
         "session_stores_nothing_test.go",
         "session_stores_test.go",
         "session_use_grants_live_test.go",
+        "session_watch_live_test.go",
+        "session_watch_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
         "task_bucket_test.go",

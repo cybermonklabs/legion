@@ -91,6 +91,10 @@ func (c Caller) Reaches(project string) bool {
 	return !c.Ceiling.Known || slices.Contains(c.Ceiling.Projects, project)
 }
 
+func (c Caller) names(project string) bool {
+	return c.Reaches(project) && slices.Contains(c.Projects, project)
+}
+
 func (c Caller) sight() Visibility {
 	if c.SeesAll {
 		return Visibility{}

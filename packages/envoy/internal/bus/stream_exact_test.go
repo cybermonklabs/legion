@@ -126,6 +126,7 @@ func TestStreamInfoMustComeFromTheLeader(t *testing.T) {
 }
 
 func TestAnAnswerAboutAnotherStreamIsAnUnavailableRead(t *testing.T) {
+	t.Parallel()
 	const other = `{"config":{"name":"S_OTHER","metadata":{"envoy_stream_id":"store-b"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
 	for name, read := range map[string]func(bus.JetStreamAPI) error{
 		"state": func(api bus.JetStreamAPI) error {
