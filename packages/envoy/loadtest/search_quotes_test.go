@@ -79,6 +79,8 @@ func quotedSearchInput(t *testing.T) *searchProfileInput {
 func quotedSearchPools(n int) *searchPools {
 	pools := &searchPools{Items: 10000, Source: "a test", Projects: []searchProjectPool{{Key: "ONLY", Items: 10000}}}
 	for class := range searchWordClasses {
+		pools.Projects[0].Keys[class] = []searchKey{{Text: fmt.Sprintf("ONLY-%d", class+1), Class: class + 1}}
+		pools.Projects[0].KeyCounts[class] = 1
 		for i := range 40 {
 			pools.Terms[class] = append(pools.Terms[class], fmt.Sprintf("lex%c%c%c", 'a'+class, 'a'+i/20, 'a'+i%20))
 		}

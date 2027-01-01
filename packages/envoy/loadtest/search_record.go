@@ -67,13 +67,28 @@ type searchLedger struct {
 	input              *searchProfileInput
 	oneProjectKeys     int64
 	keysOutsideProject int64
+	quotes             *searchQuotesLedger
 }
 
 func newSearchLedger(input *searchProfileInput) *searchLedger {
 	l := &searchLedger{counts: map[[2]string]*searchCount{}, missing: map[string]*searchMissing{}, replaced: map[string]*searchReplacement{}, input: input}
 	l.projects = map[string]*searchProjectCount{}
+	l.quotes = newSearchQuotesLedger(nil)
 	if input != nil {
 		p := input.Profile
+		l.quotes = newSearchQuotesLedger(p.Quotes)
+		if p.Quotes != nil {
+			unquoted := p.Sample
+			for _, row := range p.Quotes.Searches {
+				unquoted -= row.Searches
+				d := searchDraw{searchCell: searchCell{Scope: row.Scope, Form: searchFormQuotes}, Kinds: row.Kinds, Parts: row.Parts, Or: row.Or}
+				for _, kv := range l.dimensions(&d) {
+					l.row(kv).ProductionShare += float64(row.Searches) / float64(p.Sample)
+				}
+			}
+			l.row([2]string{"quoted parts", "0"}).ProductionShare += float64(unquoted) / float64(p.Sample)
+			l.row([2]string{"OR", "false"}).ProductionShare += float64(unquoted) / float64(p.Sample)
+		}
 		for _, row := range p.Mix {
 			share := float64(row.Searches) / float64(p.Sample)
 			for _, kv := range [][2]string{{"scope", row.Scope}, {"form", row.Form}, {"kinds", row.Kinds}, {"class", fmt.Sprint(row.Class)}} {
@@ -94,6 +109,17 @@ func (l *searchLedger) row(key [2]string) *searchCount {
 		l.counts[key] = row
 	}
 	return row
+}
+
+func (l *searchLedger) dimensions(d *searchDraw) [][2]string {
+	out := [][2]string{{"scope", d.Scope}, {"form", d.Form}, {"kinds", d.Kinds}}
+	if d.Form != searchFormQuotes {
+		out = append(out, [2]string{"words", fmt.Sprint(d.Words)}, [2]string{"class", fmt.Sprint(d.Class)})
+	}
+	if l.input != nil && l.input.Profile.Quotes != nil {
+		out = append(out, [2]string{"quoted parts", fmt.Sprint(d.Parts)}, [2]string{"OR", fmt.Sprint(d.Or)})
+	}
+	return out
 }
 
 func (l *searchLedger) observe(d *searchDraw, sent bool) {
@@ -129,7 +155,8 @@ func (l *searchLedger) observe(d *searchDraw, sent bool) {
 			l.keysOutsideProject++
 		}
 	}
-	for _, kv := range [][2]string{{"scope", d.Scope}, {"form", d.Form}, {"kinds", d.Kinds}, {"words", fmt.Sprint(d.Words)}, {"class", fmt.Sprint(d.Class)}} {
+	l.quotes.observe(d, sent)
+	for _, kv := range l.dimensions(d) {
 		row := l.row(kv)
 		if sent {
 			row.Sent++
@@ -176,6 +203,13 @@ func (l *searchLedger) cellShare(cell searchCell) float64 {
 			share += float64(row.Searches) / float64(l.input.Profile.Sample)
 		}
 	}
+	if q := l.input.Profile.Quotes; q != nil && cell.Form == searchFormQuotes {
+		for _, row := range q.Searches {
+			if row.Scope == cell.Scope && row.Outside == cell.Words && row.Class == cell.Class {
+				share += float64(row.Searches) / float64(l.input.Profile.Sample)
+			}
+		}
+	}
 	return share
 }
 
@@ -196,6 +230,13 @@ func (l *searchLedger) record(pools *searchPools) *searchRecord {
 			out.Qualification += " Other-word counts exclude key lexemes and the whole query's most frequent lexeme, ordered by frequency descending then lexeme; a maximum witness inside the key is removed only once."
 		}
 	}
+	if l.input == nil || l.input.Profile.Quotes == nil {
+		out.Qualification += " The load sends no search with quotes and none with OR, since no profile of version 4 gives them."
+	} else {
+		out.Qualification += " A search with an OR has one between every two of its pieces, and the words outside the quotes are drawn evenly from the terms at or below their heaviest class: both are modeled."
+		out.Quotes = l.quotes.record(*l.input.Profile.Quotes, pools)
+	}
+	out.Times = l.quotes.timesRecord()
 	if pools != nil {
 		out.WordCounts = pools.Source
 		out.Items = pools.Items
@@ -271,6 +312,7 @@ func renderSearchMarkdown(b *strings.Builder, s *searchRecord) {
 	for _, row := range s.Counts {
 		fmt.Fprintf(b, "| %s | %s | %.4f | %d | %d | %d |\n", row.Dimension, row.Value, row.ProductionShare, row.Offered, row.Sent, row.Replaced)
 	}
+	renderSearchQuotesMarkdown(b, s.Quotes, s.Times)
 	for _, row := range s.Missing {
 		fmt.Fprintf(b, "\nUnavailable %s / %s / %d words / class %d: production share %.6f, offered %d; %s.\n", row.Scope, row.Form, row.Words, row.Class, row.Share, row.Count, row.Why)
 	}

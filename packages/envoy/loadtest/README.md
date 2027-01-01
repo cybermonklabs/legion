@@ -660,6 +660,13 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Comma-separated lexemes preserve the profile's space-word count when a token contains several lexemes.
      The open-ended 16-word group uses 16 space words.
      Reports give production shares and offered and sent counts beside search timings, without a new verdict rule.
+     Version 4 of the profile adds `quotes`: the searches with a part in quotes or an OR, which its other tables then leave out, and the quoted parts by their number of words, the rows that hold all of them and the rows that hold the phrase.
+     A phrase is a run of neighbours in a text of the copy, and its two classes come from a sample of the rows.
+     No phrase that a run can send is looked up through the index before the run, since that would bring into memory the texts that its search is to read from disk.
+     Some 50 control phrases, which no run sends, are counted exactly to check the sample's classes.
+     A run sends each phrase once before it sends any again, and a class that the copy lacks takes its phrases from the nearest class.
+     The report counts both, and gives the phrases' hits beside production's, and the times and the errors at 15 s with and without quotes.
+     With version 2 or 3 the load sends no quotes and no OR, and the record says so.
      Without a profile the generator remains available for diagnostics, but the plan and report explicitly state that its search text is not production's and proves no representative search workload.
      POST bodies, titles and other two-word consumers retain their title-word pools.
      Probe projects are excluded from project and key draws, while their indexed items remain in the all-project frequency denominator.
