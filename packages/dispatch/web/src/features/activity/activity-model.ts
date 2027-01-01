@@ -15,7 +15,6 @@ import {
   pullRequestCloseLine,
 } from "../issue/event-description";
 import { unsubscribeEventLine } from "../issue/unsubscribe-words";
-import { CONTROL_LABELS } from "../issue-page/page-words";
 import { statusText } from "../project/board-model";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
@@ -54,11 +53,11 @@ const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
 });
 
 export function dayLabel(date: string, today: string): string {
-  if (date === today) return CONTROL_LABELS.history_today;
+  if (date === today) return "Today";
 
   const yesterday = localDate(today);
   yesterday.setDate(yesterday.getDate() - 1);
-  if (date === dateKey(yesterday.toISOString())) return CONTROL_LABELS.history_yesterday;
+  if (date === dateKey(yesterday.toISOString())) return "Yesterday";
 
   const sameYear = date.slice(0, 4) === today.slice(0, 4);
   return (sameYear ? day : dayOfAnotherYear).format(calendarDate(date));
@@ -105,7 +104,7 @@ export function recipient(
 ): AgentPart {
   const reached = sessionId === null || sessionId === "" ? undefined : sessionId;
   const session = reached ?? (target === undefined ? undefined : sessionOfAddress(target));
-  if (session === undefined || session === "") return CONTROL_LABELS.unnamed_recipient;
+  if (session === undefined || session === "") return "an agent";
   return {
     sessionId: session,
     storedTitle: reached === undefined || title === undefined || title === "" ? undefined : title,

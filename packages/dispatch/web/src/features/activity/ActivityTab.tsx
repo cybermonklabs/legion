@@ -32,7 +32,6 @@ import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES } from "../issue-page/page-words";
 import { AgentName, useAgentText } from "../refs/AgentName";
 
 import { ActivityLine } from "./ActivityLine";
@@ -194,13 +193,13 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   );
 
   if (log.isPending) {
-    return <p className={textMutedOnCanvas}>{ANSWER_LINES.loading_history}</p>;
+    return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
   if (log.isError && (log.data === undefined || (log.isRefetchError && isReadRefusal(log.error)))) {
     return (
       <QueryError
         error={log.error}
-        message={ANSWER_LINES.history_unreadable}
+        message="Could not load the activity."
         onRetry={() => log.refetch()}
         retrying={log.fetchStatus !== "idle"}
       />
@@ -227,7 +226,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         as="ol"
         estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
         gap={4}
-        label={CONTROL_LABELS.history_list}
+        label="Issue activity"
         onPagePress={markOlderPress}
         pageControlRef={olderLeft}
         rowKey={(item) => item.id}
@@ -246,14 +245,14 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
             />
           ) : (
             <ActivityDivider unread={item.kind === "unread-divider"}>
-              {item.kind === "day-divider" ? item.label : CONTROL_LABELS.history_unread}
+              {item.kind === "day-divider" ? item.label : "New since you last read"}
             </ActivityDivider>
           )
         }
       </RowWindow>
       {items.length === 0 ? (
         <p className={textMutedOnCanvas} {...{ elementtiming: "issue-panel-empty" }}>
-          {EMPTY_STATE_LINES.no_activity}
+          No activity yet.
         </p>
       ) : null}
     </section>
