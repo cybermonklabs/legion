@@ -181,6 +181,21 @@ fn drive_says(scratch: &Scratch, says: &str) -> BTreeMap<String, End> {
     drive::drive(&mut engine, &[], 1).unwrap()
 }
 
+/// A status of the project in which `u` says this (`drive::status`): nothing runs, and nothing is put back.
+fn status_says(scratch: &Scratch, says: &str) {
+    aside::tell_by(|line| {
+        eprintln!("told: {line}");
+        TOLD.with_borrow_mut(|told| told.push(line.to_owned()));
+    });
+    scratch.write("says/u", says);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name: &str| run_says(scratch, name));
+    plugin.root = Some(scratch.path(""));
+    let store = Store::open_to_run(&scratch.store_dir()).unwrap();
+    let maker = Maker { by: [("project".to_owned(), "here".to_owned())].into(), ..Maker::default() };
+    let mut engine = Engine::new(World::new(scratch.path("")), store, Some(&mut plugin), maker).unwrap();
+    drive::status(&mut engine, &[]).unwrap();
+}
+
 fn words(ends: &BTreeMap<String, End>) -> String {
     let word = |end: &End| match end {
         End::Kept(_) => "kept".to_owned(),
@@ -509,4 +524,27 @@ fn killed_by_signal_9_after_the_move_of_a_file_of_a_unit_that_is_gone_a_new_file
     let found = next_starts(&scratch, "out/p", "out/g1");
     assert_eq!(scratch.read("out/g1"), "NEW", "--> LOST FILE: the new file at out/g1 did not stay");
     assert_ne!(found, scratch.path("out/g1"), "the new file stays at its place");
+}
+
+/// As the first scene, and the next start is only a status of the project, which runs nothing and puts nothing back: it puts
+/// back what the killed engine moved all the same, and a line names it.
+#[test]
+fn killed_by_signal_9_after_the_move_a_status_of_the_project_puts_the_file_back() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    assert_eq!(words(&drive_says(&scratch, "out/p")), "u ran");
+    assert_eq!(words(&drive_says(&scratch, "out/q = TWO")), "u ran");
+    let _ = fs::remove_file(scratch.path("out/p"));
+    killed(&scratch, "take-file");
+    TOLD.with_borrow_mut(Vec::clear);
+    status_says(&scratch, "out/p");
+    let told = TOLD.with_borrow(Clone::clone);
+    let mut all = Vec::new();
+    files_below(&scratch.path("out"), &mut all);
+    assert_eq!(
+        fs::read_to_string(scratch.path("out/q")).ok().as_deref(),
+        Some("PERSON"),
+        "--> LOST FILE: a status after the kill did not put back what somebody wrote at out/q; files: {all:?}; told: {told:?}"
+    );
+    assert!(told.iter().any(|line| line.starts_with("out/q: ")), "no line names out/q: {told:?}");
 }
