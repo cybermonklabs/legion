@@ -84,6 +84,9 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		}
 	}
 	rig.rebuildRoutes()
+	shared := rig.harness.config
+	shared.recipients, shared.handoff = rig.deps.delivery.recipients, rig.deps.handoff
+	handle := durableTestHandler(t, shared)
 
 	for _, to := range []struct {
 		session, state string
@@ -101,7 +104,10 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{noTarget, string(session.Gone), "", http.StatusNotFound, 0, 0, http.StatusNotFound},
 	} {
-		subject := contracts.LegacyAgentSubject(to.session)
+		subject, woken := contracts.LegacyAgentSubject(to.session), 0
+		if to.state == sessionStateStopped {
+			woken = 1
+		}
 		holds := func(when string) {
 			t.Helper()
 			info, err := rig.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
@@ -112,6 +118,10 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 			if stored := info.State.Subjects[subject]; stored != to.stored || handed != to.handed {
 				t.Errorf("%s the stream holds %d messages for %s and its daemon %d, want %d and %d", when, stored, to.session, handed, to.stored, to.handed)
 			}
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+			if wakes := storedWakeCopies(t, rig.harness.client, wakeKindAgent, to.session)[bus.LegionWakeTopic]; to.stored > 0 && len(wakes) != woken {
+				t.Errorf("%s the stream holds the wakes %v for %s, want %d", when, wakes, to.session, woken)
+			}
 		}
 		answer := sendThroughRoutes(t, rig.mux, to.session, nil)
 		if answer.status != to.status || answer.State != to.state || answer.RecipientState != string(to.recipientState) {
@@ -121,10 +131,11 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		if to.stored > 0 {
 			message, err := rig.harness.client.JS().GetLastMsg(bus.Stream, subject)
 			if err != nil {
-				t.Fatalf("read the message to %s: %v", to.session, err)
+				t.Errorf("read the message to %s: %v", to.session, err)
+				continue
 			}
 			if to.session != unreadableAgent {
-				coreNATSDeliveryHandler(*rig.deps.delivery)(&natsgo.Msg{Subject: message.Subject, Header: message.Header, Data: message.Data})
+				handle(&natsgo.Msg{Subject: message.Subject, Header: message.Header, Data: message.Data})
 				holds("once the listener has handled the stored message")
 			}
 		}
