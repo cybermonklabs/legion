@@ -6,15 +6,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -75,19 +72,6 @@ func (g *eventsGate) open(t *testing.T) {
 // kill past the boundary it tests.
 func TestAPublisherKilledBetweenAcknowledgementAndMarkLeavesOneCopyOfEachComment(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		name      string
-		stateOnly bool
-	}{{"legacy_compatibility", false}, {"state_only", true}} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Parallel()
-			faultPublisherBeforeMark(t, mode.stateOnly)
-		})
-	}
-}
-
-func faultPublisherBeforeMark(t *testing.T, stateOnly bool) {
-	t.Helper()
 	dispatchSlots.reserve(t, 2)
 	pair := startOutboxPair(t)
 	rig := newSessionRig(t, pair.nats)
@@ -105,9 +89,9 @@ func faultPublisherBeforeMark(t *testing.T, stateOnly bool) {
 	survivor.call(t, http.MethodPatch, "/api/v1/issues/"+issue, fmt.Sprintf(`{"route":"role:%s"}`, role), http.StatusOK)
 	waitForEveryEventPublished(t, pair.database)
 	head := streamHead(t, js)
-	schedule := newProcessFaultSchedule(t, pair.database, issue, stateOnly)
+	schedule := newProcessFaultSchedule(t, pair.database, issue)
 
-	held, blocker := schedule.holdMarks(t)
+	held, blocker := holdOutboxMarks(t, pair.database, issue)
 	write := func(body string) string {
 		t.Helper()
 		comment := rig.postComment(survivor, issue, body)
@@ -119,7 +103,7 @@ func faultPublisherBeforeMark(t *testing.T, stateOnly bool) {
 	firstComment := write("Acknowledged and not marked.")
 	killBeforeMark(t, pair.database, publisher, blocker)
 	first := commentEventID(t, pair.database, firstComment)
-	if at, marked, err := schedule.publishedAt(t.Context(), first); err != nil || marked {
+	if at, marked, err := eventPublishedAt(t.Context(), pair.database, first); err != nil || marked {
 		t.Fatalf("the killed publisher marked %s published at %v (%v), want it unmarked", first, at, err)
 	}
 	route := commentDestination{session: holder, forwarded: true}
@@ -140,19 +124,6 @@ func faultPublisherBeforeMark(t *testing.T, stateOnly bool) {
 // orphan before a second HTTP write can wake it.
 func TestACommentCommittedByAKilledServerThatDoesNotPublishIsStoredOnce(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []struct {
-		name      string
-		stateOnly bool
-	}{{"legacy_compatibility", false}, {"state_only", true}} {
-		t.Run(mode.name, func(t *testing.T) {
-			t.Parallel()
-			faultOrphanedCommit(t, mode.stateOnly)
-		})
-	}
-}
-
-func faultOrphanedCommit(t *testing.T, stateOnly bool) {
-	t.Helper()
 	dispatchSlots.reserve(t, 2)
 	pair := startOutboxPair(t)
 	rig := newSessionRig(t, pair.nats)
@@ -167,7 +138,7 @@ func faultOrphanedCommit(t *testing.T, stateOnly bool) {
 	issue, _ := publisher.createIssueIn(t, project, "Killed at the commit", "")
 	waitForEveryEventPublished(t, pair.database)
 	head := streamHead(t, js)
-	schedule := newProcessFaultSchedule(t, pair.database, issue, stateOnly)
+	schedule := newProcessFaultSchedule(t, pair.database, issue)
 
 	gate := shutEventsGate(t, pair.database, `
 		create constraint trigger events_gate after insert on events deferrable initially deferred
@@ -200,34 +171,14 @@ func faultOrphanedCommit(t *testing.T, stateOnly bool) {
 	requireStoredComments(t, js, head, pair.database, issue, 2)
 }
 
+// processFaultSchedule holds each comment of an issue as it was committed, to show that no delivery writes its event.
 type processFaultSchedule struct {
-	database  *store.Store
-	issue     string
-	stateOnly bool
+	database *store.Store
+	issue    string
 }
 
-func newProcessFaultSchedule(t *testing.T, database *store.Store, issue string, stateOnly bool) *processFaultSchedule {
+func newProcessFaultSchedule(t *testing.T, database *store.Store, issue string) *processFaultSchedule {
 	t.Helper()
-	f := &processFaultSchedule{database: database, issue: issue, stateOnly: stateOnly}
-	if !stateOnly {
-		requireFaultCompatibility(t, database, issue)
-		return f
-	}
-	horizon := events.NewHorizon(database.Pool)
-	testwait.Until(t, "delivery state seeded before its faults", func() (bool, bool) {
-		seeded, err := events.SeedDeliveryState(t.Context(), database, horizon, 500)
-		if err != nil {
-			t.Fatalf("seed delivery state: %v", err)
-		}
-		return seeded, seeded
-	})
-	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_rollout set legacy_writes = false where seeded`); err != nil {
-		t.Fatalf("activate state-only delivery: %v", err)
-	}
-	var legacy bool
-	if err := database.Pool.QueryRow(t.Context(), `select legacy_writes from event_delivery_rollout where one`).Scan(&legacy); err != nil || legacy {
-		t.Fatalf("state-only activation: legacy=%t %v", legacy, err)
-	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		create table process_fault_events (id bigint primary key, row_version text not null, row_position text not null, row_value text not null);
 		create function process_fault_snapshot() returns trigger language plpgsql as $$
@@ -242,63 +193,11 @@ func newProcessFaultSchedule(t *testing.T, database *store.Store, issue string, 
 		for each row execute function process_fault_snapshot('`+issue+`')`); err != nil {
 		t.Fatalf("capture each committed comment before publication: %v", err)
 	}
-	return f
-}
-
-func (f *processFaultSchedule) holdMarks(t *testing.T) (pgx.Tx, int32) {
-	t.Helper()
-	if !f.stateOnly {
-		return holdOutboxMarks(t, f.database, f.issue)
-	}
-	if _, err := f.database.Pool.Exec(t.Context(), `
-		create function outbox_mark_boundary() returns trigger language plpgsql as $$
-		begin
-			if new.published_at is not null and old.published_at is null
-			   and exists (select from events where id = new.id and issue_key = tg_argv[0]) then
-				perform pg_advisory_xact_lock(`+fmt.Sprint(outboxMarkLock)+`);
-			end if;
-			return new;
-		end $$;
-		create trigger outbox_mark_boundary before update on event_delivery_state
-		for each row execute function outbox_mark_boundary('`+f.issue+`')`); err != nil {
-		t.Fatalf("hold the authoritative publication mark: %v", err)
-	}
-	held, err := f.database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatalf("begin the mark's holder: %v", err)
-	}
-	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	var backend int32
-	if err := held.QueryRow(t.Context(), `select pg_backend_pid() from pg_advisory_xact_lock($1)`, outboxMarkLock).Scan(&backend); err != nil {
-		t.Fatalf("hold the mark's lock: %v", err)
-	}
-	return held, backend
-}
-
-func (f *processFaultSchedule) publishedAt(ctx context.Context, eventID string) (time.Time, bool, error) {
-	if !f.stateOnly {
-		return eventPublishedAt(ctx, f.database, eventID)
-	}
-	id, err := strconv.ParseInt(strings.TrimPrefix(eventID, "dispatch-"), 10, 64)
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("read the event row of event id %q: %w", eventID, err)
-	}
-	var published *time.Time
-	if err := f.database.Pool.QueryRow(ctx, `select published_at from event_delivery_state where id = $1`, id).Scan(&published); err != nil {
-		return time.Time{}, false, fmt.Errorf("read event %s's authoritative published_at: %w", eventID, err)
-	}
-	if published == nil {
-		return time.Time{}, false, nil
-	}
-	return *published, true, nil
+	return &processFaultSchedule{database: database, issue: issue}
 }
 
 func (f *processFaultSchedule) check(t *testing.T) {
 	t.Helper()
-	if !f.stateOnly {
-		requireFaultCompatibility(t, f.database, f.issue)
-		return
-	}
 	var unchanged bool
 	if err := f.database.Pool.QueryRow(t.Context(), `
 		select count(*) = (select count(*) from events where issue_key = $1 and type = 'comment.created')
@@ -307,36 +206,24 @@ func (f *processFaultSchedule) check(t *testing.T) {
 		from process_fault_events p left join events e using (id)`, f.issue).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatalf("delivery fault changed a committed comment's xmin, ctid or row: unchanged=%t %v", unchanged, err)
 	}
-	var defaults bool
-	if err := f.database.Pool.QueryRow(t.Context(), `
-		select coalesce(bool_and(published_at is null and attempt_count = 0 and next_attempt_at is null
-			and published_destinations = '{}'::text[] and publish_error is null and refused_destinations is null
-			and owed_keys is null and owed_seq is null), true)
-		from events where issue_key = $1 and type = 'comment.created'`, f.issue).Scan(&defaults); err != nil || !defaults {
-		t.Fatalf("state-only comment changed a legacy scheduling field: defaults=%t %v", defaults, err)
-	}
 }
 
 func (f *processFaultSchedule) wait(t *testing.T) {
 	t.Helper()
-	if !f.stateOnly {
-		waitForEveryEventPublished(t, f.database)
-	} else {
-		testwait.Until(t, "every authoritative fault row marked published", func() (int, bool) {
-			var remaining int
-			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery_outstanding`).Scan(&remaining); err != nil {
-				t.Fatalf("read outstanding authoritative deliveries: %v", err)
-			}
-			return remaining, remaining == 0
-		})
-		var marked bool
-		if err := f.database.Pool.QueryRow(t.Context(), `
-			select count(*) = (select count(*) from events where issue_key = $1 and type = 'comment.created')
-				and coalesce(bool_and(s.published_at is not null), false)
-			from events e join event_delivery_state s using (id)
-			where e.issue_key = $1 and e.type = 'comment.created'`, f.issue).Scan(&marked); err != nil || !marked {
-			t.Fatalf("authoritative comment marks missing: marked=%t %v", marked, err)
+	testwait.Until(t, "every authoritative fault row marked published", func() (int, bool) {
+		var remaining int
+		if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from event_delivery_outstanding`).Scan(&remaining); err != nil {
+			t.Fatalf("read outstanding authoritative deliveries: %v", err)
 		}
+		return remaining, remaining == 0
+	})
+	var marked bool
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select count(*) = (select count(*) from events where issue_key = $1 and type = 'comment.created')
+			and coalesce(bool_and(s.published_at is not null), false)
+		from events e join event_delivery_state s using (id)
+		where e.issue_key = $1 and e.type = 'comment.created'`, f.issue).Scan(&marked); err != nil || !marked {
+		t.Fatalf("authoritative comment marks missing: marked=%t %v", marked, err)
 	}
 	f.check(t)
 }

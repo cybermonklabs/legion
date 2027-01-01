@@ -98,6 +98,23 @@ func (g *rig) endedAsFrozen(name string) bool {
 	return s.mode() == modeSuspended && s.Annotations[endedPodAnnotation] != ""
 }
 
+func TestTheIssuePodConfiguresThirtyFailedLauncherProbes(t *testing.T) {
+	t.Parallel()
+	r, err := configure(goldenOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := r.podTemplate(launchOf(t, r, workerSpec(t)))
+	roles := containerNamed(t, template.Spec, "roles")
+	p := roles.ReadinessProbe
+	if p == nil || p.HTTPGet == nil || p.HTTPGet.Path != "/readyz" || p.HTTPGet.Port.IntValue() != 8170 {
+		t.Fatalf("roles readiness probe = %+v, want HTTP GET /readyz on port 8170", p)
+	}
+	if p.PeriodSeconds != 10 || p.FailureThreshold != 30 {
+		t.Errorf("roles readiness probe runs every %d seconds with threshold %d, want 10 seconds and 30 consecutive failures", p.PeriodSeconds, p.FailureThreshold)
+	}
+}
+
 func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -106,7 +123,24 @@ func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 		want bool
 	}{
 		{"its launcher stopped answering", func(*corev1.Pod) {}, true},
-		{"only its node is silent", func(p *corev1.Pod) { p.Status.ContainerStatuses[0].Ready = true }, false},
+		{"only its node is silent", func(p *corev1.Pod) {
+			p.Status.Conditions[0].Status = corev1.ConditionUnknown
+			p.Status.Conditions[0].Reason = "NodeStatusUnknown"
+			containerStatus(p, runtime.IssuePodContainer).Ready = true
+		}, false},
+		{"the pod is unready but its launcher still answers", func(p *corev1.Pod) {
+			containerStatus(p, runtime.IssuePodContainer).Ready = true
+		}, false},
+		{"only a sidecar is unready", func(p *corev1.Pod) {
+			containerStatus(p, runtime.IssuePodContainer).Ready = true
+			p.Status.ContainerStatuses = append([]corev1.ContainerStatus{{Name: "sidecar", State: p.Status.ContainerStatuses[0].State}}, p.Status.ContainerStatuses...)
+		}, false},
+		{"its launcher is unready while a sidecar answers", func(p *corev1.Pod) {
+			p.Status.ContainerStatuses = append([]corev1.ContainerStatus{{Name: "sidecar", Ready: true}}, p.Status.ContainerStatuses...)
+		}, true},
+		{"its launcher status is absent", func(p *corev1.Pod) {
+			p.Status.ContainerStatuses[0].Name = "sidecar"
+		}, false},
 		{"it was never ready since its container started", func(p *corev1.Pod) {
 			p.Status.Conditions[0].LastTransitionTime = p.Status.ContainerStatuses[0].State.Running.StartedAt
 		}, false},
@@ -125,6 +159,50 @@ func TestAPodIsFrozenOnlyWhenItsRunningLauncherStoppedAnswering(t *testing.T) {
 			tc.edit(pod)
 			if got := frozen(pod); got != tc.want {
 				t.Errorf("frozen = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPodIsEndedOnlyForAnUnresponsiveLauncherInARunningSandbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		state func(*corev1.Pod)
+		ends  bool
+	}{
+		{"launcher froze", modeRunning, func(*corev1.Pod) {}, true},
+		{"node status is missing", modeRunning, func(p *corev1.Pod) {
+			p.Status.Conditions[0].Status = corev1.ConditionUnknown
+			p.Status.Conditions[0].Reason = "NodeStatusUnknown"
+			containerStatus(p, runtime.IssuePodContainer).Ready = true
+		}, false},
+		{"sandbox is suspended", modeSuspended, func(*corev1.Pod) {}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			labels := claimLabels(claim.RoleTester)
+			name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+			pod := podObject(name, recorded, sandboxUID, labels, runningStatus())
+			frozenNow(pod)
+			tc.state(pod)
+			told := make(chan runtime.PodFailure, 1)
+			g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, tc.mode, labels), pod},
+				withoutController(), withPodFailures(told))
+
+			if err := g.r.endPodThatIs(g.ctx, frozen, loc); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.endedAsFrozen(name); got != tc.ends {
+				t.Errorf("pod marked ended for a freeze = %t, want %t", got, tc.ends)
+			}
+			if tc.ends {
+				if failure := testwait.Receive(t, "a report of the frozen launcher", told); !failure.Frozen || failure.PodUID != recorded {
+					t.Errorf("reported %+v, want a freeze of %s", failure, recorded)
+				}
+			} else if len(told) != 0 {
+				t.Errorf("reported %+v, want no pod failure", <-told)
 			}
 		})
 	}
@@ -529,6 +607,9 @@ func TestAStartWaitsForAFrozenPodToGoAndTellsOfItsFailure(t *testing.T) {
 
 	_, err := g.r.Spawn(g.ctx, spec)
 
+	if got := steps(t, g.writes(), name); slices.Contains(got, "run") {
+		t.Fatalf("wrote %v while the old pod was still there, want no request to run the replacement", got)
+	}
 	if !errors.Is(err, runtime.ErrPodFailed) {
 		t.Fatalf("a start answered %v while the frozen pod was there, want a failure of the pod", err)
 	}
@@ -632,15 +713,20 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 			if got := g.endedAsFrozen(name); got != tc.ended {
 				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", g.sandbox(name).mode(), g.sandbox(name).Annotations, tc.ended)
 			}
-			starts := 0
+			starts, freezes := 0, 0
 			for len(told) > 0 {
 				f := <-told
-				if !f.Frozen {
+				if f.Frozen {
+					freezes++
+				} else {
 					starts++
 				}
 				if want := string(g.pod(name).UID); !f.Frozen && f.WaitedIn != want {
 					t.Errorf("the start says that it waited in pod %q, want %s", f.WaitedIn, want)
 				}
+			}
+			if (freezes == 1) != tc.ended || freezes > 1 {
+				t.Errorf("the daemon was told of %d frozen pods, want one: %t", freezes, tc.ended)
 			}
 			if (starts == 1) != tc.podsFailed || starts > 1 {
 				t.Errorf("the daemon was told of %d failed starts of the pod, want one: %t", starts, tc.podsFailed)

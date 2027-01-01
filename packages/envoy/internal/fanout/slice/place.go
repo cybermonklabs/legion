@@ -62,12 +62,12 @@ func (c *core) writePlace() bool {
 		return false
 	}
 	p, m := c.placed, c.placedMessage
-	if c.looked != nil && !c.signed {
+	if c.looked != nil && !c.signed && c.stand == nil {
 		p, m = *c.looked, c.lookedMessage
 	}
-	moved := !c.written || p.LogSeq != c.placed.LogSeq || p.MailboxSeq != c.placed.MailboxSeq || p.NamedSeq != c.placed.NamedSeq || p.LookSeq != c.placed.LookSeq
+	moved := !c.written || !samePositions(p, c.placed)
 	atEnd := c.read == p.LogSeq && c.stopCause == ""
-	stands := c.stopCause != "" && p.LogSeq == c.placed.LogSeq && time.Since(c.stoodSince) >= c.cfg.PlaceEvery
+	stands := c.stopCause != "" && p.LogSeq == c.placed.LogSeq && (c.stand != nil || time.Since(c.stoodSince) >= c.cfg.PlaceEvery)
 	if p.LogSeq == c.placed.LogSeq {
 		p.Stopped = c.placed.Stopped
 	}
@@ -105,6 +105,9 @@ func (c *core) placeAnswered(p native.FanoutPlace, m *route.Message, answer stat
 		c.stop(err)
 	case answer.Outcome == state.Refused:
 		c.verifyClaim()
+	case errors.Is(err, state.ErrFormRefused):
+		slog.ErrorContext(c.ctx, "fanout: a slice's place does not fit its stored form, so the older one stays", "slice", c.cfg.Slice, "log_seq", p.LogSeq, "error", err)
+		c.r.count.formsRefused.Add(1)
 	case err != nil || answer.Outcome != state.Stored:
 		slog.WarnContext(c.ctx, "fanout: a slice's place has no answer", "slice", c.cfg.Slice, "log_seq", p.LogSeq, "error", err)
 	default:
@@ -186,6 +189,12 @@ func (c *core) writeMark(w markWrite) {
 				c.stop(err)
 			case answer.Outcome == state.Refused:
 				c.verifyClaim()
+			case errors.Is(err, state.ErrFormRefused):
+				slog.ErrorContext(c.ctx, "fanout: a session's mark does not fit its stored form, so it is tried again and holds its slice's place",
+					"slice", c.cfg.Slice, "session", w.s.name, "log_seq", mark.LogSeq, "error", err)
+				c.r.count.formsRefused.Add(1)
+				c.ownerBusy = true
+				c.later(func() { c.ownerBusy = false })
 			case err != nil || answer.Outcome != state.Stored:
 				c.renewal = true
 			case w.end:
@@ -238,6 +247,7 @@ func (c *core) fallBehind(s *session, reason string) {
 	if _, err := mark.Encode(); err != nil {
 		slog.ErrorContext(c.ctx, "fanout: a session cannot be marked behind and holds its slice's place",
 			"slice", c.cfg.Slice, "session", s.name, "log_seq", first.Seq, "error", err)
+		c.r.count.formsRefused.Add(1)
 		return
 	}
 	s.behind = &behind{mark: mark}
@@ -320,7 +330,8 @@ func (c *core) tellMarked(s *session) {
 	if c.startWaits(s) {
 		return
 	}
-	s.behind.turn++
+	s.turn++
+	s.behind.turn = s.turn
 	s.behind.told = true
 	if c.d.Marked != nil {
 		mark := s.behind.mark
@@ -406,6 +417,9 @@ func (c *core) rewriteMark(name string, mark native.FanoutBehind, done func(erro
 		return
 	}
 	if _, err := mark.Encode(); err != nil {
+		slog.ErrorContext(c.ctx, "fanout: a session's mark cannot be moved on",
+			"slice", c.cfg.Slice, "session", s.name, "log_seq", mark.LogSeq, "error", err)
+		c.r.count.formsRefused.Add(1)
 		done(err)
 		return
 	}
@@ -458,7 +472,7 @@ func (c *core) owesFromStart(s *session, w *logWork) {
 }
 
 func (c *core) endServed(s *session) {
-	if b := s.behind; b != nil && b.joined && b.left == 0 && !b.ending && b.mark.OwesSince == 0 && s.stood == nil {
+	if b := s.behind; b != nil && b.joined && b.left == 0 && !b.ending && b.mark.OwesSince == 0 && s.stood == nil && s.starting() == nil {
 		b.ending = true
 		c.marks = append(c.marks, markWrite{s: s, end: true})
 	}

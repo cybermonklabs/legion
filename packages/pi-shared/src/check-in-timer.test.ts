@@ -1,10 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import type {
-  RecordReminderResult,
-  SessionCheckIn,
-  SessionCheckIns,
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
+import { bearerCredential } from "@legion/envoy-client/bearer";
+import {
+  DispatchClient,
+  type RecordReminderResult,
+  type SessionCheckIn,
+  type SessionCheckIns,
 } from "@legion/envoy-client/dispatch-http";
-import { type CheckInDispatch, type CheckInHost, CheckInTimer } from "./check-in-timer";
+import {
+  CHECK_IN_CHANGED,
+  type CheckInDispatch,
+  type CheckInHost,
+  CheckInTimer,
+} from "./check-in-timer";
 
 const SESSION = "01a01111-2222-7333-4444-555555555555";
 const NEXT_SESSION = "01a06666-7777-7888-9999-aaaaaaaaaaaa";
@@ -30,7 +38,7 @@ interface StoredCheckIn {
   readonly id: string;
   readonly issueKey: string;
   readonly threadId: string;
-  readonly session: string;
+  session: string;
   state: "active" | "paused" | "removed";
   anchor: number;
 }
@@ -167,7 +175,7 @@ class StandInDispatch {
         id: checkIn.id,
         issue_key: checkIn.issueKey,
         thread_id: checkIn.threadId,
-        thread_url: threadUrl(checkIn),
+        now: iso(this.now),
         state: checkIn.state,
         issue_open: issue.open,
         interval_hours: issue.hours,
@@ -175,7 +183,7 @@ class StandInDispatch {
         next_due_at: active ? iso(checkIn.anchor + issue.hours * HOUR) : null,
       });
     }
-    return { now: iso(this.now), check_ins: checkIns };
+    return { check_ins: checkIns };
   }
 
   recordAs(session: string, id: string): RecordReminderResult {
@@ -281,6 +289,29 @@ function rig(hours: StoredIssue["hours"]) {
     };
   }
   return { dispatch, issue, clock, timer, logged, informed };
+}
+
+function keptRefusalOfFirstKey(
+  dispatch: StandInDispatch,
+  firstAnswer: { readonly held?: Promise<void>; readonly lost?: boolean } = {}
+) {
+  const standIn = dispatch.client();
+  const keys: string[] = [];
+  const record: CheckInDispatch["record"] = async (session, issueKey, id, key) => {
+    keys.push(key);
+    if (key !== keys[0]) return standIn.record(session, issueKey, id, key);
+    if (keys.length === 1) {
+      await firstAnswer.held;
+      if (firstAnswer.lost === true) throw new Error("Dispatch's record answer was lost");
+    }
+    return { kind: "refused", code: "ISSUE_NOT_FOUND" };
+  };
+  return { keys, dispatch: { list: standIn.list, record } };
+}
+
+function timerWith(clock: StandInClock, dispatch: CheckInDispatch) {
+  const { given, host } = clock.host();
+  return { given, timer: new CheckInTimer({ dispatch, host, session: () => SESSION, unrouted }) };
 }
 
 function messageOf(checkIn: StoredCheckIn, text: string): string {
@@ -841,5 +872,208 @@ describe("CheckInTimer", () => {
     await clock.advance(3 * HOUR);
     expect(dispatch.records()).toHaveLength(1);
     expect(one.given).toEqual([]);
+  });
+
+  test("a refusal that Dispatch keeps under the record's key goes out once, not each minute, until a notice", async () => {
+    const { dispatch, clock, logged } = rig(1);
+    const checkIn = dispatch.turnOn(SESSION);
+    const posted: string[] = [];
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      (async (input: string | URL | Request, init?: RequestInit) => {
+        const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        posted.push(`${init?.method} ${new URL(String(input)).pathname} ${key}`);
+        return Response.json(
+          { code: "INVALID_INPUT", error: "a refusal this timer has no case for" },
+          { status: 400, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+        );
+      }) as typeof fetch,
+      { sleep: async () => undefined }
+    );
+    const { host } = clock.host();
+    const timer = new CheckInTimer({
+      dispatch: {
+        list: dispatch.client().list,
+        record: (session, issueKey, id, key) =>
+          client.recordCheckInReminder(session, issueKey, id, key),
+      },
+      host,
+      session: () => SESSION,
+      log: (line) => logged.push(line),
+      unrouted,
+    });
+    await timer.start();
+
+    await clock.advance(HOUR + 10 * MINUTE);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toStartWith(`POST /api/v2/issues/${ISSUE}/check-in/reminders `);
+    expect(logged).toEqual([
+      `check-in timer: Dispatch refused the reminder of check-in ${checkIn.id}: INVALID_INPUT`,
+    ]);
+
+    timer.onNotice(CHECK_IN_CHANGED);
+    await clock.advance(0);
+    expect(posted).toHaveLength(2);
+    expect(posted[1]).not.toBe(posted[0]);
+  });
+
+  test("a refusal that does not echo the record's key is sent again with that key, and a good credential then gives one reminder", async () => {
+    const { dispatch, clock, logged } = rig(1);
+    const checkIn = dispatch.turnOn(SESSION);
+    const keys: string[] = [];
+    let readOnly = true;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      (async (_: string | URL | Request, init?: RequestInit) => {
+        const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) ?? "";
+        keys.push(key);
+        if (readOnly) {
+          return Response.json(
+            { code: "READ_ONLY_TOKEN", error: "this token may only read" },
+            { status: 403 }
+          );
+        }
+        const { check_in_id: id } = JSON.parse(String(init?.body)) as { check_in_id: string };
+        const { kind, ...recorded } = dispatch.recordAs(SESSION, id);
+        expect(kind).toBe("recorded");
+        return Response.json(recorded, { status: 201, headers: { [IDEMPOTENCY_KEY_HEADER]: key } });
+      }) as typeof fetch,
+      { sleep: async () => undefined }
+    );
+    const { given, host } = clock.host();
+    const timer = new CheckInTimer({
+      dispatch: {
+        list: dispatch.client().list,
+        record: (session, issueKey, id, key) =>
+          client.recordCheckInReminder(session, issueKey, id, key),
+      },
+      host,
+      session: () => SESSION,
+      log: (line) => logged.push(line),
+      unrouted,
+    });
+    await timer.start();
+
+    await clock.advance(HOUR);
+    expect(keys).toHaveLength(1);
+    expect(given).toEqual([]);
+
+    readOnly = false;
+    await clock.advance(MINUTE);
+    expect(keys).toEqual([keys[0], keys[0]]);
+    expect(given).toHaveLength(1);
+    expect(given[0]).toContain(checkIn.issueKey);
+
+    await clock.advance(10 * MINUTE);
+    expect(keys).toHaveLength(2);
+    expect(given).toHaveLength(1);
+  });
+
+  test("a kept refusal that answers after notices of an interval changed and changed back reads the list again and gives one reminder", async () => {
+    const { dispatch, issue, clock } = rig(1);
+    dispatch.turnOn(SESSION);
+    const held = Promise.withResolvers<void>();
+    const refusing = keptRefusalOfFirstKey(dispatch, { held: held.promise });
+    const { given, timer } = timerWith(clock, refusing.dispatch);
+    await timer.start();
+    await clock.advance(HOUR);
+    expect(refusing.keys).toHaveLength(1);
+
+    issue.hours = 2;
+    timer.onNotice(CHECK_IN_CHANGED);
+    await clock.advance(0);
+    issue.hours = 1;
+    timer.onNotice(CHECK_IN_CHANGED);
+    await clock.advance(0);
+    held.resolve();
+    await clock.advance(MINUTE);
+
+    expect(refusing.keys).toHaveLength(2);
+    expect(refusing.keys[1]).not.toBe(refusing.keys[0]);
+    expect(given).toHaveLength(1);
+  });
+
+  test("a kept refusal that answers after a takeover and a takeover back at the same due time reads the list again and gives one reminder", async () => {
+    const { dispatch, clock } = rig(1);
+    const checkIn = dispatch.turnOn(SESSION);
+    const held = Promise.withResolvers<void>();
+    const refusing = keptRefusalOfFirstKey(dispatch, { held: held.promise });
+    const { given, timer } = timerWith(clock, refusing.dispatch);
+    await timer.start();
+    await clock.advance(HOUR);
+
+    checkIn.session = NEXT_SESSION;
+    timer.onNotice(CHECK_IN_CHANGED);
+    checkIn.session = SESSION;
+    timer.onNotice(CHECK_IN_CHANGED);
+    await clock.advance(0);
+    held.resolve();
+    await clock.advance(MINUTE);
+
+    expect(refusing.keys).toHaveLength(2);
+    expect(refusing.keys[1]).not.toBe(refusing.keys[0]);
+    expect(given).toHaveLength(1);
+  });
+
+  test("a kept refusal that answers after a new connection reads the list again and gives one reminder", async () => {
+    const { dispatch, clock } = rig(1);
+    dispatch.turnOn(SESSION);
+    const held = Promise.withResolvers<void>();
+    const refusing = keptRefusalOfFirstKey(dispatch, { held: held.promise });
+    const { given, timer } = timerWith(clock, refusing.dispatch);
+    await timer.start();
+    await clock.advance(HOUR);
+
+    timer.onConnection();
+    await clock.advance(0);
+    held.resolve();
+    await clock.advance(MINUTE);
+
+    expect(refusing.keys).toHaveLength(2);
+    expect(refusing.keys[1]).not.toBe(refusing.keys[0]);
+    expect(given).toHaveLength(1);
+  });
+
+  test("a kept refusal whose answer was lost, replayed under its key after a notice moved the due time, gives the reminder of the new due time", async () => {
+    const { dispatch, issue, clock } = rig(1);
+    dispatch.turnOn(SESSION);
+    const refusing = keptRefusalOfFirstKey(dispatch, { lost: true });
+    const { given, timer } = timerWith(clock, refusing.dispatch);
+    await timer.start();
+    await clock.advance(HOUR);
+    expect(refusing.keys).toHaveLength(1);
+
+    issue.hours = 2;
+    timer.onNotice(CHECK_IN_CHANGED);
+    await clock.advance(MINUTE);
+    const [key] = refusing.keys;
+    expect(refusing.keys).toEqual([key, key]);
+    expect(given).toEqual([]);
+
+    await clock.advance(HOUR);
+    expect(refusing.keys).toHaveLength(3);
+    expect(refusing.keys[2]).not.toBe(key);
+    expect(given).toHaveLength(1);
+  });
+
+  test("a kept refusal whose answer was lost, replayed under its key after the due time moved without a notice, gives the reminder of the new due time", async () => {
+    const { dispatch, issue, clock } = rig(1);
+    dispatch.turnOn(SESSION);
+    const refusing = keptRefusalOfFirstKey(dispatch, { lost: true });
+    const { given, timer } = timerWith(clock, refusing.dispatch);
+    await timer.start();
+    await clock.advance(HOUR);
+
+    issue.hours = 2;
+    await clock.advance(MINUTE);
+    const [key] = refusing.keys;
+    expect(refusing.keys).toEqual([key, key]);
+
+    await clock.advance(HOUR);
+    expect(refusing.keys).toHaveLength(3);
+    expect(refusing.keys[2]).not.toBe(key);
+    expect(given).toHaveLength(1);
   });
 });

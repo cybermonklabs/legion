@@ -95,6 +95,17 @@ func mailHubOn(t *testing.T, started *hub) *mailHub {
 
 func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	t.Helper()
+	h := newMailHub(t, log, mail)
+	mailStores(t, log, mail)
+	for store, stream := range lossStores {
+		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
+	}
+	h.compared()
+	return h
+}
+
+func newMailHub(t *testing.T, log, mail *hub) *mailHub {
+	t.Helper()
 	h := &mailHub{
 		hub: mail, log: log, t: t,
 		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
@@ -103,11 +114,6 @@ func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	for _, url := range h.store.URLs() {
 		h.members = append(h.members, testnats.Connect(t, url))
 	}
-	mailStores(t, log, mail)
-	for store, stream := range lossStores {
-		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
-	}
-	h.compared()
 	return h
 }
 
@@ -126,6 +132,7 @@ var lossStores = map[string]string{native.FanoutLossStoreLog: bus.Stream, native
 
 var servedVerbs = []string{
 	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse,
+	native.SessionCallVerbRead,
 }
 
 func mailGrant(session string) natsgrant.Permissions {
@@ -156,16 +163,17 @@ func (h *mailHub) compared() {
 }
 
 type runsAs struct {
-	url       string
-	logURL    string
-	mayFollow []string
-	duties    bool
-	noOldMail bool
-	prepare   func(*catchup.Service)
-	old       chains.Old
-	ahead     time.Duration
-	unready   bool
-	oneClock  bool
+	url         string
+	logURL      string
+	mayFollow   []string
+	sourceCheck bool
+	duties      bool
+	noOldMail   bool
+	prepare     func(*catchup.Service)
+	old         chains.Old
+	ahead       time.Duration
+	unready     bool
+	oneClock    bool
 }
 
 func (h *mailHub) run(with runsAs) *replica {
@@ -182,7 +190,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	if with.mayFollow == nil {
 		with.mayFollow = []string{topics.EveryTopic}
 	}
-	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, OldMailBytes: benchOldMailBytes}
+	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token, SourceCheck: with.sourceCheck, OldMailBytes: benchOldMailBytes}
 	if h.log != h.hub {
 		settings.NATSURLs, settings.NativeNATSURLs = strings.Split(cmp.Or(with.logURL, h.log.url), ","), settings.NATSURLs
 	}
