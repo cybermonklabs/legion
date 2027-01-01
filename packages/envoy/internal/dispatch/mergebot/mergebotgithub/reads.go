@@ -591,6 +591,20 @@ func (r Reads) CheckRunForPost(ctx context.Context, repo string, post githubapp.
 // A run another account's push started at the same commit is none of the bot's, whatever its
 // branch. The caller picks the run of its own branch.
 func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+	return r.eventRuns(ctx, repo, sha, event, 0)
+}
+
+// EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt. It reads
+// no other run's attempts, so another run of the bot at the same commit, such as one a retried
+// staging's older ref started, cannot fail it.
+func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if run == 0 {
+		return nil, nil
+	}
+	return r.eventRuns(ctx, repo, sha, event, run)
+}
+
+func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, only int64) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -605,7 +619,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		if run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
+		if only != 0 && run.RunID != only || run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {
@@ -618,21 +632,6 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 			}
 		}
 		out = append(out, stagingRunOf(run))
-	}
-	return out, nil
-}
-
-// EventRun is the bot's run among EventRuns' answer whose id is run, as its first attempt.
-func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
-	runs, err := r.EventRuns(ctx, repo, sha, event)
-	if err != nil {
-		return nil, err
-	}
-	var out []mergebot.StagingRun
-	for _, listed := range runs {
-		if listed.ID == run {
-			out = append(out, listed)
-		}
 	}
 	return out, nil
 }

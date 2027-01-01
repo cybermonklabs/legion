@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -20,6 +21,9 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "expired_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"expired_unconfirmed"}`},
 		{bus.KeptRoleCursor{Kept: 11, Claiming: 12, DeadLetter: "delivery_mode_unconfirmed"}, `{"kept":11,"claiming":12,"dead_letter":"delivery_mode_unconfirmed"}`},
+		{bus.KeptRoleCursor{Kept: 11, Gaps: []bus.KeptGap{{From: 3, Through: 5}, {From: 8, Through: 8}}}, `{"kept":11,"claiming":0,"gaps":[{"from":3,"through":5},{"from":8,"through":8}]}`},
+		{bus.KeptRoleCursor{Kept: 11, Gaps: []bus.KeptGap{{From: 3, Through: 5, Unconfirmed: 4}}}, `{"kept":11,"claiming":0,"gaps":[{"from":3,"through":5,"unconfirmed":4}]}`},
+		{bus.KeptRoleCursor{Kept: 11, Gaps: []bus.KeptGap{{Through: 9, Cursor: 7}}}, `{"kept":11,"claiming":0,"gaps":[{"through":9,"cursor":7}]}`},
 	} {
 		body, err := json.Marshal(tc.written)
 		if err != nil {
@@ -32,7 +36,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		if err := json.Unmarshal(body, &back); err != nil {
 			t.Fatalf("decode the cursor a walk writes, %s: %v", body, err)
 		}
-		if back != tc.written {
+		if !reflect.DeepEqual(back, tc.written) {
 			t.Fatalf("the cursor decoded back as %+v, want the %+v it was written as", back, tc.written)
 		}
 	}
@@ -42,7 +46,7 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 		if err := json.Unmarshal([]byte(stored), &cursor); err != nil {
 			t.Fatalf("decode %s: %v", stored, err)
 		}
-		if want := (bus.KeptRoleCursor{Kept: 7}); cursor != want {
+		if want := (bus.KeptRoleCursor{Kept: 7}); !reflect.DeepEqual(cursor, want) {
 			t.Fatalf("%s decoded as %+v, want %+v", stored, cursor, want)
 		}
 	}
@@ -50,8 +54,56 @@ func TestAKeptRoleCursorEncodesUnderTheTagsBothItsReadersExpect(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"kept":7,"claiming":8}`), &forward); err != nil {
 		t.Fatalf("decode a forward's claim: %v", err)
 	}
-	if want := (bus.KeptRoleCursor{Kept: 7, Claiming: 8}); forward != want {
+	if want := (bus.KeptRoleCursor{Kept: 7, Claiming: 8}); !reflect.DeepEqual(forward, want) {
 		t.Fatalf("a claim written with no dead_letter decoded as %+v, want %+v with no DeadLetter reason", forward, want)
+	}
+}
+
+func TestALanesCursorSaysWhichKeptMessagesAreStillOwed(t *testing.T) {
+	t.Parallel()
+	const owed, done, unknown = bus.KeptOwed, bus.KeptDone, bus.KeptUnknown
+	for _, row := range []struct {
+		name   string
+		cursor bus.KeptRoleCursor
+		want   map[uint64]bus.KeptStanding
+	}{
+		{"a lane with no cursor", bus.KeptRoleCursor{}, map[uint64]bus.KeptStanding{1: owed, 20: owed}},
+		{"no gap", bus.KeptRoleCursor{Kept: 20, Claiming: 21}, map[uint64]bus.KeptStanding{1: done, 20: done, 21: owed, 22: owed}},
+		{"two gaps", bus.KeptRoleCursor{Kept: 20, Gaps: []bus.KeptGap{{From: 5, Through: 7}, {From: 12, Through: 12}}},
+			map[uint64]bus.KeptStanding{1: done, 4: done, 5: owed, 6: owed, 7: owed, 8: done, 11: done, 12: owed, 13: done, 20: done, 21: owed}},
+		{"a gap up to the cursor", bus.KeptRoleCursor{Kept: 20, Gaps: []bus.KeptGap{{From: 15, Through: 20}}}, map[uint64]bus.KeptStanding{14: done, 15: owed, 20: owed, 21: owed}},
+		{"a gap whose start the unread record at 9 knows, and one behind it", bus.KeptRoleCursor{Kept: 30, Gaps: []bus.KeptGap{{Through: 12, Cursor: 9}, {From: 20, Through: 22}}},
+			map[uint64]bus.KeptStanding{1: unknown, 9: unknown, 12: unknown, 13: done, 19: done, 20: owed, 22: owed, 23: done, 30: done, 31: owed}},
+	} {
+		for seq, want := range row.want {
+			if got := row.cursor.Standing(seq); got != want {
+				t.Errorf("%s: the message at %d stands as %d, want %d", row.name, seq, got, want)
+			}
+		}
+	}
+}
+
+func TestAListenerOfTheReleaseBeforeGapsReadsACursorThatNamesThem(t *testing.T) {
+	t.Parallel()
+	body, err := json.Marshal(bus.KeptRoleCursor{Kept: 20, Claiming: 21, Gaps: []bus.KeptGap{{From: 5, Through: 8, Unconfirmed: 5}, {Through: 15, Cursor: 12}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type formerCursor struct {
+		Kept               uint64             `json:"kept"`
+		Claiming           uint64             `json:"claiming"`
+		DeadLetter         string             `json:"dead_letter,omitempty"`
+		ForwardUnconfirmed uint64             `json:"forward_unconfirmed,omitempty"`
+		EndID              string             `json:"end_id,omitempty"`
+		Notice             bus.NoticeIdentity `json:"notice,omitzero"`
+	}
+	var former formerCursor
+	if err := json.Unmarshal(body, &former); err != nil || former != (formerCursor{Kept: 20, Claiming: 21}) {
+		t.Errorf("a listener that knows no gaps reads %s as %+v (%v), want its kept and claiming and nothing else", body, former, err)
+	}
+	var cursor bus.KeptRoleCursor
+	if err := json.Unmarshal([]byte(`{"kept":20,"claiming":0,"gaps":[{"from":5,"through":8}]}`), &cursor); err != nil || cursor.Gaps[0].Unconfirmed != 0 {
+		t.Errorf("a gap that names no forward decoded as %+v (%v), want none known", cursor, err)
 	}
 }
 
@@ -95,7 +147,7 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the cursor of a lane no walk has drained: %v", err)
 	}
-	if unwritten != (bus.StoredKeptRoleCursor{}) {
+	if !reflect.DeepEqual(unwritten, bus.StoredKeptRoleCursor{}) {
 		t.Fatalf("the cursor of a lane no walk has drained is %+v, want the zero cursor", unwritten)
 	}
 
@@ -113,7 +165,7 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the cursor the walk wrote: %v", err)
 	}
-	if want := (bus.KeptRoleCursor{Kept: 17, Claiming: 18}); read.Cursor != want {
+	if want := (bus.KeptRoleCursor{Kept: 17, Claiming: 18}); !reflect.DeepEqual(read.Cursor, want) {
 		t.Fatalf("the cursor read back as %+v, want the %+v the walk wrote", read.Cursor, want)
 	}
 	if read.Sequence != seq {
@@ -138,7 +190,7 @@ func TestReadKeptRoleCursorAnswersTheCursorTheStreamHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the cursor the walk confirmed with: %v", err)
 	}
-	if want := (bus.KeptRoleCursor{Kept: 18}); read.Cursor != want || read.Sequence != next {
+	if want := (bus.KeptRoleCursor{Kept: 18}); !reflect.DeepEqual(read.Cursor, want) || read.Sequence != next {
 		t.Fatalf("the cursor read back as %+v at %d, want %+v at %d: the newest write is what counts", read.Cursor, read.Sequence, want, next)
 	}
 	if read.Cursor.ClaimOutstanding(read.Written, time.Now) {

@@ -163,3 +163,38 @@ test("a late list ends a removal only if it is newer than the newest list that n
   const { list: _list, ...beat } = late(7n, 1);
   expect([...hears(saved.removals, beat).told.keys()]).toEqual([]);
 });
+
+test("a removal is said once more after a stored of another list, and has to be once it is named again", () => {
+  const sent = { answers: 0, saves: 1, removals: 0, waits: 0 };
+  const at = (list_seq: bigint) => ({ log_id: "log-1", list_seq });
+  const named = (list_seq: bigint) => ({
+    takenOff: new Map([["not_allowed", ["T"]]]),
+    at: at(list_seq),
+    sent,
+  });
+  const told = { ...news({}), takenOff: [{ topic: "T", reason: "not_allowed" }] };
+  const { removals } = tells(hears(NO_REMOVALS, named(9n)), told, 1);
+  expect(removals.words.get("T")?.isOwed).toBe(true);
+  const says = (list_seq: bigint) =>
+    hears(removals, {
+      takenOff: new Map(),
+      at: at(list_seq),
+      sent,
+      list: {
+        ...at(list_seq),
+        write: "write",
+        list_id: "list-1",
+        topics: ["T"],
+        leaves_out: [],
+        taken_off: new Map(),
+        left_out: 0n,
+      },
+      saved: ["T"],
+    });
+  expect(says(9n).words.has("T")).toBe(false);
+  const left = says(7n);
+  expect(left.words.get("T")?.isOwed).toBe(false);
+  const standing = hears(removals, { ...named(9n), saved: ["T"] });
+  expect(standing.words.get("T")?.isOwed).toBe(false);
+  expect(hears(standing, named(9n)).words.get("T")?.isOwed).toBe(true);
+});

@@ -64,6 +64,16 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
+- `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
+  capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
+  refuses startup, naming the setting and the entry. The bot of a named repository takes the
+  broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and
+  `<prefix>_LAND_WORKFLOWS` wherever the text below names `GITHUB_MERGE_BOT_STAGE`, its
+  `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS` profile, at startup and for
+  each write. So a test repository can hold grants that Legion's profiles do not, and Legion's
+  profiles can stay on Legion alone. Every repository posts `merge-bot` with
+  `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_MERGE_BOT_STAGING_CHECKS` is a JSON object from `owner/name` to a list of check names,
   such as `{"acme/widgets": ["ci-ok"]}`: a deployment's own list of the checks that must pass at a
   GitHub-tested staging commit. A repository it names no list for takes the checks that its default
@@ -82,7 +92,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   GitHub-tested staging commit, from the staging run's completion. After the wait the bot reads the
   checks again and waits once more; a check that has not ended then gives the run no result, so the
   bot tests the same commit again, at most twice, and then the group ends. A landing that finds a
-  listed check running again waits as long from the staging's pass, and then does not merge.
+  listed check running again waits as long from the staging's pass, and then does not merge. While
+  that wait lasts, a landing step with less than 30 seconds of its lease left reads the checks in a
+  later step; after the wait, it reads them with the time left, or, under 10 seconds, does not merge.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -394,9 +406,9 @@ public API routes.
 
 Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
 and on the bot's pushes to `automation/merge-bot/**`. On a pull request from a fork or from
-Dependabot, and on any pull request while the repository variable `LEGION_BUILD_SERVICE` is `off`,
-`prepare-packages` can divide the tests among `package-part` jobs; on any other pull request, both
-helpers skip. On a staging push, both helpers must be skipped.
+Dependabot, and on any pull request while the repository variable `LEGION_PLAN_PULL_REQUESTS`
+is `true`, `prepare-packages` can divide the tests among `package-part` jobs; on any other pull
+request, both helpers skip. On a staging push, both helpers must be skipped.
 Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
 `.github/workflows/main-cache.yaml` runs the same steps on pushes to `main`: its `select` job
@@ -411,13 +423,28 @@ posts itself (`merge-bot`, `merge-window`, the merge order and the verification 
 deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
 and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
 pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
-`startup_failure` are no result; any other conclusion fails the group. A listed check that is
-missing or still runs waits, for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's completion,
-and then the run has no result. For each failed check, the bot reads the failed-test file of the
-Actions run and attempt that made it. With no matching run after
-**10 database-time minutes** from the send, the reader takes the `start` restart below. Before
-accepting a verdict, it records the run's completion using database time and rereads readiness
-for the exact built heads.
+`startup_failure` are no result; any other conclusion fails the group. A commit status of a name
+that the rules take from an App can fail that check or hold it, but its success is not the App's
+success. The checks decide first: a list that passed is the pass while the run still runs and
+however a job no list names ended. A listed check that failed fails the group while the run still
+runs, unless the run's jobs show a cancelled job, a lost runner or a setup failure that explains
+it, or the run itself ended with no result: then the bot tests the same commit again. A failed
+status, or a failed check run of another App, is no job of the run, so no such job explains it. A
+failed check whose own Actions run ended `cancelled`, `stale` or `startup_failure` is no result. A
+later push of the staging tests the same commit again, whose checks still hold the earlier push's
+ends: a check run that completed before the later push was sent does not count for it. A listed
+check that is missing or still runs waits for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's
+completion, or from 10 minutes after the send where the bot cannot see the push's run, and while the
+run still runs, up to **6 hours** after the send. A job that timed out does not fail a listed check
+that still runs. After the same waits, checks, jobs or failure evidence that the bot still cannot
+read, and a list it cannot derive, also give no result. Then the bot tests the same commit again,
+at most twice. A run that ended at a job's time limit once the listed checks ended keeps that end
+as its result: where its verdict still cannot be read, the group stalls after 30 minutes from the
+completion. For each failed check, the bot reads the failed-test file of the Actions run and
+attempt that made it. With no matching run after **10 database-time minutes** from the send, and
+no listed check running, the reader takes the `start` restart below; a completed run that leaves
+the listing is judged by its checks. Before accepting a verdict, it records the run's completion
+using database time and rereads readiness for the exact built heads.
 
 A split preserves stacked chains as units and chooses two ordered halves nearest the midpoint
 by member count. The bot considers earlier unconsumed halves first. It uses current recorded
@@ -1304,7 +1331,7 @@ The loop reads the staging it just advanced by repository and staging id, not by
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
 
-All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
+All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form.
 The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
@@ -1322,10 +1349,6 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
-- `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
-  including later phase updates. The bot creates no tree check; the route returns an empty list
-  when that day has none. Bound members contain only public pull-request identities, not private
-  issue rank fields.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure

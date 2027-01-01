@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -43,6 +44,7 @@ func (m ResolvedMention) holder() string {
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
 	role := routeRole(d.route)
 	envelope := rolePostEnvelope(d.resolvedDelivery, role)
+	sentAt := time.Now()
 	request := rolesend.Request{
 		Role: role, Envelope: envelope, PublicationID: envelope.DedupeKey,
 		Projects: rolesend.Projects(d.project, ""), ConnectedOnly: d.connectedOnly, Deadline: d.deadline,
@@ -52,10 +54,11 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 		s.Log().Warn("dispatch: a message is too large for the role service, so it goes out again with the payload left out",
 			"role", role, "idempotency_key", request.PublicationID)
 		request.Envelope.Payload = model.StandInFrame(request.Envelope.Payload)
+		sentAt = time.Now()
 		answer = s.Deps.RoleSender.Send(ctx, request)
 	}
 	notSent := answer.Outcome == rolesend.NotSent
-	outcome := SendOutcome{answer: &answer, notSent: notSent, sendMade: !notSent}
+	outcome := SendOutcome{answer: &answer, notSent: notSent, sendMade: !notSent, roundTrip: time.Since(sentAt)}
 	switch {
 	case answer.Outcome == rolesend.Delivered:
 		outcome.envelopeID, outcome.reached, outcome.destination = &answer.EventID, answer.Holder, "role_forward"

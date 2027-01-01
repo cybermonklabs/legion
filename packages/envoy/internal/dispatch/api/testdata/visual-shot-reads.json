@@ -7,7 +7,6 @@
     "/api/v1/agents/{session_id}/messages",
     "/api/v1/artifacts/{id}",
     "/api/v1/artifacts/{id}/asks",
-    "/api/v1/artifacts/{id}/blocks",
     "/api/v1/artifacts/{id}/comments",
     "/api/v1/artifacts/{id}/subscribers",
     "/api/v1/artifacts/{id}/text",
@@ -44,6 +43,7 @@
     "/api/v1/reference-targets",
     "/api/v1/references",
     "/api/v1/whoami",
+    "/api/v2/artifacts/{id}",
     "/api/v2/broadcasts",
     "/api/v2/broadcasts/{id}",
     "/api/v2/credential-grants",
@@ -57,9 +57,8 @@
     "/api/v2/priorities/{id}/acts",
     "/api/v2/projects",
     "/api/v2/projects/{key}/artifacts",
-    "/api/v2/settings/credential-broker",
-    "/api/v2/settings/delivery"
+    "/api/v2/settings/credential-broker"
   ],
-  "live": ["events", "legion_issue", "measures", "pipeline", "timeline"],
+  "live": ["events", "legion_issue"],
   "auth": ["/auth/whoami"]
 }

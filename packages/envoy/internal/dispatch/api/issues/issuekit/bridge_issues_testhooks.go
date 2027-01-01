@@ -32,8 +32,6 @@ func GithubExternalLinkLockKeyForTest(v *githubExternalLink) string { return v.l
 
 var GithubLinkFormsForTest = githubLinkForms
 
-var HoldClosedIssueForTest = holdClosedIssue
-
 const IssueAdvancesColumnsForTest = IssueAdvancesColumns
 
 var IssueAdvancesTermsAtCutForTest = issueAdvancesTermsAtCut

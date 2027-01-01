@@ -32,6 +32,7 @@ type deliveryBootConfig struct {
 	MergeBotMainFailureDocument    string
 	MergeBotGroupSizes             mergebot.GroupSizes
 	MergeBotStacks                 mergebot.Stacks
+	MergeBotProfiles               brokertokens.MergeBotProfiles
 	MergeBotStagingChecks          mergebot.StagingCheckLists
 	MergeBotCheckWait              time.Duration
 	MergeBotBroker                 brokertokens.Config
@@ -119,6 +120,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 	default:
 		problems.invalid("DISPATCH_MERGE_BOT_SECOND_RUN", errors.New(`DISPATCH_MERGE_BOT_SECOND_RUN must be unset, empty, "off" or "on"`))
 	}
+	if mergeWindowReposValid {
+		boot.MergeBotProfiles, err = mergeBotProfiles(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeBotProfilesWithoutRepos(env)
+	}
+	problems.invalid(mergeBotProfilesSetting, err)
 	if mergeWindowReposValid {
 		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
 	} else {

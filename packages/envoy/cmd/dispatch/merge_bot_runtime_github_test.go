@@ -324,8 +324,9 @@ func (h *mergeBotRuntime) startPushRuns() {
 		}
 		if h.scenario.Scratch {
 			// A run of the staging commit on another ref, which still runs: the bot does not take
-			// it as its push's run, and its checks at the commit, still running, decide nothing.
-			// (A run there whose listed checks all passed passes the staging, spec R21.)
+			// it as its push's run. Its listed check at the commit still runs, so the push waits
+			// for it past the start grace, and then has no result. (A run there whose listed checks
+			// all passed passes the staging, spec R21.)
 			run.Branch, run.Status, run.Conclusion = "scratch/x", "in_progress", ""
 		}
 		h.runs[run.ID] = run
@@ -485,10 +486,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		// The runtime's CI posts no commit status: the combined status holds none.
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/status")
 		return encode(map[string]any{"sha": sha, "state": "pending", "total_count": 0, "statuses": []any{}})
-	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
-		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
-	case path == runtimeCIResultsWorkflow("ci-results.yaml") || path == runtimeCIResultsWorkflow("ci-results-push.yaml"):
-		return encode(map[string]any{"state": "active"})
 	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
 		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
 		pulls := []json.RawMessage{}
@@ -531,6 +528,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		for _, run := range h.runs {
 			aid, _, b := h.artifact(run)
 			if aid == id {
+				h.stagingArtifactRead = h.stagingArtifactRead || run.Event == "push"
 				return 200, b
 			}
 		}
@@ -643,7 +641,11 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 				return http.StatusNotFound, []byte("unmodeled runtime GitHub pull subpath: " + r.URL.RequestURI())
 			}
 			head := p.Head
-			if h.scenario.Failure == "stale" {
+			// The stale scenario moves every head after the staging was built, and no earlier: the bot's
+			// cause read follows its read of the failed staging run's artifact. A moved head served to the
+			// window's own reads before its first complete judgement gives every pull request the same
+			// unknown head, no pull request is ready, and no staging starts.
+			if h.scenario.Failure == "stale" && h.stagingArtifactRead {
 				head = strings.Repeat("f", 40)
 			}
 			state, mergeCommit, mergedAt := "open", any(nil), any(nil)
@@ -963,12 +965,4 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
-}
-
-func runtimeCIResultsWorkflow(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file
-}
-
-func runtimeCIResultsListing(file string) string {
-	return runtimeCIResultsWorkflow(file) + "/runs"
 }

@@ -98,7 +98,7 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 			if earlier, found := newest[k]; found && earlier.ID > run.ID {
 				continue
 			}
-			newest[k] = mergebot.StagingCheck{ID: run.ID, Name: k.name, App: k.app, Status: run.Status, Conclusion: run.Conclusion}
+			newest[k] = mergebot.StagingCheck{ID: run.ID, Name: k.name, App: k.app, Status: run.Status, Conclusion: run.Conclusion, CompletedAt: run.CompletedAt}
 		}
 	}
 	runs := slices.Collect(maps.Values(newest))
@@ -123,7 +123,8 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 // the commit, of any workflow and event, and the jobs of each attempt of each run; a job whose
 // check_run_url names one of checks gives its run and attempt (delivery.FetchedJob.CheckRunID).
 // GitHub does not document that a job's id is its check run's, so the match reads that URL alone.
-// A check run that no job names, such as one another App posted, gives none.
+// A check run that no job names, such as one another App posted, gives none. The newest attempt of
+// a run carries the run's conclusion where the run completed; an earlier attempt carries none.
 func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []int64) ([]mergebot.GroupRun, error) {
 	if len(checks) == 0 {
 		return nil, nil
@@ -151,7 +152,11 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 				return nil, err
 			}
 			if slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool { return job.CheckRunID > 0 && slices.Contains(checks, job.CheckRunID) }) {
-				out = append(out, mergebot.GroupRun{ID: run.RunID, Attempt: attempt, HeadSHA: sha})
+				found := mergebot.GroupRun{ID: run.RunID, Attempt: attempt, HeadSHA: sha}
+				if attempt == last && run.Status == "completed" && run.Conclusion != nil {
+					found.Completed, found.Conclusion = true, *run.Conclusion
+				}
+				out = append(out, found)
 			}
 		}
 	}

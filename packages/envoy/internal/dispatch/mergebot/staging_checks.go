@@ -6,24 +6,31 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 // StagingCheck is one check run at a staging commit, the newest of its name from its App: its
-// id, its name, the App that posted it, GitHub's status of it (queued, in_progress, completed, …)
-// and its conclusion ("" before it completes).
+// id, its name, the App that posted it, GitHub's status of it (queued, in_progress, completed, …),
+// its conclusion ("" before it completes) and when it completed (zero before, or where GitHub did
+// not say).
 type StagingCheck struct {
 	ID                 int64
 	Name               string
 	App                int64
 	Status, Conclusion string
+	CompletedAt        time.Time
 }
+
+// githubActionsApp is GitHub Actions' App: a check run of it can be a job of the push's run.
+var githubActionsApp, _ = strconv.ParseInt(contracts.GithubActionsAppID, 10, 64)
 
 // StagingCheckLists is a deployment's own list of the checks that must pass at a staging commit,
 // by repository (DISPATCH_MERGE_BOT_STAGING_CHECKS, spec R21). A repository's list replaces the
@@ -163,7 +170,7 @@ func ParseCheckWait(raw string) (time.Duration, error) {
 	if err != nil {
 		return 0, fmt.Errorf("want a duration such as 10m: %w", err)
 	}
-	if wait <= 0 || 2*wait >= StagingStallAfter {
+	if wait <= 0 || wait >= StagingStallAfter/2 {
 		return 0, fmt.Errorf("the wait %s must be above zero and shorter than %s, so that both waits end before a completed staging run stalls", wait, StagingStallAfter/2)
 	}
 	return wait, nil
@@ -178,17 +185,21 @@ func (b *Bot) checkWaits() time.Duration {
 	return 2 * CheckWait
 }
 
-// checksJudgement is what the checks of a staging's list say at its commit (spec R21). Failed holds
+// checksJudgement is what the checks of a staging's list at its commit say (spec R21). Failed holds
 // each listed check run that failed there and FailedNames the name of each listed check that failed,
-// a status's included. Waiting names the first listed check that is missing there or still runs.
-// NoResult names each listed check that ended as no result (cancelled, stale or startup_failure).
-// Succeeded is whether one listed check at least ended with success.
+// a status's included. Waiting names the first listed check that is missing there or still runs, and
+// Running whether a listed check run has started there and not ended. NoResult names each listed
+// check that ended as no result (cancelled, stale or startup_failure). Succeeded is whether one
+// listed check at least ended with success. Foreign is whether a listed check failed as a status or
+// as a check run of an App other than GitHub Actions: no job of an Actions run explains it.
 type checksJudgement struct {
 	Failed      []StagingCheck
 	FailedNames []string
 	Waiting     string
+	Running     bool
 	NoResult    []string
 	Succeeded   bool
+	Foreign     bool
 }
 
 // noSuccessWork is the lost work that a list whose checks all passed with no success names: such a
@@ -224,9 +235,11 @@ func (j checksJudgement) LostWork() []string {
 // newest run of each of those Apps, and no run of another App; else each run of its name, of which
 // there is one at least or a status. Each status of the name counts beside its runs: GitHub
 // requires each check and status of a required name to pass, so a failed status fails a name whose
-// App's run passed. It reads no job name. success, neutral and skipped pass, and success counts as
-// the list's success; cancelled, stale and startup_failure are no result; a run with no
-// conclusion, or a pending status, still runs; any other conclusion fails.
+// App's run passed. A status is not the App's check, so the success of a status gives the list its
+// success only for a name that the rules take from no App. It reads no job name. success, neutral
+// and skipped pass, and success counts as the list's success; cancelled, stale and startup_failure
+// are no result; a run with no conclusion, or a pending status, still runs; any other conclusion
+// fails.
 func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingCheck, statuses []mergewindow.CommitStatus) checksJudgement {
 	var j checksJudgement
 	wait := func(name string) {
@@ -236,7 +249,8 @@ func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingChe
 	}
 	for _, name := range list {
 		var found []StagingCheck
-		if pins, _ := stagingApps(s, name); len(pins) > 0 {
+		pins, _ := stagingApps(s, name)
+		if len(pins) > 0 {
 			for _, app := range pins {
 				at := slices.IndexFunc(runs, func(run StagingCheck) bool { return run.Name == name && run.App == app })
 				if at < 0 {
@@ -252,6 +266,7 @@ func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingChe
 				}
 			}
 		}
+		runCount := len(found)
 		for _, status := range statuses {
 			if status.Context == name {
 				found = append(found, statusCheck(status))
@@ -261,18 +276,21 @@ func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingChe
 			wait(name)
 		}
 		failed := false
-		for _, check := range found {
+		for i, check := range found {
+			status := i >= runCount
 			switch checkEnd(check) {
 			case checkRuns:
 				wait(name)
+				j.Running = j.Running || !status
 			case checkSucceeded:
-				j.Succeeded = true
+				j.Succeeded = j.Succeeded || !status || len(pins) == 0
 			case checkNoResult:
 				if !slices.Contains(j.NoResult, name) {
 					j.NoResult = append(j.NoResult, name)
 				}
 			case checkFailed:
 				failed = true
+				j.Foreign = j.Foreign || status || check.App != githubActionsApp
 				if check.ID > 0 {
 					j.Failed = append(j.Failed, check)
 				}
@@ -327,10 +345,11 @@ func statusCheck(status mergewindow.CommitStatus) StagingCheck {
 
 // readStagingChecks reads the checks of the staging's list at its commit and judges them, under the
 // judgment the bot holds for the repository. It answers false where the bot holds no judgment or
-// where the list cannot be read or is empty: the caller waits.
+// where the list cannot be read or is empty: the caller waits. A check run that completed before
+// since is an earlier push's, of a test of the same commit that had no result: it counts as missing.
 func (b *Bot) readStagingChecks(ctx context.Context, reads interface {
 	ChecksAt(context.Context, string, string, []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
-}, s Staging) (checksJudgement, bool, error) {
+}, s Staging, since time.Time) (checksJudgement, bool, error) {
 	seen, judged := b.latest[s.Repo]
 	if !judged {
 		return checksJudgement{}, false, nil
@@ -343,5 +362,6 @@ func (b *Bot) readStagingChecks(ctx context.Context, reads interface {
 	if err != nil {
 		return checksJudgement{}, false, err
 	}
+	runs = slices.DeleteFunc(runs, func(run StagingCheck) bool { return !run.CompletedAt.IsZero() && run.CompletedAt.Before(since) })
 	return judgeStagingChecks(seen.snapshot, list, runs, statuses), true, nil
 }

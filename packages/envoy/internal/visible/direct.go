@@ -13,9 +13,12 @@ import (
 )
 
 // DirectTo reports whether the message is one that a person wrote to reader's session alone, and so of
-// no project. It is one only on an agent subject or a Dispatch form of that session. It is false for a
-// message whose Dispatch event names a project. An error means that two readers can read the message
-// differently.
+// no issue, document or project. It is one only on an agent subject or a Dispatch form of that session.
+// There it may also be to a session that reader does not know, where the origin says that the listener
+// handed it on from that one. It is false for a message whose Dispatch event is of a project. One whose
+// event lists the projects that protect it (contracts.ProtectedProjectsField) is a direct message all the
+// same, and its reader must meet all that the list asks. An error means that two readers can read the
+// message differently.
 func (c Copy) DirectTo(reader Reader) (bool, error) {
 	if c.text.Delivery == nil || !errors.Is(c.text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		return false, nil
@@ -28,12 +31,12 @@ func (c Copy) DirectTo(reader Reader) (bool, error) {
 		return false, err
 	}
 	session := contracts.SubjectSession(c.frame.Subject())
-	ownLane := reader.is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
-	return ownLane && (reader.is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.origin)), nil
+	ownLane := reader.Is(session) && (strings.HasPrefix(c.frame.Subject(), contracts.AgentTopicPrefix) || contracts.DispatchFormFor(c.frame.Subject(), session))
+	return ownLane && (reader.Is(named) || c.frame.Subject() == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.origin)), nil
 }
 
 var (
-	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload"}
+	directMessageEventKeys = []string{"id", "issue_key", "artifact_id", "project", "seq", "type", "actor", "notify", "created_at", "payload", contracts.ProtectedProjectsField}
 	directMessageKeys      = []string{"id", "issue_key", "author", "body", "target", "in_reply_to", "broadcast_id",
 		"created_at", "edited_at", "deleted_at", "deleted_by", "deliveries", "reply_block", "body_truncated", "reply_body", "thread_target",
 		"payload_omitted"}

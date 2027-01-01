@@ -1,5 +1,5 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
-import { GrowingTextarea, type GrowingTextareaProps, PaletteScope } from "@legion/design/ui";
+import { GrowingTextarea, type GrowingTextareaProps } from "@legion/design/ui";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -22,14 +22,21 @@ import { createPortal } from "react-dom";
 
 import { heldField } from "../../components/held-press";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { useTooltips } from "../../components/tooltips";
+import { PagePalette, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useTextareaHistory } from "../../hooks/textarea-history";
 import { type PopSide, popPlace } from "../../lib/pop-place";
+import { refusesTyping, replaceInTextareaOrNote } from "../../lib/textarea-edit";
 import { pageHairBorder, textPrimaryOnSurface } from "../../theme/classes";
 import { pageInkText, pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { dateInsertion } from "../refs/date-mention";
+import {
+  NO_DRAFT_PARTIES,
+  readDraftParties,
+  useDraftPartyReader,
+} from "../refs/draft-party-reader";
 import { LazyDateMentionPicker, type OpenDateMention } from "../refs/LazyDateMentionPicker";
-import { draftParties } from "../refs/party-references";
+import { partyReferenceCandidates } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import {
   applyInsertion,
@@ -42,8 +49,6 @@ import {
 } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
-import { refusesTyping, replaceInTextareaOrNote } from "./textarea-edit";
-import { useTextareaHistory } from "./textarea-history";
 import { type NewlineKey, textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
@@ -132,6 +137,7 @@ export function MentionField({
   className,
   describedBy,
   doors,
+  draftTargets,
   extraRows,
   fieldRef,
   held = false,
@@ -168,6 +174,7 @@ export function MentionField({
   readonly className?: string;
   readonly describedBy?: readonly string[];
   readonly doors?: readonly RefPickerDoor[];
+  readonly draftTargets?: readonly string[];
   readonly extraRows?: readonly RefPickerRow[];
   readonly fieldRef?: Ref<MentionFieldHandle | null>;
   readonly held?: boolean;
@@ -252,7 +259,20 @@ export function MentionField({
     text: body,
     words,
   });
-  const parties = useMemo(() => (delivered ? draftParties(body).targets : []), [body, delivered]);
+  const candidates = useMemo(
+    () => (delivered && draftTargets === undefined ? partyReferenceCandidates(body) : []),
+    [body, delivered, draftTargets]
+  );
+  const reader = useDraftPartyReader(candidates.length > 0);
+  const parties = useMemo(
+    () =>
+      delivered
+        ? (draftTargets ??
+          readDraftParties(body, reader, candidates)?.targets ??
+          NO_DRAFT_PARTIES.targets)
+        : NO_DRAFT_PARTIES.targets,
+    [body, candidates, delivered, draftTargets, reader]
+  );
   const { open } = picker;
   const pickerNow = useRef(picker);
   pickerNow.current = picker;
@@ -376,7 +396,7 @@ export function MentionField({
       >
         {labelHidden ? null : <label htmlFor={fieldId}>{label}</label>}
         <div className={`${look ?? `mt-1 ${STARTS[start]}`} ${className ?? ""}`}>
-          <PaletteScope name={tooltips ? null : "page"}>
+          <PagePalette>
             <Textarea
               {...(labelHidden ? { label } : { id: fieldId })}
               aria-activedescendant={picker.activeId}
@@ -413,7 +433,7 @@ export function MentionField({
               {...textareaDataAttributes}
               {...(askAnswer ? { "data-ask-answer": "" } : {})}
             />
-          </PaletteScope>
+          </PagePalette>
         </div>
       </div>
       {parties.length === 0 ? null : (

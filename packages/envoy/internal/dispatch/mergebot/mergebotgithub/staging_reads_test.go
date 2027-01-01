@@ -520,7 +520,7 @@ func TestActionsRunsOfChecksKeepsTheRunAndAttemptOfEachCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []mergebot.GroupRun{{ID: 100, Attempt: 2, HeadSHA: head}, {ID: 200, Attempt: 1, HeadSHA: head}}
+	want := []mergebot.GroupRun{{ID: 100, Attempt: 2, HeadSHA: head, Completed: true, Conclusion: "failure"}, {ID: 200, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "failure"}}
 	if !slices.Equal(runs, want) {
 		t.Fatalf("runs = %+v, want %+v: the run and attempt of each asked check run, by its check_run_url", runs, want)
 	}

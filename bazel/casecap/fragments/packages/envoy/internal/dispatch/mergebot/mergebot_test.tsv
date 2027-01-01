@@ -271,7 +271,7 @@
 ["TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs"]	300
 ["TestStagingCompletedWithoutVerdictUsesItsDatabaseStamp"]	300
 ["TestStagingConclusionRechecksTheClaimedIssue"]	300
-["TestStagingConclusionWithoutAJudgedWindowStillStalls"]	300
+["TestStagingConclusionWithoutAJudgedWindowHasNoResult"]	300
 ["TestStagingConclusionWithoutAJudgedWindowWaitsAndResumes"]	300
 ["TestStagingConsecutiveCancelledGroupsUseCooldownWithoutNewHeads"]	300
 ["TestStagingConsecutiveInfrastructureCooldownsDoubleAndCap"]	300
