@@ -203,17 +203,17 @@ diff --git a/packages/envoy-client/src/host/record-runtime.ts b/packages/envoy-c
 diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
 --- a/packages/pi-envoy/extensions/envoy.ts
 +++ b/packages/pi-envoy/extensions/envoy.ts
-@@ -4925,2 +4925,3 @@ function installDelivery(
+@@ -4889,2 +4889,3 @@ function installDelivery(
          await owner.records.saveEntry(COMMAND_RECEIPT_ENTRY, startedReceipt(address, kind));
 +        if (kind === "shell") await owner.records.reach("before-spawn", identity);
          checkCommandTime(owner, input);
-@@ -5405,2 +5406,5 @@ function installDelivery(
+@@ -5369,2 +5370,5 @@ function installDelivery(
            }
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;
 +          });
            const note = () => owner.records.save("hand-over", { identity });
-@@ -5427,2 +5431,5 @@ function installDelivery(
+@@ -5391,2 +5395,5 @@ function installDelivery(
            await untilAnswering();
 +          await owner.records.reach("before-hand", identity).catch((error: unknown) => {
 +            if (relayOpen(owner)) throw error;

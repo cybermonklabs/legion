@@ -7,7 +7,8 @@ body: |-
   first attempt before it ran. Before, nothing said so until the session started again.
   A person whose message was in the conversation at a Stop, but in no request to the model yet, is
   told that its outcome is not known. Before, nobody was told.
-  All of this needs an Oh My Pi that can take a card back. With an older one nothing changes.
+  All of this needs an Oh My Pi that can take a card back, and the Oh My Pi 19.9 that Legion installs
+  can. With an older one nothing changes.
 time: 2026-12-30T04:00:00Z
 custom:
   Issue: INFRA-8612

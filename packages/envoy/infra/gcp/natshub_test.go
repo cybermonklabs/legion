@@ -59,6 +59,7 @@ func newMocks() *pulumitest.Mocks {
 				email := args.Inputs["accountId"].StringValue() + "@example-project.iam.gserviceaccount.com"
 				out["email"] = resource.NewProperty(email)
 				out["member"] = resource.NewProperty("serviceAccount:" + email)
+				out["project"] = resource.NewProperty("example-project")
 			case networkType:
 				out["selfLink"] = resource.NewProperty(args.Name + "-self-link")
 				out["name"] = resource.NewProperty(args.Name)

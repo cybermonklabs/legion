@@ -136,6 +136,7 @@ interface SharedProps {
   readonly triggerAriaLabel?: string;
   readonly triggerClassName?: string;
   readonly triggerDescribedBy?: string;
+  readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
   readonly triggerTextClassName?: string;
   readonly triggerTitle?: string;
   readonly wholeWords?: boolean;
@@ -236,7 +237,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const [query, setQuery] = useState("");
   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const ownTriggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = props.triggerRef ?? ownTriggerRef;
   const openerRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const wasOpen = useRef(false);

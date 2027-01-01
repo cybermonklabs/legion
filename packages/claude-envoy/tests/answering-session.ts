@@ -471,6 +471,7 @@ export function useAnsweringSessions() {
       return ended
     }
     stops.push(() => passThrough("the session to end", end()))
+    await turnsUntil("each store call of the start to end", stored.areOver)
     jest.useFakeTimers()
     let relayed = 0
     return {

@@ -70,10 +70,11 @@ recordsConformance({
         ensureOnDisk: async () => undefined,
         flushSyncThenConfirm: () => journal.save(),
         getEntries: () => [...listed()],
-        getLeafId: () => journal.branch().at(-1)?.id ?? null,
+        getLeafId: () => {
+          if (unread) throw down;
+          return journal.branch().at(-1)?.id ?? null;
+        },
         getSessionId: () => journal.sessionId,
-        isHistoryLoaded: () => !unread,
-        loadHistory: () => Promise.reject(down),
       } as unknown as SessionContext["sessionManager"];
       return createEntryRecords(host, manager).store;
     };

@@ -103,6 +103,8 @@ FENCE = DISPATCH + '/legion/fencemodel'
 FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
     'legion', 'api', 'api/apicode', 'api/core', 'store', 'processes',
 ))}
+AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
+AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
@@ -111,15 +113,26 @@ DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
+API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-test-hooks)?/.+|'
+                          r'scripts/(gen-api|openapi-files)\.ts)')
+API_DOCUMENT_READERS = {
+    ENVOY + '/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'},
+    ENVOY + '/cmd/merge-bot-check': {'merge-bot-check_test'},
+    'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
+    'scripts/search-measure': {'unittest_measure_test'},
+}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
     FENCE: {'formal_model_dispatch_fence'},
+    AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
-    **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
+    **API_DOCUMENT_READERS,
+    **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
@@ -197,6 +210,19 @@ def build_service():
     return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
 
 
+def head_startup():
+    """Build and test's Bazel startup options, for a query in the tested checkout.
+
+    Build and test signs in to the build service when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE,
+    the same switch) and the job may request an OIDC token, and then ci-build-and-test.sh gives its Bazel server an
+    8 GiB heap. A query here starts that checkout's server first, so with the same option Bazel keeps that server for
+    the tests instead of restarting it. The plan's switch (build_service) decides the selection, not this.
+    """
+    signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+        os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+    return ['--host_jvm_args=-Xmx8g'] if signs_in else []
+
+
 def tree_files(commit):
     definitions, paths = {}, {}
     for entry in git('ls-tree', '-rtz', '--full-tree', commit).split('\0')[:-1]:
@@ -268,6 +294,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
     entries = False
     build_changed = False
     notes_changed = False
+    documents_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -280,6 +307,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
+        documents_changed |= API_DOCUMENT.fullmatch(path) is not None
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if is_proof_selection_input(path):
@@ -319,7 +347,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, script_tests)
+            entries, build_changed, notes_changed, documents_changed, script_tests)
 
 
 def root_module(paths):
@@ -356,9 +384,11 @@ def related_targets(changed, definitions, script_tests):
     if script_tests:
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
-        targets.update({plugin: RELATED_TESTS[plugin] for plugin in PLUGINS})
+        targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
+    if any(within(name, AGENT_SESSION) for name in changed):
+        targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if GRANT in changed:
@@ -484,7 +514,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
     rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        base_bazel or os.environ.get('BAZEL') or 'bazel', *([] if cwd else head_startup()), 'query',
+        '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
         '--noproto:rule_inputs_and_outputs', *query_flags, query,
     ], cwd=cwd, text=True)
@@ -615,7 +646,7 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, script_tests) = changed_inputs(base, head, exclude_docs=mode == 'medium')
+     notes_changed, documents_changed, script_tests) = changed_inputs(base, head, exclude_docs=mode == 'medium')
     related, previous, guarded = set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     extra_tests = set()
@@ -623,8 +654,9 @@ def select(base, head, mode='required'):
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
-        related = related_targets(changed, new_tree, script_tests)
-        compared = related_targets(changed, old_tree, script_tests)
+        readers = API_DOCUMENT_READERS if documents_changed else {}
+        related = related_targets(changed, new_tree, script_tests) | labels_in(readers, new_tree)
+        compared = related_targets(changed, old_tree, script_tests) | labels_in(readers, old_tree)
         if macros_changed(base, head):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related
