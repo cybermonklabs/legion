@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,6 +302,12 @@ func (k keyedReview) read(t *testing.T) *httptest.ResponseRecorder {
 	return apitest.DispatchRequest(t, k.w.Alice, http.MethodGet, k.path+"/plan", nil, "")
 }
 
+func (k keyedReview) ofAnEarlierShape(t *testing.T) {
+	t.Helper()
+	apitest.SeedExec(t, k.w.Db, "the run is of an earlier shape and notes nothing",
+		`update going_runs set shape = 1, copied_project_keys = '{}' where id = $1::uuid`, k.plan.Run)
+}
+
 func proposeParentMove(t *testing.T, w testserver.CommandWitness, issue, parent string) string {
 	t.Helper()
 	apitest.RequireCommandStatus(t, "put "+issue+" under "+parent, apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
@@ -316,21 +323,36 @@ func proposeParentMove(t *testing.T, w testserver.CommandWitness, issue, parent 
 	return path
 }
 
-func changeAtTheRunRead(t *testing.T, gate *storetest.StatementGate, database *store.Store, sql string, args ...any) (ran func()) {
+func changeAtTheJudgesRunRead(t *testing.T, gate *storetest.StatementGate, database *store.Store, sql string, args ...any) (ran func()) {
 	var err error
 	read := false
-	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "from going_runs r where") },
-		func(context.Context, *pgx.Conn) {
-			read = true
-			_, err = database.Pool.Exec(t.Context(), sql, args...)
-		})
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "from going_runs r where") && calledFrom("going.(*Server).authorizeStoredGoingPlan")
+	}, func(context.Context, *pgx.Conn) {
+		read = true
+		_, err = database.Pool.Exec(t.Context(), sql, args...)
+	})
 	return func() {
 		t.Helper()
 		if !read {
-			t.Fatal("the repeat read no run")
+			t.Fatal("the route's judge read no run")
 		}
 		if err != nil {
 			t.Fatalf("change what the person sees as the repeat reads the run: %v", err)
+		}
+	}
+}
+
+func calledFrom(function string) bool {
+	callers := make([]uintptr, 64)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, function) {
+			return true
+		}
+		if !more {
+			return false
 		}
 	}
 }
@@ -477,15 +499,16 @@ func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 	}
 }
 
-// TestARepeatedReviewWhoseTargetIsHiddenAnswersAsAFreshRead reviews a rename of an issue by a run asked on no page.
-// Once the issue's project is a stranger's, the run still stands and a fresh read of the plan answers that the run has
-// no plan, and so must the repeat, with nothing of the kept review.
+// TestARepeatedReviewWhoseTargetIsHiddenAnswersAsAFreshRead reviews a rename of an issue by a run of an earlier shape,
+// which notes no project, asked on no page. Once the issue's project is a stranger's, the run still stands and a fresh
+// read of the plan answers that the run has no plan, and so must the repeat, with nothing of the kept review.
 func TestARepeatedReviewWhoseTargetIsHiddenAnswersAsAFreshRead(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
 	review := rejectUnderKey(t, w, path)
+	review.ofAnEarlierShape(t)
 	hideProjectOf(t, w.Db, issue)
 	fresh := review.read(t)
 	read, _ := testserver.RefusalOf(t, fresh)
@@ -498,9 +521,10 @@ func TestARepeatedReviewWhoseTargetIsHiddenAnswersAsAFreshRead(t *testing.T) {
 	}
 }
 
-// TestARepeatedReviewRefusesAnEndedSignInBeforeAHiddenTarget repeats a review, and as the repeat reads the run, its
-// person signs in again elsewhere and the project of the review's target becomes a stranger's. The route's judge checks
-// the sign-in before the rows, so the repeat answers that the sign-in no longer stands, not that the plan is missing.
+// TestARepeatedReviewRefusesAnEndedSignInBeforeAHiddenTarget repeats a review of a run of an earlier shape, and as the
+// route's judge reads the run, its person signs in again elsewhere and the project of the review's target becomes a
+// stranger's. The judge checks the sign-in before the rows, so the repeat answers that the sign-in no longer stands,
+// not that the plan is missing.
 func TestARepeatedReviewRefusesAnEndedSignInBeforeAHiddenTarget(t *testing.T) {
 	t.Parallel()
 	gate, database := storetest.NewStatementGate(), storetest.Open(t)
@@ -508,7 +532,8 @@ func TestARepeatedReviewRefusesAnEndedSignInBeforeAHiddenTarget(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
 	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
 	review := rejectUnderKey(t, w, path)
-	ran := changeAtTheRunRead(t, gate, database, `with signed_in_again as (
+	review.ofAnEarlierShape(t)
+	ran := changeAtTheJudgesRunRead(t, gate, database, `with signed_in_again as (
 			update user_sessions set generation = generation + 1 where login = $2
 		) `+hideProjectOfIssue, issue, apitest.CommandWitnessAlice)
 	again := review.again()
@@ -581,9 +606,10 @@ func TestARepeatByALimitedMemberKeepsTheKnownAndEventIDsOfTheFirstAnswer(t *test
 	}
 }
 
-// TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden reviews a change of an issue's parent away from an
-// issue of another project, which the row shows as its value before. Once that project is a stranger's, a fresh read
-// of the plan shows the row without it, and so must the repeat, not answer that the plan is missing.
+// TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden reviews, by a run of an earlier shape, a change of an
+// issue's parent away from an issue of another project, which the row shows as its value before. Once that project is
+// a stranger's, the run still stands, a fresh read of the plan shows the row without it, and so must the repeat, not
+// answer that the plan is missing.
 func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -591,6 +617,7 @@ func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T
 	hidden := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private route")
 	path := proposeParentMove(t, w, issue, hidden)
 	review := rejectUnderKey(t, w, path)
+	review.ofAnEarlierShape(t)
 	first := review.first
 	if !strings.Contains(first.Body.String(), `"parent":"`+hidden+`"`) {
 		t.Fatalf("the review shows no parent %s before the change: %s", hidden, first.Body.String())
@@ -615,10 +642,11 @@ func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T
 	}
 }
 
-// TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun reviews a change of an issue's parent away from an issue
-// of VAULT, which the row shows as its value before with its title, while its person sees VAULT and not ANNEX. As the
-// repeat reads the run, she loses VAULT and gains ANNEX. The route's judge reads what she sees after it reads the run,
-// as a fresh read of the plan does, so the repeat names neither that parent nor its title.
+// TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun reviews, by a run of an earlier shape, a change of an
+// issue's parent away from an issue of VAULT, which the row shows as its value before with its title, while its person
+// sees VAULT and not ANNEX. As the route's judge reads the run, she loses VAULT and gains ANNEX. The judge reads what
+// she sees after it reads the run, as a fresh read of the plan does, so the repeat names neither that parent nor its
+// title.
 func TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun(t *testing.T) {
 	t.Parallel()
 	gate, database := storetest.NewStatementGate(), storetest.Open(t)
@@ -631,7 +659,8 @@ func TestARepeatedReviewReadsWhatItsPersonSeesOnceItHasReadTheRun(t *testing.T) 
 	if first := review.first.Body.Bytes(); !holdsName(first, lost) || !bytes.Contains(first, []byte(title)) {
 		t.Fatalf("the review shows no parent %s with its title before the change: %s", lost, first)
 	}
-	ran := changeAtTheRunRead(t, gate, database, `update projects
+	review.ofAnEarlierShape(t)
+	ran := changeAtTheJudgesRunRead(t, gate, database, `update projects
 		set owner = case key when 'VAULT' then 'stranger@example.com' else $1 end, visibility = 'private'
 		where key in ('VAULT', 'ANNEX')`, apitest.CommandWitnessAlice)
 	again := review.again()
