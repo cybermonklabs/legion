@@ -125,6 +125,18 @@ func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, pro
 	}}
 }
 
+func (w goingWorld) daemonOf(t *testing.T, name, person, project string) goingCaller {
+	t.Helper()
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	says := testserver.LiveDaemonTokenOf(caller.Jkt, project)
+	says.Person = person
+	w.rig.Broker.Says(token, says)
+	return goingCaller{name, func(t *testing.T, method, path string, body any) *http.Request {
+		t.Helper()
+		return caller.Presenting(t, method, path, token, body)
+	}}
+}
+
 func (w goingWorld) tokens() []goingCaller { return []goingCaller{w.hidden, w.open, w.unlisted} }
 
 func (w goingWorld) ofTheMember() []goingCaller {

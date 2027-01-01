@@ -66,8 +66,8 @@ func (tie ProjectTie) Named() string {
 }
 
 // Credential is what the binding covers for reader, the person of token as the request reads them. A
-// token that writes by its list alone (access.WritesByItsListAlone) reaches its project whether or not reader
-// sees it. Token is nil where reader already holds such a token's project (HoldListed).
+// results token reaches its project whether or not reader sees it. Token is nil where reader already holds
+// such a token's project (HoldListed).
 func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) access.Credential {
 	if tie.gone {
 		return access.Credential{Lost: true, Restricted: reader.Restricted}
