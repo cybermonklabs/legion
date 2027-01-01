@@ -1058,6 +1058,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_outcome_claims":             {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_runner_events":              {Class: RowSecurityServer, Holds: "a CI run"},
 	"merge_bot_runner_events_parked":       {Class: RowSecurityServer, Holds: "a runner's event, with its text"},
+	"merge_bot_stack_conversions":          {Class: RowSecurityServer, Holds: "a repository and the pull requests of a chain that the merge bot made a stack of, at their heads"},
 	"merge_bot_staging_claims":             {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_staging_prefixes":           {Class: RowSecurityServer, Holds: "a repository and the pull requests of a staging, until the table is dropped", Requests: true},
 	"merge_bot_tree_claims":                {Class: RowSecurityServer, Holds: "a repository"},
