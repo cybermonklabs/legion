@@ -305,12 +305,15 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers
+	built.SessionMoveLegacy = boot.SessionMoveLegacy
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.MeaningVectorArms = boot.MeaningVectorArms
 	built.MeaningSlots = boot.MeaningSlots
 	built.IssueStreamBound = boot.IssueStreamBound
 	built.SearchAddedIssues = boot.SearchAddedIssues
+	built.SearchOneKeywordList = boot.SearchOneKeywordList
+	built.SearchOneListRestricted = boot.SearchOneListRestricted
 	built.SearchItemsWorkerRuns = true
 	appTestHooks(boot, &built)
 	built.RouteRosterTTL = boot.RouteRosterTTL

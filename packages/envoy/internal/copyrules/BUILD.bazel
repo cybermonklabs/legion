@@ -6,6 +6,7 @@ go_library(
     srcs = [
         "cut.go",
         "doc.go",
+        "event_repository.go",
         "finished_body.go",
         "header_block.go",
         "lane_rule.go",
@@ -30,6 +31,7 @@ go_test(
     timeout = "short",
     srcs = [
         "cut_test.go",
+        "event_repository_test.go",
         "finished_body_test.go",
         "lane_rule_test.go",
         "no_nats_test.go",
@@ -76,6 +78,34 @@ go_control_run_test(
     library = ":copyrules",
     message = "alone makes the finished body",
     patch = "faults/github_body_measured.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_line_feed_counted_as_it_stands",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestATextCountsTheBytesThatTheCodecsWriteForIt",
+    library = ":copyrules",
+    message = "FinishedText(\"a\\nb\") = 5, false; a stored copy holds 6 bytes",
+    patch = "faults/line_feed_counted_as_it_stands.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_text_counted_as_encoding_json_writes_it",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestATextCountsTheBytesThatTheCodecsWriteForIt",
+    library = ":copyrules",
+    message = "FinishedText(\"a<b\") = 10, false; a stored copy holds 5 bytes",
+    patch = "faults/text_counted_as_encoding_json_writes_it.patch",
     services = [],
     test = ":copyrules_test",
 )
@@ -132,7 +162,9 @@ control_run_inventory_test(
     runs = [
         ":control_doubled_field_read",
         ":control_github_body_measured",
+        ":control_line_feed_counted_as_it_stands",
         ":control_private_key_from_any_writer",
+        ":control_text_counted_as_encoding_json_writes_it",
         ":control_topic_word_for_word",
         ":control_unreadable_role_skips",
     ],
