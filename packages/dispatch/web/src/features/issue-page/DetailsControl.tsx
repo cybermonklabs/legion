@@ -22,7 +22,10 @@ export function DetailsControl({ variant }: { variant: "quiet" | "secondary" }):
         data-dd-action-name="Issue details"
         data-testid="issue-details-control"
         {...{ [DETAILS_ATTRIBUTE]: "" }}
-        onClick={() => {
+        onClick={(event) => {
+          if (document.activeElement === null || document.activeElement === document.body) {
+            event.currentTarget.focus({ preventScroll: true });
+          }
           const opening = !details.open;
           if (opening) details.page?.leaveFocusOnNextOpen();
           details.setOpen(opening, "reader");
