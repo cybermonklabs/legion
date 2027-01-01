@@ -7,7 +7,7 @@ import { failureText, logLine } from "./mail-log";
 import type { Ended, NativeMailOptions, RoleHolder } from "./mail-options";
 import { MailRoles } from "./mail-roles";
 import { MailWaiters } from "./mail-waiters";
-import { uncovered } from "./mailbox";
+import { uncovered } from "./other-mailboxes";
 import { END_MS, type EndTimes, endTimes, type RoleEvent } from "./role";
 import type { RoleActor } from "./role-actor";
 import {
@@ -195,30 +195,32 @@ export class NativeMail {
   }
 
   close(withinMs = END_MS): Promise<void> {
-    return this.#stop("close", withinMs);
+    return this.#stop({ kind: "close", withinMs });
   }
 
-  async end(withinMs = END_MS): Promise<Ended> {
-    const stopped = this.#stop("end", withinMs);
+  async end(withinMs = END_MS, why?: "replaced"): Promise<Ended> {
+    const stopped = this.#stop({ kind: "end", withinMs, isReplaced: why === "replaced" });
     if (this.#session !== undefined && !this.#session.session.end?.forever)
       throw new LoggableError("the stop of this session has finished, so it can no longer end");
     await stopped;
-    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session.mailbox) };
+    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session) };
   }
 
-  #stop(kind: "close" | "end", withinMs: number): Promise<void> {
+  #stop(event: Extract<SessionEvent, { kind: "close" | "end" }>): Promise<void> {
     if (this.#ended) return this.#closing ?? Promise.resolve();
-    const end = endTimes(this.#clock.now(), withinMs);
+    const now = this.#clock.now();
+    const last = Math.min(this.#end?.last ?? Infinity, now + event.withinMs);
+    const isReplaced = event.kind === "end" && event.isReplaced === true;
     let actors: readonly RoleActor[] = [];
-    if (this.#end === undefined || end.last < this.#end.last) {
-      this.#end = end;
+    if (last !== this.#end?.last || isReplaced) {
+      this.#end = endTimes(now, last - now, isReplaced);
       this.#roleEnd =
         this.#session === undefined
-          ? end
-          : endTimes(this.#clock.now(), Math.max(0, withinMs - TIME_FOR_ENDS_MS));
+          ? this.#end
+          : endTimes(now, Math.max(0, last - now - TIME_FOR_ENDS_MS), isReplaced);
       actors = this.#roles.hear({ kind: "end" });
     }
-    this.#session?.hear({ kind, withinMs });
+    this.#session?.hear(event);
     for (const actor of actors) actor.act();
     this.#session?.act();
     this.#waiters.look();
