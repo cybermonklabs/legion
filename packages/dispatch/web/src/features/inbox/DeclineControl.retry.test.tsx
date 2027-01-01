@@ -2,6 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useRef } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
@@ -13,7 +14,9 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, declineAskRequest, NetworkError } from "../../api/client";
 import type { Ask, AskRead, InboxRow } from "../../api/types";
+import { useFocusAfterPress } from "../../components/press-focus";
 import { declineSubject } from "../ask-body/decline-write";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -75,6 +78,11 @@ function threadOf(ask: Ask): AskRead {
   };
 }
 
+function PressRule(): ReactNode {
+  useFocusAfterPress(useRef(null));
+  return null;
+}
+
 type Place = "a card of its own" | "the Inbox";
 
 const PLACES: Place[] = ["the Inbox", "a card of its own"];
@@ -108,6 +116,7 @@ async function onPage(
   const { unmount } = renderInbox("/?item=ask-a", {
     beside: (
       <>
+        <PressRule />
         <PendingWritesIndicator />
         {inInbox ? null : (
           <section data-testid="own-card">
@@ -296,3 +305,37 @@ test("a decline that Dispatch refuses for good after a doubt says both, with no 
     expect(within(pendingRow()).getByRole("button", { name: "Discard" })).toBeInTheDocument();
   });
 });
+
+test.each(PLACES.flatMap((where) => (["a key", "a click"] as const).map((by) => ({ by, where }))))(
+  "in $where, a Retry in the decline's dialog by $by that Dispatch refuses for good gives the focus to a control of the dialog",
+  async ({ by, where }) => {
+    const stopFixup = emulateChromiumFocusFixup();
+    try {
+      await onPage(where, async (page) => {
+        const { declines, user } = page;
+        declines.mockRejectedValueOnce(
+          new ApiError(403, { code: "FORBIDDEN", error: "not yours to decline" })
+        );
+        const dialog = await sendDecline(page);
+        const retry = within(dialog).getByRole("button", { name: "Retry" });
+        const answer = Promise.withResolvers<Ask>();
+        declines.mockImplementation(() => answer.promise);
+        if (by === "a key") {
+          act(() => retry.focus());
+          await user.keyboard("{Enter}");
+        } else await user.click(retry);
+        await tick(1_000);
+        expect(retryIn(dialog)).toHaveFocus();
+
+        await act(async () =>
+          answer.reject(new ApiError(409, { code: "ASK_ANSWERED", error: "answered already" }))
+        );
+        await tick(1_000);
+        expect(retryIn(declineDialog())).toBeNull();
+        expect(declineDialog()).toContainElement(document.activeElement as HTMLElement);
+      });
+    } finally {
+      stopFixup();
+    }
+  }
+);

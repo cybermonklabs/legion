@@ -49,9 +49,14 @@ type ItemPlace = {
   container: HTMLElement;
   ask: boolean;
   changes: string | undefined;
-} & ({ kind: "row"; index: number } | { kind: "pane"; id: string });
+} & ({ kind: "row"; index: number } | { kind: "pane"; id: string; dialog: Element | undefined });
 
 type PanePlace = Extract<ItemPlace, { kind: "pane" }>;
+
+function dialogIn(pane: HTMLElement, element: Element): Element | undefined {
+  const dialog = element.closest('[role="dialog"]');
+  return dialog !== null && pane.contains(dialog) ? dialog : undefined;
+}
 
 type HandOff = {
   next: string;
@@ -209,6 +214,7 @@ export function useInboxHandOff({
     if (place !== null && !place.element.isConnected) itemPlace.current = null;
     if (focusLost() && rowFocusPending()) return true;
     if (place === null || place.element.isConnected) return false;
+    if (place.kind === "pane" && place.dialog?.isConnected) return false;
     const scrolledAway = outOfSight(place.element);
     if ((!scrolledAway && !lostInSight(place.element)) || !focusLost()) return false;
     const itemId = place.kind === "pane" ? place.id : place.container.dataset.inboxRow;
@@ -384,6 +390,7 @@ export function useInboxHandOff({
         element,
         id,
         container: paneRef.current,
+        dialog: dialogIn(paneRef.current, element),
         ask: item?.kind === "ask",
         changes: item === undefined ? undefined : changedAskOf(item),
       };
