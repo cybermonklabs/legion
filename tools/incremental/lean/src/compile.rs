@@ -1482,7 +1482,11 @@ impl Entries {
     }
 
     /// The store gave these files another name, which changed their change time and nothing else. Where this run made one or
-    /// did not see it yet, it holds as it is after that, also at each other path of the file.
+    /// did not see it yet, it holds as it is after that, also at each other path of the file. Or it put a file back, and both
+    /// stamps are those that its last look found: that can be a copy, a new file that nothing else tells from one that somebody
+    /// else wrote. A file that this run knows holds so only where its size and the time of a change of its bytes stayed; else it
+    /// changed in this run, and is held as written by somebody else. A file with another stamp at that place is none that the
+    /// store put there, so this looks at no file itself.
     pub(crate) fn named(&self, names: &[incremental::plugin::OwnName]) {
         let look = |stamp: &incremental::world::Stamp| -> Look {
             let (dev, ino) = stamp.file;
@@ -1491,41 +1495,15 @@ impl Entries {
         let mut ours = self.ours.lock().unwrap_or_else(PoisonError::into_inner);
         for name in names {
             let (before, after) = (look(&name.before), look(&name.after));
-            let known = ours.get(&name.after.file).copied();
-            if known.is_none_or(|made| made.look == before) {
-                // Any change of it after this one is seen.
-                ours.insert(name.after.file, Made { look: after, names: None });
-            }
-        }
-    }
-
-    /// The engine put the files of the module at `node` back from the store, and this comes before anything that imports it
-    /// is decided: each holds as it is now. The store can put back a copy, a new file that nothing tells from one that
-    /// somebody else wrote. A file that this run knows already holds as it is now only where its size and the time of a change
-    /// of its bytes stayed; else it changed in this run, and is held as written by somebody else. A write between the engine's
-    /// and this look is not seen.
-    pub(crate) fn put_back(&self, project: &Project, graph: &Graph, node: usize) {
-        let Some(at) = graph.nodes[node].module else { return };
-        let module = &project.modules[at];
-        let files = Files::of(project.lib(module), module);
-        let mut ours = self.ours.lock().unwrap_or_else(PoisonError::into_inner);
-        for part in ["olean", "olean.server", "olean.private", "ir.sig", "ir"] {
-            let Ok(meta) = std::fs::symlink_metadata(files.part(part)) else { continue };
-            // How long after the file got its last change this look comes, in nanoseconds: the time in which a write is not seen.
-            crate::hold::tell("put back", || {
-                let (seconds, nanos) = (u64::try_from(meta.ctime()), u32::try_from(meta.ctime_nsec()));
-                let changed =
-                    std::time::UNIX_EPOCH + std::time::Duration::new(seconds.unwrap_or(0), nanos.unwrap_or(0));
-                format!("{}\n", changed.elapsed().map_or(0, |took| took.as_nanos()))
-            });
-            let found = look_of(&meta);
-            let ((dev, ino, size), [modified, modified_ns, ..]) = found;
+            let ((_, _, size), [modified, modified_ns, ..]) = after;
             let is_same = |made: &Made| {
                 let ((_, _, was), [was_modified, was_modified_ns, ..]) = made.look;
                 (size, modified, modified_ns) == (was, was_modified, was_modified_ns)
             };
-            if ours.get(&(dev, ino)).is_none_or(is_same) {
-                ours.insert((dev, ino), Made { look: found, names: None });
+            let known = ours.get(&name.after.file).copied();
+            if known.is_none_or(|made| made.look == before || before == after && is_same(&made)) {
+                // Any change of it after this one is seen.
+                ours.insert(name.after.file, Made { look: after, names: None });
             }
         }
     }

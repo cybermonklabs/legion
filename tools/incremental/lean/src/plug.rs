@@ -164,8 +164,6 @@ pub struct Lake {
     /// The units that ended without a run since a compile or a step last started, each with the result that the engine keeps or
     /// put back, or none ([`Lake::knows`]).
     ended_known: Vec<(String, Option<Rc<Record>>)>,
-    /// The units whose outputs came back since the engine last let them go ([`Plugin::let_go`]).
-    came_back: HashSet<String>,
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -700,7 +698,6 @@ impl Lake {
             counts: BTreeMap::new(),
             unrecorded: 0,
             ended_known: Vec::new(),
-            came_back: HashSet::new(),
         })
     }
 
@@ -1021,7 +1018,6 @@ impl Plugin for Lake {
             // somebody brought here of the result that goes ([`Compiler::bring`]). So a run that is killed in between leaves a file
             // too few, and never files of two results.
             self.clear_for(one.unit, &one.outputs)?;
-            self.came_back.insert(one.unit.to_owned());
         }
         Ok(())
     }
@@ -1046,27 +1042,18 @@ impl Plugin for Lake {
     }
 
     fn let_go(&mut self, units: &[&str]) -> Result<()> {
-        let (project, graph) = (&self.shared.project, &self.shared.graph);
-        let back: Vec<usize> = units
-            .iter()
-            .filter(|unit| self.came_back.remove(**unit))
-            .filter_map(|unit| self.shared.node(unit))
-            .collect();
-        if !back.is_empty() {
-            // What came back is in its place, and nothing holds it as this run's own yet.
-            crate::hold::at("a result came back");
-        }
-        // What the engine put back holds as it is now for the compiles here that import it, before another build may write it
-        // ([`crate::compile::Entries::put_back`]).
-        let entries = crate::compile::Entries::of(graph);
-        back.into_iter().for_each(|node| entries.put_back(project, graph, node));
         for lock in units.iter().filter_map(|unit| self.shared.lock_of(unit)) {
-            project.locks.free(&lock);
+            self.shared.project.locks.free(&lock);
         }
         Ok(())
     }
 
     fn named(&mut self, names: Vec<incremental::plugin::OwnName>) -> Result<()> {
+        if names.iter().any(|name| name.before == name.after && name.path.extension().is_some_and(|end| end == "olean"))
+        {
+            // What came back is in its place, and nothing holds it as this run's own yet.
+            crate::hold::at("a result came back");
+        }
         crate::compile::Entries::of(&self.shared.graph).named(&names);
         Ok(())
     }

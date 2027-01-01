@@ -327,7 +327,8 @@ pub struct Engine<'a> {
     /// Of each listed unit, the paths at which it keeps files beside its results that no result need name ([`Unit::leaves`]),
     /// with the listing that gave them, by its key in `listed`.
     leaves: HashMap<String, (Option<String>, Rc<[Below]>)>,
-    /// The names that the store made itself since the plug-in heard of them last ([`Plugin::named`]).
+    /// The names that the store made itself, and the files that it put back, since the plug-in heard of them last
+    /// ([`Plugin::named`]).
     named: RefCell<Vec<OwnName>>,
     /// The load of the plug-in, where it names one ([`crate::load`]).
     load: Option<load::State>,
@@ -4906,7 +4907,10 @@ impl<'a> Engine<'a> {
             return Ok(given);
         }
         // One unit can write over what was put back for one before it. So this comes after all of them.
-        let changed = self.back.changed(|put, now| self.world.is_ours(put, now));
+        let (changed, found) = self.back.changed(|put, now| self.world.is_ours(put, now));
+        // The names that the store made until now come before, since each look found a file as it is after them.
+        self.take_named();
+        self.named.get_mut().extend(found.into_iter().map(|(path, now)| OwnName { path, before: now, after: now }));
         for ((unit, _), (one, _)) in units.iter().zip(&mut given).filter(|(_, (one, _))| matches!(one, Ok(None))) {
             if let Some((output, at)) = changed.get(*unit) {
                 self.unsettle(HashMap::from([(*unit, before.remove(*unit).flatten())]));

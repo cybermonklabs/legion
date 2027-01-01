@@ -29,6 +29,9 @@ fn looks(at: PathBuf, all: &mut Vec<(PathBuf, Stamp)>) -> io::Result<()> {
     below.into_iter().flatten().try_for_each(|entry| looks(entry?.path(), all))
 }
 
+/// Each unit of which an output is not as it was put back, with the first such output and the path.
+pub type Changed = BTreeMap<String, (String, PathBuf)>;
+
 /// An output that is in its place.
 struct One {
     at: PathBuf,
@@ -76,22 +79,26 @@ impl Back {
     }
 
     /// Each unit of this round of which a file is gone or another one than was put back, with the output and the path of the
-    /// first one. This looks at each of them anew. `is_ours` says whether the store itself moved a file from one stamp to the
-    /// other since, as a name of the same object for another output moves its time of a change ([`crate::world::World::is_ours`]).
-    pub fn changed(&self, is_ours: impl Fn(&Stamp, &Stamp) -> bool) -> BTreeMap<String, (String, PathBuf)> {
-        let mut changed = BTreeMap::new();
+    /// first one. This looks at each of them anew, and gives each file that is the one that was put back, and no directory, with
+    /// the stamp that this look found. `is_ours` says whether the store itself moved a file from one stamp to the other since, as a
+    /// name of the same object for another output moves its time of a change ([`crate::world::World::is_ours`]).
+    pub fn changed(&self, is_ours: impl Fn(&Stamp, &Stamp) -> bool) -> (Changed, Vec<(PathBuf, Stamp)>) {
+        let (mut changed, mut found) = (Changed::new(), Vec::new());
         for ((unit, output), one) in &self.now {
-            let is_other = |(path, put): &&(PathBuf, Stamp)| {
-                !fs::symlink_metadata(path).is_ok_and(|there| holds(put, &Stamp::of(&there), &is_ours))
+            let mut is_other = |(path, put): &&(PathBuf, Stamp)| {
+                let now = fs::symlink_metadata(path).ok().map(|there| Stamp::of(&there));
+                let now = now.filter(|now| holds(put, now, &is_ours));
+                found.extend(now.filter(|now| !is_dir(now)).map(|now| (path.clone(), now)));
+                now.is_none()
             };
             let other = match &one.files {
-                Some(files) => files.iter().find(is_other).map(|(path, _)| path),
+                Some(files) => files.iter().find(&mut is_other).map(|(path, _)| path),
                 None => Some(&one.at),
             };
             if let Some(path) = other {
                 changed.entry(unit.clone()).or_insert_with(|| (output.clone(), path.clone()));
             }
         }
-        changed
+        (changed, found)
     }
 }
