@@ -645,12 +645,15 @@ func (w *window) readyOnDefault(i int) bool {
 // mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
 // checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
+	return (!w.prs[i].IssueBacklog || w.queued(i)) && w.readinessMayLend(i)
+}
+
+func (w *window) readinessMayLend(i int) bool {
 	r := w.readiness[i]
 	if p := &w.prs[i]; p.Draft && p.stateUnread() {
 		r = w.unreadLayer[i]
 	}
-	return (!w.prs[i].IssueBacklog || w.queued(i)) && (r.Ready || w.running[i].ok ||
-		r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != ""))
+	return r.Ready || w.running[i].ok || r.Unread != "" && (!awaitsAnswer(r) || w.unreadLayer[i].Unread != "")
 }
 
 func (w *window) rankReady(i int) bool {

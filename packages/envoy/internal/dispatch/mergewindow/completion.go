@@ -301,7 +301,7 @@ func (w *window) countsAgainstTheRun(i, source int) bool {
 	return slices.ContainsFunc(w.chain[i], func(layer int) bool {
 		head := w.prs[layer].Head
 		return against(layer) || head != "" && slices.ContainsFunc(w.atHead[head], func(j int) bool {
-			return against(j) || slices.ContainsFunc(w.chain[j], against)
+			return !w.settledDraft(j) && (against(j) || slices.ContainsFunc(w.chain[j], against))
 		})
 	})
 }
@@ -387,6 +387,9 @@ func (c *factCollector) addFacts(i int, rank bool) {
 		r = Readiness{}
 		if w.stackFact(i) {
 			r = w.stackedReadiness(i)
+			if r.Fact == UnreadQueue {
+				c.addQueue(i)
+			}
 		}
 	}
 	if r.Unread != "" && r.Fact != UnreadQueue && w.readinessMayRead(i) {
@@ -399,9 +402,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 	if rank && !p.Rank.Known {
 		c.add(replayKey{kind: replayRank, name: UnreadRankFact(*p)}, "", i)
 	}
-	if w.stackFact(i) {
-		c.add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
-	}
+	c.addStack(i)
 	offer := w.botUnread(i)
 	if offer == "" && w.s.Bot != nil && (w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && w.takeMayMatter(i) || w.mayTakeOnceStacked(i)) &&
 		!w.botLeavesOut(i) {
@@ -411,6 +412,12 @@ func (c *factCollector) addFacts(i int, rank bool) {
 	}
 	if offer != "" {
 		c.add(replayKey{kind: replayOffer, name: offer}, "", i)
+	}
+}
+
+func (c *factCollector) addStack(i int) {
+	if p := &c.w.prs[i]; c.w.stackFact(i) {
+		c.add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
 	}
 }
 
@@ -435,7 +442,9 @@ func (c *factCollector) addHeadMates(i int) {
 		for _, m := range c.w.atHead[head] {
 			switch {
 			case m == i:
-			case c.w.mayLendRank(m) || c.w.stackFact(m):
+			case c.w.settledDraft(m):
+				c.addStack(m)
+			case c.w.readinessMayLend(m) || c.w.stackFact(m):
 				c.addWithLenders(m)
 			case c.seen == nil || !c.seen[m]:
 				c.addFacts(m, false)
