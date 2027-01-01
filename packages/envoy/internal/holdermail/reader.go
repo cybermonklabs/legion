@@ -5,6 +5,7 @@
 package holdermail
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -145,17 +146,21 @@ func (r *Reader) Stop() {
 	r.reads.Wait()
 }
 
-// Push says that mail can wait for the session that holds a role: the service said so, or the session has
-// just claimed the role. It reads the mailbox from the start for a new epoch, and for other rights of the
-// session, with which it may see copies that the service passed over before.
+// Push says that mail can wait for the session that holds a role. It reads the mailbox from the start for a
+// new epoch, and for other rights of the session, with which it may see copies that the service passed over
+// before.
 func (r *Reader) Push(mail native.RolePassMail) {
-	by, ours := r.host.Caller(mail.Session)
-	if !ours {
-		return
+	if by, ours := r.host.Caller(mail.Session); ours {
+		r.Claimed(by, mail.HeldRole)
 	}
+}
+
+// Claimed is Push for a role that the session of by has just claimed with the rights that by names, which
+// the host's Caller may not know yet.
+func (r *Reader) Claimed(by native.VerifiedDelegatedCaller, held native.HeldRole) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if b := r.boxLocked(by, mail.HeldRole); b != nil {
+	if b := r.boxLocked(by, held); b != nil {
 		b.act(by)
 		r.readLocked(b)
 	}
@@ -331,7 +336,9 @@ func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
 	case page.Result == native.RoleCatchupResultUnavailable:
 		return time.Duration(page.RetryAfterMs) * time.Millisecond, errLater
 	case page.Result != native.RoleCatchupResultPage:
-		r.forget(b)
+		if !r.forget(b) && page.Result == native.RoleCatchupResultSuperseded {
+			return 0, errors.New("the role has another holder, and a receipt for it is still owed")
+		}
 		return 0, nil
 	}
 	if page.GapAt != 0 && page.GapAt != gap {
@@ -448,12 +455,17 @@ func (r *Reader) catchup(ctx context.Context, by native.VerifiedDelegatedCaller,
 	return answer, err
 }
 
-func (r *Reader) forget(b *mailbox) {
+func (r *Reader) forget(b *mailbox) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if len(b.owed) > 0 {
+		b.fromTheStart()
+		return false
+	}
 	if r.boxes[b.roleOf] == b {
 		delete(r.boxes, b.roleOf)
 	}
+	return true
 }
 
 // Judge asks the service whether session holds the role with the epoch of held and whether the copy
@@ -554,6 +566,8 @@ func (r *Reader) ended(b *mailbox, copyID string) {
 // nothing more is owed for it: the service took it, or the role has another holder. A receipt that the
 // service did not take goes out again before each read of the mailbox, and each repeat looks the copy up
 // first: for a number at which the copy does not stand, the service ends nothing and says that it is done.
+// Where the service says that the role has another holder, the repeat names the number that the copy had:
+// the session can have claimed the role there itself, and then its receipt still counts.
 func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole, copyID string) bool {
 	b, verdict := r.boxOf(session, held)
 	if b == nil {
@@ -573,13 +587,18 @@ func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole,
 func (r *Reader) receipt(ctx context.Context, b *mailbox, copyID string, place uint64) (done bool, err error) {
 	if place == 0 {
 		var verdict Verdict
-		if place, verdict, err = r.find(ctx, b, copyID); verdict != Give {
-			return verdict == PassOver, err
+		if place, verdict, err = r.find(ctx, b, copyID); verdict == Wait {
+			return false, err
 		}
 	}
 	r.mu.Lock()
 	by := b.by
+	place = cmp.Or(place, b.places[copyID])
 	r.mu.Unlock()
+	if place == 0 {
+		r.ended(b, copyID)
+		return true, nil
+	}
 	var answer native.RoleEndAnswer
 	err = r.bounded(ctx, callWait, func(ctx context.Context) (err error) {
 		answer, err = r.service.Receipt(ctx, by, native.RoleReceiptRequest{HeldRole: b.held(), Copy: copyID, Seq: place})

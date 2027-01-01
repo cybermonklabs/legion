@@ -88,7 +88,6 @@ func (d *listenerDeps) claimAtService(ctx context.Context, caller roleCaller, cl
 				former = ""
 			}
 			d.lists.passed(name, claim.session)
-			d.delivery.roleMail.claimed(claim.session, native.HeldRole{Role: name.Role, Project: name.Project, HolderEpoch: answer.HolderEpoch})
 			return serviceGrant{epoch: answer.HolderEpoch, former: former}, nil
 		case answer.Reason == native.RoleClaimRefusalNotAllowed:
 			return serviceGrant{}, errRoleNotAllowed
@@ -145,6 +144,7 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		return false
 	}
 	landed.former, landed.epoch = granted.former, granted.epoch
+	d.delivery.roleMail.claimed(r, landed)
 	sent := sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")
 	landed.item, err = d.registry.FollowRole(ctx, claim.session, landed.registration.MachineID, claim.role, granted.former, sent)
 	recordFollowedTopics(ctx, d, claim.session, sent, false, logger)

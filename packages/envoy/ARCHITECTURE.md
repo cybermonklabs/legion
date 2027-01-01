@@ -3653,10 +3653,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the listener writes no dead letter for it, reports no end of it and hands it to no other session: the service tells the sender, and keeps the copy for the next holder.
   The receipt goes to the service after the client's acknowledgement, and is repeated until it is answered, while the message is not.
   After the last delivery that the log allows, the next read of the mailbox repeats it.
+  It is repeated also once the session has claimed the role at the service itself: the service takes it then, but shows the listener no page any more.
   The word that mail waits comes to every listener of every project, since the service does not know which one delivers to a session, and it is no authority: it only makes a listener read with the session's own rights.
   A claim through the listener starts the same read, so the mail that waited for a holder does not wait for the word.
+  That read goes by the projects of the claim's own token, which the session's record gets only after it.
   A lost word costs a minute, because the service repeats it for unread mail.
   An edge listener may not hear it, since it names sessions of other projects, and reads each five seconds.
+  Its notice that messages to a role may be missing carries the role's mark, so that a connection whose token hides the project does not read the role's name.
+  Another listener leaves the mark out, because its relay takes a marked message for one to the role and asks who holds it.
   Only a listener that presents a service credential of its own asks the role service for mail: the auth service adds those calls to its login, and a fixed NATS user holds none of them.
 
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
