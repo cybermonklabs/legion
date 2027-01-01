@@ -111,8 +111,8 @@ func TestADatabaseOutsideThePodIsProductionsData(t *testing.T) {
 	}
 }
 
-// listPublicProjects gives what public-projects.sql prints to the reader.
-func (c scrubRulesCopy) listPublicProjects() (publicProjects, error) {
+// listPublicProjects gives what public-projects.sql prints to the reader. It runs as role where that is not empty.
+func (c scrubRulesCopy) listPublicProjects(role string) (publicProjects, error) {
 	c.Helper()
 	sql, err := os.ReadFile("public-projects.sql")
 	if err != nil {
@@ -123,9 +123,13 @@ func (c scrubRulesCopy) listPublicProjects() (publicProjects, error) {
 		c.Fatal(err)
 	}
 	defer conn.Release()
-	results, err := conn.Conn().PgConn().Exec(c.Context(), string(sql)).ReadAll()
+	query := string(sql)
+	if role != "" {
+		query = "set role " + role + ";\n" + query + "reset role;\n"
+	}
+	results, err := conn.Conn().PgConn().Exec(c.Context(), query).ReadAll()
 	if err != nil {
-		c.Fatal(err)
+		return publicProjects{}, err
 	}
 	var printed []byte
 	for _, result := range results {
@@ -140,16 +144,46 @@ func (c scrubRulesCopy) listPublicProjects() (publicProjects, error) {
 	return readPublicProjects(path, time.Now())
 }
 
-// TestThePublicProjectsAreReadAsProductionShowsThem reads the file as production prints it. A login that
-// sees no project gives a file that vouches for nothing.
+// TestThePublicProjectsAreReadAsProductionShowsThem reads the file as production prints it. Production has row
+// security on both tables with a policy that shows its read login every row; without that policy on
+// project_privacy_preparations, the login cannot know which project is being closed, and the query refuses.
+// A database with no public project gives a file that vouches for nothing.
 func TestThePublicProjectsAreReadAsProductionShowsThem(t *testing.T) {
 	t.Parallel()
 	c, _ := openProductionCopy(t)
-	if r, err := c.listPublicProjects(); err != nil || !slices.Equal(r.Keys, []string{"OPEN", "PRVB"}) || time.Since(r.ReadAt) > time.Minute {
+	var login string
+	if err := c.database.Pool.QueryRow(t.Context(), `select 'public_projects_' || md5(current_database())`).Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	c.exec(`create role ` + login + ` nologin nosuperuser nobypassrls`)
+	t.Cleanup(func() {
+		for _, statement := range []string{`drop owned by ` + login, `drop role ` + login} {
+			if _, err := c.database.Pool.Exec(context.Background(), statement); err != nil {
+				t.Errorf("%s: %v", statement, err)
+			}
+		}
+	})
+	c.exec(`grant ` + login + ` to current_user with set true, inherit false`)
+	c.exec(`grant usage on schema public to ` + login)
+	c.exec(`grant select on projects, project_privacy_preparations to ` + login)
+	c.exec(`grant execute on function dispatch_request_role() to ` + login)
+	for _, table := range []string{"projects", "project_privacy_preparations"} {
+		c.exec(`alter table ` + table + ` enable row level security`)
+		c.exec(`drop policy if exists dispatch_other_roles on ` + table)
+	}
+	showAll := func(table string) {
+		c.exec(`create policy dispatch_other_roles on ` + table + ` using (not (select public.dispatch_request_role()))`)
+	}
+	showAll("projects")
+	if r, err := c.listPublicProjects(login); err == nil || !strings.Contains(err.Error(), "row security can hide rows") {
+		t.Errorf("a login that sees no row of project_privacy_preparations reads %+v, %v, want the query to refuse it", r, err)
+	}
+	showAll("project_privacy_preparations")
+	if r, err := c.listPublicProjects(login); err != nil || !slices.Equal(r.Keys, []string{"OPEN", "PRVB"}) || time.Since(r.ReadAt) > time.Minute {
 		t.Errorf("the answer reads as %+v, %v, want OPEN and PRVB, read now", r, err)
 	}
 	c.exec(`update projects set visibility = 'private'`)
-	if r, err := c.listPublicProjects(); err == nil || !strings.Contains(err.Error(), "names no project") {
+	if r, err := c.listPublicProjects(login); err == nil || !strings.Contains(err.Error(), "names no project") {
 		t.Errorf("the answer with no public project reads as %+v, %v, want it refused", r, err)
 	}
 }
@@ -182,7 +216,7 @@ func TestTheSQLFilesHideAProjectAsTheServerDoes(t *testing.T) {
 			if counts.PrivateProjects != hidden {
 				t.Errorf("a %s project with the switches %v: dump-counts.sql counts %d projects that are not public, want the server's %d", visibility, switches, counts.PrivateProjects, hidden)
 			}
-			public, err := c.listPublicProjects()
+			public, err := c.listPublicProjects("")
 			if err != nil {
 				t.Fatal(err)
 			}
