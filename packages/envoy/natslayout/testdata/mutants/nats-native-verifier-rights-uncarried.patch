@@ -4,11 +4,11 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/a-write-that-nothing-carries
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -62,7 +62,6 @@
+@@ -58,7 +58,6 @@
  	closedListCaptured,
  	closedListCrossed,
  	reviewedCrossing,
 -	rightWithoutCrossing,
  	crossingWithoutRight,
  	exactCrossing,
- 	serverCallAlias,
+ 	callerShared,

@@ -339,6 +339,8 @@ The four share one module, which pins their dependency versions, and one image; 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
   It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.
   The hub keeps no audit event, so an event published while the reader is away is lost.
+  The reader counts the events that it loses for one subscription, so it makes one: where streams stand in several accounts, each passes its events on to the reader's account, and one wildcard (`--audit-subject`) takes them all.
+  Only an event that it heard makes the reader ready and a minute count, so on a hub that nobody else asks for anything it makes a request of its own (`--ask-account-info`).
   From its first whole minute of reading on, a span in which a running reader did not read shows in a gap line, a heartbeat that counts nothing, or an omitted coverage heartbeat whose failed connection fence is logged, within the two limits its README names:
   seconds at a gap's start, after a new subscription or at a handover for a running reader, and at most the 10 seconds at the end of a killed or stopped reader's last counted minute.
   Before that minute, in the minute in which a reader dies and while no process runs, a span shows only as missing heartbeats.
@@ -720,6 +722,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A direct document map without pending copies uses one statement and no explicit map transaction.
   Current caller grants are checked separately from revision equality, and the parsed-block cache holds no authorization result.
   That cache keeps the question blocks of the versions a process read last, 32 MiB of them at most (`questionBlocksCacheBytes`), and a version it dropped is read and parsed again.
+  A block that was copied from a question that the reader does not see reads as a copy of no question, and a write of a state on it says so too (`refs.QuestionMapCopies`).
+  The tag of a map that holds copies is honoured only for a reader of every row, since it does not say whether the project of a copied question turned private after it.
 
 - Short-answer replay and reference-graph frames share the current-source access decision in `internal/dispatch/refs`.
   A saved answer can quote an uncited model input, so the run must still exist and every input, citation and source post must remain readable to the caller by project or conversation access before any saved frame is returned.
@@ -927,7 +931,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where a line is stored like that already, the writer changes the words and leaves the empty text, since a page that types there can move the whole line into it at that moment.
   The writer puts words into an empty text only where the line holds nothing else, and otherwise into a text of their own in front of it.
   A page can delete an empty text that stands beside other parts of a line at its next key there, and the words that it holds with it.
-  The server makes no empty text itself while a server that takes one for a difference can run beside it or be its way back.
+  Neither the server nor a page writes an empty text into a new empty line, so the words of two who begin to type there at once can stand twice.
+  With one text for both, an edit of the line, such as deleting a picture beside that text, takes away the words that are still on their way into it.
 
 - The stored history decides what a document room holds, and a message between processes is only a hint to read it.
   Each process stores the updates of its own browsers and offers the stored rows to the other processes on the room bus once the commit has returned.
@@ -1033,7 +1038,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   The file of a route that goes moves to `testdata/v1-ended/`.
-  `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not, and a new one there needs a person's yes.
+  `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not.
+  A pull request that adds one says which routes there come nearest and why none of them fits, and names the route that goes for it, and its reviewer decides.
   `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
   The file of a route that goes moves to `ended/` beside them, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
   A test refuses a served `/api/v2` route that is in neither folder, a served route of either version that has ended, and an allowed one that is not served and has no such file, so a deleted route does not come back unseen.
@@ -1148,8 +1154,16 @@ The four share one module, which pins their dependency versions, and one image; 
   The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue other than its project's outage issue.
   A token of no person sees the private projects it lists.
 
-- Remove a route in the release after its last caller stops using it.
-  Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
+- Remove a route only when nothing calls it, in the code and in what runs.
+  In the code, no program on the default branch of this repository, or of another repository of this project, calls it.
+  The same pull request may move the web app off it.
+  This search is also the proof for the calls that the server makes inside itself, because the access log does not show all of them.
+  In what runs, no copy makes the call, and nothing starts or wakes a copy that does, such as a pinned image or the image of a stopped session.
+  Production's access log of the last 24 hours names the programs to check.
+  A person's own computer or Sandbox, an open page and a call that somebody types hold no route: each gets the `410`, which says what to do instead.
+  The route's file then moves from `internal/dispatch/routes/v2/going/` to `ended/` beside it, where each route that its line names must be served already, or from `testdata/v1-routes/` to `testdata/v1-ended/`, where it stays empty.
+
+- Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
   `20261229070052_owner_lock_gate_contract` drops what the replaced `owner_lock` body uses, and a call that began before the replacement committed runs that body to its end.
   So before that drop the runner waits for each transaction that is open in the database and can have begun by then, and after five minutes it refuses, with nothing dropped and no version recorded (`awaitOwnerLockGateDrain` in `internal/dispatch/store`).
   It reads open transactions, not the registry of processes, since neither an absent row nor an old heartbeat proves that a call ended.
@@ -1912,10 +1926,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Go code that uses a member of a payload reads it from that type, both for an event it has just written and for one it reads back from the database.
   Only the code that adds, replaces or withholds members of what a reader gets works on the stored JSON, which stays the form that is published: a member that this build does not know still reaches its readers.
   One rule works the other way: a reader who may not see the issue that recorded a check's result gets only the members of its event that the rule names (`contracts.HideDispatchResult`).
+  `envoy-dispatch issue-records` names no such reader, so it applies the rule to each `result.superseded` as long as it leaves any private project out.
   A payload that does not decode into its type is logged with the event's id and type and is published to those who follow its owner, with the same members withheld as from any other.
   From a payload that does not decode, code may read a member of the stored JSON by its name only to add, replace or withhold what it adds, replaces or withholds of one that decodes.
   A notifying event of a type that this build does not declare, as a newer build writes during a deploy, also goes to its owner's route.
-  It is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
+  An event whose payload does not decode is never read as an event with empty members, because a missing recipient or author would then look like an event that names none.
   It is quiet only where each event of its type is, since a session that should have woken would otherwise hear nothing of it.
   An event whose recipients were recorded at its commit goes to those who follow its owner and to those recipients, and not to the present route, whether or not this build decodes its payload.
 
@@ -1942,6 +1957,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A batch's events are read only while the row records the turn's take and is live, so a process that was paused and wakes on a stopped clock reads no new event beside its successor; a read that finds another take ends the turn as a lost hold.
   Events it had read before the pause can still go out, which is why the record compares the take too.
   An event of which a fast batch's answer covered any subject is marked published, and that subject recorded as reached and as a delivery in the graph, only while the row still records the turn's take, since a later take may have sent the event again meanwhile; a single publish's answer is recorded whoever holds the hold.
+  The record's transaction ends on the server at the record's own deadline (`transaction_timeout`), since a process that freezes with a part of the request sent would otherwise keep the batch's events locked while its connection stands, and its successor could record none of them.
+  Neither `idle_in_transaction_session_timeout` nor `statement_timeout` ends it: a session that waits for the rest of a request is active and runs no statement.
   A send has one logical message id alone and in a batch: the bus makes it (`bus.StoredMsgID`) from the old form of its destination's name, which `storedCopy` (`internal/dispatch/outbox/batch.go`) alone decides, and not from the subject that the message is stored on.
   One function of the bus builds the message of both, so the storage id that it derives from that logical id is the same too, with a message-id key and without.
   So a resend is a repeat while the stream's 72-hour duplicate window (`contracts.DeliveryDuplicateWindow`) holds that id, also where the copies of a batch whose answer was lost go again alone.
@@ -3577,7 +3594,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's kept lane stays in the old form too.
   It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
-  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`store.SessionOfSubject`).
+  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.
@@ -4063,8 +4080,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
   The hub's render refuses no static user over them; `envoy-infra barrier-read --role-lease-keys` refuses one that admits a key.
 
-- No message reaches two service imports of one account, but those of a listed disjoint pair.
-  A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
+- No message reaches two service imports of one account.
+  The server gives an account with JetStream its own import of `$JS.API.>`, so such an account imports no `$JS.API.` call but a direct get and a pull's next, which that import does not take.
+  An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
 - The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
   The login that answers, `catchup-answer`, needs a hub with one account or with the layout `native`.
@@ -4084,7 +4102,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The stream's publish acknowledgement returns through that service response to `_INBOX_envoy._broker_wake`, the prefix `bus.BrokerWakeInbox` shares with the sender.
   It has no stream or consumer API right and subscribes to no notification.
 
-- Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
+- Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store, the listeners' and Dispatch's two of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.
   `native` gives its stores the accounts of these rows, and names one by hand only for the four numbered streams of role mail, which no other server holds.
@@ -4093,7 +4111,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
   `natslayout` imports `natsgrant`, so each caller of these builders passes them the words.
 
-- No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
+- At the containment cut an account answers the flow control of a stream's consumers only where it may create each consumer of that stream.
+  A flow-control reply can move the floors of a consumer that acknowledges by flow control, and an account that may create each consumer can already change each one.
+  So `CLIENTS` imports `$JS.FC.<stream>.>` beside `$JS.API.CONSUMER.CREATE.<stream>.>` and never without it (`clientsStreamCalls`), and the verifier's rule `flow-control-export` refuses every other export of a `$JS.FC.` subject, whatever store it names.
+
+- No account relays a service: the verifier refuses an account that exports a service subject which overlaps one of its own service imports.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
 
 - At the first hold and at the containment cut no client of `CLIENTS`, a session included, publishes on catch-up's session subjects, `envoy.catchup.v1.*.session.>`.
@@ -4111,7 +4133,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
-- The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
+- The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, and the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`.
   No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
@@ -4266,6 +4288,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
+
+- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), the delivery reconciler (`RecordProductionDeploys`), and `KeepDeployPointer` for any other writer.
+  A receipt is stored in the receipt columns of its own `deploys` row, and `deploys_receipt_key` holds one row to each durable key.
+  Until an operator runs `envoy-dispatch deploy-pointer switch`, every read of current takes the greatest `(deployed_at, id)` of a pair and receipts are refused; the switch, the row of `release_pass_receipts` under the pass `deploy-pointer-switch` that names the build that threw it, turns on reads of `deploys.current` and receipts together, for every server at once.
+  Each read of current tests the switch as a one-time condition of its statement, so PostgreSQL runs only the branch it selects: the list of a repository (`currentDeploysOfRepository`) reads `deploys_current_pair` after the switch and the `distinct on` of today's read before it, where a test of the switch inside a per-row `case` would cost one lookup for each stored row.
+  A writer that finds a pair with rows and no current row marks the pair's greatest `(deployed_at, id)` current before it compares its own row; only a server of the release before this one, writing after the switch, leaves a pair so.
+  The read from before the switch (`latestDeployOfPair` in `currentDeployOfPair`, and the `distinct on` branch of `currentDeploysOfRepository`) goes in the first release after every deployment of Dispatch has run the switch, since only that read is right on a database whose switch has not run.
 
 ## Session access
 
@@ -4446,6 +4475,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Without any it tries again after 3 seconds at most, so that an ended connection is gone within 10 seconds of the hub's return.
   A connection's age comes from its own server and is held against the time since the end was found, so no two clocks have to agree.
   An end is finished only when each named server has given its whole list, asked for at least 5 seconds after the find, and none of them holds a connection of the record; the 5 seconds have to stay longer than the hub's `auth_timeout`, within which a login judged before the end gets its labels.
+
+## Group members
+
+- The secrets broker reads each group's members from Google Workspace (`groups.Reader`), and every admission check reads that reader.
+  Beside it, the caller `group-sync`, whose one power is `setsGroups`, may tell the broker every group's members at once, at `PUT /v1/groups`, and the broker keeps that set in its database (`groups.Directory`, tables `group_members_head` and `group_member_lists`).
+  Each process loads the set at start, follows every process's write on the `broker_group_members` channel (`Directory.Listen`) and exports its age (`broker_group_members_age_seconds`).
+  No admission check reads the stored set yet, so a write changes nobody's access.
+  A set read no later than the one the broker holds is refused, so no write takes the store back to an older read.
 
 ## Token facts
 
