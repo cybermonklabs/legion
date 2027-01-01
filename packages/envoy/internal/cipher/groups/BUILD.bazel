@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "groups",
     srcs = [
+        "directory.go",
         "reader.go",
         "token.go",
     ],
@@ -11,7 +12,11 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/redirects",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
@@ -20,13 +25,18 @@ go_test(
     name = "groups_test",
     size = "small",
     srcs = [
+        "directory_test.go",
         "export_test.go",
         "reader_test.go",
         "token_test.go",
     ],
     embed = [":groups"],
+    services = ["postgres"],
     deps = [
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
         "@org_golang_x_oauth2//:oauth2",
     ],

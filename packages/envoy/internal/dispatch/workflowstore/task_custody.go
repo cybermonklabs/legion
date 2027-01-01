@@ -116,7 +116,7 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
-	inputs, ready := w.taskInputs(*task)
+	inputs, ready := w.taskInputs(*task, false)
 	if !ready {
 		return report.TaskGrant{}, false, ErrTaskStale
 	}
@@ -158,6 +158,65 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 		return report.TaskGrant{}, false, err
 	}
 	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
+}
+
+// RestartTasksForRepository replaces unfinished attempts that use the issue's repository.
+// The caller holds the issue owner lock and changes the repository in the same transaction.
+func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected string) error {
+	hasAttempts, err := IssueHasTaskAttempts(ctx, tx, issue)
+	if err != nil || !hasAttempts {
+		return err
+	}
+	w, err := ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	var changed []string
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		task := w.Plan.TaskByKey(slot.Key)
+		a := w.Attempt(slot.Attempt)
+		if task == nil || !w.usesIssueRepository(*task) || a == nil || !a.Current ||
+			!w.usesIssueRepository(PlanTask(a.Definition)) || a.TeamIssue != "" && a.TeamIssue != issue ||
+			a.PassStands || a.Delivered || slot.CompletedWithoutCommit {
+			continue
+		}
+		launch := a.LatestLaunch()
+		placement := a.PreparedPlacement
+		if launch != nil && launch.Placement != nil {
+			placement = launch.Placement
+		}
+		if placement != nil && placement.Repository != "" && (strings.EqualFold(placement.Repository, corrected) ||
+			w.Repository == nil || !strings.EqualFold(placement.Repository, *w.Repository)) {
+			continue
+		}
+		if launch != nil && !launch.Retired {
+			if err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
+				return err
+			}
+		}
+		unsettled := a.Report == nil || a.Decision == report.TaskWaiting
+		fix := ""
+		if unsettled {
+			fix = a.FixCheck
+		}
+		next, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, fix)
+		if err != nil {
+			return err
+		}
+		if unsettled {
+			if err := w.replaceUnreportedRoundMember(ctx, tx, a, next); err != nil {
+				return err
+			}
+		}
+		changed = append(changed, slot.ID)
+	}
+	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+func (w *TaskWorkflow) usesIssueRepository(task PlanTask) bool {
+	opening, _ := w.TaskOpeningPull(task)
+	return task.Repository == "" && task.PullRequest == 0 && opening == nil
 }
 
 func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string) (string, error) {
@@ -289,14 +348,14 @@ func (w *TaskWorkflow) RetainsOutsideLaunch(a *TaskAttempt, number int64) bool {
 
 // RetainedOutsideLaunchReady checks that the original execution can keep using its inputs.
 func (w *TaskWorkflow) RetainedOutsideLaunchReady(a *TaskAttempt, number int64) bool {
-	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true)
+	return w.RetainsOutsideLaunch(a, number) && a.LatestLaunch().ScopeEndedAt == nil && w.launchAllowed(a, true, false)
 }
 
 // PreparedOutsideRegistrationReady permits the original holder to complete the existing launch binding.
 func (w *TaskWorkflow) PreparedOutsideRegistrationReady(a *TaskAttempt, number, readiness int64) bool {
 	latest := w.retainedOutsideLaunch(a, number)
 	return latest != nil && latest.Session == "" && latest.Placement != nil &&
-		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true)
+		latest.EndedAt == nil && latest.ScopeEndedAt == nil && latest.ReadinessRevision == readiness && w.launchAllowed(a, true, false)
 }
 
 func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *AttemptLaunch {
@@ -313,10 +372,10 @@ func (w *TaskWorkflow) retainedOutsideLaunch(a *TaskAttempt, number int64) *Atte
 
 // LaunchAllowed reports whether the selected attempt can confirm a launch.
 func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
-	return w.launchAllowed(a, false)
+	return w.launchAllowed(a, false, false)
 }
 
-func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool {
+func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
 	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
 		return false
 	}
@@ -342,7 +401,7 @@ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside bool) bool 
 	}) {
 		return true
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, replayMerger)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
@@ -351,13 +410,13 @@ func (w *TaskWorkflow) MatchesCurrentInputs(a *TaskAttempt) bool {
 	if task == nil || task.TaskKey() != a.TaskKey {
 		return false
 	}
-	expected, ready := w.taskInputs(*task)
+	expected, ready := w.taskInputs(*task, false)
 	return ready && sameAttemptInputs(expected, a.Inputs)
 }
 
-func (w *TaskWorkflow) taskInputs(task PlanTask) ([]AttemptInput, bool) {
+func (w *TaskWorkflow) taskInputs(task PlanTask, replayMerger bool) ([]AttemptInput, bool) {
 	if duty, generated := generatedTaskOf(task.TaskKey()); generated {
-		return w.generatedInputs(duty)
+		return w.generatedInputs(duty, replayMerger)
 	}
 	return w.CurrentInputs(task)
 }
@@ -511,8 +570,14 @@ func (w *TaskWorkflow) SelectedTaskSlot(key string) *TaskSlot {
 		return nil
 	}
 	if duty, generated := generatedTaskOf(key); generated {
+		if duty.role == generatedProduction {
+			if w.ReleaseOwner(slot) != nil {
+				return slot
+			}
+			return nil
+		}
 		source, _ := w.generatedSource(duty)
-		if source == nil || duty.role == generatedProduction && w.Plan.ProductionCheckRole == "" {
+		if source == nil {
 			return nil
 		}
 		return slot
@@ -729,48 +794,40 @@ func ReadTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt stri
 // Scope evidence names the launch's session, or no session for a stopped
 // generation; Dispatch keeps the launch's own session with it.
 func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt string, number int64, project string, value report.LaunchExecution) (string, bool, error) {
-	var task, teamRun, teamProject, binding, session string
-	var model *string
-	var ended *time.Time
-	var prior *report.TaskScopeEnd
-	err := tx.QueryRow(ctx, `select a.task_id, a.team_run::text, a.team_project, l.binding_id::text, l.session, l.execution_model, l.ended_at, l.scope_end
-		from workflow_task_attempts a
-		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
-		where a.issue_key = $1 and a.id = $2 and l.launch = $3 and l.kind = 'task'`,
-		issue, attempt, number).Scan(&task, &teamRun, &teamProject, &binding, &session, &model, &ended, &prior)
+	launch, err := ReadTaskLaunchExecution(ctx, tx, issue, attempt, number)
 	if err != nil {
 		return "", false, err
 	}
-	if project == "" || teamProject != project {
+	if project == "" || launch.TeamProject != project {
 		return "", false, ErrTaskExecutionAuthority
 	}
-	if !taskTeamMatches(teamRun, teamProject, value.TeamRun, project) || binding != value.BindingID {
+	if !taskTeamMatches(launch.TeamRun, launch.TeamProject, value.TeamRun, project) || launch.BindingID != value.BindingID {
 		return "", false, ErrTaskStale
 	}
 	if proof := value.ScopeEnd; proof != nil {
 		if !proof.Valid() {
 			return "", false, ErrTaskScopeInput
 		}
-		if proof.Session != session && (proof.Kind != report.TaskScopeStopped || proof.Session != "") {
+		if proof.Session != launch.Session && (proof.Kind != report.TaskScopeStopped || proof.Session != "") {
 			return "", false, ErrTaskStale
 		}
 		// Confirmation can commit before the executing daemon saves the session locally.
 		// The exact binding still names the witnessed process; keep Dispatch's session with it.
 		bound := *proof
-		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), session
-		if prior != nil && (prior.Kind != bound.Kind || prior.Session != bound.Session ||
-			prior.Generation != bound.Generation || !prior.At.Equal(bound.At)) {
+		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), launch.Session
+		if launch.ScopeEnd != nil && (launch.ScopeEnd.Kind != bound.Kind || launch.ScopeEnd.Session != bound.Session ||
+			launch.ScopeEnd.Generation != bound.Generation || !launch.ScopeEnd.At.Equal(bound.At)) {
 			return "", false, ErrTaskScopeConflict
 		}
 		value.ScopeEnd = &bound
 	}
-	if value.ExecutionModel != nil && model != nil && *value.ExecutionModel != *model ||
-		value.EndedAt != nil && ended != nil && !value.EndedAt.Equal(*ended) {
+	if value.ExecutionModel != nil && launch.Model != nil && *value.ExecutionModel != *launch.Model ||
+		value.EndedAt != nil && launch.EndedAt != nil && !value.EndedAt.Equal(*launch.EndedAt) {
 		return "", false, ErrTaskExecutionConflict
 	}
-	if (value.ExecutionModel == nil || model != nil) && (value.EndedAt == nil || ended != nil) &&
-		(value.ScopeEnd == nil || prior != nil) {
-		return task, false, nil
+	if (value.ExecutionModel == nil || launch.Model != nil) && (value.EndedAt == nil || launch.EndedAt != nil) &&
+		(value.ScopeEnd == nil || launch.ScopeEnd != nil) {
+		return launch.Task, false, nil
 	}
 	_, err = tx.Exec(ctx, `update workflow_run_launches
 		set execution_model = coalesce(execution_model, $4),
@@ -778,7 +835,7 @@ func RecordTaskLaunchExecution(ctx context.Context, tx pgx.Tx, issue, attempt st
 		    scope_end = coalesce(scope_end, $6::jsonb)
 		where issue_key = $1 and run_id = $2 and launch = $3 and kind = 'task'`,
 		issue, attempt, number, value.ExecutionModel, value.EndedAt, value.ScopeEnd)
-	return task, err == nil, err
+	return launch.Task, err == nil, err
 }
 
 // RecordTaskLaunchIdentity adds GitHub IDs to a task launch's placement that recorded none, and keeps
@@ -883,11 +940,14 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
+	latest := a.LatestLaunch()
+	replayMerger := GeneratedMerger(a.TaskKey) && latest != nil && latest.Number == launch.Number &&
+		!latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil &&
+		latest.Session != "" && latest.Session == launch.Session && w.LaunchHasBinding(a.ID, launch.Number, launch.BindingID)
 	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
-	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
+	if !w.launchAllowed(a, false, replayMerger) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
 		return report.Confirmation{}, ErrTaskStale
 	}
-	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
 		return report.Confirmation{}, ErrTaskStale
 	}

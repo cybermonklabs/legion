@@ -31,7 +31,7 @@ func (s *Server) QueueForUnknownSession(
 	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
 	wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate)
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate, pending.protected)
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
@@ -49,6 +49,7 @@ func (s *Server) QueueForUnknownSession(
 			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
 	}
 	envelope.Topic = placed.Topic
+	sentAt := time.Now()
 	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	if errors.Is(err, bus.ErrTooLarge) {
 		now, clockErr := s.relayNow(ctx)
@@ -61,8 +62,10 @@ func (s *Server) QueueForUnknownSession(
 		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
 			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
 		envelope.Payload = model.StandInFrame(envelope.Payload)
+		sentAt = time.Now()
 		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	}
+	roundTrip := time.Since(sentAt)
 	if err != nil {
 		if errors.Is(err, errQueuedPublishNotStartedAtExit) {
 			return SendOutcome{}, err
@@ -73,9 +76,9 @@ func (s *Server) QueueForUnknownSession(
 		return SendOutcome{failure: queueFailure(failure, err), queueUnanswered: bus.PublishUnanswered(err), sendMade: true}, nil
 	}
 	if duplicate {
-		return SendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
+		return SendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 	}
-	return SendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
+	return SendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true, roundTrip: roundTrip}, nil
 }
 
 var (

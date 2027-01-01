@@ -452,6 +452,9 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 	exited := make(chan struct{})
 	process := &Process{Cmd: cmd, Output: &LockedBuffer{}, Exited: exited, name: name}
 	cmd.Stdout, cmd.Stderr = process.Output, process.Output
+	// A deadline on cmd is the moment at which WaitExit gives up and asks the process for its stacks,
+	// and a kill at that moment loses them. The end of the test ends the process.
+	cmd.Cancel = nil
 	leads := procgroup.Leads(cmd)
 	if leads {
 		procgroup.EndWithParent(cmd)

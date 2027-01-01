@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,6 +88,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
 		problems.file(credentialErr)
 	}
+	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
+	problems.invalid(config.NativeNATSURLsVariable, err)
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
@@ -155,37 +158,23 @@ func credentialURLRefusal(setting, what, raw string) error {
 }
 
 func fillOff(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "on":
-		return false, nil
-	case "off":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
-	}
-}
-
-func meaningVectorArms(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
-	}
+	value, err := onOffSetting(env, name)
+	return value == "off", err
 }
 
 var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 func settingOn(env settingValues, name string) (bool, error) {
+	value, err := onOffSetting(env, name)
+	return value == "on", err
+}
+
+func onOffSetting(env settingValues, name string) (string, error) {
 	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
+	case "", "on", "off":
+		return value, nil
 	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+		return "", fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 

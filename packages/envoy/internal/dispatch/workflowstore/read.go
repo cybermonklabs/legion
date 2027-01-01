@@ -523,7 +523,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 					from workflow_tuples v
 					where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
 						and v.kind in ('`+AttributeSource+`', '`+AttributeArtifactID+`', '`+AttributeVersion+`', '`+AttributePlanGroup+`',
-							'`+AttributeProductionCheckRole+`', '`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
+							'`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
 				) end as history,
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check
@@ -814,8 +814,6 @@ func recordedPlanSelections(current Plan, history []byte) ([]Plan, error) {
 			plan.Source = tuple.Value
 		case AttributePlanGroup:
 			plan.Group = tuple.Value
-		case AttributeProductionCheckRole:
-			plan.ProductionCheckRole = tuple.Value
 		case attributePlanTextEditReceipt:
 			receipt = &planTextEditReceipt{}
 			if err := json.Unmarshal([]byte(tuple.Value), receipt); err != nil {
@@ -827,7 +825,7 @@ func recordedPlanSelections(current Plan, history []byte) ([]Plan, error) {
 			// A version opens a write that names its tasks, so the fields appended since the last
 			// selection's tasks were set by writes that held that selection.
 			if last := len(selections) - 1; last >= 0 {
-				selections[last].Group, selections[last].ProductionCheckRole = plan.Group, plan.ProductionCheckRole
+				selections[last].Group = plan.Group
 			}
 			number, err := strconv.Atoi(tuple.Value)
 			if err != nil {
@@ -883,9 +881,8 @@ type IssuePlans struct {
 // the moment that version's write made it, oldest first in compare's order. One run keeps one plan node, whose made_at is its first
 // write's, and a later version replaces the node's tasks whole (planFact); every write of the
 // tasks appends a value tuple of them, stamped with the write's moment (putNode). So each version
-// is read from its tuple, with its document version from the tuple the same write appended, and
-// the metrics' fallback timeline reads each mark by the version in force at that mark, not the
-// whole run by the newest. An issue Legion never ran answers none.
+// is read from its tuple, with its document version from the tuple the same write appended. An
+// issue Legion never ran answers none.
 //
 // It answers each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound,
 // whose predicate the literal to_kind implies) with its node's row and each of the node's `tasks`

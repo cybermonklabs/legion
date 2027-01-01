@@ -161,13 +161,25 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the read of the unapplied migrations: %v", err)
 	}
+	defer func() { _ = read.Rollback(ctx) }()
 	unapplied, err := UnappliedMigrations(ctx, read)
-	_ = read.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read the unapplied migrations: %v", err)
 	}
 	if len(unapplied) != 0 {
 		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
+	var newest int
+	if err := read.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&newest); err != nil {
+		t.Fatalf("take the newest version out of the record: %v", err)
+	}
+	unapplied, err = UnappliedMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations without the newest version: %v", err)
+	}
+	if !slices.Equal(unapplied, []int{newest}) {
+		t.Errorf("without the record of version %d the database owes the versions %v, want that one alone", newest, unapplied)
 	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
@@ -210,6 +222,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"server_process_rank_lock_order",
 		"server_process_session_recording",
 		"events",
+		"event_delivery_state",
+		"event_delivery_queue",
+		"event_delivery_publications",
+		"event_delivery_rollout",
 		"event_horizon",
 		"event_recipients",
 		"event_recipients_written",
@@ -283,10 +299,20 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"asks_open",
 		"comments_ask_id",
 		"refs_to",
+		"refs_to_on_purpose",
+		"refs_from_on_purpose",
+		"comment_block_refs_to_on_purpose",
+		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
 		"events_outbox_fresh",
 		"events_outbox_retry",
 		"events_outbox_owner",
+		"event_delivery_queue_fresh",
+		"event_delivery_queue_retry",
+		"event_delivery_queue_owner",
+		"event_delivery_queue_oldest",
+		"event_delivery_publications_time",
+		"event_delivery_publications_created",
 		"issues_search",
 		"comments_search",
 		"asks_search",
@@ -369,6 +395,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_issue_session_writes",
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_project",
+		"artifact_versions_without_words",
+		"comments_artifact_created",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -395,7 +423,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		select viewname
 		from pg_views
 		where schemaname = current_schema()
-	`, []string{"graph_edges"})
+	`, []string{"graph_edges", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
 
 	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
 	assertDatabaseObjects(t, ctx, store.Pool, `
@@ -502,6 +530,11 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_recipients_written_pkey",
 		"event_recipients_catch_up_pkey",
 		"event_recipients_catch_up_one_check",
+		"event_delivery_state_pkey",
+		"event_delivery_queue_pkey",
+		"event_delivery_publications_pkey",
+		"event_delivery_rollout_pkey",
+		"event_delivery_rollout_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -1221,7 +1254,7 @@ func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, nil, true)
 	return err
 }
 

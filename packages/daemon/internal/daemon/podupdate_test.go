@@ -117,7 +117,6 @@ type podUpdateRigOptions struct {
 	paused         func() (int64, bool)
 	pod            podFacts
 	claimStore     func(supervise.Store) supervise.Store
-	podRoundWanted bool
 }
 
 func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpdateRole) *podUpdateRig {
@@ -215,12 +214,10 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		WakePace:           pace,
 		Paused:             opts.paused,
 		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		PodRoundWanted:     sup.wantPodRound,
 	}
 	if opts.claimStore != nil {
 		sup.deps.Store = opts.claimStore(st)
-	}
-	if opts.podRoundWanted {
-		sup.deps.PodRoundWanted = sup.wantPodRound
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -1366,7 +1363,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
-	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
+	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store, sup.deps.PodRoundWanted = swept, conns, st, sup.wantPodRound
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}

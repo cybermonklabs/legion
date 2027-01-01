@@ -6,6 +6,8 @@ import (
 	"io"
 	"reflect"
 	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type History interface {
@@ -44,7 +46,7 @@ func (h FixtureHistory) check() error {
 		switch {
 		case c.ID == "":
 			return errors.New("specgraph: history: a commit has no id")
-		case !hasWord(c.ID):
+		case !text.HasWordRune(c.ID):
 			return fmt.Errorf("specgraph: history: commit %s: its id has no letter and no digit, so it names no commit", quoted(c.ID))
 		case seen[c.ID]:
 			return fmt.Errorf("specgraph: history: commit %s is in the history two times", quoted(c.ID))
@@ -63,7 +65,7 @@ func (h FixtureHistory) check() error {
 		}
 		least, found := "", false
 		for path, label := range c.Files {
-			if (!hasWord(label) || !isRepoPath(path)) && (!found || path < least) {
+			if (!text.HasWordRune(label) || !isRepoPath(path)) && (!found || path < least) {
 				least, found = path, true
 			}
 		}
