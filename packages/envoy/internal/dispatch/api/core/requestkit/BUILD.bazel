@@ -36,7 +36,6 @@ go_library(
         "bridge_shared_testhooks.go",
         "broker_token.go",
         "caller_header.go",
-        "comment_actions.go",
         "conditional_reads.go",
         "context_end_hook.go",
         "context_end_hook_nohooks.go",

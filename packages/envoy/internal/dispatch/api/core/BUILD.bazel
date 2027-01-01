@@ -251,7 +251,6 @@ go_library(
         "response_compression.go",
         "results.go",
         "results_ci.go",
-        "results_ci_absence.go",
         "results_comparison.go",
         "results_delivery_currency.go",
         "results_deploys.go",

@@ -48,7 +48,6 @@ go_library(
         "route_api_v2_me_answers+get.go",
         "route_api_v2_related-check-stats+get.go",
         "routes_shapes.go",
-        "server.go",
         "server_embedding.go",
         "suggestion_outcomes.go",
         "v2_asks.go",

@@ -104,7 +104,6 @@ go_library(
         "priority_page.go",
         "priority_queries.go",
         "priority_side.go",
-        "project_controller.go",
         "rank_order.go",
         "read_classes.go",
         "reasoning_routes.go",
