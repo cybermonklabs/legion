@@ -22,6 +22,7 @@ An open page shows a change made by the parent status repair in `migrate` within
 Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 Those rows stay as they are after a rollback.
+This version also keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.

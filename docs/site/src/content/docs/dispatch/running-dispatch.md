@@ -1142,6 +1142,7 @@ The reasons are `large_document` for a version of over 2,000 blocks, `many_chang
 
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
 `envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
+The first count has the step `settlement` for the settlement of a document, which has limits of its own: for one that is stopped three times in a row, the server's log names the document in an error.
 `envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
 The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
 `envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
@@ -1867,7 +1868,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
 Step 5 of them runs `legion-envoy-v91.0.0`.
-Any other database that `legion-envoy-v91.0.0` or a later release does not serve yet, that still owes an index build, or on which search upkeep is not active, takes those steps without steps 3 and 4.
+Any other database that `legion-envoy-v91.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes those steps without steps 3 and 4.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2038,11 +2039,11 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active and the database owes no index build.
+5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
    This version stores rows that a server of an earlier release cannot read, so no such server may run beside this version or after it.
-   A server of that release whose roles include `worker` activates search upkeep and builds the indexes.
-   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, and this query answers no row:
+   A server of that release whose roles include `worker` does all three.
+   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2052,9 +2053,14 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a later release before this one already runs on every server, keep it, and go on once the two queries answer so.
+   Where a later release before this one already runs on every server, keep it, and go on once the three queries answer so.
 
 6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+
+This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
+Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
+Going back to an earlier release that has the table `event_delivery_rollout` needs no step.
+Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
@@ -2473,19 +2479,16 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
+Every server whose roles include `worker` starts two background repairs, and a step-on one a third; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-Two repairs run in order on one lease-pool reservation, each under a lease of its own: `retire-plain-refresh-tokens` and `seed-event-delivery-state`.
+`retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
 lease held by another server, is tried again: the first wait is one minute, each next wait
 doubles up to 64 minutes, and each adds up to a tenth more at random.
-An attempt of `seed-event-delivery-state` in which a page returns without an error, or which gets past an event that another transaction held, makes the next wait the first wait again, so a large history is copied in attempts of up to 30 seconds with about a minute between them.
-What a repair committed stays written (tokens, event delivery state in batches of 500), so a server that takes over after another dies starts from what is left.
-The delivery-state seed persists its cursor below the safe event horizon and keeps reads available through legacy fallback views until it finishes.
-`event_delivery_rollout` reports `cursor_id`, the migration's fixed `through_id` watermark, `seeded` and `legacy_writes`; this release keeps legacy writes enabled.
+What a repair committed stays written (tokens in batches of 500), so a server that takes over after another dies starts from what is left.
 
 - The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
   then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with the
@@ -2532,7 +2535,12 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor: a build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
+
+- This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table.
+
 From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
 Each build from the rollback floor on reads the event log without that notification.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.

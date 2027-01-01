@@ -158,9 +158,11 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 if [[ -n "$readers_case" && -n "$upgrade_case" ]]; then
   combined_status=0
-  for combined in readers upgrade; do
-    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" || combined_status=$?
-  done
+  nice -n 10 bash "$0" --cases readers --seed writers --evidence-dir "$evidence/readers" >"$evidence/readers.log" 2>&1 &
+  readers_run=$!
+  bash "$0" --cases upgrade --seed writers --evidence-dir "$evidence/upgrade" || combined_status=$?
+  wait "$readers_run" || combined_status=$?
+  cat "$evidence/readers.log"
   exit "$combined_status"
 fi
 
