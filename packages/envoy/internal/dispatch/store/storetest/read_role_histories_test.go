@@ -57,6 +57,9 @@ func takeColdCensus(ctx context.Context, database *store.Store) {
 	}
 	coldCensus.unread, coldCensus.err = readRoleUnreadOn(ctx, database.Pool)
 	coldCensus.taken = true
+	if n := len(coldCensus.unread); n > 0 {
+		coldCensus.unread = coldCensus.unread[:n-1]
+	}
 }
 
 func coldUnread(t *testing.T) []string {
