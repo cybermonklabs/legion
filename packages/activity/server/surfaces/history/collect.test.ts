@@ -615,7 +615,7 @@ describe("readTree: event logs", () => {
     }
     expect(first.issues.get("EX-1")?.comments).toHaveLength(450);
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v5-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v6-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached).toHaveLength(450);
     expect(cached.some((event) => event.type === "check.state_changed")).toBe(false);
@@ -641,9 +641,82 @@ describe("readTree: event logs", () => {
     expect(dispatch.eventReads("EX-1").map((page) => page.after)).toEqual(["453"]);
     expect(second.issues.get("EX-1")?.comments).toHaveLength(453);
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v5-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v6-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached.map((event) => event.seq).slice(-4)).toEqual([453, 454, 455, 456]);
+  });
+
+  test("an agent session's host and title reach its issue's record, and stay in the cache", async () => {
+    const session = "22222222-3333-4444-8555-666666666666";
+    const actor = {
+      kind: "session",
+      id: session,
+      origin: { host: "box-a", session_title: "Legion implementer · EX-1", extra: "x" },
+    };
+    const records = world({
+      "EX-1": {
+        events: [
+          { ...comments(1, 1)[0], actor: { kind: "session", id: session } },
+          ...comments(2, 3).map((event) => ({ ...event, actor })),
+        ] as RawEvent[],
+      },
+    });
+    const cache = cacheDir();
+    const read = () =>
+      readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: noGitHub,
+        rest: noRest,
+        cacheDir: cache,
+      });
+    const first = await read();
+    const expected = { id: session, host: "box-a", title: "Legion implementer · EX-1" };
+    expect(first.issues.get("EX-1")?.sessions).toEqual([expect.objectContaining(expected)]);
+    const cached = JSON.parse(
+      await readFile(join(cache, "events-v6-EX-1.json"), "utf8")
+    ) as RawEvent[];
+    expect(cached.map((event) => event.actor.origin)).toEqual([
+      undefined,
+      { host: "box-a", session_title: "Legion implementer · EX-1" },
+      { host: "box-a", session_title: "Legion implementer · EX-1" },
+    ]);
+    // A second read takes the events from the cache and finds the same host and title.
+    expect((await read()).issues.get("EX-1")?.sessions).toEqual([
+      expect.objectContaining(expected),
+    ]);
+  });
+
+  // Fails if a cache of the earlier form, which kept no host or title, is read as the log: its
+  // sessions would have neither until their next event.
+  test("a cache of the earlier form, which kept no host or title, is not read", async () => {
+    const session = "22222222-3333-4444-8555-666666666666";
+    const origin = { host: "box-a", session_title: "Legion implementer · EX-1" };
+    const events = comments(1, 3).map((event) => ({
+      ...event,
+      actor: { kind: "session", id: session },
+    }));
+    const records = world({
+      "EX-1": {
+        events: events.map((event) => ({
+          ...event,
+          actor: { ...event.actor, origin },
+        })) as RawEvent[],
+      },
+    });
+    const cache = cacheDir();
+    mkdirSync(cache, { recursive: true });
+    await writeFile(join(cache, "events-v5-EX-1.json"), JSON.stringify(events));
+    const dispatch = fakeDispatch(records);
+    const read = await readTree("EX-1", {
+      dispatch: dispatch.get,
+      github: noGitHub,
+      rest: noRest,
+      cacheDir: cache,
+    });
+    expect(dispatch.eventReads("EX-1").map((page) => page.after)).toEqual(["0"]);
+    expect(read.issues.get("EX-1")?.sessions).toEqual([
+      expect.objectContaining({ id: session, host: "box-a", title: "Legion implementer · EX-1" }),
+    ]);
   });
 });
 
@@ -1112,7 +1185,7 @@ describe("readTree: pull requests", () => {
     ]);
     // The cache keeps the pull request links of the creation and the update of the links only.
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v5-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v6-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached.map((event) => event.payload.external_links)).toEqual([
       [url(early)],

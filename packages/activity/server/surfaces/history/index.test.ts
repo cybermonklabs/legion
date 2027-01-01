@@ -199,7 +199,7 @@ describe("GET /api/issue-rows", () => {
       expect((await app.get("EX-1")).status).toBe(503);
       app.reads[0]?.reject(
         new Error(
-          "EISDIR: rename '/tmp/cache/events-v5-PRIV-2.json.tmp' -> 'events-v5-PRIV-2.json'"
+          "EISDIR: rename '/tmp/cache/events-v6-PRIV-2.json.tmp' -> 'events-v6-PRIV-2.json'"
         )
       );
       const failed = await app.settledAnswer("EX-1");
@@ -210,7 +210,7 @@ describe("GET /api/issue-rows", () => {
           message: `The records of EX-1 could not be read: ${readFailed}`,
         },
       });
-      expect(String(logged.mock.calls.flat().join(" "))).toContain("events-v5-PRIV-2.json");
+      expect(String(logged.mock.calls.flat().join(" "))).toContain("events-v6-PRIV-2.json");
     } finally {
       logged.mockRestore();
     }

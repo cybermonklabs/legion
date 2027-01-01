@@ -153,12 +153,23 @@ function trimIssue(raw: Record<string, unknown>): RawIssue {
   };
 }
 
-/** An event as Dispatch sends it: the actor may name the agent session that acted for a person. */
+/**
+ * An event as Dispatch sends it: the actor may name the agent session that acted for a person, and
+ * where an agent session ran and what it is called.
+ */
 type WireEvent = Omit<RawEvent, "actor"> & {
-  actor?: { kind: string; id: string; act?: { session?: string; token_name?: string } };
+  actor?: {
+    kind: string;
+    id: string;
+    act?: { session?: string; token_name?: string };
+    origin?: { host?: string; session_title?: string };
+  };
 };
 
-/** The fields of an event the history uses; an actor that acted through an agent keeps it. */
+/**
+ * The fields of an event the history uses; an actor that acted through an agent keeps it, and an
+ * agent session keeps its host and title.
+ */
 export function trimEvent(raw: WireEvent): RawEvent {
   const payload = raw.payload ?? {};
   const keep: Record<string, unknown> = {};
@@ -214,6 +225,16 @@ export function trimEvent(raw: WireEvent): RawEvent {
       // The agent that acted for a person: its session, else the name of the key it used.
       ...(raw.actor?.act
         ? { proxy: raw.actor.act.session ?? raw.actor.act.token_name ?? "an agent" }
+        : {}),
+      ...(raw.actor?.origin
+        ? {
+            origin: {
+              ...(raw.actor.origin.host ? { host: raw.actor.origin.host.slice(0, 300) } : {}),
+              ...(raw.actor.origin.session_title
+                ? { session_title: raw.actor.origin.session_title.slice(0, 300) }
+                : {}),
+            },
+          }
         : {}),
     },
     payload: keep,
@@ -457,7 +478,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   let logs = 0;
   await pool([...raws.keys()], 4, async (key) => {
     // The cache name carries the form of the kept fields: a change of that form reads anew.
-    const path = join(cacheDir, `events-v5-${safe(key)}.json`);
+    const path = join(cacheDir, `events-v6-${safe(key)}.json`);
     const cached = (await readJson<RawEvent[]>(path)) ?? [];
     const events = [...cached];
     let after = events.at(-1)?.seq ?? 0;
