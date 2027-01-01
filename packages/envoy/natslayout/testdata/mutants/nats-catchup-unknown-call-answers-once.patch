@@ -1,0 +1,17 @@
+# nats-catchup-unknown-call-answers-once: the derivation takes a JetStream call it does not know as a call with one answer instead of refusing it.
+# package: ./natslayout/
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/unknown-purge
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/unknown-consumer-create
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/unknown-batch-get
+# must fail: TestEachCatchupStorageCallTakesItsResponseFromTheCall/unknown-acknowledgement
+--- a/packages/envoy/natslayout/catchup.go
++++ b/packages/envoy/natslayout/catchup.go
+@@ -58,7 +58,7 @@
+ 	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
+ 		return topology.ResponseSingleton, nil
+ 	}
+-	return 0, fmt.Errorf("natslayout: catch-up's storage grant permits %s, and the layout does not know whether it answers once or more", call)
++	return topology.ResponseSingleton, nil
+ }
+ 
+ func capturingStream(captures map[string][]string, subject string) (string, error) {

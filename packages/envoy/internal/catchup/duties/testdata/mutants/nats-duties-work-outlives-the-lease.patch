@@ -1,0 +1,14 @@
+# nats-duties-work-outlives-the-lease: the work goes on although the last good write of the key is 8 seconds old.
+# package: ./internal/catchup/duties/
+# must fail: TestADutyMovesWhenItsKeyStandsStill
+--- a/packages/envoy/internal/catchup/duties/keep.go
++++ b/packages/envoy/internal/catchup/duties/keep.go
+@@ -130,7 +130,7 @@
+ 	leased, end := context.WithCancelCause(ctx)
+ 	defer end(nil)
+ 	held.end = end
+-	held.expires = s.Clock.AfterFunc(sent.Add(holdsFor).Sub(s.Clock.Now()), func() { end(errStale) })
++	held.expires = s.Clock.AfterFunc(sent.Add(holdsFor).Sub(s.Clock.Now()), func() {})
+ 	defer held.expires.Stop()
+ 	s.Logger.Info("catch-up holds a duty", "duty", held.name)
+ 	s.Holds(held.name, true)
