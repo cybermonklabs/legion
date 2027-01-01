@@ -12,6 +12,7 @@ import (
 func TestColdBootKeepsTheOriginalLabelStopUntilThePersonConfirmsTodo(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 2)
+	recordOutboxWrites(t, r.pool)
 	root := r.create(asPerson, "Check filing deadlines", map[string]any{"labels": []string{dispatch.LegionLabel}})
 	r.setStatus(root.Key, "todo")
 	stopped := r.addLabel(root.Key, asPerson, "filing")
@@ -26,6 +27,9 @@ func TestColdBootKeepsTheOriginalLabelStopUntilThePersonConfirmsTodo(t *testing.
 
 	r.boot()
 	r.admitted(control.Key)
+	if starts := rootArchitectStartsIn(t, r, control.Key, 1); starts != 1 {
+		t.Fatalf("cold boot queued %d architect starts for the eligible control, want 1", starts)
+	}
 	testwait.Eventually(t, "the first boot to read the exact outstanding stop", func() bool {
 		for line := range strings.Lines(r.logs.String()) {
 			var seen struct {
@@ -51,4 +55,7 @@ func TestColdBootKeepsTheOriginalLabelStopUntilThePersonConfirmsTodo(t *testing.
 		t.Fatalf("the person's standalone Todo did not record a new event: %+v", confirmed)
 	}
 	r.admitted(root.Key)
+	if starts := rootArchitectStartsIn(t, r, root.Key, 1); starts != 1 {
+		t.Fatalf("the person's confirmation queued %d architect starts, want 1", starts)
+	}
 }

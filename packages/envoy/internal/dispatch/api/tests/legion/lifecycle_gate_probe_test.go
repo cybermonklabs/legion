@@ -137,16 +137,11 @@ func TestATodoWhileUnlabelledCannotConsumeTheStopOfARoot(t *testing.T) {
 
 func TestAReparentedRootStillNeedsItsPersonsTodo(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"same-project parent", "foreign-project parent"} {
+	for _, name := range []string{"same-project parent", "foreign-project parent", "relabel in the Backlog write"} {
 		t.Run(name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
 			ctx, pool, issue := t.Context(), rig.Database.Pool, rig.Issue.Key
 			project := rig.ProjectOf(t, rig.Issue)
-			parentProject := project
-			if name == "foreign-project parent" {
-				parentProject = rig.Project(t)
-			}
-			parent := rig.IssueIn(t, parentProject).Key
 			controller := testserver.NewBrokerCaller(t)
 			token := apitest.LiveNamedToken(controller.Jkt)
 			token.Projects = []string{project}
@@ -174,10 +169,24 @@ func TestAReparentedRootStillNeedsItsPersonsTodo(t *testing.T) {
 
 			patch(person, map[string]any{"status": "todo", "labels": []string{"legion"}})
 			apitest.SeedLegionObservation(t, rig.Database, project, issue, legion.FieldTree, fmt.Sprintf("%q", issue), time.Now())
-			if name == "same-project parent" {
-				patch(person, map[string]any{"parent": parent})
+			var parent string
+			if name != "relabel in the Backlog write" {
+				parentProject := project
+				if name == "foreign-project parent" {
+					parentProject = rig.Project(t)
+				}
+				parent = rig.IssueIn(t, parentProject).Key
+				if name == "same-project parent" {
+					patch(person, map[string]any{"parent": parent})
+				}
 			}
-			stop := patch(person, map[string]any{"status": "backlog"})
+			backlog := map[string]any{"status": "backlog"}
+			if name == "relabel in the Backlog write" {
+				removed := patch(person, map[string]any{"labels": []string{"inventory"}})
+				checkLifecycle(removed, true)
+				backlog["labels"] = []string{"legion"}
+			}
+			stop := patch(person, backlog)
 			if name == "foreign-project parent" {
 				patch(person, map[string]any{"parent": parent})
 			}

@@ -5,7 +5,7 @@ set local lock_timeout = '3s';
 -- A later parent edit cannot change who may end a recorded stop.
 create function public.workflow_task_stop_before(team_issue text, before_seq bigint)
 returns table (stop_seq integer, child boolean)
-language sql stable security invoker as $$
+language sql stable parallel safe security invoker as $$
     select stop.seq, coalesce(tree.child,
         split_part(coalesce(stop.payload->>'parent', case when stop.type = 'issue.stopped' then (
             select before_stop.payload->>'parent' from public.events before_stop
@@ -23,7 +23,7 @@ language sql stable security invoker as $$
                           and not coalesce(stop.payload->'changed' ? 'status', false))
                         or (stop.payload->'changed' ? 'status'
                             and (select label.payload->>'legion_label_change' from events label
-                                where label.issue_key = team_issue and label.seq < stop.seq
+                                where label.issue_key = team_issue and label.seq <= stop.seq
                                     and label.payload->>'legion_label_change' in ('added', 'removed')
                                 order by label.seq desc limit 1) is distinct from 'removed'
                             and (select previous.payload->>'status' from events previous
@@ -73,7 +73,7 @@ where e.label_removed
 -- A verified close lets the current retrospective finish. Once the issue reopens,
 -- bindings made before that close cannot return to work, even after another close.
 create function public.workflow_task_launch_crossed_verified_reopen(team_issue text, binding_event_id bigint)
-returns boolean language sql stable security invoker
+returns boolean language sql stable parallel safe security invoker
 return exists (
     select from public.events closed
     where closed.issue_key = team_issue and closed.id > binding_event_id

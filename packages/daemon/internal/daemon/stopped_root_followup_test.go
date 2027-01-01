@@ -16,6 +16,16 @@ import (
 
 func TestAPersonsTodoResumesTheRootAfterASessionsTodo(t *testing.T) {
 	t.Parallel()
+	t.Run("Backlog", func(t *testing.T) {
+		testAPersonsTodoResumesTheRootAfterASessionsTodo(t, false)
+	})
+	t.Run("Todo removes the label and Backlog restores it", func(t *testing.T) {
+		testAPersonsTodoResumesTheRootAfterASessionsTodo(t, true)
+	})
+}
+
+func testAPersonsTodoResumesTheRootAfterASessionsTodo(t *testing.T, combinedWrites bool) {
+	t.Helper()
 	r := newPersonHandoverRig(t, 1)
 	root := r.create(asSession, "Sort vouchers by settlement period", map[string]any{"labels": []string{dispatch.LegionLabel}})
 	observer := observeHistoryReadmissionOfGeneration(r, 2, root.Key)
@@ -37,9 +47,39 @@ func TestAPersonsTodoResumesTheRootAfterASessionsTodo(t *testing.T) {
 			t.Fatalf("Dispatch lifecycle = sequence %d, stops work %t, err=%v, want %d and %t", seq, stops, err, wantSeq, wantStops)
 		}
 	}
-	park := historyPersonStatusEvent(r, r.setStatus(root.Key, "backlog"), "issue.updated")
+	var park scratchEvent
+	if combinedWrites {
+		changeLabelAndStatus := func(status, label, change string) scratchEvent {
+			t.Helper()
+			issue := r.patch(root.Key, asPerson, map[string]any{"status": status, "labels": []string{label}})
+			event := historyPersonStatusEvent(r, issue, "issue.updated")
+			var payload struct {
+				Changed     []string `json:"changed"`
+				LabelChange string   `json:"legion_label_change"`
+			}
+			if err := json.Unmarshal(event.Payload, &payload); err != nil || event.status() != status ||
+				payload.LabelChange != change || !slices.Contains(payload.Changed, "status") {
+				t.Fatalf("one event must move to %s and record label change %q: %s (%v)", status, change, event.Payload, err)
+			}
+			return event
+		}
+		removed := changeLabelAndStatus("todo", "inventory", "removed")
+		observer.handled(root.Key, removed)
+		requireHeldRootBeforeSecondStart(t, r, root.Key, removed.Seq)
+		requireLifecycle(removed.Seq, true)
+		park = changeLabelAndStatus("backlog", dispatch.LegionLabel, "added")
+		if park.Seq <= removed.Seq {
+			t.Fatalf("the Backlog relabel must follow the removal: %d <= %d", park.Seq, removed.Seq)
+		}
+	} else {
+		park = historyPersonStatusEvent(r, r.setStatus(root.Key, "backlog"), "issue.updated")
+	}
 	observer.handled(root.Key, park)
 	requireHeldRootBeforeSecondStart(t, r, root.Key, park.Seq)
+	requireLifecycle(park.Seq, true)
+	if stopped := r.record(root.Key); stopped.StopSeq != park.Seq {
+		t.Fatalf("the daemon is stopped at sequence %d, want Backlog sequence %d", stopped.StopSeq, park.Seq)
+	}
 
 	moved := r.patch(root.Key, asSession, map[string]any{"status": "todo"})
 	sessionTodo := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == moved.LastSeq })

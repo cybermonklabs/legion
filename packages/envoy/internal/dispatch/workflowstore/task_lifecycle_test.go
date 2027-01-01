@@ -51,6 +51,9 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 	ancestor := event{"issue.stopped", person, map[string]any{"by": parent, "by_seq": 14, "cause": "backlog"}}
 	remove := event{"issue.updated", person, map[string]any{"status": "in_progress", "legion_label_change": "removed"}}
 	add := event{"issue.updated", person, map[string]any{"status": "in_progress", "legion_label_change": "added", "labels": []string{"legion"}}}
+	removeAtTodo := event{"issue.updated", person, map[string]any{"status": "todo", "legion_label_change": "removed"}}
+	relabelAtBacklog := move(person, "", "backlog", "")
+	relabelAtBacklog.payload["legion_label_change"] = "added"
 	cancel := event{"issue.closed", person, map[string]any{"status": "done", "close": map[string]any{"disposition": "cancelled"}}}
 	verified := event{"issue.closed", person, map[string]any{"status": "done", "parent": parent, "closed_at": "2026-01-01T00:00:00Z",
 		"close": map[string]any{"disposition": "verified", "request_id": "34cfec54-94f1-4e10-b0f3-1b4407ecdaf9"}}}
@@ -99,6 +102,9 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		{name: "a fresh stamped Todo clears the original stop after relabel",
 			events: []event{remove, unlabelledBacklog, unlabelledTodo, add, stamp(person, 1, false)},
 			last:   1, resumed: 5, proof: 1, by: issue, sourceSeq: 1, cause: "label_removed"},
+		{name: "a fresh stamped Todo clears the Backlog stop that restores the label",
+			events: []event{removeAtTodo, relabelAtBacklog, controllerTodo, stamp(person, 2, false)},
+			last:   2, resumed: 4, proof: 2, by: issue, sourceSeq: 2, cause: "backlog"},
 		{name: "two stops with a Todo between them", events: []event{stop, personTodo, stop}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "same-status Todo without stamp", events: []event{stop, controllerTodo, {"issue.updated", person, map[string]any{"status": "todo"}}}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "person stamp for standing stop", events: []event{stop, controllerTodo, stamp(person, 1, false)}, last: 1, resumed: 3, proof: 1, by: issue, sourceSeq: 1, cause: "backlog"},
