@@ -492,7 +492,8 @@ class RoutingTest(unittest.TestCase):
     def test_scripts_and_dispatch_command(self):
         self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
                           other=['//packages/envoy/internal/dispatch/store:store_test', '//packages/envoy:go_vet_linux'])
-        for packages in [{'scripts', 'packages/envoy/cmd/dispatch-old'}, {'scripts-old', 'packages/envoy/cmd/dispatch'}]:
+        server = DISPATCH[2:].partition(':')[0]
+        for packages in [{'scripts', server + '-old'}, {'scripts-old', server}]:
             with self.subTest(packages=packages):
                 self.assertEqual(ROUTER['plan'](packages), [])
 

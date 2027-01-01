@@ -41,55 +41,19 @@ def load_tests(loader, tests, pattern):
 
 class MainGroupsTest(unittest.TestCase):
     def test_cold_builds_do_not_share_a_job_with_their_parent_packages(self):
-        packages = {
-            'packages/daemon': 'daemon',
-            'packages/daemon/internal/agentsession/e2e': 'sessions',
-            'packages/daemon/internal/runtime': 'sessions',
-            'packages/daemon/internal/runtime/sandbox': 'sessions',
-            'packages/daemon/internal/runtime-extra': 'daemon',
-            'packages/envoy': 'envoy',
-            'packages/envoy/internal/bus': 'libraries',
-            'packages/envoy/internal/dispatch/api': 'api',
-            'packages/envoy/internal/dispatch/api/tests/issues': 'api',
-            'packages/envoy/internal/dispatch/apirefusal': 'dispatch',
-            'packages/envoy/internal/dispatch/store': 'api',
-            'packages/envoy/internal/dispatch/store/testdata': 'api',
-            'packages/envoy/internal/dispatch/storetest': 'dispatch',
-            'packages/envoy/internal/dispatch/delivery': 'dispatch',
-            'packages/envoy/internal/dispatch/telemetry': 'telemetry',
-            'packages/envoy/internal/dispatch/telemetry/reader': 'telemetry',
-            'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
-            'packages/claude-envoy': 'telemetry',
-            'packages/claude-envoy/subpackage': 'telemetry',
-            'packages/claude-envoy-extra': 'clients',
-            'packages/envoy/loadtest': 'scenarios',
-            'packages/envoy/loadtest/interestload': 'scenarios',
-            'packages/envoy/loadtestdata': 'envoy',
-            'packages/envoy/scripts': 'scenarios',
-            'packages/envoy/cmd/dispatch': 'server',
-            'packages/envoy/cmd/dispatch-seed': 'programs',
-            'packages/envoy/cmd/cipherd': 'programs',
-            'packages/envoy/cmd/listener': 'listener',
-            'packages/envoy/cmd/listener/internal/x': 'listener',
-            'packages/envoy/cmd/listener-extra': 'programs',
-            'packages/envoy/cmd/event-jobs': 'events',
-            'packages/envoy/cmd/event-jobs/leanreader': 'events',
-            'packages/envoy/cmd/event-jobs-extra': 'programs',
-            'packages/envoy/infra/gcp': 'infra',
-            'tools/moves/cmd/legion-carry': 'infra',
-            'packages/pi-legion': 'clients',
-            'packages/pi-envoy': 'layout',
-            'packages/pi-envoy-extra': 'clients',
-            'packages/design': 'layout',
-            'packages/envoy-client': 'layout',
-            'packages/proof-editor': 'layout',
-            'packages/dispatch': 'web',
-            'bazel/tools': 'rest',
-        }
-        for package, group in packages.items():
-            for prefix in ('', '@', '@@'):
-                label = f'{prefix}//{package}:test'
-                self.assertEqual(MODULE['part_of'](label), group, label)
+        declared = [(part, directory) for part, directories in MODULE['PARTS'].items() for directory in directories]
+        self.assertTrue(declared, 'PARTS declares no directory, so no routing is read')
+        for part, directory in declared:
+            parent = directory.rpartition('/')[0]
+            packages = {
+                directory: part,
+                f'{directory}/new-tomorrow': part,
+                f'{directory}-new-tomorrow': MODULE['part_of'](f'//{parent}:test'),
+            }
+            for package, group in packages.items():
+                for prefix in ('', '@', '@@'):
+                    label = f'{prefix}//{package}:test'
+                    self.assertEqual(MODULE['part_of'](label), group, label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
