@@ -1341,6 +1341,7 @@ go_test(
         "//packages/envoy/internal/dispatch/modeltest",
         "//packages/envoy/internal/dispatch/openapifiles/openapifilestest",
         "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
@@ -1591,6 +1592,46 @@ _MEMORY_PARTS = {
 
 # keep
 _MEMORY_SMALL_PARTS = {
+    "dispatch_memory_stored_headings_test": (
+        "postgres_large",
+        ["TestStoredHeadingsStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_list_items_test": (
+        "postgres_large",
+        ["TestStoredListItemsStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_empty_list_items_test": (
+        "postgres_large",
+        ["TestStoredEmptyListItemsStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_empty_quotes_test": (
+        "postgres_large",
+        ["TestStoredEmptyQuotesStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_empty_footnotes_test": (
+        "postgres_large",
+        ["TestStoredEmptyFootnoteDefinitionsStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_tables_links_test": (
+        "postgres_large",
+        ["TestStoredTablesAndAutolinksStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_breaks_test": (
+        "postgres_large",
+        ["TestStoredHardBreaksStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_images_spans_test": (
+        "postgres_large",
+        ["TestStoredImagesAndHTMLSpansStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_delimiters_footnotes_test": (
+        "postgres_large",
+        ["TestStoredDelimitersAndFootnoteReferencesStayWithinTheMemoryBound"],
+    ),
+    "dispatch_memory_stored_escapes_test": (
+        "postgres_large",
+        ["TestStoredEscapesStayWithinTheMemoryBound"],
+    ),
     "dispatch_full_margin_memory_parentheses_tables_test": (
         "postgres_large",
         ["TestClosingParenthesesAndTwoColumnTablesWithAFullMarginStayWithinTheMemoryBound"],

@@ -98,7 +98,8 @@ func mailRunsChanges(changes []sessionmailruns.Change) []nativeclient.TopicChang
 }
 
 func (c *mailRunsClient) rightsCalled(name string) nativeclient.Rights {
-	return nativeclient.Rights{Context: c.out.ContextID(name), Authority: name, Projects: c.out.Authority(name).Projects()}
+	seen := c.out.Authority(name)
+	return nativeclient.Rights{Context: c.out.ContextID(name), Authority: name, Projects: seen.Projects(), NamesProjects: seen.Scope() == native.RoleScopeNamed}
 }
 
 type mailRunsConnection struct {

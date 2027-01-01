@@ -978,7 +978,7 @@ func newMailRig(t testing.TB, roles ...nativeclient.Role) *mailRig {
 		},
 		Log: slog.New(slog.NewJSONHandler(r.logs, nil)),
 	}
-	r.config.Rights.Projects = []string{"ACME"}
+	r.config.Rights.Projects, r.config.Rights.NamesProjects = []string{"ACME"}, true
 	r.host.renews = r.signsInAnew
 	return r
 }
