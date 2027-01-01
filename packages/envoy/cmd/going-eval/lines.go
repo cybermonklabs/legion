@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
@@ -186,7 +187,7 @@ func (r lineRun) read(ctx context.Context, c eval.LineCase) eval.LineTry {
 		}
 		return result.Answers, nil
 	}
-	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: r.now, Issue: c.Page.Issue, Project: c.Page.Project, Path: c.Page.Path}
+	request := changeplan.Request{Words: c.Words, Person: "robin@example.com", Now: r.now, Page: going.Page{Issue: c.Page.Issue, Project: c.Page.Project, Path: c.Page.Path}}
 	reading, _ := changeplan.ReadLine(ctx, decide, request, func(doing, _ string, then func()) {
 		if recovered := recover(); recovered != nil {
 			mu.Lock()

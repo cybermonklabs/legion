@@ -72,7 +72,7 @@ func (p *planner) intentAsk() (map[string]any, map[string]agentloop.Question) {
 		"titled":    noul("Does `request` name an existing issue by its title or subject, and not by its key, in one of these roles: an issue that blocks or waits for another; the parent that issues or a new issue are to go under or become sub-issues of; the issue to split? Words such as this or it name no issue."),
 	}
 	questions[question.Drafts] = question.DraftsQuestion()
-	if p.request.Issue == "" {
+	if p.request.Page.Issue == "" {
 		questions["this"] = noul("Does `request` say which existing issue it means only with a word such as this, it, that, these or them, and with no key, title, subject, status, label or person that would tell the issue apart? Answer no when it means every issue of the project, such as everything here.")
 	}
 	claims := nearWord(p.said, "claim")
@@ -88,7 +88,7 @@ func (p *planner) intentAsk() (map[string]any, map[string]agentloop.Question) {
 	if len(p.request.Selected) != 0 {
 		state["selected_issues"] = p.tickedShown()
 		this := "these, them, those, this, the selected ones, the ticked ones or all of them"
-		if p.request.Issue != "" {
+		if p.request.Page.Issue != "" {
 			this = "these, them, those, the selected ones, the ticked ones or all of them, and not with this, it or this issue, which mean the open page's issue"
 		}
 		questions["selected"] = noul("The person ticked the issues in `selected_issues` in a list on the page. Does `request` point at them without their keys, with words such as %s? A label, a status, a priority or a person in `request` can say what to set on them, which is not a description of other issues. Answer no when it names the issues it asks about by key, title or description and does not also point at the ticked ones.", this)
@@ -109,7 +109,7 @@ func (p *planner) readIntent(found answers) (intent, error) {
 		perhapsDescribed: found["described"].Noul > perhaps, mixed: found.yes("mixed"), titled: found.yes("titled"), strongly: map[string]bool{},
 	}
 	asked.selected = found.yes("selected") && (len(p.named) == 0 || found["selected"].Noul > clearly)
-	if p.request.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
+	if p.request.Page.Issue == "" && asked.this && found["this"].Noul > found["described"].Noul {
 		asked.described = false
 	}
 	for _, operation := range operations[1:] {
@@ -126,7 +126,7 @@ func (p *planner) readIntent(found answers) (intent, error) {
 	if newSaid.MatchString(p.said) && found["op:create"].Noul > perhaps {
 		asked.create = true
 	}
-	if asked.create && len(asked.fields) != 0 && (len(p.named) != 0 || asked.this && p.request.Issue != "") && !fileSaid.MatchString(p.said) && !asksForNew(p.said) {
+	if asked.create && len(asked.fields) != 0 && (len(p.named) != 0 || asked.this && p.request.Page.Issue != "") && !fileSaid.MatchString(p.said) && !asksForNew(p.said) {
 		asked.create = false
 	}
 	if (nearWord(p.said, "sub-issue") || nearWord(p.said, "children")) && found["children"].Noul > perhaps {

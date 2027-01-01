@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -56,7 +57,7 @@ func TestTheChoiceOfAWriteHoldsNoneAndTheTextOfADocumentAtTheirMeasuredPlace(t *
 			"with none at place 45, both with 86 options and with 100"
 	)
 	source := &orderSource{}
-	if _, err := changeplan.ChooseOperations(t.Context(), source, changeplan.Request{Words: "close DEMO-1", Project: "DEMO"}, realCatalogue(t)); err != nil {
+	if _, err := changeplan.ChooseOperations(t.Context(), source, changeplan.Request{Words: "close DEMO-1", Page: going.Page{Project: "DEMO"}}, realCatalogue(t)); err != nil {
 		t.Fatal(err)
 	}
 	if len(source.asked) == 0 || source.asked[0]["route"].Criteria == nil {
@@ -76,7 +77,7 @@ func TestTheChoiceOfAWriteHoldsNoneAndTheTextOfADocumentAtTheirMeasuredPlace(t *
 func TestAReviewIsOfferedAsThePersonsOwnVerdictAndAMessageAsWhatAsksAnotherToReview(t *testing.T) {
 	t.Parallel()
 	source := &orderSource{}
-	if _, err := changeplan.ChooseOperations(t.Context(), source, changeplan.Request{Words: "ask the architect to review it", Issue: "DEMO-3", Project: "DEMO"}, realCatalogue(t)); err != nil {
+	if _, err := changeplan.ChooseOperations(t.Context(), source, changeplan.Request{Words: "ask the architect to review it", Page: going.Page{Issue: "DEMO-3", Project: "DEMO"}}, realCatalogue(t)); err != nil {
 		t.Fatal(err)
 	}
 	if len(source.asked) == 0 || source.asked[0]["route"].Criteria == nil {
