@@ -454,6 +454,10 @@ _PARTS = {
         ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
+    "phrase_bound_test": _part(
+        ["phrase_bound"],
+        check = _SKIPS_CHECK,
+    ),
     "reader_cost_test": _part(
         ["reader_cost"],
         check = _SKIPS_CHECK,
