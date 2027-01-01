@@ -272,7 +272,6 @@ var (
 	sightNested       = regexp.MustCompile(`(content\[\]\.){2,}`)
 	sightTimes        = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)`)
 	sightNobodysIssue = regexp.MustCompile(`ZNOPE-\d+`)
-	sightNobodysAgent = regexp.MustCompile(`session-of-nobody-\d+`)
 	sightID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 )
 
@@ -314,7 +313,7 @@ func taken(response *httptest.ResponseRecorder) bool {
 }
 
 func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
-	text := sightNobodysAgent.ReplaceAllString(sightNobodysIssue.ReplaceAllString(j.f.NobodysText(response.Body.String()), "ZNOPE-1"), "session-of-nobody")
+	text := sightNobodysIssue.ReplaceAllString(j.f.NobodysText(response.Body.String()), "ZNOPE-1")
 	return sightID.ReplaceAllString(sightTimes.ReplaceAllString(text, "<time>"), "<id>")
 }
 
