@@ -110,6 +110,7 @@ var readsWithoutASource = map[string]string{
 	"/api/v2/members":                                      readOfPeople,
 	"/api/v2/users":                                        readOfPeople,
 	"/api/v2/merge-bot/journal":                            readOfRepositories,
+	"/api/v2/merge-bot/target-reports":                     readOfRepositories,
 	"/api/v2/merge-window/decisions":                       readOfRepositories,
 	"/api/v2/merge-window/labels":                          readOfRepositories,
 	"/api/v2/merge-window/tail":                            readOfRepositories,
