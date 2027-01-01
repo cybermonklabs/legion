@@ -353,7 +353,7 @@ test("a long label shortens to an ellipsis inside its pill, with the whole label
   table([issue("CORE-1", { labels: [long] })]);
   const row = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const words = within(row).getByText(long);
-  expect(words).toHaveAttribute("title", long);
+  expect(within(row).getByTitle(long).textContent).toBe(long);
   expect(words.className).toContain("truncate");
 });
 

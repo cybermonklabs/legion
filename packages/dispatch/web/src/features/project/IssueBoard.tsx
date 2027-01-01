@@ -12,7 +12,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Chip } from "@legion/design/ui";
+import { Chip, ChipText } from "@legion/design/ui";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -42,7 +42,6 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { issueIsUnread } from "../../components/list/UnreadDot";
 import { MultiSelect } from "../../components/MultiSelect";
-import { Pill } from "../../components/Pill";
 import { type RowHeights, RowWindow, useWindowRow } from "../../components/RowWindow";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { useUserPreference } from "../../hooks/userPreference";
@@ -255,7 +254,7 @@ const BoardColumnView = memo(function BoardColumnView({
       >
         <div className="flex items-center justify-between gap-2">
           <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
-          <Pill>{column.total ?? "–"}</Pill>
+          <ChipText label={String(column.total ?? "–")} tone="muted" />
         </div>
       </header>
       {column.total !== 0 && column.issues.length === 0 ? (
@@ -340,7 +339,12 @@ const BoardLaneRow = memo(function BoardLaneRow({
         className={`mb-2 flex items-center gap-2 text-xs font-semibold ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
-        <Pill>{boardLane.columns.every((column) => column.total !== undefined) ? count : "–"}</Pill>
+        <ChipText
+          label={
+            boardLane.columns.every((column) => column.total !== undefined) ? String(count) : "–"
+          }
+          tone="muted"
+        />
       </h2>
       {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label is given only with role="group", while the lane draws no card and keeps its Tab stop */}
       <div

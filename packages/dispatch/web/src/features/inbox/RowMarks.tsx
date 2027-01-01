@@ -48,11 +48,13 @@ export function RowApprovalMark({
   const state = line.approval?.state ?? "draft";
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
   const words = gateLineWords(line.approval, false);
+  const label = step === undefined ? words : `${step} · ${words}`;
   return (
     <ApprovalText
       data-inbox-approval={gateLineState(state)}
-      label={step === undefined ? words : `${step} · ${words}`}
+      label={label}
       state={state}
+      title={label}
     />
   );
 }

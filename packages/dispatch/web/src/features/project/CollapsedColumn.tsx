@@ -1,10 +1,10 @@
 import { useDroppable } from "@dnd-kit/core";
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { type BoardReadScope, boardCountQuery } from "../../api/board-reads";
 import { StatusRail } from "../../components/list/status";
-import { Pill } from "../../components/Pill";
 import { selectedCardBorder } from "../../theme/classes";
 import { borderDefault, listFocusRing, surfaceMutedBg } from "../../theme/shell-classes";
 import {
@@ -48,7 +48,7 @@ export function CollapsedColumn({
         className={`flex h-full min-h-[52px] flex-col items-center gap-3 rounded-lg border px-1 py-3 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-rail"
       >
-        <Pill>{count?.total ?? "–"}</Pill>
+        <ChipText label={String(count?.total ?? "–")} tone="muted" />
         <StatusRail
           elementTiming={count === undefined ? undefined : "board-empty"}
           status={column.status}
