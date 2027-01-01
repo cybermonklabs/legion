@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -212,6 +213,100 @@ func TestAVerifiedCloseAnswersAWarmPairWithNoTokenWhereNoneIsCached(t *testing.T
 	}
 	if !slices.Equal(onHead.paths, []string{"/v1/ancestry"}) || s.fetches.Load() != 0 {
 		t.Errorf("head asked the worker %v and the worker fetched %d times, want one ancestry request and no fetch", onHead.paths, s.fetches.Load())
+	}
+}
+
+// TestAVerifiedCloseSequenceMovesTheTokenRequestToTheFirstColdClose closes a warm pair and then a
+// cold pair of a repository whose installation token no close has acquired yet. Main acquires the
+// token on its first close and reuses it on its second. Head's warm close acquires none, so its
+// cold close sends main's second close and the token requests of main's first: that one close
+// sends more than main's same close, and the two together send fewer than main's two.
+func TestAVerifiedCloseSequenceMovesTheTokenRequestToTheFirstColdClose(t *testing.T) {
+	t.Parallel()
+	s := newCloseStore(t, apitest.InclusionRepo)
+	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, s.worker)
+	var onMain, onHead [2]closeRequests
+	for i, pullHead := range []string{s.head, s.later} {
+		var attempts [2]string
+		for j, one := range []closeSide{main, head} {
+			attempts[j] = one.rig.setupReport(t, apitest.InclusionRepo, s.reported, pullHead, apitest.MergeCommit, inclusionPull+i)
+		}
+		m, h := main.close(t, s), head.close(t, s)
+		t.Logf("close %d of the sequence, a %s pair: head %+v, main %+v", i+1, []string{"warm", "cold"}[i], h.requests, m.requests)
+		testserver.WantClosed(t, m.response, core.CloseOutcomeClosedForTest)
+		testserver.WantClosed(t, h.response, core.CloseOutcomeClosedForTest)
+		main.rig.requireDelivered(t, attempts[0], true)
+		head.rig.requireDelivered(t, attempts[1], true)
+		if !slices.Equal(h.paths, []string{"/v1/ancestry"}) {
+			t.Errorf("close %d: head asked the worker %v, want one ancestry request", i+1, h.paths)
+		}
+		onMain[i], onHead[i] = m.requests, h.requests
+	}
+	first := onMain[0].lookups + onMain[0].mints
+	if onMain[0].compares != 1 || first == 0 || onMain[1].compares != 1 || onMain[1].lookups+onMain[1].mints != 0 {
+		t.Fatalf("main sent %+v then %+v, want its token acquired on its first close and reused on its second", onMain[0], onMain[1])
+	}
+	if want := (closeRequests{total: onMain[0].others()}); onHead[0] != want {
+		t.Errorf("head's warm close sent %+v, want %+v", onHead[0], want)
+	}
+	moved := closeRequests{
+		compares: onMain[1].compares,
+		lookups:  onMain[1].lookups + onMain[0].lookups,
+		mints:    onMain[1].mints + onMain[0].mints,
+		total:    onMain[1].total + first,
+	}
+	if onHead[1] != moved {
+		t.Errorf("head's cold close sent %+v, want main's second close and main's first token requests, %+v", onHead[1], moved)
+	}
+	if headTotal, mainTotal := onHead[0].total+onHead[1].total, onMain[0].total+onMain[1].total; headTotal >= mainTotal {
+		t.Errorf("head's two closes sent %d requests and main's %d, want fewer on head", headTotal, mainTotal)
+	}
+	if got := s.fetches.Load(); got != 0 {
+		t.Errorf("the worker fetched %d times, want none", got)
+	}
+}
+
+// TestAVerifiedCloseFallsBackFromAHungWorker: a worker that never answers is given up after the
+// ask's bound, and the close then sends main's requests, no more.
+func TestAVerifiedCloseFallsBackFromAHungWorker(t *testing.T) {
+	t.Parallel()
+	s := newCloseStore(t)
+	var asked atomic.Int32
+	release := make(chan struct{})
+	hung := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(hung.Close)
+	t.Cleanup(func() { close(release) })
+	main, head := newCloseSide(t, s, nil), newCloseSide(t, s, conflicts.NewClient(hung.URL, hung.Client()))
+	var attempts [2]string
+	for j, one := range []closeSide{main, head} {
+		attempts[j] = one.rig.setupReport(t, apitest.CloseRepo, s.reported, s.head, apitest.MergeCommit, inclusionPull)
+	}
+	onMain := main.close(t, s)
+	started := time.Now()
+	onHead := head.close(t, s)
+	waited := time.Since(started)
+	t.Logf("close past a hung worker after %s: head %+v, main %+v", waited.Round(time.Millisecond), onHead.requests, onMain.requests)
+	testserver.WantClosed(t, onMain.response, core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, onHead.response, core.CloseOutcomeClosedForTest)
+	main.rig.requireDelivered(t, attempts[0], true)
+	head.rig.requireDelivered(t, attempts[1], true)
+	if onMain.requests.compares != 1 {
+		t.Fatalf("main sent %+v, want its one compare", onMain.requests)
+	}
+	if onHead.requests != onMain.requests {
+		t.Errorf("head sent %+v past the hung worker, want main's %+v", onHead.requests, onMain.requests)
+	}
+	if got := asked.Load(); got != 1 {
+		t.Errorf("head asked the hung worker %d times, want once", got)
+	}
+	if waited < 5*time.Second || waited > 30*time.Second {
+		t.Errorf("head's close took %s, want the 5s bound on the worker's answer and then main's path", waited)
 	}
 }
 
