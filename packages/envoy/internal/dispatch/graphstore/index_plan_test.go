@@ -129,7 +129,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
 // figure the sizing's growth projection does not read.
 //
-// The seed's floor (planSeedFloor) is proven only for the 8 plans this test reads, the 4 reads
+// The seed's floor (planSeedFloor) is proven only for the 12 plans this test reads, the 6 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
 // tuples. A read added to this test must have its plans compared with its plans on that
 // seed in the same way. Copy this file, multiply each seed count of the copy by 100
@@ -255,12 +255,13 @@ type storeRead struct {
 }
 
 // storeReads runs each read under test, checks its answer against the reference walk and returns
-// the statement each one sent. The four reads are the current reads out of and into one node, the
-// history of one of its relations, and the walk of the nodes beneath the subtree's root.
+// the statement each one sent. The six reads are the current reads out of and into one node, the
+// same two without the writers, the history of one of its relations, and the walk of the nodes
+// beneath the subtree's root.
 func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference logReference) []storeRead {
 	t.Helper()
 	recorder := &recordedQueryer{Queryer: pool}
-	reads := make([]storeRead, 0, 4)
+	reads := make([]storeRead, 0, 6)
 	record := func(name string) {
 		t.Helper()
 		reads = append(reads, storeRead{name: name, statement: recorder.last(t)})
@@ -276,6 +277,14 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// is handed, cannot prove that kind absent: it takes the index that keys every kind out of a node.
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_out"
 
+	linksOut, err := LinksOut(ctx, recorder, probeKind, probeID, nil)
+	if err != nil {
+		t.Fatalf("LinksOut: %v", err)
+	}
+	requireLinksOf(t, "LinksOut", linksOut, out)
+	record("LinksOut")
+	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_out"
+
 	in, err := CurrentIn(ctx, recorder, probeKind, probeID, nil)
 	if err != nil {
 		t.Fatalf("CurrentIn: %v", err)
@@ -287,6 +296,14 @@ func storeReads(t *testing.T, ctx context.Context, pool *store.Pool, reference l
 	// at and graph_edges' own tests of kinds as literals, and this read binds the node's kind and
 	// names no kind of tuple or from_kind, so the planner cannot prove it. The read into a node walks
 	// this one.
+	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
+
+	linksIn, err := LinksIn(ctx, recorder, probeKind, probeID, nil)
+	if err != nil {
+		t.Fatalf("LinksIn: %v", err)
+	}
+	requireLinksOf(t, "LinksIn", linksIn, in)
+	record("LinksIn")
 	reads[len(reads)-1].wantOnlyIndex = "graph_tuples_as_of_in"
 
 	// History answers in log order, so its answer is held to the walk's row for row.
@@ -1036,6 +1053,17 @@ func requireSameTuples(t *testing.T, name string, answered []Tuple, want []int64
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
 		t.Errorf("%s answers the log rows %v, and a walk of the whole log answers %v", name, got, want)
+	}
+}
+
+func requireLinksOf(t *testing.T, name string, answered []Link, tuples []Tuple) {
+	t.Helper()
+	want := make([]Link, len(tuples))
+	for index, tuple := range tuples {
+		want[index] = Link{FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Kind, ToKind: tuple.ToKind, ToID: tuple.ToID}
+	}
+	if !slices.Equal(answered, want) {
+		t.Errorf("%s answers %v, and the read with the writers answers the links %v", name, answered, want)
 	}
 }
 
