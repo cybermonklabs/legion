@@ -232,7 +232,7 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		out.unread("Dispatch accepted no result of the run %s", r.Run)
 		return out
 	}
-	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of the test targets of //... at the staging commit was given (--query-file)") {
+	if !checkQueryList(&out, r.QueryRun, r.Query, r.Staging.SHA, "no list of //... at the staging commit was given (--query-file)") {
 		return out
 	}
 	// The planner asks for each test not tagged manual and for the tests a test_suite names, manual
@@ -246,7 +246,7 @@ func checkGroupTargets(r *groupTargetsRecord, _ options) result {
 		}
 	}
 	if len(tests) == 0 {
-		out.unread("no list of the test targets of //... at the staging commit was given (--query-file)")
+		out.unread("no list of //... at the staging commit was given (--query-file)")
 		return out
 	}
 	if len(r.Group.Parts) == 0 {
