@@ -54,6 +54,7 @@ const (
 	liveIsLatest liveText = iota
 	liveIsAhead
 	liveIsStray
+	// kept for one release: window-membership-repair
 	liveIsHeldByRoom
 	// kept for one release: window-membership-repair
 	liveIsUnnamed
