@@ -853,6 +853,16 @@ run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebui
 expect_status 2
 check "$case_name: is refused by the missing archive" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees holds no $current_commit.tar: $(realpath "$work/one-tree")")" 1)"
 check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
+mkdir -p "$work/bad-trees"
+printf 'no tar archive\n' >"$work/bad-trees/$historical_commit.tar"
+printf 'no tar archive\n' >"$work/bad-trees/$current_commit.tar"
+mode=binary-pass
+case_name='--prebuilt-trees whose archives tar cannot unpack'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/bad-trees"
+expect_status 3
+check "$case_name: names the Dispatch archive it could not unpack" "$(is "$(grep -c "^daemon-dispatch-skew: could not unpack $(realpath "$work/bad-trees")/$current_commit.tar into the worktree " <<<"$output")" 1)"
+check "$case_name: removes both worktrees and finishes its cleanup" "$(is "$(steps)" 'local-start worktrees-start cleanup-start worktrees-removed cleanup-done')"
+check "$case_name: fails with exit 3" "$(is "$(said 'SKEW FAIL (exit 3)')" 1)"
 
 for selector in neither both zero negative fractional text; do
   case_name="invalid selector: $selector"

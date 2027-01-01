@@ -19,8 +19,8 @@ cleanup() {
   trap '' INT TERM HUP
   step cleanup-start
   if [ -n "$unpacking" ]; then
-    kill "$unpacking" 2>/dev/null
-    wait "$unpacking" 2>/dev/null
+    kill "$unpacking" 2>/dev/null || :
+    wait "$unpacking" 2>/dev/null || :
   fi
   if [ -n "$pg" ]; then
     TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 5 90 "$skew_postgres" remove --name "$pg" \
