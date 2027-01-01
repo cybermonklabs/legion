@@ -2804,7 +2804,13 @@ test.each(["opens and then fails", "is missing"] as const)(
         appendParagraph(doc, "refused");
         await waitFor(() => expect(syncPayloads(first, artifact, 2)).toHaveLength(2));
         refuseUpdate(first, artifact, [[client, refusedAt]]);
-        expect(await refused[0]).toEqual({ changed: true, dropped: 1, kept: 1, keptInTab: 1 });
+        expect(await refused[0]).toEqual({
+          changed: true,
+          dropped: 1,
+          kept: 1,
+          keptInTab: 1,
+          reason: DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+        });
       });
       const rebuilt = serverWith("shared", 200);
       const text = rebuilt.getXmlFragment("prosemirror").toString();

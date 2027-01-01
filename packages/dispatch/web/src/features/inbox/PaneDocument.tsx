@@ -285,12 +285,10 @@ function useDocumentAtBlock({
           return;
         }
         hold?.drawing();
-        setDrawnArtifact(artifactId);
         setBlockFound(false);
         return;
       }
       hold?.drawing();
-      setDrawnArtifact(artifactId);
       setBlockFound(true);
       const headingId = sectionHeadingId(drawn, blockId);
       const heading = headingId === undefined ? null : blockElement(drawn, headingId);

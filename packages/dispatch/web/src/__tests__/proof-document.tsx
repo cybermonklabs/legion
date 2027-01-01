@@ -240,6 +240,7 @@ export function renderProofDocument({
                 onAskAnswered={onAskAnswered}
                 onBusy={onBusy}
                 onToolbarChange={onToolbarChange}
+                onUnavailable={onUnavailable}
                 owner={owner}
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}

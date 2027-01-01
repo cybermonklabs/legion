@@ -147,12 +147,6 @@ import {
 } from "./live-text";
 import { drawLostDocumentLine } from "./lost-document-line";
 import {
-  liveTextQueryOptions,
-  readLiveTextAnew,
-  refreshReadsBesideText,
-  useTextAgainOnFocus,
-} from "./live-text";
-import {
   blockOffsets,
   blockPlacements as collectBlockPlacements,
   composerKindFor,
@@ -280,6 +274,7 @@ export interface ProofDocumentProps {
   onEditorConstructed?(editor: Pick<EditorHandle, "view">): void;
   onEditorHandle?(handle: EditorHandle | undefined): void;
   onToolbarChange?(toolbar: DocumentToolbar | undefined): void;
+  onUnavailable?(reason: string): void;
   onVersionChange(version: number | null): void;
   requirementCoverage?: {
     readonly requirements: readonly RequirementCoverage[] | undefined;
@@ -374,6 +369,7 @@ export function ProofDocument({
   onEditorConstructed,
   onEditorHandle,
   onToolbarChange,
+  onUnavailable,
   onVersionChange,
   requirementCoverage,
   showDiff,
@@ -500,6 +496,8 @@ export function ProofDocument({
     }
     live.readmit();
   }, []);
+  const onUnavailableRef = useRef(onUnavailable);
+  onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
   const leaveTheCursor = useCallback(() => {
     const construction = constructionRef.current;
@@ -514,6 +512,12 @@ export function ProofDocument({
         : editorAccess(page, closed, schemaReadOnlyRef.current),
     [page]
   );
+  useEffect(() => {
+    if (page || admission === undefined) {
+      return;
+    }
+    onUnavailableRef.current?.(admission.message);
+  }, [admission, page]);
   const repairError = page && admission?.kind === "repair" ? admission : undefined;
   const rebuildError = page && admission?.kind === "rebuild" ? admission : undefined;
   const recoveryKey = liveTextQueryOptions(artifact.id).queryKey;
