@@ -15,7 +15,7 @@ import {
   subscribeToMutationCache,
 } from "../../api/pending-writes";
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
-import { DispatchQueryClient, setDataKeepingError } from "../../api/query-client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
@@ -134,12 +134,7 @@ function asOwnWrite(change: () => void): void {
 }
 
 function put(client: QueryClient, queryKey: QueryKey, data: unknown): void {
-  asOwnWrite(() => setDataKeepingError(client, queryKey, data));
-}
-
-function placePicked(client: QueryClient, showings: readonly Showing[]): void {
-  const picked = showings.filter(({ field }) => field === "priority");
-  asOwnWrite(() => placeInNewLanes(client, new Set(picked.map(({ issueKey }) => issueKey))));
+  asOwnWrite(() => client.setQueryData(queryKey, data));
 }
 
 function showEverywhere(client: QueryClient, showings: readonly Showing[]): void {
@@ -149,7 +144,7 @@ function showEverywhere(client: QueryClient, showings: readonly Showing[]): void
     const next = shownOn(client, query.queryKey, data, showings);
     if (next !== data) put(client, query.queryKey, next);
   }
-  placePicked(client, showings);
+  asOwnWrite(() => placeInNewLanes(client));
 }
 
 interface Watch {
@@ -589,10 +584,9 @@ function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEven
   const data = query.state.data;
   const showings = new Map(fetched && held !== undefined ? held : []);
   for (const showing of newestPicks(client, watch)) showings.set(fieldName(showing), showing);
-  const shown = [...showings.values()];
-  const next = shownOn(client, query.queryKey, data, shown);
+  const next = shownOn(client, query.queryKey, data, [...showings.values()]);
   if (next !== data) put(client, query.queryKey, next);
-  if (fetched) placePicked(client, shown);
+  if (fetched) asOwnWrite(() => placeInNewLanes(client));
 }
 
 function follow(client: QueryClient, watch: Watch): void {

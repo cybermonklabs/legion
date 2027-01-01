@@ -612,13 +612,6 @@ export function replaceQueryData<T>(
   return written;
 }
 
-export function setDataKeepingError(client: QueryClient, queryKey: QueryKey, data: unknown): void {
-  const query = client.getQueryCache().find({ exact: true, queryKey });
-  const error = query?.state.error ?? null;
-  client.setQueryData(queryKey, data);
-  if (error !== null) query?.setState({ error, isInvalidated: true, status: "error" });
-}
-
 export interface ReadHold {
   readonly keys: readonly QueryKey[];
   readonly endsOn?: (event: DispatchEvent, viewer: string | undefined) => boolean;

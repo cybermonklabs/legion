@@ -4,7 +4,6 @@ import type { IssueListPageV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   infiniteQueryOptions,
-  type QueryClient,
   queryOptions,
   replaceEqualDeep,
 } from "@tanstack/react-query";
@@ -144,22 +143,12 @@ export function boardReadIsFallback(data: unknown): boolean {
   return (data as BoardCount | undefined)?.claimWarning !== undefined;
 }
 
-const populationStart = (pages: readonly BoardPage[]) =>
-  Math.max(0, pages.map(({ offset }) => offset).lastIndexOf(0));
-
-export function moreCardsToLoad(pages: readonly BoardPage[]): boolean {
-  const population = pages.slice(populationStart(pages));
-  const last = population.at(-1);
-  if (last === undefined) return false;
-  const loaded = population.reduce((sum, { items }) => sum + (items?.length ?? 0), 0);
-  return loaded < last.total && last.offset + last.limit < last.total;
-}
-
 function keepOneBoardPopulation(cached: unknown, next: unknown): unknown {
   if (hasBoardPages(next) && next.pages.length > 1) {
     // A later page may have restarted from zero after losing the roster. Drop
     // the earlier population before React Query publishes this window.
-    const start = populationStart(next.pages);
+    let start = next.pages.length - 1;
+    while (start > 0 && next.pages[start]?.offset !== 0) start -= 1;
     if (start > 0) {
       return replaceEqualDeep(cached, {
         pages: next.pages.slice(start),
@@ -196,23 +185,10 @@ export function boardPageQuery(project: string, filters: BoardFilters, cell: Boa
         readCell(project, filters, cell, BOARD_PAGE_ROWS, offset, context.signal, warning)
       );
     },
-    getNextPageParam: ({ limit, offset, claimWarning }, pages): BoardPageParam | undefined => {
-      if (!moreCardsToLoad(pages)) return undefined;
+    getNextPageParam: ({ limit, offset, total, claimWarning }): BoardPageParam | undefined => {
       const next = offset + limit;
+      if (next >= total) return undefined;
       return claimWarning === undefined ? next : { offset: next, warning: claimWarning };
     },
   });
-}
-
-export function cachedLanes(client: QueryClient) {
-  return client
-    .getQueryCache()
-    .findAll({ queryKey: ["issues", "board"] })
-    .flatMap(({ queryKey, state }) => {
-      const [, , project, filters, status, lane, kind] = queryKey as ReturnType<
-        typeof boardPageQuery
-      >["queryKey"];
-      if (kind !== "page" || lane === "all") return [];
-      return [{ data: state.data as BoardPages | undefined, filters, lane, project, status }];
-    });
 }
