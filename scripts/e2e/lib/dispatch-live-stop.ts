@@ -1425,7 +1425,7 @@ async function sameTurns(head: Page, older: Page): Promise<void> {
   let current: string[] = [];
   let old: string[] = [];
   await until(
-    "the old SPA to render each turn of the new one once, in order and without marks",
+    "the old SPA to render each turn of the new one once, in order and without marks; it also shows the instruction rows that the current page hides, and the check allows rows that the current page does not have",
     UI_MS,
     async () => {
       [current, old] = await Promise.all([read(head), read(older)]);

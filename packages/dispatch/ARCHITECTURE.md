@@ -110,6 +110,7 @@ Each concern goes through one module (paths under `web/src/`):
   In the agent live view, a person's steer or aside Send that no row carries waits below the session's streamed rows in the page that sent it, once a stored read holds it, until Dispatch's accept window has passed since its latest delivery attempt opened, and then stands at its stored place (`features/agent-view/send-window.ts`).
   It can wait there longer: the page's reading of Dispatch's clock is late by the time that read took and by any time the computer slept since, and a Send whose POST has not been answered keeps its place.
   A reload or another page draws it at its stored place at once.
+  After it reloads the current page, the live Stop check (`scripts/e2e/lib/dispatch-live-stop.ts`) waits for the withdrawn message and for the later turn, since the page reads its stored messages and the session's rows apart.
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
