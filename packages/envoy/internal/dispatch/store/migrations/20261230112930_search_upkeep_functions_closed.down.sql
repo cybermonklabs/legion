@@ -9,7 +9,6 @@ revoke execute on function public.search_upkeep_slot(text, text) from dispatch_a
 revoke execute on function public.search_upkeep_touch_slots(int[]) from dispatch_app;
 
 grant execute on function public.embedding_windows_enqueue(text, text, jsonb) to public;
-grant execute on function public.search_upkeep_emit_count(text, bigint) to public;
 grant execute on function public.search_upkeep_issue_classes(text[]) to public;
 grant execute on function public.search_upkeep_kept_triggers_stand() to public;
 grant execute on function public.search_upkeep_slot(text, text) to public;
