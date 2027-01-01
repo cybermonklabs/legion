@@ -262,6 +262,7 @@ _DEPENDENCY_OUTAGE_TESTS = [
 _LONG_WAIT_TESTS = [
     "TestACopyWithoutItsHubTakesTheOperatorsRequests",
     "TestAMoveEndsTheOldLoginInTimeAndLabelsThePathAnew",
+    "TestAPersonWhoBecomesLimitedComesBackLimited",
     "TestASessionsListOutlivesItsLoginsAndItsMoves",
     "TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath",
     "TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing",
