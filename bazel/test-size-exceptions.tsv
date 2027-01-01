@@ -6,7 +6,6 @@
 //docs/site:build	medium	long	800
 //packages/claude-envoy:bun_test_alone	large	long	-
 //packages/claude-envoy:bun_test_stall	medium	moderate	300
-//packages/claude-envoy:lint	medium	moderate	-
 //packages/claude-envoy:pack	medium	moderate	-
 //packages/claude-envoy:typecheck	small	moderate	-
 //packages/claude-envoy:verify_build	medium	moderate	-
