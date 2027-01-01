@@ -31,7 +31,8 @@ func pagedEventsRow(s *core.Server) core.RouteRow {
 
 // A case keeps the page of its entry: as many rows for a request that names no limit, and the same
 // largest limit, also where another case of the address has a longer page. The document of the API
-// states the bounds of each case, and of the address the longest page and no default.
+// states the bounds of each case, also in the words on the parameter limit, and of the address the
+// longest page and no default.
 func TestACaseKeepsTheBoundsOfThePageOfItsEntry(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRigOn(t, registering(testserver.RegistriesWithRows(pagedEventsRow)))
@@ -70,8 +71,9 @@ func TestACaseKeepsTheBoundsOfThePageOfItsEntry(t *testing.T) {
 
 	type operation struct {
 		Parameters []struct {
-			Name   string         `json:"name"`
-			Schema map[string]any `json:"schema"`
+			Name        string         `json:"name"`
+			Description string         `json:"description"`
+			Schema      map[string]any `json:"schema"`
 		} `json:"parameters"`
 		List  map[string]any `json:"x-list"`
 		Cases map[string]struct {
@@ -97,10 +99,14 @@ func TestACaseKeepsTheBoundsOfThePageOfItsEntry(t *testing.T) {
 	}
 	require("the address", stated.List, map[string]any{"default_limit": nil, "max_limit": whole, "min_limit": 1.0})
 	var limit map[string]any
+	var said string
 	for _, parameter := range stated.Parameters {
 		if parameter.Name == "limit" {
-			limit = parameter.Schema
+			limit, said = parameter.Schema, parameter.Description
 		}
 	}
 	require("the parameter limit", limit, map[string]any{"type": "integer", "minimum": 1.0, "maximum": whole})
+	if want := "Each case has bounds of its own: 1 to 1000 (default 1000) for all; 1 to 200 (default 200) for artifact, issue."; said != want {
+		t.Errorf("the document says of the parameter limit %q, want %q", said, want)
+	}
 }

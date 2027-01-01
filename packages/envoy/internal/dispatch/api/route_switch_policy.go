@@ -58,6 +58,29 @@ func pastTimesOfCases(route core.ApiRoute) string {
 	return said.String()
 }
 
+func pagesOfCases(route core.ApiRoute) []string {
+	var bounds []string
+	cases := map[string][]string{}
+	for _, entry := range route.Entries {
+		list := core.RouteIndexListOf(entry.Route)
+		if list == nil || list.MaxLimit == nil {
+			continue
+		}
+		text := fmt.Sprintf("%d to %d (default %d)", list.MinLimit, *list.MaxLimit, *list.DefaultLimit)
+		if cases[text] == nil {
+			bounds = append(bounds, text)
+		}
+		cases[text] = append(cases[text], entry.Name)
+	}
+	if len(bounds) < 2 {
+		return nil
+	}
+	for index, text := range bounds {
+		bounds[index] = text + " for " + strings.Join(cases[text], ", ")
+	}
+	return []string{"Each case has bounds of its own: " + strings.Join(bounds, "; ") + "."}
+}
+
 var perCase = []string{"x-auth", "x-write-scope", "x-oauth-scopes", "x-oauth-alternative", "x-authorities"}
 
 func caseExtensions(route core.ApiRoute, extensions map[string]any) map[string]any {

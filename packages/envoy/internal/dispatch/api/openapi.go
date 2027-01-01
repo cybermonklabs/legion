@@ -1307,9 +1307,14 @@ func v2QueryParameters(route core.ApiRoute) ([]openapi31.ParameterOrReference, e
 		if field.Comma {
 			parameter.WithMapOfAnythingItem("x-comma-list", true)
 		}
-		if field.Kind == core.QueryLimit && query.Rendering != nil {
-			parameter.WithDescription(core.IncludedPageText(route.List, query.Rendering.Renders) +
-				core.RendersEachRowText(query.Rendering.Renders) + ".")
+		if field.Kind == core.QueryLimit {
+			said := pagesOfCases(route)
+			if query.Rendering != nil {
+				said = append(said, core.IncludedPageText(route.List, query.Rendering.Renders)+core.RendersEachRowText(query.Rendering.Renders)+".")
+			}
+			if len(said) > 0 {
+				parameter.WithDescription(strings.Join(said, " "))
+			}
 		}
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
