@@ -1,5 +1,6 @@
 import ast
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
@@ -88,6 +90,31 @@ def shown(value):
 
 for label in expression():
     print(json.dumps({'type': 'RULE', 'rule': {'name': label}}))
+'''
+
+GRAPH_BAZEL = '#!' + sys.executable + r'''
+import json
+import re
+import sys
+from pathlib import Path
+
+output = Path(f'{Path.cwd()}.output')
+if sys.argv[1] == 'info':
+    sys.exit(print(output))
+graph, query = json.loads(Path('graph.json').read_text()), sys.argv[-1]
+packages = None if 'deps(' in query else set(re.findall(r'//([^ :]*):\*', query))
+(output / 'external').mkdir(parents=True, exist_ok=True)
+with open(output / 'queries', 'a') as queries:
+    print('whole' if packages is None else 'packages', file=queries)
+for name, (loader, marker) in graph['repositories'].items():
+    if packages is None or loader in packages:
+        (output / f'external/@+_repo_rules+{name}.marker').write_text(marker)
+for label, (kind, inputs) in graph['targets'].items():
+    if packages is None or label[2:].partition(':')[0] in packages and label not in graph['lost']:
+        rule = {'name': label, 'ruleClass': kind, 'ruleInput': inputs, 'attribute': [{'name': 'size', 'stringValue': 'small'}]}
+        print(json.dumps({'type': 'RULE', 'rule': rule} if kind else {'type': 'SOURCE_FILE', 'sourceFile': {'name': label}}))
+if packages is not None:
+    sys.exit(graph['status'])
 '''
 
 
@@ -987,3 +1014,87 @@ class NativeVetTest(RequiredFixture):
         result = self.select(with_go, build, fails=True)
         self.assertIn("Go module 'scripts/new-module' needs vet coverage", result.stderr)
         self.assertIn('scripts/new-module/real.go', result.stderr)
+
+
+class KeptGraphTest(RequiredFixture):
+    """A selection makes the graph of its base from the kept graph of another commit, or has Bazel read all of it. The
+    fake Bazel answers from the graph.json of the base: its targets, the files that the repositories read which a
+    package loads, and, of a query of packages alone, the targets that the answer lacks and its exit status."""
+    reader, other = '//packages/dispatch:reader_test', '//packages/dispatch:other_test'
+
+    def setUp(self):
+        super().setUp()
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+        self.cache = self.work / 'graph/graph.json'
+        self.selector = runpy.run_path(str(SCRIPT))
+        self.write('bazel', GRAPH_BAZEL)
+        for path in ('packages/dispatch/BUILD.bazel', 'defs/BUILD.bazel', 'provider/before.txt', 'provider/after.txt',
+                     'listed/a', 'listed/names', 'config/mode.txt'):
+            self.write(path)
+        self.write('provider/BUILD.bazel', 'load("//defs:choose.bzl", "choose")\nchoose(name = "chosen")\n')
+        self.write('defs/choose.bzl', 'load("@listing//:chosen.bzl", "CHOSEN")\n')
+        self.repositories = {'listing': ('provider', 'FILE:@@//listed/names 1\nDIRENTS:@@//listed 1\n')}
+
+    def read(self, chosen, *, lost=(), status=0):
+        """Commit a tree in which //provider:chosen reads this file, and give its graph to a selection: the tests that
+        the graph selects for each changed file, and the queries that Bazel answered."""
+        sources = {f'//{package}:BUILD.bazel': ('', []) for package in ('packages/dispatch', 'provider', 'defs')}
+        self.write('graph.json', json.dumps({
+            'targets': {**sources, '//defs:choose.bzl': ('', []), f'//provider:{chosen}': ('', []),
+                        '//provider:chosen': ('filegroup', [f'//provider:{chosen}']),
+                        self.reader: ('sh_test', ['//provider:chosen']), self.other: ('sh_test', [])},
+            'repositories': self.repositories, 'lost': lost, 'status': status}))
+        commit = self.commit()
+        workspace = self.work / commit
+        self.git('worktree', 'add', '-q', '--detach', str(workspace), commit)
+        env = self.env | {'GITHUB_WORKSPACE': str(workspace), 'LEGION_TARGET_BAZEL': str(workspace / 'bazel'),
+                          'LEGION_DISPATCH_GRAPH': str(self.cache)}
+        with mock.patch.dict(os.environ, env), contextlib.chdir(self.root), contextlib.redirect_stderr(io.StringIO()):
+            graph, _ = self.selector['dispatch_graph'](commit, update=True)
+        return (lambda path: self.selector['dispatch_readers'](graph, {tuple(path.split('/'))}),
+                Path(f'{workspace}.output/queries').read_text().split())
+
+    def test_a_package_that_loads_what_a_rule_makes_of_a_directory_is_read_again(self):
+        for name, quote in (('b', '"'), ('c', "'")):
+            with self.subTest(quote=quote):
+                self.cache.unlink(missing_ok=True)
+                self.write('defs/choose.bzl', f'load({quote}@listing//:chosen.bzl{quote}, {quote}CHOSEN{quote})\n')
+                self.write('listed/a', quote)
+                self.assertEqual(['whole'], self.read('before.txt')[1])
+                self.write(f'listed/{name}')
+                selected, queries = self.read('after.txt')
+                self.assertEqual((['packages'], {self.reader}), (queries, selected('provider/after.txt')))
+
+    def test_a_file_that_a_newly_loaded_repository_read_selects_each_test(self):
+        self.assertEqual(set(), self.read('before.txt')[0]('config/mode.txt'))
+        self.write('provider/BUILD.bazel', 'load("@mode//:mode.bzl", "MODE")\n')
+        self.repositories['mode'] = ('provider', 'FILE:@@//config/mode.txt 1\n')
+        selected, queries = self.read('before.txt')
+        self.assertEqual((['packages'], {self.reader, self.other}), (queries, selected('config/mode.txt')))
+
+    def test_an_answer_that_lacks_a_target_leads_to_the_whole_graph(self):
+        for lost in ('//provider:BUILD.bazel', '//provider:chosen'):
+            with self.subTest(lost=lost):
+                self.cache.unlink(missing_ok=True)
+                self.write('listed/a', lost)
+                self.read('before.txt')
+                self.write('provider/BUILD.bazel', f'load("//defs:choose.bzl", "choose")\n# {lost}\n')
+                selected, queries = self.read('after.txt', lost=[lost])
+                self.assertEqual((['packages', 'whole'], {self.reader}), (queries, selected('provider/after.txt')))
+
+    def test_a_damaged_graph_or_a_failed_query_leads_to_the_whole_graph(self):
+        self.read('before.txt')
+        kept = self.cache.read_text()
+        edge = f'"//provider:chosen": ["{self.reader}"]'
+        self.assertIn(edge, kept)
+        for number, text in enumerate(('', '{}', kept.replace(edge, '"//provider:chosen": []'))):
+            with self.subTest(text=text[:9], length=len(text)):
+                self.cache.write_text(text)
+                self.write('listed/a', str(number))
+                selected, queries = self.read('before.txt')
+                self.assertEqual((['whole'], {self.reader}), (queries, selected('provider/before.txt')))
+        self.write('provider/BUILD.bazel', 'load("//defs:choose.bzl", "choose")\n')
+        selected, queries = self.read('after.txt', status=7)
+        self.assertEqual((['packages', 'whole'], {self.reader}), (queries, selected('provider/after.txt')))

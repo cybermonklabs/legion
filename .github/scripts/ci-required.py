@@ -798,12 +798,8 @@ def repository_reads(workspace, entries):
     bazel = os.environ.get('LEGION_TARGET_BAZEL') or os.environ.get('BAZEL') or 'bazel'
     external = Path(subprocess.check_output([bazel, 'info', 'output_base'], cwd=workspace, text=True).strip(),
                     'external')
-    markers = sorted(external.glob('*.marker'))
-    if not markers:
-        sys.exit(f'Bazel left no repository marker in {external}, so the graph cannot name the files that repository '
-                 'rules read')
     reads, whole, fixed, listing = set(), set(), set(), set()
-    for marker in markers:
+    for marker in external.glob('*.marker'):
         name = repository_name(marker.name.removesuffix('.marker'))
         lines = marker.read_text(encoding='utf-8', errors='surrogateescape').splitlines()
         files = {line.removeprefix('FILE:@@//').rpartition(' ')[0] for line in lines if line.startswith('FILE:@@//')}
@@ -819,7 +815,8 @@ def repository_reads(workspace, entries):
 
 def loading_packages(repositories, entries):
     """The packages whose BUILD file loads a file of one of these repositories, directly or through other .bzl files.
-    A load statement takes only a literal label."""
+    A load statement takes only a literal label of a .bzl or .scl file, so each such string of a file counts as a load
+    of it, in either form of quotes."""
     builds = {path.rpartition('/')[0]: path for path in entries if path.rpartition('/')[2] in ('BUILD', 'BUILD.bazel')}
     files = [*builds.values(), *(path for path in entries if path.endswith(('.bzl', '.scl')))]
     texts = blob_texts([entries[path][1] for path in files])
@@ -827,7 +824,7 @@ def loading_packages(repositories, entries):
     for path in files:
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
         own = next((parent for parent in parents if parent in builds), '')
-        for label in re.findall(r'^load\(\s*"([^"]+)"', texts[entries[path][1]], re.MULTILINE):
+        for label in re.findall(r'''["']([^"'\s]+\.(?:bzl|scl))["']''', texts[entries[path][1]]):
             if repository_name(label) in repositories:
                 found.add(path)
             package, _, name = label.rpartition(':')
@@ -917,15 +914,30 @@ def unpack_reads(packed, entries):
     return mask_paths(packed['paths'], entries), mask_paths(packed['constraints'], entries)
 
 
-def saved_dispatch_graph(entries, key):
-    """The graph in the file that LEGION_DISPATCH_GRAPH names, and the files that repository rules read for it, when
-    its inputs are those of the commit whose tree entries and key these are."""
-    cache = os.environ.get('LEGION_DISPATCH_GRAPH')
+def kept_graph(cache):
+    """The graph that write_graph wrote to this file. None where the file is missing, or does not hold all of it: a
+    graph without one of its edges would leave out a test."""
     if not cache or not os.path.isfile(cache):
         return None
-    with open(cache) as file:
-        graph = json.load(file)
-    if graph.get('key') != key:
+    digest, _, text = Path(cache).read_bytes().partition(b'\n')
+    if hashlib.sha256(text).hexdigest().encode() != digest:
+        print(f'The graph in {cache} is damaged, or another ci-required.py wrote it', file=sys.stderr)
+        return None
+    return json.loads(text)
+
+
+def write_graph(cache, graph):
+    text = json.dumps(graph).encode()
+    Path(cache).write_bytes(hashlib.sha256(text).hexdigest().encode() + b'\n' + text)
+
+
+def saved_dispatch_graph(graph, entries, key):
+    """The kept graph, and the files that repository rules read for it, when its inputs are those of the commit whose
+    tree entries and key these are."""
+    cache = os.environ.get('LEGION_DISPATCH_GRAPH')
+    if not graph:
+        return None
+    if graph['key'] != key:
         print(f'The graph in {cache} has other inputs than the commit', file=sys.stderr)
         return None
     reads, constraints = unpack_reads(graph['reads'], entries)
@@ -935,8 +947,7 @@ def saved_dispatch_graph(entries, key):
                   file=sys.stderr)
             return None
         graph['reads']['objects'] = objects
-        with open(cache, 'w') as file:
-            json.dump(graph, file)
+        write_graph(cache, graph)
     return graph, reads
 
 
@@ -993,9 +1004,10 @@ def updated_graph(graph, base, entries, declared):
     """The base's graph, made from the kept graph of another commit of main, and the files that repository rules read
     for it. A target, or what it reads, can differ only in a package whose BUILD file or list of files differs, or
     whose BUILD file loads what a repository rule makes of the tree's directories (graph['listed']). So Bazel reads
-    these packages of the graph, and each package that they bring into it, and no other. None where a file differs that
-    can change any package: the selector, a symbolic link, a submodule, a .bzl file that the graph loads, or a file that
-    Bazel reads outside the packages (graph['fixed']), except for the rules whose packages it reads again."""
+    these packages of the graph, and each package that they bring into it, and no other. None where Bazel's answer
+    lacks one of these packages or a target that a rule reads there, and where a file differs that can change any
+    package: the selector, a symbolic link, a submodule, a .bzl file that the graph loads, or a file that Bazel reads
+    outside the packages (graph['fixed']), except for the rules whose packages it reads again."""
     old = tree_entries(graph['base'])
     changed = {path for path in entries.keys() | old.keys() if entries.get(path) != old.get(path)}
     loaded = {label[2:].replace(':', '/').lstrip('/') for label in graph['loads']}
@@ -1022,6 +1034,8 @@ def updated_graph(graph, base, entries, declared):
         if unread:
             pool = ' '.join(f'//{package}:*' for package in sorted(unread))
             added, rules, files = graph_targets(f'let pool = set({pool}) in $pool + buildfiles($pool)', workspace)
+            if unread - {label_package(label) for label in files if label.rpartition(':')[2] in builds}:
+                return None
             inputs.update((label, names) for label, names in added.items() if label_package(label) in unread)
             tests.update(label for label, (kind, size) in rules.items() if size == 'small' and graph_test(label, kind))
             loads.update(label for label in files if label.startswith('//') and label.endswith(('.bzl', '.scl')))
@@ -1037,15 +1051,23 @@ def updated_graph(graph, base, entries, declared):
                     if label not in found:
                         found.add(label)
                         queue.append(label)
-                        if label not in kept and label_package(label) not in read:
+                        if label not in kept and label not in inputs:
+                            if label_package(label) in read:
+                                return None
                             unread.add(label_package(label))
         if not unread:
             break
-    reads, constraints = unpack_reads(graph['reads'], old)
+    reads, _ = unpack_reads(graph['reads'], old)
+    outside = set(graph['outside'])
+    if read:
+        # These packages can load from a repository that the other commit's graph does not hold.
+        new_reads, constraints, _, _ = repository_reads(workspace, entries)
+        reads |= new_reads
+        outside |= new_reads - constraints
     print(f'Read the Bazel graph of {base} from that of {graph["base"]} and {len(read)} packages in '
           f'{time.monotonic() - started:.0f} s', file=sys.stderr)
     # A repository rule can read a file that is new since the other commit, which that commit's reads do not show.
-    outside = (entries.keys() & set(graph['outside'])) | declared | (entries.keys() - old.keys())
+    outside = (entries.keys() & outside) | declared | (entries.keys() - old.keys())
     return {**graph, 'base': base, 'outside': sorted(outside), 'tests': sorted(tests),
             'targets': sorted(found | kept | loads), 'loads': sorted(loads),
             'readers': {label: sorted(names) for label, names in sorted(readers.items())}}, reads & entries.keys()
@@ -1059,14 +1081,17 @@ def dispatch_graph(base, update=False):
     read the packages in which the two commits can differ (updated_graph)."""
     cache = os.environ.get('LEGION_DISPATCH_GRAPH')
     entries, key, declared = graph_inputs(base)
-    if saved := saved_dispatch_graph(entries, key):
+    kept = kept_graph(cache)
+    if saved := saved_dispatch_graph(kept, entries, key):
         print(f'Read the Bazel graph of {saved[0]["base"]} from {cache}: {base} has the same inputs of the graph',
               file=sys.stderr)
         return saved
-    if update and cache and os.path.isfile(cache):
-        with open(cache) as file:
-            if updated := updated_graph(json.load(file), base, entries, declared):
+    if update and kept:
+        try:
+            if updated := updated_graph(kept, base, entries, declared):
                 return updated
+        except subprocess.CalledProcessError as error:
+            print(f'Could not make the Bazel graph of {base} from that of {kept["base"]}: {error}', file=sys.stderr)
     started = time.monotonic()
     workspace = comparison_workspace(base)
     inputs, rules, files = graph_targets(DISPATCH_GRAPH_QUERY, workspace)
@@ -1082,6 +1107,8 @@ def dispatch_graph(base, update=False):
     if not loads & targets:
         sys.exit('Bazel named no .bzl file that the packages of the graph load in the comparison base')
     reads, constraints, fixed, listing = repository_reads(workspace, entries)
+    if not reads:
+        sys.exit('Bazel recorded no file that a repository rule read, so the graph cannot name these files')
     # A target that reads one of such a repository can read others when the directories differ: then no update serves.
     listed = (None if any(repository_name(label) in listing for label in readers)
               else sorted(loading_packages(listing, entries) & {label_package(label) for label in targets}))
@@ -1100,8 +1127,7 @@ def dispatch_graph(base, update=False):
           f'{time.monotonic() - started:.0f} s', file=sys.stderr)
     if cache:
         os.makedirs(os.path.dirname(os.path.abspath(cache)), exist_ok=True)
-        with open(cache, 'w') as file:
-            json.dump(graph, file)
+        write_graph(cache, graph)
     return graph, reads
 
 
@@ -1171,7 +1197,7 @@ def keep_dispatch_graph(base):
 def saved_graph_serves(commit):
     """Whether the graph in the file that LEGION_DISPATCH_GRAPH names serves commit, so Bazel need not read it."""
     entries, key, _ = graph_inputs(full_hash(commit))
-    return saved_dispatch_graph(entries, key) is not None
+    return saved_dispatch_graph(kept_graph(os.environ.get('LEGION_DISPATCH_GRAPH')), entries, key) is not None
 
 
 def check_dispatch_graph(base):
