@@ -89,7 +89,7 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `g g` / `Shift+G` | Scroll to the start or end of the open document while focus stays in the list |
 | `Enter` | Move the caret into the selected question's answer box. In the single-item layout, open the focused row first |
 | `1` – `9`, `0` | Pick the corresponding option, opening the focused question first in the single-item layout. The digit after the last real option picks **Other**, with `0` for the tenth choice |
-| `o` | Open the row's ask or thread on its own page. In the single-item layout, `o` opens the focused thread's own page, while a tap opens it in the Inbox |
+| `o` | Open the document that holds the row's question, decision or comment, at its place. A row in no document opens its ask or thread on its own page |
 | `y` | Copy the selected row's reference. In the single-item layout, open the focused ask and copy from its head |
 | `x` | Tick or untick the selected row, for a snooze or a dismiss of several at once |
 | `Shift+X` | Tick or untick every row from the last row you ticked or unticked without the shift key to the selected row, as a shift-click on its checkbox does |
@@ -222,7 +222,7 @@ first item.
 | `Space` / `Shift+Space` | Scroll the open thread down or up while the focus stays in the list |
 | `g g` / `Shift+G` | Scroll to the start or end of the open thread while the focus stays in the list |
 | `r` | Move the caret into the reply box of a comment or message thread |
-| `o` | Open the focused thread without moving the caret into an answer box. Does nothing on the thread that is already open |
+| `o` | Open the document that holds the thread's question, decision or comment, at its place. Also works on the thread that is already open. Does nothing, and is not offered, on a thread in no document |
 | `h` | Move the focus to **Snooze** on the open question |
 | `y` | Copy the thread's reference |
 | `f` | Move the focus to the **Search threads** box |
