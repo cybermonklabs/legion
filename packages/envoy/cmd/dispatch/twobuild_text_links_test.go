@@ -3,14 +3,12 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
+	"log/slog"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,64 +50,43 @@ func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {
 		t.Fatalf("before the fill text_links holds %d links to %s (%v), want none", copied, target, err)
 	}
 
-	links := &refs.TextLinks{}
-	step := func(run func(tx pgx.Tx) error) error { return pgx.BeginFunc(testwait.Context(t), pool, run) }
-	filled := make(chan error, 1)
-	go func() {
-		var place json.RawMessage
-		for done := false; !done; {
-			if err := step(func(tx pgx.Tx) (err error) {
-				place, _, done, err = links.Fill(testwait.Context(t), tx, place)
+	run := func() error {
+		job := builds.database.NewTableCopyJob(refs.TextLinksCopy, &refs.TextLinks{}, slog.New(slog.DiscardHandler), clock.Real(), 0)
+		for more := true; more; {
+			var err error
+			if more, err = job.Step(testwait.Context(t)); err != nil {
 				return err
-			}); err != nil {
-				filled <- err
-				return
 			}
 		}
-		filled <- nil
-	}()
+		return nil
+	}
+	filled := make(chan error, 1)
+	go func() { filled <- run() }()
 	for round := range 5 {
 		write(5 + round)
 	}
 	if err := testwait.Receive(t, "the fill beside the previous release", filled); err != nil {
 		t.Fatalf("fill text_links: %v", err)
 	}
-	if err := step(func(tx pgx.Tx) error {
-		open, err := store.ReadTableCopyOpen(testwait.Context(t), tx, refs.TextLinksCopy, []string{store.TableCopyFailed, store.TableCopyToBuild}, store.OpenTableCopyItem{}, 100)
-		for _, item := range open {
-			if err := links.Again(testwait.Context(t), tx, item); err != nil {
-				return err
-			}
-		}
-		return err
-	}); err != nil {
-		t.Fatalf("copy the texts again that stand open: %v", err)
+	if _, err := pool.Exec(testwait.Context(t), `update table_copies set place = place - 'compare_ended_at' where copy = $1`, refs.TextLinksCopy); err != nil {
+		t.Fatalf("ask for another comparison: %v", err)
 	}
-
-	var place json.RawMessage
-	counts := map[string]int64{}
-	for done := false; !done; {
-		if err := step(func(tx pgx.Tx) error {
-			compared, err := links.Compare(testwait.Context(t), tx, place)
-			if err != nil {
-				return err
-			}
-			for _, item := range compared.Differs {
-				t.Errorf("the links of %s %s differ: %s", item.Kind, item.ID, item.Detail)
-			}
-			if compared.Waits {
-				t.Errorf("a text still stands open")
-			}
-			for name, count := range compared.Counts {
-				counts[name] += count
-			}
-			place, done = compared.Next, compared.Done
-			return nil
-		}); err != nil {
-			t.Fatalf("compare text_links: %v", err)
-		}
+	if err := run(); err != nil {
+		t.Fatalf("copy the open texts again and compare text_links: %v", err)
 	}
-	if counts["links"] < 30 {
-		t.Errorf("the comparison read %d links, want at least the 30 that the previous release wrote", counts["links"])
+	var equal bool
+	var links int
+	var open string
+	if err := pool.QueryRow(testwait.Context(t), `
+		select compared_at is not null, coalesce((counts ->> 'links')::int, 0),
+			(select coalesce(string_agg(concat_ws(' ', kind, id, why, detail), ', '), '') from table_copy_open where table_copy_open.copy = table_copies.copy)
+		from table_copies where copy = $1`, refs.TextLinksCopy).Scan(&equal, &links, &open); err != nil {
+		t.Fatalf("read the comparison of text_links: %v", err)
+	}
+	if !equal || open != "" {
+		t.Errorf("the comparison found equal: %t, and open are %q", equal, open)
+	}
+	if links < 30 {
+		t.Errorf("the comparison read %d links, want at least the 30 that the previous release wrote", links)
 	}
 }

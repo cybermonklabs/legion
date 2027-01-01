@@ -142,13 +142,13 @@ exception when others then
   insert into public.table_copy_open as held (copy, kind, id, why, detail)
   values ('text_links', of_kind, of_id::text, 'failed',
     concat_ws(' ', sqlstate, nullif(refused_column, ''), nullif(refused_constraint, '')))
-  on conflict (copy, kind, id) do update set detail = excluded.detail, at = excluded.at
-    where held.why = excluded.why;
+  on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
+    where held.why <> 'differs';
 end;
 $$;
 
 create function public.text_links_changed() returns trigger
-language plpgsql
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   perform pg_catalog.set_config('dispatch.text_links_followed', '', true);

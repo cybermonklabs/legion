@@ -22,7 +22,7 @@ func TestTheComparisonOfTextLinksFindsEachDifference(t *testing.T) {
 		t.Run(mistake.name, func(t *testing.T) {
 			id := map[string]string{"artifact": document.ID, "comment": comment.ID}[mistake.kind]
 			w.save(t, mistake.statement, id)
-			w.requireDiffers(t, "after the mistake", mistake.kind+" "+id+": "+mistake.detail)
+			w.requireDiffers(t, "after the mistake", mistake.kind+" "+id+" differs "+mistake.detail)
 			w.save(t, `select text_links_follow($1, $2)`, mistake.kind, id)
 			if open := w.open(t); len(open) != 1 {
 				t.Errorf("a follow that corrected the text left %q in table_copy_open, want its trace", open)
@@ -33,8 +33,15 @@ func TestTheComparisonOfTextLinksFindsEachDifference(t *testing.T) {
 	t.Run("a text that stands open is left out", func(t *testing.T) {
 		w.save(t, `delete from text_links where from_id = $1`, comment.ID)
 		w.save(t, `insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', $1, 'failed', '42703')`, comment.ID)
-		w.requireDiffers(t, "while the text waits for the job", "a text waits")
-		w.again(t)
+		source, err := textLinkSourceOf("comment")
+		if err != nil {
+			t.Fatal(err)
+		}
+		compared, err := source.compare(t.Context(), w.begin(t), []string{comment.ID})
+		if err != nil || !compared.Waits || len(compared.Differs) > 0 {
+			t.Errorf("the comparison of a text that waits for the job found %+v (%v), want that it waits", compared, err)
+		}
+		w.mustRun(t)
 		w.requireEqual(t, "after the job copied it")
 	})
 	t.Run("what the API hides today is counted and copied", func(t *testing.T) {

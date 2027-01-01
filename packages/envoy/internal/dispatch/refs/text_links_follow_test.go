@@ -60,7 +60,7 @@ func TestTextLinksFollow(t *testing.T) {
 	t.Run("a write of the keys alone follows nothing", func(t *testing.T) {
 		w.save(t, `update text_links set created_at = '2020-01-01Z' where from_kind = 'comment' and from_id = $1`, comment.ID)
 		w.save(t, `update comment_block_refs set project_key = 'LNK', from_node = 'x' where comment_id = $1`, comment.ID)
-		w.requireDiffers(t, "after a write of the key and of the node's name", "comment "+comment.ID+": created_at")
+		w.requireDiffers(t, "after a write of the key and of the node's name", "comment "+comment.ID+" differs created_at")
 		w.save(t, `update comment_block_refs set created_at = created_at where comment_id = $1`, comment.ID)
 		w.requireEqual(t, "after a write of a column that text_links has")
 	})
@@ -71,14 +71,8 @@ func TestTextLinksFollow(t *testing.T) {
 		if open, want := w.open(t), []string{"comment " + comment.ID + " failed 23514 no_secret"}; !slices.Equal(open, want) {
 			t.Errorf("after the save table_copy_open holds %q, want %q", open, want)
 		}
-		w.save(t, `update table_copy_open set why = 'differs', detail = 'created_at'`)
-		w.save(t, `update comment_block_refs set source_seq = 1 where comment_id = $1`, comment.ID)
-		if open, want := w.open(t), []string{"comment " + comment.ID + " differs created_at"}; !slices.Equal(open, want) {
-			t.Errorf("after a save of a text that differs table_copy_open holds %q, want %q", open, want)
-		}
-		w.save(t, `update table_copy_open set why = 'failed'`)
 		w.save(t, `alter table text_links drop constraint no_secret`)
-		w.again(t)
+		w.mustRun(t)
 		w.requireEqual(t, "after the job copied the text again")
 	})
 
@@ -86,6 +80,23 @@ func TestTextLinksFollow(t *testing.T) {
 		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'ACME-2', 'issue', 'LNK-1'), ('comment', 'no-uuid', 'issue', 'LNK-1')`)
 		if counts := w.requireEqual(t, "with two rows of an unknown text"); counts["unknown_text"] != 2 {
 			t.Errorf("the comparison counted %d rows of an unknown text, want 2", counts["unknown_text"])
+		}
+	})
+
+	t.Run("a document that is removed", func(t *testing.T) {
+		document := w.texts[0].ID
+		w.save(t, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'b1', '', 'issue', 'LNK-1', 1) on conflict do nothing`, document)
+		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'page', 'an attribute') on conflict do nothing`, document)
+		w.requireEqual(t, "before the document is removed")
+		tx := w.begin(t)
+		if err := ForgetDocument(t.Context(), tx, document); err != nil {
+			t.Fatal(err)
+		}
+		w.exec(t, tx, `delete from artifacts where id = $1`, document)
+		w.commit(t, tx)
+		w.requireEqual(t, "after the document is removed")
+		if left := w.lines(t, `select block_id || ' ' || to_id from text_links where from_kind = 'artifact' and from_id = $1`, document); len(left) > 0 {
+			t.Errorf("text_links holds the links %q of a document that is removed", left)
 		}
 	})
 

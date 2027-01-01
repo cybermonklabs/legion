@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -25,31 +24,23 @@ const (
 
 // TextLinks copies the links that stood in refs, block_refs, comment_block_refs, ask_block_refs and
 // message_block_refs before the triggers of text_links, and compares both places.
-type TextLinks struct{ fillSize, compareSize int }
+type TextLinks struct{ fillSize, compareSize, countSize int }
 
 type textLinkSource struct {
-	kind, links, item, blocks, blockStands, owner string
+	kind, items, links, item, blocks, blockStands string
 }
 
 var textLinkSources = func() []textLinkSource {
 	sources := []textLinkSource{{
-		kind: graphstore.KindArtifact, links: "block_refs", item: "artifact_id", blocks: "document_blocks", blockStands: "true",
-		owner: `select issue_key, id::text from artifacts where id = $1`,
+		kind: graphstore.KindArtifact, items: "artifacts", links: "block_refs", item: "artifact_id", blocks: "document_blocks", blockStands: "true",
 	}}
-	for _, item := range []struct {
-		kind  ItemKind
-		owner string
-	}{
-		{ItemAsk, `select issue_key, artifact_id::text from asks where id = $1`},
-		{ItemComment, `select issue_key, artifact_id::text from comments where id = $1`},
-		{ItemMessage, `select issue_key, null::text from messages where id = $1`},
-	} {
-		tables, err := item.kind.tables()
+	for _, kind := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
+		tables, err := kind.tables()
 		if err != nil {
 			panic(err)
 		}
 		sources = append(sources, textLinkSource{
-			kind: string(item.kind), links: tables.refs, item: tables.item, blocks: tables.blocks, blockStands: itemBlockCurrent, owner: item.owner,
+			kind: string(kind), items: tables.items, links: tables.refs, item: tables.item, blocks: tables.blocks, blockStands: itemBlockCurrent,
 		})
 	}
 	return sources
@@ -77,9 +68,10 @@ type textLinksFillPlace struct {
 // There it copies the texts that no lock orders, and leaves to Again each one that the walk over the
 // owners missed, because it moved from an owner still to come to one already done.
 //
-// A text that no lock orders is copied while tx holds each of its rows for share: a delete that comes
-// later waits for tx, and then its trigger sees the copy. Where another transaction has one of the rows,
-// Fill waits for none and leaves the text to Again.
+// A text that no lock orders is copied while tx holds its comment, question or message for update and
+// each of its links for share. An index of its blocks that comes later waits for the first, through a
+// foreign key, and a delete of its links for the second, and then their triggers see the copy. Where
+// another transaction has one of these rows, Fill waits for none and leaves the text to Again.
 //
 // A document whose links name a block that it has no more goes into refs_forms_owed, because only
 // another index of it drops those links.
@@ -146,10 +138,7 @@ func (c *TextLinks) fillOwner(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 	started := clock.Real().Now()
 	c.fillSize = max(c.fillSize, 1)
 	after := linkedText{Kind: at.Kind, ID: at.ID}
-	if after.ID == "" {
-		after.ID = beforeEveryID
-	}
-	rows, err := tx.Query(ctx, textsOf, at.Owner, after.Kind, after.ID, c.fillSize+1)
+	rows, err := tx.Query(ctx, textsOf, at.Owner, after.Kind, uuidAfter(after.ID), c.fillSize+1)
 	if err != nil {
 		return at, 0, fmt.Errorf("read the texts of %s: %w", owner.LockKey(), err)
 	}
@@ -229,7 +218,7 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 	var unowned []string
 	var open []store.OpenTableCopyItem
 	for _, id := range walked {
-		owner, err := source.ownerOf(ctx, tx, id)
+		owner, _, err := sourceOwner(ctx, tx, source.kind, id)
 		if err != nil {
 			return at, 0, false, err
 		}
@@ -284,9 +273,6 @@ func kindAfter(kind string) string {
 const isTextID = ` ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`
 
 func (s textLinkSource) textsAfter(ctx context.Context, tx pgx.Tx, after string, limit int, copied bool) ([]string, error) {
-	if after == "" {
-		after = beforeEveryID
-	}
 	nexts := `(select r.from_id from refs r where r.from_kind = $1 and r.from_id > walk.id::text and r.from_id` + isTextID + `
 				order by r.from_id limit 1)::uuid,
 			(select l.` + s.item + ` from ` + s.links + ` l where l.` + s.item + ` > walk.id order by l.` + s.item + ` limit 1)`
@@ -301,7 +287,7 @@ func (s textLinkSource) textsAfter(ctx context.Context, tx pgx.Tx, after string,
 			select next.id, walk.step + 1 from walk cross join lateral (select least(`+nexts+`) as id) next
 			where next.id is not null and walk.step < $3
 		)
-		select id::text from walk where step > 0 order by id`, s.kind, after, limit)
+		select id::text from walk where step > 0 order by id`, s.kind, uuidAfter(after), limit)
 	if err != nil {
 		return nil, fmt.Errorf("walk the %ss that have links: %w", s.kind, err)
 	}
@@ -312,20 +298,19 @@ func (s textLinkSource) textsAfter(ctx context.Context, tx pgx.Tx, after string,
 	return ids, nil
 }
 
-func (s textLinkSource) ownerOf(ctx context.Context, tx pgx.Tx, id string) (*store.Owner, error) {
-	var issue, artifact *string
-	err := tx.QueryRow(ctx, s.owner, id).Scan(&issue, &artifact)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read the owner of %s %s: %w", s.kind, id, err)
-	}
-	return store.OwnerOf(issue, artifact), nil
-}
-
 func (s textLinkSource) holdUnowned(ctx context.Context, tx pgx.Tx, ids []string) (map[string]struct{}, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `
+	rows, err := tx.Query(ctx, `select item.id::text from `+s.items+` item where item.id = any($1::uuid[]) for update skip locked`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("hold %d %ss that have no owner: %w", len(ids), s.kind, err)
+	}
+	items, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("hold %d %ss that have no owner: %w", len(ids), s.kind, err)
+	}
+	rows, err = tx.Query(ctx, `
 		with seen as (
 			select id, count(*) as links from (
 				select r.from_id::uuid as id from refs r where r.from_kind = $1 and r.from_id = any($2::text[])
@@ -345,7 +330,8 @@ func (s textLinkSource) holdUnowned(ctx context.Context, tx pgx.Tx, ids []string
 		select text.id from unnest($2::text[]) as text (id)
 		left join seen on seen.id = text.id::uuid
 		left join held on held.id = text.id::uuid
-		where seen.links is not distinct from held.links`, s.kind, ids)
+		where seen.links is not distinct from held.links
+			and (text.id = any($3::text[]) or not exists (select from `+s.items+` item where item.id = text.id::uuid))`, s.kind, ids, items)
 	if err != nil {
 		return nil, fmt.Errorf("hold the links of %d %ss that have no owner: %w", len(ids), s.kind, err)
 	}
@@ -363,27 +349,28 @@ func (s textLinkSource) holdUnowned(ctx context.Context, tx pgx.Tx, ids []string
 // Again copies the links of one text that stands in table_copy_open. Where it cannot hold the text
 // now, or the text got another owner while it waited, it leaves the text as it stands.
 func (c *TextLinks) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
-	source, err := textLinkSourceOf(item.Kind)
-	if err != nil {
-		return err
-	}
-	owner, err := source.ownerOf(ctx, tx, item.ID)
-	if err != nil {
-		return err
-	}
-	if owner == nil {
-		held, err := source.holdUnowned(ctx, tx, []string{item.ID})
-		if err != nil || len(held) == 0 {
-			return err
-		}
-		return followTextLinks(ctx, tx, []linkedText{{Kind: item.Kind, ID: item.ID}})
-	}
-	if _, err := store.HoldOwner(ctx, tx, *owner); err != nil {
-		return fmt.Errorf("hold %s to copy the links of %s %s again: %w", owner.LockKey(), item.Kind, item.ID, err)
-	}
-	now, err := source.ownerOf(ctx, tx, item.ID)
-	if err != nil || now == nil || *now != *owner {
+	if _, held, err := holdLinkedText(ctx, tx, item); err != nil || !held {
 		return err
 	}
 	return followTextLinks(ctx, tx, []linkedText{{Kind: item.Kind, ID: item.ID}})
+}
+
+func holdLinkedText(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (textLinkSource, bool, error) {
+	source, err := textLinkSourceOf(item.Kind)
+	if err != nil {
+		return source, false, err
+	}
+	owner, _, err := sourceOwner(ctx, tx, item.Kind, item.ID)
+	if err != nil {
+		return source, false, err
+	}
+	if owner == nil {
+		held, err := source.holdUnowned(ctx, tx, []string{item.ID})
+		return source, len(held) > 0, err
+	}
+	if _, err := store.HoldOwner(ctx, tx, *owner); err != nil {
+		return source, false, fmt.Errorf("hold %s for the links of %s %s: %w", owner.LockKey(), item.Kind, item.ID, err)
+	}
+	now, _, err := sourceOwner(ctx, tx, item.Kind, item.ID)
+	return source, now != nil && *now == *owner, err
 }

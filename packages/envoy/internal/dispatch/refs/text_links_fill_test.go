@@ -2,7 +2,6 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -39,17 +38,7 @@ func TestTheFillAndTheSavesOfItsTextsLeaveNoDifference(t *testing.T) {
 	blocker := w.begin(t)
 	w.exec(t, blocker, `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('comment', $1, 'b1', 'mentions', 'issue', 'LNK-1', now())`, comment.ID)
 	filled := make(chan error, 1)
-	go func() {
-		var place json.RawMessage
-		for {
-			var done bool
-			var err error
-			if place, done, err = w.fillStep(t.Context(), place); err != nil || done {
-				filled <- err
-				return
-			}
-		}
-	}()
+	go func() { filled <- w.run(t.Context()) }()
 	w.waitBlocked(t, "the batch to wait for the row that another transaction holds", 1)
 	deleted := make(chan error, 1)
 	go func() {
@@ -78,16 +67,18 @@ func TestTheFillAndTheSavesOfItsTextsLeaveNoDifference(t *testing.T) {
 	if err := testwait.Receive(t, "the fill", filled); err != nil {
 		t.Errorf("fill text_links: %v", err)
 	}
-	w.again(t)
+	w.mustRun(t)
 	w.requireEqual(t, "after the fill and the delete")
 	w.save(t, `update refs set source_seq = 5 where source_seq is null`)
 	w.save(t, `update block_refs set source_seq = 5 where source_seq is null`)
 	w.requireEqual(t, "after a stamp")
 }
 
-func TestTheFillGoesOnBesideRandomSaves(t *testing.T) {
+func TestTheFillGoesOnBesideRandomSavesAndTheSweepOfOrphans(t *testing.T) {
 	t.Parallel()
 	w := newLinkWorld(t)
+	const orphans = `insert into refs (from_kind, from_id, to_kind, to_id)
+		select kind, gen_random_uuid()::text, 'issue', 'LNK-1' from generate_series(1, $1::int), unnest(array['comment', 'message']) kind`
 	w.withoutTriggers(t, func() {
 		random := rand.New(rand.NewPCG(10504, 3))
 		for range 300 {
@@ -95,9 +86,7 @@ func TestTheFillGoesOnBesideRandomSaves(t *testing.T) {
 				t.Fatalf("write a link from before the triggers: %v", err)
 			}
 		}
-		for _, kind := range []string{"comment", "message"} {
-			w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) select $1, gen_random_uuid()::text, 'issue', 'LNK-1' from generate_series(1, 20)`, kind)
-		}
+		w.save(t, orphans, 20)
 	})
 	saved := make(chan error, 1)
 	stop := make(chan struct{})
@@ -115,9 +104,11 @@ func TestTheFillGoesOnBesideRandomSaves(t *testing.T) {
 				return
 			}
 			if random.IntN(3) == 0 {
-				if _, err := w.database.Pool.Exec(t.Context(), `
-					delete from refs where ctid in (select r.ctid from refs r where not exists (select from comments c where c.id::text = r.from_id)
-						and not exists (select from messages m where m.id::text = r.from_id) and r.from_kind in ('comment', 'message') limit 2)`); err != nil {
+				_, err := w.database.Pool.Exec(t.Context(), orphans, 2)
+				if err == nil {
+					_, err = sweepOrphans(t.Context(), w.database.Pool)
+				}
+				if err != nil {
 					saved <- err
 					return
 				}
@@ -126,13 +117,14 @@ func TestTheFillGoesOnBesideRandomSaves(t *testing.T) {
 	}()
 	for range 3 {
 		w.links = &TextLinks{}
-		w.fill(t)
+		w.beginFill(t)
+		w.mustRun(t)
 	}
 	close(stop)
 	if err := testwait.Receive(t, "the saves beside the fill", saved); err != nil {
 		t.Errorf("save beside the fill: %v", err)
 	}
-	w.again(t)
+	w.mustRun(t)
 	if counts := w.requireEqual(t, "after three fills beside saves"); counts["links"] == 0 {
 		t.Errorf("no link stood at the end")
 	}
@@ -146,10 +138,9 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 		w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, direct.ID)
 		w.save(t, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ($1, 'gone', '', 'issue', 'LNK-1', 1)`, document.ID)
 	})
-	var place json.RawMessage
-	var err error
+	job := w.newJob()
 	for range 2 {
-		if place, _, err = w.fillStep(t.Context(), place); err != nil {
+		if _, err := job.Step(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,8 +148,9 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	w.save(t, `update artifacts set issue_key = 'LNK-0' where id = $1`, document.ID)
 	holder := w.begin(t)
 	w.exec(t, holder, `delete from message_block_refs where message_id = $1`, direct.ID)
-	for done := false; !done; {
-		if place, done, err = w.fillStep(t.Context(), place); err != nil {
+	for more := true; more; {
+		var err error
+		if more, err = job.Step(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,15 +158,48 @@ func TestTheFillLeavesATextToAnotherRoundWhereItCannotHoldIt(t *testing.T) {
 	if open := w.open(t); !slices.Equal(open, want) {
 		t.Errorf("after the fill table_copy_open holds %q, want %q", open, want)
 	}
-	w.again(t)
+	w.mustRun(t)
 	if open := w.open(t); !slices.Equal(open, want[1:]) {
 		t.Errorf("while the message is held table_copy_open holds %q, want %q", open, want[1:])
 	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	w.again(t)
+	w.mustRun(t)
 	w.requireEqual(t, "after both texts were copied again")
+}
+
+// A direct message has no owner whose lock orders its index and the fill. Its link stands for the whole
+// text when a batch copies it, and then an index gives that link a block.
+//
+// Control: a fill that holds only the links that stand lets the index commit first, and then
+// text_links has the link of the whole text beside that of the block.
+func TestAnIndexOfADirectMessageWaitsForTheFillThatCopiesIt(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	direct := w.texts[7]
+	w.withoutTriggers(t, func() {
+		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
+	})
+	batch := w.begin(t)
+	_, texts, done, err := w.links.Fill(t.Context(), batch, []byte(`{"walk": "texts", "kind": "message"}`))
+	if err != nil || texts != 1 || !done {
+		t.Fatalf("the batch copied %d texts and was the last one: %t (%v), want the one message", texts, done, err)
+	}
+	indexed := make(chan error, 1)
+	go func() {
+		_, err := w.database.Pool.Exec(t.Context(), `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, direct.ID)
+		indexed <- err
+	}()
+	w.waitBlockedOr(t, "the index to wait for the batch, or to commit", 1, indexed)
+	w.commit(t, batch)
+	if err := testwait.Receive(t, "the index", indexed); err != nil {
+		t.Fatalf("index the message beside the batch: %v", err)
+	}
+	w.requireEqual(t, "after the message got a block")
+	if links := w.lines(t, `select block_id from text_links`); !slices.Equal(links, []string{"b1"}) {
+		t.Errorf("text_links holds the link in the blocks %q, want b1 alone", links)
+	}
 }
 
 func TestTheFillQueuesADocumentWhoseLinkNamesAGoneBlock(t *testing.T) {
@@ -187,7 +212,7 @@ func TestTheFillQueuesADocumentWhoseLinkNamesAGoneBlock(t *testing.T) {
 		}
 	})
 	w.save(t, `delete from refs_forms_owed`)
-	w.fill(t)
+	w.mustRun(t)
 	if owed := w.lines(t, `select id::text from refs_forms_owed`); !slices.Equal(owed, []string{w.texts[0].ID}) {
 		t.Errorf("the fill queued %q, want the document %s, whose link names a gone block", owed, w.texts[0].ID)
 	}

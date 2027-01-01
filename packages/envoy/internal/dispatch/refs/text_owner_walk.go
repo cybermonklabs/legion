@@ -12,8 +12,6 @@ const (
 	walkIssues    = "issues"
 	walkDocuments = "documents"
 	walkTexts     = "texts"
-
-	beforeEveryID = "00000000-0000-0000-0000-000000000000"
 )
 
 func afterWalk(walk string) string {
@@ -26,7 +24,7 @@ func afterWalk(walk string) string {
 func nextTextOwner(ctx context.Context, tx pgx.Tx, walk, after string) (string, error) {
 	query := `select key from issues where key > $1 order by key limit 1`
 	if walk == walkDocuments {
-		query = `select id::text from artifacts where issue_key is null and id > coalesce(nullif($1, ''), '` + beforeEveryID + `')::uuid order by id limit 1`
+		query, after = `select id::text from artifacts where issue_key is null and id > $1::uuid order by id limit 1`, uuidAfter(after)
 	}
 	var owner string
 	if err := tx.QueryRow(ctx, query, after).Scan(&owner); err != nil && !errors.Is(err, pgx.ErrNoRows) {

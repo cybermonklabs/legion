@@ -14,23 +14,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const textLinksCompareTarget = 500 * time.Millisecond
+const (
+	textLinksCompareTarget = 500 * time.Millisecond
+	textLinksMostCounted   = 50_000
+)
 
 type textLinksComparePlace struct {
-	Kind string `json:"kind,omitempty"`
-	ID   string `json:"id,omitempty"`
+	Kind    string        `json:"kind,omitempty"`
+	ID      string        `json:"id,omitempty"`
+	Counted *referenceKey `json:"counted,omitempty"`
+}
+
+type referenceKey struct {
+	FromKind string `json:"from_kind"`
+	FromID   string `json:"from_id"`
+	ToKind   string `json:"to_kind"`
+	ToID     string `json:"to_id"`
 }
 
 // Compare compares the next batch of texts after place: what text_links has of them with what the five
 // old tables, the facts and the events say. One statement reads both, so a save that runs beside it
 // makes no difference. It states again what a row of text_links holds and does not call
-// text_links_follow, whose mistakes it has to find.
+// text_links_follow, whose mistakes it has to find. After the last text it counts the rows of refs that
+// start at no text, in slices of the key of refs.
 func (c *TextLinks) Compare(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
 	at := textLinksComparePlace{}
 	if len(place) > 0 {
 		if err := json.Unmarshal(place, &at); err != nil {
 			return store.TableCopyCompared{}, fmt.Errorf("read the place of the comparison of text_links: %w", err)
 		}
+	}
+	if at.Counted != nil {
+		return c.countUnknownTexts(ctx, tx, *at.Counted)
 	}
 	if at.Kind == "" {
 		at.Kind = textLinkSources[0].kind
@@ -54,18 +69,57 @@ func (c *TextLinks) Compare(ctx context.Context, tx pgx.Tx, place json.RawMessag
 		at.ID = ids[len(ids)-1]
 	} else {
 		at.Kind, at.ID = kindAfter(at.Kind), ""
-		compared.Done = at.Kind == ""
+		if at.Kind == "" {
+			at.Counted = &referenceKey{}
+		}
 	}
 	c.compareSize = store.NextTimedBatch(c.compareSize, textLinksMostTexts, clock.Real().Now().Sub(started), textLinksCompareTarget, at.ID == "")
-	if compared.Done {
-		var unknown int64
-		if err := tx.QueryRow(ctx, `
-			select count(*) from refs where from_kind not in ('artifact', 'ask', 'comment', 'message') or not from_id`+isTextID).Scan(&unknown); err != nil {
-			return store.TableCopyCompared{}, fmt.Errorf("count the references of an unknown text: %w", err)
-		}
-		compared.Counts["unknown_text"] = unknown
-	}
 	compared.Next, err = json.Marshal(at)
+	return compared, err
+}
+
+// Equal says whether both places hold the same links of one text, under the lock that a save of it
+// takes. Where it cannot hold the text now, it says no.
+func (c *TextLinks) Equal(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
+	source, held, err := holdLinkedText(ctx, tx, item)
+	if err != nil || !held {
+		return false, err
+	}
+	compared, err := source.compare(ctx, tx, []string{item.ID})
+	return len(compared.Differs) == 0 && !compared.Waits && err == nil, err
+}
+
+func (c *TextLinks) countUnknownTexts(ctx context.Context, tx pgx.Tx, after referenceKey) (store.TableCopyCompared, error) {
+	c.countSize = max(c.countSize, 1)
+	started := clock.Real().Now()
+	var rows int
+	var unknown int64
+	last := after
+	if err := tx.QueryRow(ctx, `
+		with slice as materialized (
+			select from_kind, from_id, to_kind, to_id from refs
+			where (from_kind, from_id, to_kind, to_id) > ($1, $2, $3, $4)
+			order by from_kind, from_id, to_kind, to_id limit $5
+		),
+		counted as (
+			select count(*) as rows,
+				count(*) filter (where from_kind not in ('artifact', 'ask', 'comment', 'message') or not from_id`+isTextID+`) as unknown
+			from slice
+		)
+		select counted.rows, counted.unknown, coalesce(last.from_kind, ''), coalesce(last.from_id, ''), coalesce(last.to_kind, ''), coalesce(last.to_id, '')
+		from counted left join lateral (
+			select * from slice order by from_kind desc, from_id desc, to_kind desc, to_id desc limit 1
+		) last on true`, after.FromKind, after.FromID, after.ToKind, after.ToID, c.countSize).
+		Scan(&rows, &unknown, &last.FromKind, &last.FromID, &last.ToKind, &last.ToID); err != nil {
+		return store.TableCopyCompared{}, fmt.Errorf("count the references of an unknown text: %w", err)
+	}
+	compared := store.TableCopyCompared{Counts: map[string]int64{"unknown_text": unknown}, Done: rows < c.countSize}
+	c.countSize = store.NextTimedBatch(c.countSize, textLinksMostCounted, clock.Real().Now().Sub(started), textLinksCompareTarget, compared.Done)
+	if compared.Done {
+		return compared, nil
+	}
+	var err error
+	compared.Next, err = json.Marshal(textLinksComparePlace{Counted: &last})
 	return compared, err
 }
 
@@ -88,16 +142,16 @@ func (s textLinkSource) compare(ctx context.Context, tx pgx.Tx, ids []string) (s
 		switch line.What {
 		case "differs":
 			compared.Differs = append(compared.Differs, item)
-		case "equal":
-			compared.Equal = append(compared.Equal, item)
 		case "waits":
 			compared.Waits = true
-		default:
+		case "count":
 			count, err := strconv.ParseInt(line.Value, 10, 64)
 			if err != nil {
 				return compared, fmt.Errorf("read the count %s of a comparison: %w", line.Name, err)
 			}
 			compared.Counts[line.Name] = count
+		default:
+			return compared, fmt.Errorf("a comparison answered a line %q", line.What)
 		}
 	}
 	return compared, nil
@@ -109,9 +163,9 @@ func (s textLinkSource) compareStatement() string {
 		version, node, address = `l.created_version`, `l.node_kind`, `l.node_address`
 	}
 	return `
-	with text as (select id::uuid as id from unnest($1::text[]) as id),
-	open as (
-		select o.id::uuid as id, o.why from table_copy_open o where o.copy = $3 and o.kind = $2 and o.id = any($1::text[])
+	with open as (
+		select o.id::uuid as id from table_copy_open o
+		where o.copy = $3 and o.kind = $2 and o.id = any($1::text[]) and o.why <> '` + store.TableCopyDiffers + `'
 	),
 	block_link as materialized (
 		select l.` + s.item + ` as id, l.block_id, l.kind, l.to_kind, l.to_id, l.created_at, l.source_seq,
@@ -165,13 +219,12 @@ func (s textLinkSource) compareStatement() string {
 	differs as (
 		select pair.id, string_agg(distinct name, ', ' order by name) as columns
 		from pair cross join unnest(pair.columns) as name
-		where not exists (select from open where open.id = pair.id and open.why <> '` + store.TableCopyDiffers + `')
+		where not exists (select from open where open.id = pair.id)
 		group by pair.id
 	)
 	select 'differs', id::text, columns from differs
 	union all
-	select case when open.why = '` + store.TableCopyDiffers + `' then 'equal' else 'waits' end, open.id::text, ''
-		from open where not exists (select from differs where differs.id = open.id)
+	select 'waits', open.id::text, '' from open
 	union all
 	select 'count', name, count::text from (
 		select 'links' as name, count(*) from old

@@ -2,8 +2,9 @@ package refs
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -119,16 +121,20 @@ func (w *linkWorld) withoutTriggers(t *testing.T, write func()) {
 	}
 }
 
+var errOwnerChanged = errors.New("the text got another owner while its save waited")
+
 func (w *linkWorld) hold(ctx context.Context, tx pgx.Tx, text linkedText) error {
-	source, err := textLinkSourceOf(text.Kind)
-	if err != nil {
-		return err
-	}
-	owner, err := source.ownerOf(ctx, tx, text.ID)
+	owner, _, err := sourceOwner(ctx, tx, text.Kind, text.ID)
 	if err != nil || owner == nil {
 		return err
 	}
-	_, err = store.HoldOwner(ctx, tx, *owner)
+	if _, err := store.HoldOwner(ctx, tx, *owner); err != nil {
+		return err
+	}
+	now, _, err := sourceOwner(ctx, tx, text.Kind, text.ID)
+	if err == nil && (now == nil || *now != *owner) {
+		err = errOwnerChanged
+	}
 	return err
 }
 
@@ -237,98 +243,61 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	return err
 }
 
-func (w *linkWorld) fillStep(ctx context.Context, place json.RawMessage) (json.RawMessage, bool, error) {
-	tx, err := w.database.Pool.Begin(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	defer tx.Rollback(context.Background())
-	next, _, done, err := w.links.Fill(ctx, tx, place)
-	if err != nil {
-		return nil, false, err
-	}
-	return next, done, tx.Commit(ctx)
+func (w *linkWorld) newJob() *store.TableCopyJob {
+	return w.database.NewTableCopyJob(TextLinksCopy, w.links, slog.New(slog.DiscardHandler), clock.Real(), 0)
 }
 
-func (w *linkWorld) fill(t *testing.T) {
-	t.Helper()
-	var place json.RawMessage
-	for done := false; !done; {
+func (w *linkWorld) run(ctx context.Context) error {
+	job := w.newJob()
+	for more := true; more; {
 		var err error
-		if place, done, err = w.fillStep(t.Context(), place); err != nil {
-			t.Fatalf("fill text_links: %v", err)
+		if more, err = job.Step(ctx); err != nil {
+			return err
 		}
 	}
-	w.again(t)
+	return nil
 }
 
-func (w *linkWorld) again(t *testing.T) {
+func (w *linkWorld) mustRun(t *testing.T) {
 	t.Helper()
-	tx := w.begin(t)
-	open, err := store.ReadTableCopyOpen(t.Context(), tx, TextLinksCopy, []string{store.TableCopyFailed, store.TableCopyToBuild}, store.OpenTableCopyItem{}, 100)
-	if err != nil {
-		t.Fatal(err)
+	if err := w.run(t.Context()); err != nil {
+		t.Fatalf("run the job of text_links: %v", err)
 	}
-	for _, item := range open {
-		if err := w.links.Again(t.Context(), tx, item); err != nil {
-			t.Fatalf("copy %s %s again: %v", item.Kind, item.ID, err)
-		}
-	}
-	w.commit(t, tx)
 }
 
-func (w *linkWorld) compare(t *testing.T) ([]string, map[string]int64) {
+func (w *linkWorld) beginFill(t *testing.T) {
 	t.Helper()
-	var place json.RawMessage
-	differs, counts := []string{}, map[string]int64{}
-	for done := false; !done; {
-		tx := w.begin(t)
-		compared, err := w.links.Compare(t.Context(), tx, place)
-		if err != nil {
-			t.Fatalf("compare text_links: %v", err)
-		}
-		if err := store.MarkTableCopyOpen(t.Context(), tx, TextLinksCopy, compared.Differs); err != nil {
-			t.Fatal(err)
-		}
-		for _, item := range compared.Equal {
-			if err := store.CloseTableCopyOpen(t.Context(), tx, TextLinksCopy, item); err != nil {
-				t.Fatal(err)
-			}
-		}
-		w.commit(t, tx)
-		for _, item := range compared.Differs {
-			differs = append(differs, item.Kind+" "+item.ID+": "+item.Detail)
-		}
-		if compared.Waits {
-			differs = append(differs, "a text waits")
-		}
-		for name, count := range compared.Counts {
-			counts[name] += count
-		}
-		place, done = compared.Next, compared.Done
+	w.save(t, `update table_copies set copied_at = null, place = '{}' where copy = $1`, TextLinksCopy)
+}
+
+func (w *linkWorld) compare(t *testing.T) (equal bool, counts map[string]int64) {
+	t.Helper()
+	w.save(t, `update table_copies set copied_at = coalesce(copied_at, now()), place = place - 'compare_ended_at' where copy = $1`, TextLinksCopy)
+	w.mustRun(t)
+	if err := w.database.Pool.QueryRow(t.Context(), `select compared_at is not null, counts from table_copies where copy = $1`, TextLinksCopy).Scan(&equal, &counts); err != nil {
+		t.Fatalf("read the comparison of text_links: %v", err)
 	}
-	return differs, counts
+	return equal, counts
 }
 
 func (w *linkWorld) requireEqual(t *testing.T, when string) map[string]int64 {
 	t.Helper()
-	differs, counts := w.compare(t)
-	if len(differs) > 0 {
-		t.Errorf("%s, the comparison found:\n%s", when, strings.Join(differs, "\n"))
+	if waiting := w.lines(t, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where why <> 'differs'`); len(waiting) > 0 {
+		t.Errorf("%s, the job still has to copy %q", when, waiting)
 	}
-	if open := w.open(t); len(open) > 0 {
-		t.Errorf("%s, table_copy_open holds %q", when, open)
+	equal, counts := w.compare(t)
+	if open := w.open(t); !equal || len(open) > 0 {
+		t.Errorf("%s, the comparison found equal: %t, and table_copy_open holds:\n%s", when, equal, strings.Join(open, "\n"))
 	}
 	return counts
 }
 
 func (w *linkWorld) requireDiffers(t *testing.T, when string, want ...string) {
 	t.Helper()
-	differs, _ := w.compare(t)
-	slices.Sort(differs)
+	equal, _ := w.compare(t)
 	slices.Sort(want)
-	if !slices.Equal(differs, want) {
-		t.Errorf("%s, the comparison found %q, want %q", when, differs, want)
+	if open := w.open(t); equal || !slices.Equal(open, want) {
+		t.Errorf("%s, the comparison found equal: %t, and table_copy_open holds %q, want %q", when, equal, open, want)
 	}
 }
 
