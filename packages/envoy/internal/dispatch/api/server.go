@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	apichecks "github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -695,8 +696,17 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	if refused := apiusecases.CallerRuleRefusals(core.RoutesAndEntries(checked), core.SocketMounts); len(refused) > 0 {
 		panic("api.Register: the route table holds a route whose caller rule cannot be mounted: " + strings.Join(refused, "; "))
 	}
+	if refused := s.startRefusals(checked); len(refused) > 0 {
+		panic(strings.Join(refused, "; "))
+	}
+	if refused := apiusecases.SightClassRefusals(core.RoutesAndEntries(checked)); len(refused) > 0 {
+		// A route that states no sight class is one nobody has read for what it answers a caller
+		// that does not see its rows, so the table is refused rather than mounted with such a
+		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
+	}
 	if set.Has(roles.API) {
-		s.mountRouteTable(mux, routes, checked)
+		s.mountRouteTable(mux, routes)
 	}
 	if set.Has(roles.Rooms) {
 		s.mountDocumentSocket(mux)
@@ -707,16 +717,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	return s
 }
 
-func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) {
-	if refused := s.startRefusals(checked); len(refused) > 0 {
-		panic(strings.Join(refused, "; "))
-	}
-	if refused := apiusecases.SightClassRefusals(core.RoutesAndEntries(checked)); len(refused) > 0 {
-		// A route that states no sight class is one nobody has read for what it answers a caller
-		// that does not see its rows, so the table is refused rather than mounted with such a
-		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
-		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
-	}
+func (s *server) mountRouteTable(mux RouteMux, routes []core.ApiRoute) {
 	composed := composedRoutes(s.Deps.Routes, routes)
 	composedV1, composedV2 := requestkit.ServedAt(core.ApiV1, composed), requestkit.ServedAt(core.ApiV2, composed)
 	apigoing2.RegisterGoingState(s.Server, slices.Concat(composedV1, composedV2))
@@ -773,6 +774,8 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (keptAnswers): ", unstatedKeptAnswers(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
+	refuse("api.Register: the route table's grants to an approve-only token are invalid: ", apiasks.ApprovePolicyFaults(routes))
+	refuse("api.Register: the route table's grants to a delegation-only token are invalid: ", apiaccess.DelegationPolicyFaults(routes))
 	return refused
 }
 

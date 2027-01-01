@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apirequestkit "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -154,13 +153,6 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	for index := range routes {
 		routes[index].Description += pastTimesOfCases(routes[index])
-	}
-	judged := core.RoutesAndEntries(routes)
-	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
-		panic("api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; "))
-	}
-	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
-		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
 	return routes, s.mountBrokerReplays(routes)
 }

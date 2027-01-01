@@ -79,7 +79,7 @@ const NOT_COPIED = new Set([
 
 const COMMENT_PATH = /^\/api\/v[12]\/issues\/[^/]+\/comments$/;
 
-const SOURCE_MAP_PATH = /^\/assets\/[A-Za-z0-9._-]+\.js\.map$/;
+const SOURCE_MAP_PATH = /^\/assets\/(?:(?!%2[fF])[^/])+\.js\.map$/;
 
 class Tally {
   requests = 0;
