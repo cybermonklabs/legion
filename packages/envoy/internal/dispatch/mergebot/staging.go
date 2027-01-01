@@ -170,10 +170,8 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil || !ok || group.Mode != mode {
 		return false, err
 	}
-	if records, ok := b.Stagings.(LandStore); ok && group.BaseSHA != "" {
-		if passed, err := records.MergedOnto(ctx, repo, group.BaseSHA); err != nil || passed {
-			return false, err
-		}
+	if passed, err := b.mergedPastGroupBase(ctx, repo, seen, group); err != nil || passed {
+		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
 	openDrops := func(drops []StagingDrop) []StagingDrop {
@@ -794,6 +792,30 @@ func (b *Bot) stackMergeInDoubt(ctx context.Context, repo string) (bool, error) 
 	b.log().Info("dispatch: merge bot: a stack merge GitHub may still run holds pull requests of this repository; the bot starts no staging until each layer merges at its tested head or the top layer's head moves",
 		"repo", repo, "held", slices.Sorted(maps.Keys(held)))
 	return true, nil
+}
+
+// mergedPastGroupBase is whether a merge of the bot's journal moved main past the base of group. The
+// merge window then judged the group before that merge, so it can hold a member that the merge
+// landed, and the bot waits for the window's judgment of the main it finds (spec R6: no group is
+// tested again because main moved). Where the default branch is at that base again, as after a
+// reset, the group is judged on the main there is.
+func (b *Bot) mergedPastGroupBase(ctx context.Context, repo string, seen evaluated, group Group) (bool, error) {
+	records, ok := b.Stagings.(LandStore)
+	if !ok || group.BaseSHA == "" {
+		return false, nil
+	}
+	if merged, err := records.MergedOnto(ctx, repo, group.BaseSHA); err != nil || !merged {
+		return false, err
+	}
+	reads, ok := b.StagingGitHub.(LandReads)
+	if !ok || seen.snapshot.DefaultBranch == "" {
+		return true, nil
+	}
+	head, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
+	if err != nil {
+		return false, err
+	}
+	return head != group.BaseSHA, nil
 }
 
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
