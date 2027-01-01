@@ -487,13 +487,22 @@ export function referenceNats(skip: boolean): () => string {
 }
 
 export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
-  const connection = await connect({ servers: url })
+  const inboxPrefix = `_INBOX.held-relay-${randomUUID()}`
+  const connection = await connect({ servers: url, inboxPrefix })
   cleanup.push(() => connection.close())
   await deleteRelayCapturingStreams(connection)
   let seq = 0
+  let refusals = 0
+  connection.subscribe(`${inboxPrefix}.>`, {
+    callback: (error, answer) => {
+      if (error) throw error
+      if (answer.string() === "nak") refusals += 1
+    },
+  })
   const released: string[] = []
   return {
     released,
+    refusals: () => refusals,
     hold(
       message: PersonMessage,
       mode: "steer" | "aside" | "btw" = "steer",

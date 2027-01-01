@@ -1148,7 +1148,13 @@ function createLink(): SessionLink {
     }
     if (claim !== undefined && token !== undefined) {
       const submitted = wasSubmitted(arrived)
-      const answer = await attribute({ token, uuid: e.uuid, door, submitted, phase: "before-next" })
+      const answer = await writer.attributeLine(claim, {
+        token,
+        uuid: e.uuid,
+        door,
+        submitted,
+        phase: "before-next",
+      })
       if (!answer.saved || (armed !== undefined && isOver(armed))) {
         writer.rowRefused(claim, "unsaved")
         if (armed !== undefined) refuseSend(armed)
