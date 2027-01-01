@@ -268,7 +268,7 @@ func mapValues(m map[string]string) []string {
 }
 
 func (c callEnv) vars(rig map[string]string) []string {
-	vars := []string{"PATH=/usr/bin:/bin", "ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s"}
+	vars := []string{"PATH=/usr/bin:/bin", "ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s", "GLIBC_TUNABLES=glibc.malloc.arena_max=8"}
 	for name, value := range rig {
 		if name != "HOME" {
 			vars = append(vars, name+"="+value)
@@ -448,23 +448,14 @@ func (s *readsState) baseline(mode string) (map[string]bool, error) {
 	return calls, nil
 }
 
-// threadReads are reads that the C library of a dynamic build makes when a new thread first calls
-// malloc (glibc sizes its arenas from the online CPUs). Whether a call makes them depends on thread
-// timing, not on envoy's code, so the empty main cannot be relied on to make them. judge allows them
-// in a dynamic build alone and names each one it allowed.
-var threadReads = map[string]bool{"openat /sys/devices/system/cpu/online": true}
-
-func beyond(calls []traced, baseline map[string]bool, mode string) (extra, allowed []string) {
+func beyond(calls []traced, baseline map[string]bool) []string {
+	var extra []string
 	for _, call := range calls {
-		switch {
-		case baseline[call.String()]:
-		case mode == "dynamic" && threadReads[call.String()]:
-			allowed = append(allowed, call.String())
-		default:
+		if !baseline[call.String()] {
 			extra = append(extra, call.String())
 		}
 	}
-	return extra, allowed
+	return extra
 }
 
 // judge runs one call of kind help, ordinary or refused and gives its problems:
@@ -490,7 +481,7 @@ func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (strin
 	if line := panicLine.FindString(run.stderr); line != "" {
 		add("%s", line)
 	}
-	extra, allowed := beyond(run.before, baseline, mode)
+	extra := beyond(run.before, baseline)
 	if len(extra) != 0 {
 		add("before the marker, beyond the baseline: %s", strings.Join(extra, "; "))
 	}
@@ -507,8 +498,7 @@ func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (strin
 		if run.marked {
 			add("a refused call stats %s", parseMarker)
 		}
-		extra, allowedAfter := beyond(run.after, baseline, mode)
-		allowed = append(allowed, allowedAfter...)
+		extra := beyond(run.after, baseline)
 		if len(extra) != 0 {
 			add("beyond the baseline: %s", strings.Join(extra, "; "))
 		}
@@ -526,9 +516,6 @@ func (s *readsState) judge(mode, kind string, args []string, dryRun bool) (strin
 		}
 	}
 	summary := fmt.Sprintf("%s: exit %d, marker %t, %d calls before it, %d after, reached %d", name, run.exit, run.marked, len(run.before), len(run.after), len(run.reached))
-	if len(allowed) != 0 {
-		summary += fmt.Sprintf("; allowed the C library's %s", strings.Join(allowed, "; "))
-	}
 	return summary, problems
 }
 
@@ -630,11 +617,9 @@ func TestEachTracedCallSetsTheMallocArenaLimit(t *testing.T) {
 	}
 }
 
-func TestAReadOfTheOnlineCPUsIsBeyondTheBaselineInEachMode(t *testing.T) {
+func TestAReadOfTheOnlineCPUsIsBeyondTheBaseline(t *testing.T) {
 	online := traced{"openat", "/sys/devices/system/cpu/online"}
-	for _, mode := range []string{"static", "dynamic"} {
-		if extra, _ := beyond([]traced{online}, map[string]bool{}, mode); !slices.Equal(extra, []string{online.String()}) {
-			t.Errorf("%s: %s beyond an empty baseline gives %q, want it named", mode, online, extra)
-		}
+	if extra := beyond([]traced{online}, map[string]bool{}); !slices.Equal(extra, []string{online.String()}) {
+		t.Errorf("%s beyond an empty baseline gives %q, want it named", online, extra)
 	}
 }
