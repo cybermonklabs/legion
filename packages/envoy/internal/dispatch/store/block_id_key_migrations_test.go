@@ -86,7 +86,9 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 	nameADefaultAssigneeOnEveryProject(t, store)
 	finishPrepare()
 	finishReplay := storeOrphanPhase(t, "replay")
-	if err := store.Migrate(ctx); err != nil {
+	replayCtx, reportReplay := measureStoreReplayDetail(t, ctx, "block ID replay")
+	defer reportReplay()
+	if err := store.Migrate(replayCtx); err != nil {
 		t.Fatalf("migrate over the rows main wrote: %v", err)
 	}
 	finishReplay()

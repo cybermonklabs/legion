@@ -951,7 +951,12 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 func storeOrphanPhase(t *testing.T, phase string) func() {
 	started := time.Now()
 	return func() {
-		t.Logf("STORE_ORPHAN_PHASE case=%q phase=%s n=1 seconds=%.9f", t.Name(), phase, time.Since(started).Seconds())
+		finished := time.Now()
+		t.Logf("STORE_ORPHAN_PHASE case=%q phase=%s n=1 seconds=%.9f", t.Name(), phase, finished.Sub(started).Seconds())
+		switch t.Name() {
+		case "TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit", "TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock/boot-race-1":
+			t.Logf("STORE_ORPHAN_WINDOW case=%q phase=%s from=%d to=%d", t.Name(), phase, started.UnixNano(), finished.UnixNano())
+		}
 	}
 }
 
