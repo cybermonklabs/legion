@@ -33,10 +33,6 @@ class Tree(NamedTuple):
     tests: tuple
     suite: bool = False
 
-    def owner(self, test):
-        """The label of test's case rows."""
-        return NAME if test in PARTS else test
-
     def __str__(self):
         return " ".join(test.removeprefix("//pkg:") for test in self.tests) + (" and their suite" if self.suite else "") or "no test"
 
@@ -48,11 +44,11 @@ TREES = [Tree(()), *(Tree((*first, *PARTS[1:count]), suite)
 
 def source(test, base, head):
     """The test of base whose limits hold for test, or None for a new one: itself, or else the first part's other name.
-    Beside <name>, a new <name>_shard_1 is a new part."""
+    Where a tree has tests of both names, they are two tests."""
     if test in base.tests:
         return test
     other = {NAME: FIRST, FIRST: NAME}.get(test)
-    return other if other in base.tests and not (test == FIRST and NAME in head.tests) else None
+    return other if other in base.tests and other not in head.tests else None
 
 
 def rule(label, *, size="small", timeout="short", deadline=None, shards=1, fragment=None):
@@ -131,35 +127,33 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
         self.each(holds)
 
     def test_no_case_takes_more_time(self):
-        seconds = {NAME: 20, OTHER: 45}
-
-        def check(base, head, limits):
-            """The problems of head with limits, {the label of a row: its seconds}."""
-            sides = ((root, limits), (files, {base.owner(test): seconds[NAME] for test in base.tests}))
-            for side, listed in sides:
+        def check(base, head, cap, limits):
+            """The problems of head with limits, {the label of a row: its seconds}, where the base has cap seconds."""
+            for side, listed in ((root, limits), (files, {NAME: cap})):
                 path = side / case_graph.EXCEPTIONS
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("".join(f"{label}\tgo\t{case_graph.compact(CASE)}\t{cap}\t-\n" for label, cap in listed.items()))
+                path.write_text("".join(f"{label}\tgo\t{case_graph.compact(CASE)}\t{seconds}\t-\n" for label, seconds in listed.items()))
             fragments = {label: f"{case_graph.FRAGMENT_LABEL}{label.removeprefix('//').replace(':', '/')}.tsv" for label in limits}
             for label, fragment in fragments.items():
                 path = Path(case_graph.path_of(fragment))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(f"{case_graph.compact(CASE)}\t{limits[label]}\n")
             problems = []
-            graph = rules(head, **{test: {"fragment": fragments.get(head.owner(test))} for test in head.tests})
+            graph = rules(head, **{test: {"fragment": fragments.get(NAME)} for test in head.tests})
             with mock.patch.object(stale, "check_go"):
-                case_graph.check(graph, root, dict.fromkeys(graph.tests(), 60), "base", files, problems, [],
+                case_graph.check(graph, root, dict.fromkeys(graph.tests(), 120), "base", files, problems, [],
                                  changes={str(case_graph.EXCEPTIONS): None}, base_tests={OTHER, *base.tests})
             return problems
 
         def holds(base, head):
             if not base.tests or not head.tests:
                 return
-            kept = check(base, head, {NAME: seconds[NAME]})
-            yield from (f"refused with the limits of the base: {problem}" for problem in kept)
-            for what, limits in (("no limit", {}), ("a higher one", {NAME: seconds[NAME] + 1})):
-                if not check(base, head, limits):
-                    yield f"a case passes with {what}"
+            for cap in (20, 90):
+                yield from (f"refused with the limits of the base: {problem}" for problem in check(base, head, cap, {NAME: cap}))
+                if not check(base, head, cap, {NAME: cap + 1}):
+                    yield f"a case passes above the {cap} s of the base"
+            if not check(base, head, 20, {}):
+                yield "a case of 20 s passes with no limit"
 
         with TemporaryDirectory() as temp, contextlib.chdir(temp), contextlib.redirect_stdout(io.StringIO()):
             root, files = Path(), Path("base")

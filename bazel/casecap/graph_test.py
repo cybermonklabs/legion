@@ -219,7 +219,12 @@ class CaseGraphTests(unittest.TestCase):
                     self.assertEqual(errors, [])
 
     def test_shards_share_their_tests_fragment(self):
-        first, shard = "//a:test_shard_1", "//a:test_shard_2"
+        for first in (A, f"{A}_shard_1"):
+            with self.subTest(first=first):
+                self.fragment_of_shards(first)
+
+    def fragment_of_shards(self, first):
+        shard = "//a:test_shard_2"
         label = "//bazel/casecap/fragments:a/test.tsv"
         own = "//bazel/casecap/fragments:a/test_shard_2.tsv"
         reference = f"$(rlocationpath {label})"
@@ -239,7 +244,7 @@ class CaseGraphTests(unittest.TestCase):
                     f"cap fragment must be {label}",
                 ),
                 ("default", A, "default", None, None, "missing exception fragment"),
-                ("first shard row", first, reference, label, None, f"key them by {A}"),
+                *([("first shard row", first, reference, label, None, f"key them by {A}")] if first != A else []),
                 ("shard row", shard, reference, label, None, f"key them by {A}"),
                 (
                     "other test selects the fragment",
@@ -276,7 +281,12 @@ class CaseGraphTests(unittest.TestCase):
                         self.assertEqual(errors, [])
 
     def test_stale_rows_take_the_union_of_a_tests_shards(self):
-        first, shard = A + "_shard_1", A + "_shard_2"
+        for first in (A, f"{A}_shard_1"):
+            with self.subTest(first=first):
+                self.stale_rows_of_shards(first)
+
+    def stale_rows_of_shards(self, first):
+        shard = A + "_shard_2"
         runs = {first: [], shard: ["TestOld"]}
 
         def census(argv, *, input, **kwargs):
@@ -285,11 +295,12 @@ class CaseGraphTests(unittest.TestCase):
                 for line in input.splitlines()
             )
 
-        suite = json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})
+        suite = [json.dumps({"type": "RULE", "rule": {"name": A, "ruleClass": "test_suite"}})] if first != A else []
+        owner = {first: A} if first != A else {}
         gone = f'{A} go ["TestGone"]: stale row: remove it'
         for name, owners, changed, want in (
-            ("union", {first: A, shard: A}, {shard}, [gone]),
-            ("one shard alone", {first: A}, {first}, [gone, f"{A} go {OLD}: stale row: remove it"]),
+            ("union", owner | {shard: A}, {shard}, [gone]),
+            ("one shard alone", owner, {first}, [gone, f"{A} go {OLD}: stale row: remove it"]),
         ):
             with (
                 self.subTest(name=name),
@@ -302,7 +313,7 @@ class CaseGraphTests(unittest.TestCase):
             ):
                 errors, warnings = [], []
                 stale.check_go(
-                    RuleGraph([suite, test_rule(first), test_rule(shard)]),
+                    RuleGraph([*suite, test_rule(first), test_rule(shard)]),
                     Path("."),
                     rows(row(), row(case='["TestGone"]')),
                     {},

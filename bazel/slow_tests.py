@@ -42,9 +42,8 @@ least the number of new targets that take one; the new target has its size and t
 limit by a deadline: tag. The row of a newly moved target covers its _shard_<n> parts, one for each
 further slow target that the change removes or cuts.
 An added part of a family with a whole-target row at the change base needs its own moved allowance.
-Case limits always name the whole family. //pkg:name of a split test is no test, but the suite of its
-parts: in this comparison, in each row and in each refusal, it stands for the first part,
-//pkg:name_shard_1.
+Case limits always name the whole family. The first part of a split test is //pkg:name or
+//pkg:name_shard_1: this comparison, each row and each refusal name it //pkg:name.
 
 targetless_rows(), which bazel/test-inventory.sh also runs, needs no change base: it refuses each row
 whose label is no test target of the tree. A row for //pkg:name also stays while a target
@@ -136,12 +135,6 @@ def split_names(now, before):
     it. A first part that stands beside a test of that name in one tree keeps its own label in both."""
     beside = {label + FIRST_PART for tree in (now, before) for label in tree if label + FIRST_PART in tree}
     return {label: label if label in beside else label.removesuffix(FIRST_PART) for label in now.keys() | before.keys()}
-
-
-def held_to(now, before):
-    """{test: the test of the change base whose limits it may not exceed}, by split_names: itself, or for
-    a new test beside its own first part, that part."""
-    return {label: old for label in sorted(now) for old in [label if label in before else label + FIRST_PART] if old in before}
 
 
 def label_of(target):
@@ -913,18 +906,15 @@ def check(graph, base_graph, head=None, base=None):
     now, before, deadlines, old_deadlines, shards, old_shards = (
         {names[label]: value for label, value in found.items()}
         for found in (now, before, deadlines, old_deadlines, shards, old_shards))
-    held = held_to(now, before)
-    for label, source in held.items():
-        (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[source]
+    for label in sorted(now.keys() & before.keys()):
+        (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
         if SIZES.index(size) > SIZES.index(old_size):
             problems.append(f"{label}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
-    for label, source in held.items():
-        if label not in deadlines or source not in old_deadlines:
-            continue
-        if deadlines[label] > old_deadlines[source] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[source][1]):
-            problems.append(f"{label}: its limit rose from {old_deadlines[source]} s to {deadlines[label]} s (deadline: tag)")
+    for label in sorted(deadlines.keys() & old_deadlines.keys()):
+        if deadlines[label] > old_deadlines[label] and TIMEOUTS.index(now[label][1]) <= TIMEOUTS.index(before[label][1]):
+            problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     moved_from, taken = {}, {}
     moved, base_by_path = set(), {(path_of(label), case): row for (label, case), row in base_rows.items()}
     for (label, case), (seconds, note) in sorted(rows.items()):

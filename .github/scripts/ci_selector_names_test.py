@@ -1,7 +1,7 @@
 """Run the selection over every small change of a split test's names. No Git or Bazel process runs.
 
 A change is a pair of trees of one package. Each has any of the tests <name>, <name>_shard_1 and <name>_shard_2, and
-where no test has the name <name>, it can be the suite of the parts. The comparison base requires each of its tests.
+where no test has the name <name>, it can be the suite of the parts. One test can be large or manual, so not required.
 """
 
 import contextlib
@@ -46,18 +46,26 @@ class Tree(NamedTuple):
         return names + (' and their suite' if self.suite else '')
 
 
-BASES = [Tree(tests, suite) for count in range(4) for tests in itertools.combinations((NAME, FIRST, SECOND), count)
-         for suite in ((False,) if NAME in tests or not tests else (False, True))]
-HEADS = [tree._replace(demoted=demoted) for tree in BASES
-         for demoted in ((), *itertools.product(tree.tests, ('large', 'manual')))]
+TREES = [Tree(tests, suite, demoted) for count in range(4)
+         for tests in itertools.combinations((NAME, FIRST, SECOND), count)
+         for suite in ((False,) if NAME in tests or not tests else (False, True))
+         for demoted in ((), *itertools.product(tests, ('large', 'manual')))]
 
 
-def keeps(test, base, head, named):
-    """Whether the change may end test, required at base: another test may go, one that the selector names may not."""
+def in_head(test, base, head):
+    """The name of test in head, or None where the change removes it."""
     other = OTHER_NAME.get(test)
-    if test in head.required or other in head.required and other not in base.tests:
-        return True
-    return test not in head.tests and not (test == NAME and head.suite) and not (named and other)
+    return (test if test in head.tests else
+            other if other in head.tests and not {test, other}.issubset(base.tests) else None)
+
+
+def allowed(test, base, head, named):
+    """Whether the change may do what it does to test, required at base: a test may go, but not one that the selector
+    names, and none may stay and no longer be required."""
+    if found := in_head(test, base, head):
+        return found in head.required
+    return not (test == NAME and head.suite) and not (
+        named and (test == NAME or test == FIRST and NAME not in base.tests))
 
 
 class EveryChangeOfASplitTestsNames(unittest.TestCase):
@@ -76,21 +84,21 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
         return {label for label in out.getvalue().splitlines() if label.startswith('//pkg:')}
 
     def each(self, named, macro=False):
-        answers = {name: value for name, value in {
+        answers = {
             'vet_status_pipe': None, 'census_inputs': None, 'census_wanted': False, 'routes_removed': False,
             'mutants_changed': False, 'related_targets': {NAME} if named and not macro else set(), 'path_targets': set(),
             'reads_dispatch_graph': False, 'macros_changed': macro, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
-        }.items()}
+        }
         tables = {'RELATED_TESTS': {'pkg': {'x_test'}}, 'NAMED_LABELS': {NAME}} if named else {}
         wrong = []
         with mock.patch.multiple(SELECTOR, **{name: mock.Mock(return_value=value) for name, value in answers.items()},
                                  **tables):
-            for base, head in itertools.product(BASES, HEADS):
-                wanted = all(keeps(test, base, head, named) for test in base.tests)
+            for base, head in itertools.product(TREES, repeat=2):
+                wanted = all(allowed(test, base, head, named) for test in base.required)
                 if named and not macro:
-                    wanted = wanted and not head.required.isdisjoint((NAME, FIRST))
+                    wanted = wanted and in_head(NAME, base, head) in head.required
                 found = self.select(base, head, macro)
                 if wanted != isinstance(found, set):
                     wrong.append(f'from {base} to {head}: {"refused: " + found if wanted else "passes"}')
@@ -106,6 +114,12 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
 
     def test_a_test_that_the_selector_names_when_a_bzl_file_changes(self):
         self.each(named=True, macro=True)
+
+    def test_a_test_that_the_selector_asks_for_by_one_name(self):
+        for label in (SELECTOR.GAZELLE_TEST, SELECTOR.NOTE_CHECK, SELECTOR.LEGIOND_TEST,
+                      f'//{SELECTOR.DISPATCH_WEB}:route_budget_test'):
+            with self.subTest(label=label):
+                self.assertEqual(label, SELECTOR.head_name(label, {label}, {f'{label}_shard_1', f'{label}_shard_2'}))
 
 
 if __name__ == '__main__':

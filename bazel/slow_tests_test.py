@@ -1566,18 +1566,23 @@ class TargetlessRows(unittest.TestCase):
 class RepeatedMoves(unittest.TestCase):
     """A target that moved twice since the change base: each list's row names the target of the base."""
 
-    def prepared(self, part):
+    def prepared(self, part, noted, beside):
         """Both lists as ratchet_moves writes them after //pkg:one_test moved to two_test, then to
-        three_test, where part is what the name of the size list's row has after the target's."""
-        def size_list(name, source=None):
-            return f"//pkg:{name}{part}\tmedium\tmoderate\t-" + (f"\t//pkg:{source}{part}" if source else "") + "\n"
+        three_test. part is what the name of the size list's row has after the target's, and noted what
+        a note of the slow-test list has. beside is a test that stays, or None."""
+        def name(target):
+            return f"//pkg:{target}" + (part if target == beside else "")
 
-        def slow_list(name, source):
-            return f"//pkg:{name}\t-\t-\tmoved from //pkg:{source}\n"
+        def lists(target, source):
+            sizes = [f"//pkg:{target}{part}\tmedium\tmoderate\t-" + (f"\t//pkg:{source}{part}" if source != "first_test" else "")]
+            slow = [f"{name(target)}\t-\t-\tmoved from //pkg:{source}{noted}"]
+            if beside:
+                sizes.append(f"//pkg:{beside}\tmedium\tmoderate\t-")
+                slow.append(f"//pkg:{beside}\t-\t-\tmoved from //pkg:older_test")
+            return tuple("".join(f"{line}\n" for line in sorted(lines)) for lines in (sizes, slow))
 
-        trees = {"base": (size_list("one_test"), slow_list("one_test", "first_test")),
-                 "once": (size_list("two_test", "one_test"), slow_list("two_test", "one_test")),
-                 "twice": (size_list("three_test", "two_test"), slow_list("three_test", "two_test"))}
+        trees = {"base": lists("one_test", "first_test"), "once": lists("two_test", "one_test"),
+                 "twice": lists("three_test", "two_test")}
 
         def git(command, *args):
             if command == "rev-list":
@@ -1596,11 +1601,12 @@ class RepeatedMoves(unittest.TestCase):
         return [(root / "out" / name).read_text() for name in ("test-size-exceptions.tsv", "slow-tests.tsv", "intermediates")]
 
     def test_a_target_and_the_first_part_of_a_split_test_trace_back_to_the_base(self):
-        for part in ("", "_shard_1"):
-            with self.subTest(part=part):
-                size, slow, intermediates = self.prepared(part)
-                self.assertEqual(size, f"//pkg:three_test{part}\tmedium\tmoderate\t-\t//pkg:one_test{part}\n")
-                self.assertEqual(slow, "//pkg:three_test\t-\t-\tmoved from //pkg:one_test\n")
+        for part, noted, beside in (("", "", None), ("_shard_1", "", None), ("_shard_1", "_shard_1", None),
+                                    ("_shard_1", "_shard_1", "one_test"), ("", "", "three_test_shard_1")):
+            with self.subTest(part=part, noted=noted, beside=beside):
+                size, slow, intermediates = self.prepared(part, noted, beside)
+                self.assertIn(f"//pkg:three_test{part}\tmedium\tmoderate\t-\t//pkg:one_test{part}\n", size)
+                self.assertIn(f"//pkg:three_test\t-\t-\tmoved from //pkg:one_test{part}\n", slow)
                 self.assertEqual(intermediates, f"//pkg:two_test{part}\n")
 
 

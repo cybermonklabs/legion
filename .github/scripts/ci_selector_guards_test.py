@@ -197,7 +197,11 @@ case "$*" in
                 ;;
         esac
         ;;
-    *'kind(".* rule$", $pool)'*) cat present ;;
+    *'kind(".* rule$", $pool)'*)
+        rules=results
+        if [ -f present ]; then rules=present; fi
+        QUERY="$*" awk 'match($0, /"name": "[^":]*:/) && index(ENVIRON["QUERY"], substr($0, RSTART + 9, RLENGTH - 9) "*")' "$rules"
+        ;;
     *) exit 2 ;;
 esac
 exit "${STATUS:-0}"
