@@ -606,7 +606,10 @@ export function AskBody({
   }: Pick<AskAnswerParts<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
     askBackRefusedRef.current = refusedPress.askBack;
     return choiceShown ? (
-      <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className={CONTROL_WRAP}>
+      <fieldset
+        aria-label={ASK_FORM_WORDS.question_shaped}
+        className={`${CONTROL_WRAP} ${outline ? "py-1 any-pointer-coarse:py-2" : ""}`}
+      >
         <Button
           onClick={(event) => {
             armHeldClick(event);
@@ -880,7 +883,7 @@ export function AskBody({
               <AskAnswerNotes {...notes} />
               {answerClosed
                 ? null
-                : outline && !changing && actionsSlot !== null
+                : outline && !changing && !choiceShown && actionsSlot !== null
                   ? createPortal(drawActions({ reasonId, refusedPress }), actionsSlot)
                   : drawActions({ reasonId, refusedPress })}
             </>

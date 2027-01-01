@@ -6,6 +6,7 @@
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
+import { wordsUnder } from "./design-audits";
 import { setModelRules } from "./fake-model-helpers";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -99,6 +100,13 @@ test("tree-ask-shaped: an answer worded as a question, on a question with no opt
   const anyway = question.getByRole("button", { name: "Answer with it anyway" });
   await expect(anyway, "the press shows the Inbox's choice").toBeVisible();
   await expect(question.getByRole("button", { name: "Ask back instead" })).toBeVisible();
+  const choice = question.getByRole("group", { name: "Your answer reads as a question" });
+  for (const width of [820, 1440]) {
+    await page.setViewportSize({ height: 900, width });
+    await expect
+      .poll(() => wordsUnder(choice), `the choice covers no word of its row at ${width} px`)
+      .toEqual([]);
+  }
   await anyway.click();
   await expect
     .poll(async () => (await readNodes(key)).find((node) => node.id === id)?.answer?.text ?? "")
