@@ -1523,12 +1523,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
   A command plan and its approval read no claim holder; an approved claim row's route resolves the holder when the row runs, and no transaction stands open while it does: the row holds its run's `going-plan-writes` lock as a session lock on a connection of its own.
+  The route asks the listener before it reads the issue's sequence that the row's write is checked against (`GoingRouteMutation.AskOutside`), so a write to the issue while the listener answers is no change after approval; the route judges again, under its lock, the holder it asked about.
   A plan's grant check measures a membership confirmation's age at the read, not at the transaction's start, so a wait cannot keep an expired confirmation valid.
   Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
-
-- The run of an approved row of a command plan resolves claim holders outside its transactions, as the plan and its approval do, and checks that the holders still match when it reads the plan again.
-  The route that writes an approved claim uses the same answer and does not ask again whether the holder still works (`issuekit.WithHeldJudgement`).
-  The transaction that orders a run's approved rows (`serializeGoingWrites` in `internal/dispatch/api/going/going_plan_caller.go`) holds the run's own advisory lock and a connection and writes nothing; it stays open while the route of a row runs, also while a close reads GitHub and while the questions to Envoy name a stored write's recipients, and an undo of the same run waits for it.
 
 - The merge window reads a legacy CI settlement's completion times only for an open pull request at its recorded head, before the write transaction.
   The transaction checks eligibility and the CI serving mode again.
