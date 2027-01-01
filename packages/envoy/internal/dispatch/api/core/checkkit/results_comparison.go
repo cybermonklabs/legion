@@ -108,6 +108,9 @@ type ComparisonReader struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+	// readsAhead makes Learn read the stored heads of every result's commit in one statement.
+	readsAhead  bool
+	storedHeads map[[3]string]delivery.StoredHeads
 }
 
 type applyKey struct {
@@ -584,6 +587,7 @@ func (c *ComparisonReader) keepFetched(ctx context.Context, reads map[[2]string]
 	}
 	keeping, cancel := c.server.Clock().WithTimeout(context.WithoutCancel(ctx), KeepFetchedBound)
 	defer cancel()
+	c.storedHeads = nil
 	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
 		return cmp.Compare(reads[a].order, reads[b].order)
 	})
@@ -626,6 +630,9 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 		return nil
 	}
 	c.readAnsweredElsewhere(ctx, checks)
+	if c.readsAhead {
+		c.readStoredHeads(ctx, checks)
+	}
 	var reads []commitPullRead
 	planned := map[[2]string]bool{}
 	walked := map[[3]string]bool{}
@@ -655,8 +662,7 @@ func (c *ComparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 			if c.server.CommitPulls.Refuses(repo, result.CommitSHA, Of(c.server).ResultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
 				continue
 			}
-			stored, unattributed, err := delivery.HeadStoredAt(c.server.Hooks.BeforeStoredHeadsRead(ctx, repo, result.CommitSHA),
-				c.server.Deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.Answers)
+			stored, unattributed, err := c.headsStoredAt(ctx, repo, result.CommitSHA, result.CheckIssueKey)
 			if err == nil && (!stored || unattributed) {
 				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
 			}
@@ -937,6 +943,7 @@ func (c *ComparisonReader) readThroughHead(ctx context.Context, result displaymo
 	c.AskedPulls[pair] = discovered.failed
 	failed := discovered.failed
 	if !failed && (unattributed || discovered.recheck) {
+		delete(c.storedHeads, [3]string{repo, sha, issue})
 		_, stillUnattributed, err := c.headStoredAt(ctx, repo, sha, issue)
 		failed = err != nil || stillUnattributed
 	}
@@ -954,6 +961,8 @@ func (c *ComparisonReader) discover(ctx context.Context, repo, sha, issue string
 	if c.answeredElsewhereHolds(repo, sha) {
 		return commitDiscovery{}
 	}
+	// What GitHub answers of this commit can store or lay the heads of a later one.
+	c.storedHeads = nil
 	now := Of(c.server).ResultsNow()
 	if !c.ReadOnly && c.server.CommitPulls.Claim(repo, sha, now) {
 		c.server.Hooks.AfterResultsClaim(ctx, repo, sha)
@@ -1135,8 +1144,40 @@ func (c *ComparisonReader) readThroughRepository(ctx context.Context, result dis
 	return *repo, read
 }
 
+// readStoredHeads follows readAnsweredElsewhere: another process stores the heads of a commit before
+// it records that the commit is answered.
+func (c *ComparisonReader) readStoredHeads(ctx context.Context, checks []displaymodel.CheckBlock) {
+	asked := map[[3]string]struct{}{}
+	for _, check := range checks {
+		if check.When != docs.CheckWhenBeforeMerge {
+			continue
+		}
+		for _, result := range check.Results {
+			if repo, read := c.readThroughRepository(ctx, result); read == delivery.RepositoryReadable {
+				asked[[3]string{repo, result.CommitSHA, result.CheckIssueKey}] = struct{}{}
+			}
+		}
+	}
+	if len(asked) == 0 {
+		return
+	}
+	stored, err := delivery.HeadsStoredAt(ctx, c.server.Deps.Store.Pool, slices.Collect(maps.Keys(asked)))
+	if err != nil {
+		slog.Warn("dispatch: read the stored pull request heads of the results' commits", apirefusal.LogFields(err)...)
+		return
+	}
+	c.storedHeads = stored
+}
+
+func (c *ComparisonReader) headsStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
+	if heads, ahead := c.storedHeads[[3]string{repo, sha, issueKey}]; ahead {
+		return heads.Stored, heads.Unattributed, nil
+	}
+	return delivery.HeadStoredAt(c.server.Hooks.BeforeStoredHeadsRead(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.Answers)
+}
+
 func (c *ComparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
-	stored, unattributed, err = delivery.HeadStoredAt(c.server.Hooks.BeforeStoredHeadsRead(ctx, repo, sha), c.server.Deps.Store.Pool, repo, sha, issueKey, c.Answers)
+	stored, unattributed, err = c.headsStoredAt(ctx, repo, sha, issueKey)
 	if err != nil {
 		slog.Warn("dispatch: read the stored pull request heads of a commit",
 			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)

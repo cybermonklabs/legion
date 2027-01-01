@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch server can now read where each check of an issue stands as one short line for each
+  check, now or at a past time, without reading every result. No route answers with these lines yet.
+time: 2027-01-01T03:20:00Z
+custom:
+  Issue: INFRA-10471

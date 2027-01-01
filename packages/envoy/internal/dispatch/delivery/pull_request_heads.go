@@ -1810,6 +1810,44 @@ const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha 
 
 const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
 
+// StoredHeads is what HeadStoredAt answers of one commit.
+type StoredHeads struct {
+	Stored, Unattributed bool
+}
+
+// HeadsStoredAt is HeadStoredAt of each {repository, commit, issue} of asked in one statement, for
+// a read that has learned no head from GitHub.
+func HeadsStoredAt(ctx context.Context, q store.Queryer, asked [][3]string) (map[[3]string]StoredHeads, error) {
+	repos, commits, issues := columnsOf(asked)
+	rows, err := q.Query(ctx, `
+		select asked.repo, asked.commit, asked.issue, count(head.number) > 0,
+			coalesce(bool_or(not head.attribution_complete and head.issue_key is distinct from asked.issue), false)
+		from unnest($1::text[], $2::text[], $3::text[]) as asked (repo, commit, issue)
+		left join pull_request_heads head on lower(head.repo) = lower(asked.repo) and head.head_sha = asked.commit
+			and head.state in ('open', 'merged')
+		group by asked.repo, asked.commit, asked.issue`, repos, commits, issues)
+	stored := make(map[[3]string]StoredHeads, len(asked))
+	var key [3]string
+	var heads StoredHeads
+	if err == nil {
+		_, err = pgx.ForEachRow(rows, []any{&key[0], &key[1], &key[2], &heads.Stored, &heads.Unattributed}, func() error {
+			stored[key] = heads
+			return nil
+		})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the stored pull request heads of %d commits: %w", len(asked), err)
+	}
+	return stored, nil
+}
+
+func columnsOf(rows [][3]string) (first, second, third []string) {
+	for _, row := range rows {
+		first, second, third = append(first, row[0]), append(second, row[1]), append(third, row[2])
+	}
+	return first, second, third
+}
+
 // PullRequestHeadBatch is how many rows the reconcile reads in one pass.
 const PullRequestHeadBatch = 200
 

@@ -111,30 +111,13 @@ func (s *Server) DiscoverIssueChecks(
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	_, atCut := asof.CutFrom(ctx)
-	var artifact model.Artifact
-	var held bool
-	var repo core.RepositoryAnswer
-	var err error
-	if atCut {
-		artifact, held, err = s.VerificationDocument(ctx, s.Deps.Store.Pool, issueKey, "")
-	} else {
-		artifact, held, repo, err = s.VerificationDocumentOfRead(ctx, issueKey)
-	}
+	artifact, repo, checks, err := s.verificationChecks(ctx, issueKey, trees, projection)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
 	body := IssueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
-	if !held {
+	if artifact.ID == "" {
 		return body, nil, nil
-	}
-	var checks []displaymodel.CheckBlock
-	if atCut {
-		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
-	} else {
-		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
-	}
-	if err != nil {
-		return IssueCheckResults{}, nil, err
 	}
 	narrowed, selected := view.Standing || view.Check != "", CheckResultSelect
 	if narrowed {
@@ -163,26 +146,12 @@ func (s *Server) DiscoverIssueChecks(
 	var reader *ComparisonReader
 	compared := make([]comparison, len(checks))
 	if !atCut {
-		var finishLearning func()
-		if s.Deps.ResultsGitHubForAPI() != nil {
-			var release func()
-			limit := &s.CheckReads
-			if view.resultBases {
-				limit = &s.ResultsReads
-			}
-			if view.QueueWriters && at == NoCommitNamed && !readOnly {
-				release, finishLearning, err = s.TakeResultsReadForWriter(ctx, issueKey, limit)
-			} else {
-				release, err = limit.Take(ctx)
-			}
-			if err != nil {
-				return IssueCheckResults{}, nil, err
-			}
-			if finishLearning != nil {
-				defer finishLearning()
-			}
-			defer release()
+		release, finishLearning, err := s.takeComparisonSlot(ctx, issueKey, view.resultBases, view.QueueWriters && at == NoCommitNamed && !readOnly)
+		if err != nil {
+			return IssueCheckResults{}, nil, err
 		}
+		defer finishLearning()
+		defer release()
 		reader = NewComparisonReader(s.Server, at, readOnly, map[string]core.RepositoryAnswer{issueKey: repo})
 		reader.ShareGitHubFacts(ctx)
 		reader.resultBases = view.resultBases && slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
@@ -195,9 +164,7 @@ func (s *Server) DiscoverIssueChecks(
 			reader.gateHeads = gate.Heads
 		}
 		reader.Learn(ctx, checks)
-		if finishLearning != nil {
-			finishLearning()
-		}
+		finishLearning()
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
@@ -237,7 +204,7 @@ func (s *Server) DiscoverIssueChecks(
 			if view.Standing {
 				keepResultsThatMayStand(check)
 			}
-			checkAtTheCut(ctx, check, index, ci)
+			checkAtTheCut(ctx, check, asof.ElementsOf("/checks")(index), ci)
 		} else if view.Standing {
 			keepStandingResults(check)
 		}
@@ -264,6 +231,50 @@ func (s *Server) DiscoverIssueChecks(
 	return body, reader, nil
 }
 
+// verificationChecks reads the issue's Verification and its checks. The artifact holds no id where the
+// issue holds no Verification.
+func (s *Server) verificationChecks(
+	ctx context.Context, issueKey string, trees *texttrees.Reader, projection *IssueStateVerification,
+) (model.Artifact, core.RepositoryAnswer, []displaymodel.CheckBlock, error) {
+	var artifact model.Artifact
+	var held bool
+	var repo core.RepositoryAnswer
+	var err error
+	_, atCut := asof.CutFrom(ctx)
+	if atCut {
+		artifact, held, err = s.VerificationDocument(ctx, s.Deps.Store.Pool, issueKey, "")
+	} else {
+		artifact, held, repo, err = s.VerificationDocumentOfRead(ctx, issueKey)
+	}
+	if err != nil || !held {
+		return model.Artifact{}, core.RepositoryAnswer{}, nil, err
+	}
+	var checks []displaymodel.CheckBlock
+	if atCut {
+		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
+	} else {
+		checks, err = preparedCheckBlocks(ctx, s.Deps.Store.Pool, s.Deps.Docs, artifact, trees, projection)
+	}
+	return artifact, repo, checks, err
+}
+
+// takeComparisonSlot admits one read that compares results through GitHub. A queued writer learns
+// alone among the reads of its issue until finishLearning.
+func (s *Server) takeComparisonSlot(ctx context.Context, issueKey string, resultBases, queued bool) (release, finishLearning func(), err error) {
+	if s.Deps.ResultsGitHubForAPI() == nil {
+		return func() {}, func() {}, nil
+	}
+	limit := &s.CheckReads
+	if resultBases {
+		limit = &s.ResultsReads
+	}
+	if queued {
+		return s.TakeResultsReadForWriter(ctx, issueKey, limit)
+	}
+	release, err = limit.Take(ctx)
+	return release, func() {}, err
+}
+
 // switchedRunBranch reads the explicit leading branch switch of a recorded command.
 // Free-form run prose and commit-only checkouts do not establish a branch.
 func SwitchedRunBranch(run string) string {
@@ -278,12 +289,7 @@ func ValidResultRunBranch(branch string) bool {
 	return branch != "" && branch != "HEAD" && !commitid.Valid(branch) && !strings.ContainsFunc(branch, unicode.IsSpace)
 }
 
-func keepStandingResults(check *displaymodel.CheckBlock) {
-	count := len(check.Results)
-	check.ResultCount = &count
-	if count < 2 {
-		return
-	}
+func standingEvidence(check *displaymodel.CheckBlock) map[string]struct{} {
 	keep := make(map[string]struct{})
 	for _, id := range check.PassStands.Results {
 		keep[id] = struct{}{}
@@ -307,6 +313,16 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 			}
 		}
 	}
+	return keep
+}
+
+func keepStandingResults(check *displaymodel.CheckBlock) {
+	count := len(check.Results)
+	check.ResultCount = &count
+	if count < 2 {
+		return
+	}
+	keep := standingEvidence(check)
 	var counted, standing, named *displaymodel.CheckResult
 	atBasis := map[string]*displaymodel.CheckResult{}
 	pick := func(slot **displaymodel.CheckResult, result *displaymodel.CheckResult) {
@@ -345,6 +361,10 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 	for _, result := range atBasis {
 		keep[result.ID] = struct{}{}
 	}
+	keepWithReplaced(check, keep)
+}
+
+func keepWithReplaced(check *displaymodel.CheckBlock, keep map[string]struct{}) {
 	for _, result := range check.Results {
 		if _, held := keep[result.ID]; held && result.Supersession != nil {
 			keep[result.Supersession.Supersedes] = struct{}{}

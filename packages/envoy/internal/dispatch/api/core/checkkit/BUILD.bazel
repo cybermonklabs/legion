@@ -11,6 +11,8 @@ go_library(
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
         "check_apply.go",
+        "check_line_results.go",
+        "check_lines.go",
         "check_states.go",
         "check_states_ci.go",
         "event_names.go",
