@@ -43,13 +43,14 @@ import {
   reached,
   takeWord,
 } from "./row";
+import { allEntries, giveAgain, wordAgain } from "./session-again";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
 import { refusalOf, remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
-const openCalls = ({ row }: Session): number =>
-  row.entries.filter(({ place }) => place.kind === "open").length;
+const openCalls = (state: Session): number =>
+  allEntries(state).entries.filter(({ place }) => place.kind === "open").length;
 
 export function free(state: Session): boolean {
   const waiting = state.row.entries.flatMap(({ item, place }) =>
@@ -347,6 +348,7 @@ function forgetPassed(turn: Turn, store: string, { message_id, seq }: SessionMai
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {
+  if (wordAgain(turn, call, answer)) return;
   const { row } = turn.state;
   const result = takeWord(
     row,
@@ -424,7 +426,10 @@ export function give(turn: Turn): void {
   const result = giveNext(turn.state.row, turn.now, own === -1 ? entries.length : own);
   update(turn, { row: result.row });
   later(turn, result.at);
-  if (result.give === undefined) return;
+  if (result.give === undefined) {
+    giveAgain(turn);
+    return;
+  }
   const { call, item } = result.give;
   turn.acts.push({
     kind: "give",
