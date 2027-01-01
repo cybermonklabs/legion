@@ -100,13 +100,13 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		t.Fatalf("a day with no group answered %s; want an empty list", body)
 	}
 	for _, anonymous := range []string{query, "repo=cybermonklabs/legion&day=2026-13-07"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+anonymous, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+anonymous, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	}
 	for _, bad := range []struct{ query, code string }{
 		{"repo=cybermonklabs/legion&day=2026-13-07", "INVALID_QUERY"},
 		{"repo=cybermonklabs/legion&day=", "INVALID_QUERY"},
 		{"repo=cybermonklabs&day=2026-12-07", "INVALID_REPOSITORY"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
 	}
 }

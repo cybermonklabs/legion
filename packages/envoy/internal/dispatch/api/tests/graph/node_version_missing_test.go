@@ -348,7 +348,9 @@ func TestRecordedEmptyMarkdownRemainsValid(t *testing.T) {
 	if second := apitest.UploadDocument(t, handler, owner, "Launch notes", written); second.Version.Number != 2 {
 		t.Fatalf("write Launch notes: version %d, want 2", second.Version.Number)
 	}
-	emptied := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{"name": "Launch notes"}, "launch-notes.md", "text/markdown", nil, "alice")
+	emptied := apitest.MultipartRequest(t, handler, owner+"/artifacts", map[string]string{
+		"name": "Launch notes", "precondition": apitest.UploadBaseField(t, handler, document.Artifact.ID),
+	}, "launch-notes.md", "text/markdown", nil, "alice")
 	if emptied.Code != http.StatusCreated || apitest.DecodeBody[apitest.UploadedArtifact](t, emptied).Version.Number != 3 {
 		t.Fatalf("upload an empty Launch notes: status=%d body=%s; want 201 version 3", emptied.Code, emptied.Body.String())
 	}

@@ -110,6 +110,7 @@ LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-4.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-6.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-7.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
@@ -308,6 +309,7 @@ go_test(
         "login_end_test.go",
         "login_test.go",
         "move_rows_test.go",
+        "new_servers_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -340,6 +342,7 @@ go_test(
         "stepdown_test.go",
         "storm_test.go",
         "stream_owners_test.go",
+        "todays_rights_test.go",
         "tokens_test.go",
         "topology_streams_test.go",
     ],

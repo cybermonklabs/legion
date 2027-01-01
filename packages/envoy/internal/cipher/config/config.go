@@ -1153,7 +1153,7 @@ type Config struct {
 	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
 	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
-	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
+	// BROKER_NATS_URLS, BROKER_NATIVE_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
@@ -1167,6 +1167,12 @@ type Config struct {
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
 	// never its text, when it carries user info, an "@" after its host, a query or a fragment, or
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
+	// BROKER_NATIVE_NATS_URLS the new servers, in the same form, a set of their own that the service
+	// answers beside the hub's (the layout step natslayout.StepNative): with the same keys, entries and
+	// audiences, each program in the account that the layout names for it, and no session. The start is
+	// refused where it is set without BROKER_NATS_URLS, or where an address stands in both lists, however
+	// each spells it, but no check knows a second name of one server. Unset, the service answers the hub
+	// alone. Nothing of this set holds up the start or the health of the broker;
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1267,6 +1273,12 @@ type Config struct {
 	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
+	// session-watch, theorem-session's watch, whose grant creates and reads one durable of
+	// ENVOY_NOTIFICATIONS, theorem-session-watch-wake, filtered on notifications.legion.wake, reads
+	// the private projects bucket and subscribes only _INBOX_envoy._session_watch.>
+	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
+	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
+	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1613,7 +1625,7 @@ var ignoredVars = []struct{ name, reason string }{
 }
 
 type NATSCallout struct {
-	URLs                                   []string
+	URLs, NativeURLs                       []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService

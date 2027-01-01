@@ -36,6 +36,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"StepDown()":          StepDown(),
 		"OSSVFind()":          OSSVFind(),
 		"OSSVFindConsumers()": OSSVFindConsumers(),
+		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
 		"Fanout()":            Fanout(),
 		"FanoutAnswer()":      FanoutAnswer(),
@@ -63,6 +64,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 
 		"HeldClientsOperator()":              HeldClientsOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
+		"OperatorReleasedIn(released)":       OperatorReleasedIn(RoleServiceStores()),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
 		"WithRoleLeaseKeyDeny(HoldProbe())":  WithRoleLeaseKeyDeny(HoldProbe()),
 	}

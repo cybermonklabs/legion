@@ -35,11 +35,7 @@ export function SearchOperators({ inUse }: { inUse: readonly SearchOperator[] })
               {form}
             </code>
             <span>{what}</span>
-            {used ? (
-              <span data-testid={`search-operator-in-use-${name}`}>
-                <Badge>in use</Badge>
-              </span>
-            ) : null}
+            {used ? <Badge>in use</Badge> : null}
           </li>
         );
       })}
