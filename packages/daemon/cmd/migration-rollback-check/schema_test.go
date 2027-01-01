@@ -632,12 +632,13 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // previous daemon has not run yet, such as a fresh one, the name is free, so the statement succeeds,
 // and the daemon then runs without its index. The controls pass: a hash index of a new name, a table of
 // a new name, one of a name that the source only drops, one of a name that only a test file of the
-// source creates, one of a name that only a Go file under testdata creates, which the go tool ignores,
-// one of the name that the rename takes away, one of a name that a string creates in another schema or
-// as a temporary table, and one of a name in a string that does not parse, which the check cannot read.
-// So does a file that the go tool ignores and that is not Go: one under testdata, or under a directory
-// whose name starts with _ or with a dot. A previous daemon with no Go source, with only a test file,
-// or with only a Go file under testdata, fails the check, which then cannot read these names.
+// source creates, one of a name that only a Go file under testdata creates, or only a Go file whose own
+// name starts with _ or with a dot, which the go tool ignores, one of the name that the rename takes
+// away, one of a name that a string creates in another schema or as a temporary table, and one of a
+// name in a string that does not parse, which the check cannot read. So does a file that the go tool
+// ignores and that is not Go: one under testdata, or under a directory whose name starts with _ or with
+// a dot. A previous daemon with no Go source, with only a test file, or with only a Go file under
+// testdata, fails the check, which then cannot read these names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -720,6 +721,10 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			map[string]string{daemon + "/internal/store/testdata/fixture.go": "package fixture\n\nconst fixture = `create table claims_testdata (id integer)`\n"}},
 		{"control: a table of a name that only a Go file under testdata creates", "create table claims_testdata (id integer);", true, nil, "",
 			map[string]string{daemon + "/internal/store/testdata/fixture.go": "package fixture\n\nconst fixture = `create table claims_testdata (id integer)`\n"}},
+		{"control: a table of a name that only a Go file whose name starts with _ creates", "create table claims_underscore (id integer);", true, nil, "",
+			map[string]string{daemon + "/internal/store/_x.go": "package store\n\nconst underscore = `create table claims_underscore (id integer)`\n"}},
+		{"control: a table of a name that only a Go file whose name starts with a dot creates", "create table claims_dotfile (id integer);", true, nil, "",
+			map[string]string{daemon + "/internal/store/.x.go": "package store\n\nconst dotfile = `create table claims_dotfile (id integer)`\n"}},
 		{"control: a file under testdata that is not Go", "create table probe_rows (id integer);", true, nil, "",
 			map[string]string{daemon + "/internal/store/testdata/notgo.go": notGo}},
 		{"control: a file under a directory whose name starts with _ that is not Go", "create table probe_rows (id integer);", true, nil, "",
@@ -790,11 +795,12 @@ func TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime(t *testing.T) {
 }
 
 // TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds runs runtimeNames on the store package's
-// own Go source, less its tests, and wants among the names it reads each name that a name field of
-// claim_indexes.go gives an index of claims. It folds each name field as the check folds a string, so a
-// name from a constant counts too, and fails when a name field is not a constant string, since it could
-// not want that name. A change that builds those statements in a way the check cannot read, such as
-// with fmt.Sprintf, then fails here, and not one release later.
+// own Go source, less its tests and the files that the check drops (ignoredByGo), and wants among the
+// names it reads each name that a name field of claim_indexes.go gives an index of claims. It folds
+// each name field as the check folds a string, so a name from a constant counts too, and fails when a
+// name field is not a constant string, since it could not want that name. A change that builds those
+// statements in a way the check cannot read, such as with fmt.Sprintf, then fails here, and not one
+// release later.
 func TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds(t *testing.T) {
 	const store = "../../internal/store"
 	files, err := filepath.Glob(filepath.Join(store, "*.go"))
@@ -803,7 +809,7 @@ func TestTheCheckReadsTheNamesOfTheClaimIndexesThatTheStoreBuilds(t *testing.T) 
 	}
 	sources := map[string]string{}
 	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
+		if strings.HasSuffix(file, "_test.go") || ignoredByGo(filepath.Base(file)) {
 			continue
 		}
 		content, err := os.ReadFile(file)
