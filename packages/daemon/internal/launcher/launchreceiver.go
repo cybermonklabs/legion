@@ -29,8 +29,8 @@ type launchReceiver struct {
 
 	mu       sync.Mutex
 	slot     *launchreport.Message
-	later    []launchreport.Kind
-	refused  []string
+	later    reportNotes[launchreport.Kind]
+	refused  reportNotes[string]
 	ended    error
 	running  bool
 	closed   bool
@@ -105,7 +105,7 @@ func (r *launchReceiver) end(err error) {
 
 func (r *launchReceiver) refuse(message launchreport.Message, err error) {
 	r.mu.Lock()
-	r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d: %v", message.Kind, message.Sender.PID, err))
+	r.refused.add(fmt.Sprintf("kind %d from pid %d: %v", message.Kind, message.Sender.PID, err))
 	accepted := r.slot != nil
 	r.mu.Unlock()
 	if accepted && r.state != nil {
@@ -123,14 +123,14 @@ func (r *launchReceiver) take(message launchreport.Message) {
 	if message.Kind != launchreport.Slot {
 		r.mu.Lock()
 		if r.slot == nil {
-			r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d before any slot", message.Kind, message.Sender.PID))
+			r.refused.add(fmt.Sprintf("kind %d from pid %d before any slot", message.Kind, message.Sender.PID))
 			r.mu.Unlock()
 			if message.Process != nil {
 				_ = message.Process.Close()
 			}
 			return
 		}
-		r.later = append(r.later, message.Kind)
+		r.later.add(message.Kind)
 		r.mu.Unlock()
 		if r.state != nil {
 			r.state.observe(message)
@@ -164,7 +164,7 @@ func (r *launchReceiver) refuseSlot(message launchreport.Message, err error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.refused = append(r.refused, fmt.Sprintf("kind %d from pid %d: %v", message.Kind, message.Sender.PID, err))
+	r.refused.add(fmt.Sprintf("kind %d from pid %d: %v", message.Kind, message.Sender.PID, err))
 }
 
 // checkSlot requires the kernel's sender to be the generation's shim and the descriptor to name a
@@ -190,11 +190,11 @@ func (r *launchReceiver) checkSlot(message launchreport.Message) (launchreport.P
 }
 
 // reported returns the accepted slot's sender and slot identity, the kinds read after it, and the
-// refusals so far.
+// refusals so far, each list bounded by maxReportNotes.
 func (r *launchReceiver) reported() (slot *launchreport.Message, later []launchreport.Kind, refused []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.slot, slices.Clone(r.later), slices.Clone(r.refused)
+	return r.slot, slices.Clone(r.later.first), slices.Clone(r.refused.first)
 }
 
 // close ends the receiver: it stops the read, joins the reader, then closes the receive end and every
@@ -223,3 +223,26 @@ func (r *launchReceiver) close() {
 		_ = r.slot.Process.Close()
 	}
 }
+
+// maxReportNotes bounds each list of notes a generation's report keeps for its diagnostics: the
+// refusals, the kinds read after the slot and the packets set aside. A holder of the sender end can
+// send without end, so each list keeps its first maxReportNotes entries and counts the rest.
+const maxReportNotes = 64
+
+// reportNotes is one such bounded list.
+type reportNotes[T any] struct {
+	first   []T
+	dropped int
+}
+
+func (n *reportNotes[T]) add(note T) {
+	if len(n.first) < maxReportNotes {
+		n.first = append(n.first, note)
+		return
+	}
+	n.dropped++
+}
+
+// shared returns the kept entries without a copy. An entry is only ever appended, never changed, and
+// the capacity is cut at the length, so an entry added later never shows through the returned slice.
+func (n *reportNotes[T]) shared() []T { return n.first[:len(n.first):len(n.first)] }

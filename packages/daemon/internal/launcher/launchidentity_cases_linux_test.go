@@ -927,6 +927,49 @@ func TestLaunchReportFallsBackWhenTheSlotDoesNotArm(t *testing.T) {
 	})
 }
 
+// TestLaunchReportKeepsBoundedNotes checks that the notes a generation's report keeps for its
+// diagnostics are bounded: a sender end that sends without end leaves maxReportNotes refusals, kinds
+// read after the slot and packets set aside, and counts the rest. A snapshot shares the packets set
+// aside with the state instead of copying them on each call.
+func TestLaunchReportKeepsBoundedNotes(t *testing.T) {
+	t.Parallel()
+	const extra = 5
+	slotPID := os.Getppid()
+	state := newLaunchState(1, func() (int64, error) { return 0, nil })
+	t.Cleanup(state.close)
+	state.setSlot(reportPidfd(t, slotPID), slotPID)
+	receiver := &launchReceiver{generation: 1, state: state}
+	receiver.slot = &launchreport.Message{Kind: launchreport.Slot, Sender: launchreport.Sender{PID: slotPID}}
+	stranger := launchreport.Sender{PID: os.Getpid()} // never the slot, which is this process's parent
+	for range maxReportNotes + extra {
+		// An arm from another process: a kind read, and a packet set aside.
+		receiver.take(launchreport.Message{Kind: launchreport.Arm, Sender: stranger})
+		// An invalid packet: a refusal, and a packet set aside.
+		receiver.refuse(launchreport.Message{Kind: launchreport.Commit, Sender: stranger}, launchreport.ErrInvalidMessage)
+	}
+	_, later, refused := receiver.reported()
+	if len(later) != maxReportNotes || len(refused) != maxReportNotes {
+		t.Errorf("after %d packets of each kind the receiver keeps %d kinds and %d refusals, want %d of each", maxReportNotes+extra, len(later), len(refused), maxReportNotes)
+	}
+	snap, again := state.Snapshot(), state.Snapshot()
+	if len(snap.disposals) != maxReportNotes {
+		t.Fatalf("after %d packets set aside the state keeps %d, want %d", 2*(maxReportNotes+extra), len(snap.disposals), maxReportNotes)
+	}
+	if &snap.disposals[0] != &again.disposals[0] {
+		t.Error("two snapshots hold two copies of the packets set aside, want the state's list shared")
+	}
+	requireDropped(t, "kinds read after the slot", receiver.later.dropped, extra)
+	requireDropped(t, "refusals", receiver.refused.dropped, extra)
+	requireDropped(t, "packets set aside", snap.disposalsDropped, maxReportNotes+2*extra)
+}
+
+func requireDropped(t *testing.T, what string, got, want int) {
+	t.Helper()
+	if got != want {
+		t.Errorf("the count of %s past the bound is %d, want %d", what, got, want)
+	}
+}
+
 // reportPidfd opens a PID descriptor of a live process for a report state fixture.
 func reportPidfd(t *testing.T, pid int) *os.File {
 	t.Helper()

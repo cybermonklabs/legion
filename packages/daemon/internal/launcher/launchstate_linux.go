@@ -44,7 +44,7 @@ type launchState struct {
 	childPID  int
 	decision  launchDecision
 	reason    string
-	disposals []string
+	disposals reportNotes[string]
 	timer     *time.Timer
 	closed    bool
 
@@ -226,8 +226,11 @@ type launchSnapshot struct {
 	deadline          int64
 	slotPID, agentPID int
 	slot, agent       *os.File
-	disposals         []string
-	changed           <-chan struct{}
+	// disposals are the packets set aside, shared with the state, not copied; disposalsDropped counts
+	// those past maxReportNotes.
+	disposals        []string
+	disposalsDropped int
+	changed          <-chan struct{}
 }
 
 // Snapshot returns the state, settled against the clock, without waiting or reading the socket.
@@ -242,7 +245,7 @@ func (s *launchState) Snapshot() launchSnapshot {
 		s.settleLocked(now)
 	}
 	snap := launchSnapshot{decision: s.decision, reason: s.reason, armed: s.armed, deadline: s.deadline,
-		slotPID: s.slotPID, slot: s.slot, disposals: append([]string(nil), s.disposals...), changed: s.changed}
+		slotPID: s.slotPID, slot: s.slot, disposals: s.disposals.shared(), disposalsDropped: s.disposals.dropped, changed: s.changed}
 	if s.decision != decisionRefused && s.prepared != nil {
 		snap.agentPID, snap.agent = s.childPID, s.prepared
 	}
@@ -273,7 +276,7 @@ func (s *launchState) notifyLocked() {
 }
 
 func (s *launchState) disposeLocked(message launchreport.Message, why string) {
-	s.disposals = append(s.disposals, fmt.Sprintf("kind %d from pid %d: %s", message.Kind, message.Sender.PID, why))
+	s.disposals.add(fmt.Sprintf("kind %d from pid %d: %s", message.Kind, message.Sender.PID, why))
 }
 
 // checkChildLocked requires the prepared child to be live and still the slot's child.
