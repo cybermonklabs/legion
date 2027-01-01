@@ -223,9 +223,14 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 // Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
 // so it leaves the program's home as it is. Its error carries what the command wrote.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
+	return h.run(ctx, cmd, false)
+}
+
+func (h *agentHost) run(ctx context.Context, cmd agentrun.Command, recovery bool) error {
 	said := &lastLines{}
 	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: said, Stderr: said,
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd),
+		WorkspaceRecovery: recovery, Stdout: said, Stderr: said,
 	}); err != nil {
 		return fmt.Errorf("%w: %s", err, said.text())
 	}
@@ -244,15 +249,18 @@ const volumeCommandBound = 30 * time.Second
 // prepareVolume has the role itself make the directories that its environment names for temporary files and
 // caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
 // only where a role can write.
-func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+func (h *agentHost) prepareVolume(ctx context.Context, env []string, recovery bool) error {
 	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
 	if argv == nil {
-		return nil
+		if !recovery {
+			return nil
+		}
+		argv = []string{"/bin/true"}
 	}
 	bound := cmp.Or(h.m.cfg.volumeCommandBound, volumeCommandBound)
 	bounded, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	err := h.Run(bounded, agentrun.Command{Argv: argv, Environment: env})
+	err := h.run(bounded, agentrun.Command{Argv: argv, Environment: env}, recovery)
 	if err != nil && ctx.Err() == nil && bounded.Err() != nil {
 		err = fmt.Errorf("the role's command, mkdir -p and ln -s, did not end in %s: %w", bound, err)
 	}
@@ -788,7 +796,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 	}()
 	host := &agentHost{m: m, generation: command.Generation, active: active}
-	if err := host.prepareVolume(life, env); err != nil {
+	if err := host.prepareVolume(life, env, m.deferWorkspaceRecovery(command, env)); err != nil {
 		return err
 	}
 	warm := shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1"

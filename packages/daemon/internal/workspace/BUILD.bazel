@@ -25,6 +25,8 @@ go_library(
         "processage_linux.go",
         "processage_other.go",
         "provision.go",
+        "recover_replay.go",
+        "recover_stale.go",
         "review_ancestry.go",
         "review_diff.go",
         "review_object.go",

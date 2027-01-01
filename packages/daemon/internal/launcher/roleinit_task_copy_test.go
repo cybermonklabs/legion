@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -69,11 +71,15 @@ type taskCopyPod struct {
 	issueID string
 }
 
+type taskCopyScratch struct{ *testing.T }
+
+func (s taskCopyScratch) TempDir() string { return namespaceScratch(s.T, "") }
+
 func newTaskCopyPod(t *testing.T) *taskCopyPod {
 	t.Helper()
 	requireRoleNamespaces(t)
 	const issue = "ACME-1"
-	layout := fixturegit.NewIssueLayout(t, claim.IssueBranch(issue), strings.ToLower(issue))
+	layout := fixturegit.NewIssueLayout(taskCopyScratch{t}, claim.IssueBranch(issue), strings.ToLower(issue))
 	headA := layout.Push(layout.Commit("main", map[string]string{"a.txt": "A\n"}, "start A"), "source-a")
 	headB := layout.Push(layout.Commit("main", map[string]string{"b.txt": "B\n"}, "start B"), "source-b")
 	layout.Do(layout.Clone, "git", "fetch", "--quiet", "origin")
@@ -233,5 +239,57 @@ func TestASharedTaskStartsInTheSharedCopy(t *testing.T) {
 		if strings.HasPrefix(entry.Name(), filepath.Base(p.issue.Dir)+".") {
 			t.Fatalf("the shared task made the task copy %s", entry.Name())
 		}
+	}
+}
+
+func TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice(t *testing.T) {
+	t.Parallel()
+	p := newTaskCopyPod(t)
+	if dir, err := p.start(p.nameA, p.headA, "-"); err != nil || dir != p.copyA.Dir {
+		t.Fatalf("the assigned checkout opened in %q (%v), want %s", dir, err, p.copyA.Dir)
+	}
+	issueHead := p.layout.Head(claim.IssueBranch(p.issueID))
+	for _, record := range []struct{ dir, commit string }{{p.issue.Dir, issueHead}, {p.copyA.Dir, p.headA}} {
+		path := filepath.Join(record.dir, ".jj", "legion-stale-recovery-"+record.commit)
+		if err := os.WriteFile(path, []byte(record.commit+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const role, generation = "tester", 1
+	const original = "Read the assigned files.\nKeep the existing edits."
+	f := newFleet(t, waitBound(t), role)
+	conn := f.role(role)
+	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
+	start := conn.start(shimwire.LauncherStart{
+		ID: "start-assigned", Generation: generation,
+		Argv: []string{"/bin/sh", "-ec", `pwd -P > /tmp/checkout; /bin/cat "$2" > /tmp/prompt`,
+			"capture-role-prompt", "--append-system-prompt", promptFile},
+		Env: []string{
+			"PATH=" + p.path, "HOME=" + filepath.Join(p.layout.Root, "home"),
+			"LEGION_ISSUE=" + p.issueID, "LEGION_WORKSPACE=" + p.issue.Dir,
+			workspace.TaskDefaultBranchVariable + "=main",
+			workspace.TaskWorktreeNameVariable + "=" + p.nameA,
+			workspace.TaskWorktreeHeadVariable + "=" + p.headA,
+		},
+		Files: map[string]string{runtime.SystemPromptFile: original},
+	})
+	if !start.OK {
+		t.Fatalf("start of the assigned task = %+v; launcher's log: %s", start, f.stderr.String())
+	}
+	if exit := conn.awaitExit(generation); exit.Code != 0 || exit.Signal != "" {
+		t.Fatalf("the assigned role exited as %+v; launcher's log: %s", exit, f.stderr.String())
+	}
+	if got := f.roleFile(f.roleTmp(role, "checkout")); got != p.copyA.Dir+"\n" {
+		t.Fatalf("the role started in %q, want the assigned checkout %s", got, p.copyA.Dir)
+	}
+	got := f.roleFile(f.roleTmp(role, "prompt"))
+	if !strings.HasPrefix(got, original+"\n\n") ||
+		strings.Count(got, "jj diff -r ") != 1 ||
+		!strings.Contains(got, "jj diff -r "+p.headA) ||
+		!strings.Contains(got, p.copyA.Dir) ||
+		strings.Contains(got, issueHead) {
+		t.Fatalf("the role's prompt = %q, want the original prompt and only the recovery notice for task checkout %s at %s (issue checkout has %s)",
+			got, p.copyA.Dir, p.headA, issueHead)
 	}
 }
