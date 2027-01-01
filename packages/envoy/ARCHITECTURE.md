@@ -3121,10 +3121,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
   A watch does not go past a block that the server cannot open, so beside one such a scan fails once its watch has delivered nothing for its time limit (`kvwatch.ErrScanTimedOut`), a starting listener's among them.
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
-  A listener's copy of a bucket that starts beside one is not complete, and is not served until the leader reads the message again or holds it no more.
+  A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.
+  Where the leader cannot read that record, the read waits for the key no longer, and one WARN names the bucket and the key.
+  The copy then keeps a row that it already holds for the key, and else follows its bucket without one (`kvwatch.Watcher.Unread`).
+  A webhook that names no pull request passes over a CI record that the copy lacks for that cause.
+  A session whose record the copy lacks for that cause is not taken for an ended one, so a role stays with it (`session.SessionRegistry.RefreshNewestFromLeader`).
+  A role whose claim the copy lacks for that cause is not granted to another process of its holder's session by the claim's age (`store.Registry.RoleClaimUnread`).
+  No chunks are collected beside such a record, since another server can still hold it whole, and the copy of the role leases names its role with a value that nobody can decode.
+  A copy that starts beside an unread newest record of its keys, or beside a block that the server cannot open, is not complete, and is not served until the leader reads the message again or holds it no more.
 
 - After its scan, a read of a listener's copy of a bucket waits for the newest record of its keys, as the stream's leader names it.
-  After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).
+  After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, when a record newer than the read's start ended the scan, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).
   A list takes nothing off the wait for the newest record, since an older record of a key pays for that key in the list.
   The leader's stream state is taken as current.
   A server that is behind and wrongly calls itself the leader can end a read early.
