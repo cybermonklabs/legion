@@ -145,6 +145,13 @@ func checkInsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/check-in/report-form", Status: http.StatusOK, Missing: issueMissing,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue, _ := tourCheckedIn(t, tour)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: reports, Status: http.StatusCreated, Missing: issueMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue, session, id := tourDueCheckIn(t, tour)

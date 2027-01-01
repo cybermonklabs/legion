@@ -871,7 +871,8 @@ func TestAChangedPromptAndIntervalReachTheNextReminder(t *testing.T) {
 }
 
 func reminderMessage(issue, thread, prompt string) string {
-	return "Check-in for the thread dispatch://" + issue + "/comment/" + thread + ". Answer in that thread: dispatch comment --issue " +
+	return "Check-in for the thread dispatch://" + issue + "/comment/" + thread + ". Report in that thread: dispatch check-in --issue " +
+		issue + ". A dispatch CLI without that command answers with: dispatch comment --issue " +
 		issue + " --reply-to " + thread + " --body '<your answer>'\n\n" + prompt
 }
 

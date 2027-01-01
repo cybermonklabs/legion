@@ -714,7 +714,16 @@ Do not use your own clock.
   `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
   After one of these, stop, and read your check-ins again.
 
-Answer the reminder with a report: `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
+Answer the reminder with a report.
+From the CLI, `dispatch check-in --issue <KEY>` prints what the report must say and writes an empty form to a new file.
+The form has a line for each field and a `Task <id>:` line for each task under way.
+Write after each colon, and send the file with `dispatch check-in --issue <KEY> --form-file <path>`.
+The command ignores lines that start with `#`, prints the comment that Dispatch wrote and its advice, and prints what is missing where Dispatch refuses the report.
+
+`GET /api/v2/issues/{key}/check-in/report-form` gives what the form needs: `check_in_id`, the owner in `person`, `due_at` (the due time that a report sent now counts for), `report_id` (the report for that due time, or null) and `tasks`, the tasks under way with their `task` id and `name`.
+Any reader of the issue reads it.
+
+Over the API, send the report with `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
 Only the session that the check-in names can send a report, and a paused check-in takes one too.
 The fields are `overall`, `finished`, `doing`, `blocked` (a list of `what` and `cause`), `from_you` and `tasks` (a list of `task`, the task's id in the issue's plan, and `line`).
 Dispatch writes the report's text from the fields as a reply in the check-in's thread.

@@ -196,9 +196,11 @@ type MessageInput struct {
 	Prompt   string
 }
 
-// Message is the whole text that a reminder gives the agent session: the thread's address and the
-// command that answers in it, an empty line, then the check-in's prompt as the person wrote it.
+// Message is the whole text that a reminder gives the agent session: the thread's address, the
+// command that writes the report in it and the one for a CLI without that command, an empty line,
+// then the check-in's prompt as the person wrote it.
 func Message(in MessageInput) string {
-	return "Check-in for the thread " + ThreadURL(in.IssueKey, in.ThreadID) + ". Answer in that thread: dispatch comment --issue " +
+	return "Check-in for the thread " + ThreadURL(in.IssueKey, in.ThreadID) + ". Report in that thread: dispatch check-in --issue " +
+		in.IssueKey + ". A dispatch CLI without that command answers with: dispatch comment --issue " +
 		in.IssueKey + " --reply-to " + in.ThreadID + " --body '<your answer>'\n\n" + in.Prompt
 }

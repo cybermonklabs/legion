@@ -9,7 +9,8 @@ import (
 func TestAReminderMessageGivesTheThreadTheCommandAndThePromptAsWritten(t *testing.T) {
 	t.Parallel()
 	const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
-	head := "Check-in for the thread dispatch://ABC-1/comment/" + thread + ". Answer in that thread: dispatch comment --issue ABC-1 --reply-to " + thread + " --body '<your answer>'\n\n"
+	head := "Check-in for the thread dispatch://ABC-1/comment/" + thread + ". Report in that thread: dispatch check-in --issue ABC-1. " +
+		"A dispatch CLI without that command answers with: dispatch comment --issue ABC-1 --reply-to " + thread + " --body '<your answer>'\n\n"
 	for _, tc := range []struct {
 		name, prompt string
 	}{

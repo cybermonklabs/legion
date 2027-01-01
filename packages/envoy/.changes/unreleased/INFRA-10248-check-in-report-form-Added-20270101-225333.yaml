@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/check-in/report-form` gives what the form of a check-in report needs: `check_in_id`, `title`, the owner in `person`, `session_id`, `state`, `issue_open`, `due_at` (the due time that a report sent now counts for), `report_id` (the report of that due time, or null) and `tasks`, the tasks under way with their `task` id and `name`. Any reader of the issue reads it; `404 CHECK_IN_NOT_FOUND` where the issue has no check-in. A reminder's `message` now names `dispatch check-in --issue <KEY>`, and the `dispatch comment --reply-to` command for a CLI without it.
+time: 2027-01-01T22:53:33Z
+custom:
+  Issue: INFRA-10248
