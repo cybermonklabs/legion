@@ -398,6 +398,40 @@ func TestAPreparationOfTheKeyFillThatTakesTooLongKeepsItsConnection(t *testing.T
 	}
 }
 
+func TestARowThatIsHeldLateInATransactionOfTheKeyFillCountsAsHeld(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `create table held_late (id int); insert into held_late values (1)`)
+	hold, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background())
+	const take = `select id from held_late for update`
+	if _, err := hold.Exec(t.Context(), take); err != nil {
+		t.Fatal(err)
+	}
+	for _, wait := range []struct{ limit, state string }{
+		{"5s", pgerrcode.LockNotAvailable},
+		{"0", pgerrcode.QueryCanceled},
+	} {
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		if _, err := tx.Exec(t.Context(), `set local lock_timeout = '`+wait.limit+`'; set local transaction_timeout = '1500ms'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := boundStatement(t.Context(), tx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), take); !ReadSQLState(err).Is(wait.state) {
+			t.Errorf("with a lock_timeout of %s a wait that outlasts the transaction ends with %v, want SQLSTATE %s", wait.limit, err, wait.state)
+		}
+	}
+}
+
 func TestAStatementOfTheKeyFillIsBoundedByWhatItsTransactionHasLeft(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

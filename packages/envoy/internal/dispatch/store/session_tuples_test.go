@@ -334,6 +334,7 @@ func TestSessionTuplesStepRequiresPositiveTestRows(t *testing.T) {
 
 func TestSessionTuplesMarksAreServerOnly(t *testing.T) {
 	database := openTestStore(t)
+	changeRow(t, database, asksAsStepTwo)
 	changeRow(t, database, `insert into session_tuple_marks(session_id) values('server-only')`)
 	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
 	if err != nil {
@@ -380,17 +381,18 @@ func TestSessionTuplesIndexCursorUsesAllKindsAndBothDirections(t *testing.T) {
 	requireSessionTupleProject(t, database, "order", "ALPHA")
 }
 
-func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
+func TestTheSessionWorkerKeepsThePaceUnlessThePoliciesMayHide(t *testing.T) {
 	for _, state := range []struct {
 		name, enter string
-		limited     bool
+		hides       bool
 	}{
 		{name: "public", enter: `select 1`},
 		{name: "a private project", enter: `update projects set visibility = 'private' where key = 'BETA'`},
 		{name: "a project being made private", enter: `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
 			values ('BETA', 1, 'preparing', 'carol', now())`},
-		{name: "a limited member", limited: true, enter: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
-		{name: "a limited member without a control row", limited: true, enter: `with gone as (delete from key_fill_control)
+		{name: "row security on", hides: true, enter: `update row_security_switch set turned_on_at = now()`},
+		{name: "a limited member", hides: true, enter: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
+		{name: "a limited member without a control row", hides: true, enter: `with gone as (delete from key_fill_control)
 			insert into people (email, member_kind) values ('limited@example.com', 'restricted')`},
 	} {
 		t.Run(state.name, func(t *testing.T) {
@@ -412,10 +414,10 @@ func TestTheSessionWorkerKeepsThePaceUnlessAPersonIsLimited(t *testing.T) {
 				}
 				return waited
 			}
-			if waited := drain(); waited != 0 || sessionTupleMarked(t, database, "paced") == state.limited {
-				t.Fatalf("while the fill is paused the worker waited %d times and the mark is there: %t, want 0 and %t", waited, sessionTupleMarked(t, database, "paced"), !state.limited)
+			if waited := drain(); waited != 0 || sessionTupleMarked(t, database, "paced") == state.hides {
+				t.Fatalf("while the fill is paused the worker waited %d times and the mark is there: %t, want 0 and %t", waited, sessionTupleMarked(t, database, "paced"), !state.hides)
 			}
-			if state.limited {
+			if state.hides {
 				return
 			}
 			changeRow(t, database, `update key_fill_control set paused = false`)

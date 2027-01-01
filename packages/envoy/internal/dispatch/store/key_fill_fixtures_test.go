@@ -42,6 +42,7 @@ type keyFillFixture struct {
 	guard   string
 	cleanup string
 	inPlace bool
+	keyed   bool
 	scaled  bool
 }
 
@@ -214,6 +215,13 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.beside = []keyFillClone{{relation: "events", row: receipt}}
 		fixture.named = []keyFillClone{{relation: "events", rows: silent, row: later}}
 		fixture.sources = 1
+	case "definitions_answer_author":
+		agent := `'fill-answers-' || n`
+		fixture.row = map[string]string{"writer": agent, "agent_question": `'What is it?'`, "agent_answer": keyFillWords,
+			"copied_project_keys": `'{SEEDB}'::text[]`}
+		fixture.beside = []keyFillClone{{relation: "agent_sessions", row: map[string]string{"id": agent, "project_key": `'SEEDA'`, "placed_by_broker": `true`}}}
+		fixture.keyed = true
+		fixture.sources = 1
 	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
 		const silent = 1000
 		written := errorReceipts[fill.over]
@@ -275,6 +283,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.sources = 4
 	case "check_result_retractions":
 		fixture.row = map[string]string{"result_id": keyFillSource("check_results", "n")}
+	case "check_result_supersessions":
+		fixture.row = map[string]string{"later_result_id": keyFillSource("check_results", "n"), "earlier_result_id": keyFillSource("check_results", "case n when 1 then 2 else 1 end")}
+		fixture.sources = 2
 	case "write_suggestions":
 		fixture.dearest = map[string]string{
 			"source_kind":           `'ask'`,

@@ -246,6 +246,7 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 	}{
 		{name: "a limited member", refused: true, begin: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`,
 			end: `update people set member_kind = 'full' where email = 'limited@example.com'`},
+		{name: "row security on", refused: true, begin: `update row_security_switch set turned_on_at = now()`, end: `update row_security_switch set turned_on_at = null`},
 		{name: "another project private", begin: visible("OTHER", "private"), end: visible("OTHER", "public")},
 		{name: "its own project private", refused: true,
 			begin: visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
@@ -293,6 +294,56 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 			}
 		})
 	}
+	t.Run("an agent's words in another person's item", func(t *testing.T) {
+		const words = "Words of the agent"
+		mend := breakSessionUse(t, rig.Database, useWriteRefused, "")
+		defer mend()
+		for _, text := range []struct {
+			name, sent, field, stored string
+		}{
+			{"the error of a delivery", `
+				with message as (
+					insert into messages (issue_key, author, body, target)
+					values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', 'session:' || $2::text) returning id
+				)
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state)
+				select id, 1, 'steer', $2, 'sent' from message returning message_id::text`,
+				"error", `select count(*) from message_deliveries where message_id = $1 and error = $2`},
+			{"the answer to a definition", `
+				with ask as (
+					insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which store?') returning id
+				)
+				insert into definitions (id, person, ask_id, words, writer, agent_question)
+				select gen_random_uuid(), 'alice', id, '{store}', $2, 'What is the store?' from ask returning id::text`,
+				"body", `select count(*) from definitions where id = $1 and agent_answer = $2`},
+		} {
+			for _, restricted := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s, restricted=%t", text.name, restricted), func(t *testing.T) {
+					kind, wantStored := model.MemberFull, int64(1)
+					if restricted {
+						kind, wantStored = model.MemberRestricted, 0
+					}
+					limit(t, kind)
+					session := fmt.Sprintf("ses_%s_%t", text.field, restricted)
+					var id string
+					if err := rig.Database.Pool.QueryRow(t.Context(), text.sent, issue, session).Scan(&id); err != nil {
+						t.Fatalf("store the item: %v", err)
+					}
+					answer := apitest.LiveNamedToken(caller.Jkt)
+					answer.Session = session
+					rig.Broker.Says("token-of-"+session, answer)
+					response := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/messages/"+id+"/reply", "token-of-"+session,
+						map[string]any{"attempt": 1, text.field: words}))
+					if refused := response.Code == http.StatusInternalServerError; refused != restricted || !refused && response.Code >= 300 {
+						t.Errorf("an unrecorded use answered %d %s, want it refused: %t", response.Code, response.Body.String(), restricted)
+					}
+					if stored := apitest.CountRows(t, rig.Database, text.stored, id, words); stored != wantStored {
+						t.Errorf("%d rows hold the agent's words, want %d", stored, wantStored)
+					}
+				})
+			}
+		}
+	})
 	t.Run("a held row is waited for", func(t *testing.T) {
 		const session = "ses_waits"
 		limit(t, model.MemberRestricted)

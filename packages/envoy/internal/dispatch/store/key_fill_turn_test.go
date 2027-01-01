@@ -396,7 +396,7 @@ func TestAPauseIsAtLeastAsLongAsItsBatch(t *testing.T) {
 	}
 }
 
-func TestASessionTupleStepTakesItsTurnOnlyWhileEverythingIsPublic(t *testing.T) {
+func TestASessionTupleStepGivesWayToAMigrationOnlyInItsTurn(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)

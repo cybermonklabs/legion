@@ -339,19 +339,36 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 }
 
 func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
+		return p.beginAttempt(ctx, options, viewer, source, committed)
+	}
+	if options.Import != "" {
+		tx, err := attempt(ctx, source)
+		var restart *TransactionViewerRestartError
+		if errors.As(err, &restart) {
+			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+		}
+		return tx, err
+	}
+	return restartingViewer(ctx, source, attempt)
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
 	}
-	state.runUnder(viewer)
+	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if !state.readOnly {
-		if state.committed, err = beforeWrite(ctx); err != nil {
-			return nil, err
-		}
 	}
 	conn, err := p.acquireToBegin(ctx, options)
 	if err != nil {

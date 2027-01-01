@@ -60,8 +60,8 @@ Such a row is no beginning: a step has begun once its row has a `started_at`.
 A further step also sets the `started_at` of its table's row, because the triggers of the table ask for that one.
 A server of an earlier release leaves the row of a step that it does not know as it is, and does not call the fill done while that row has no `done_at`; a server of the later release fills the step.
 A row can name a row that was deleted or is not saved yet, and the fill then marks it.
-While nothing is hidden, everybody reads a marked row as before.
-Once something is, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
+While row security is off, everybody reads a marked row as before.
+Under the row policies, once a project is private, only a person who sees every project reads it if it is a link, and nobody reads it if it holds words.
 If the missing row comes later, its insert takes the mark away and gives the row its keys, where the class list says that a row can be stored before that source (`Late`).
 Every other marked row keeps the mark until its next write, as a row that names an issue does.
 A row whose source is there but has no key yet never gets a mark.
@@ -285,6 +285,7 @@ To read where it stands:
 `envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]` runs the pass over a copy of the documents of a database that hold the most versions, in a PostgreSQL cluster of its own that it makes from the binaries `--pg-bin` names and removes at its end, and compares what each version reads before and after.
 Of those documents it copies each one whose text fits within `--max-text-bytes` beside the ones before it, leaves out one whose text would pass it, and goes on to the next.
 It resolves `$TMPDIR` once to an absolute path, following symbolic links before each `..`, and uses that physical directory both to find earlier runs and to make its new cluster.
+The source's URL names the role that owns the tables or one with `BYPASSRLS`: the command refuses a login that a row policy holds, since a policy leaves rows out of an answer without an error.
 At its start it names on standard error directories that a killed run of the same user may have left: `versions-repack-check-` followed by one or more decimal digits under that directory, and `/tmp/vrc-` followed by the same digits where that run had its socket there.
 The first can hold document text; inspect each named directory before deleting anything.
 It leaves unnamed only an empty directory and one that a running command holds locked; where the server of a named directory may still run, the line says so and gives the reason.

@@ -114,6 +114,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "record where "+ofNobody+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, ofNobody, publicProject)
 	apitest.SeedExec(t, rig.Database, "record where "+hidden+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, hidden, privateProject)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "make the rows that a migration makes of listed agents", `insert into agent_sessions (id, seen_before) values ($1, true), ($2, true)`, unknown, unrecorded)
 	conversations := map[string]string{}
 	for _, agent := range agents {
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": "A question.", "delivery": "btw"}, member)
@@ -247,7 +248,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	t.Run("after looks at agents that nobody reads as", func(t *testing.T) {
 		var recorded int
-		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions where id = any($1)`, []string{unknown, hidden}).Scan(&recorded); err != nil || recorded != 0 {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from agent_sessions where id = any($1) and used_without_list_by is not null`, []string{unknown, hidden}).Scan(&recorded); err != nil || recorded != 0 {
 			t.Errorf("%d uses are recorded of the unknown and the hidden agent, %v; want none", recorded, err)
 		}
 		check(t, "the member", ofPublic, ofPrivate)

@@ -133,21 +133,16 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	apitest.ProcessAllPending(t, database, embedder)
 	SeedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
 		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		apitest.AccessWrite(t, database, "make the project private", func(tx pgx.Tx) error {
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 	}
 	fixture.token = apitest.MintPersonalToken(t, handler, "alice", "reader", nil).Token
 	fixture.bobToken = apitest.MintPersonalToken(t, handler, "bob", "bob's agent", nil).Token

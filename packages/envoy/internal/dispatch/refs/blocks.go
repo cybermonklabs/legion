@@ -1104,7 +1104,7 @@ const DocumentWindowKind = "document_block"
 
 // WindowKinds is every kind an embeddings window row is written under, as a literal SQL list. A
 // statement naming them as literals is one the planner can prove embeddings_window_owner's
-// partial predicate for, whatever a parameter holds (writeWindows).
+// partial predicate for, whatever a parameter holds (BlockEmbeddingStates).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
 // blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
@@ -1134,8 +1134,8 @@ const blockEmbeddingStatesStatement = `
 // vector. A block no window covers is in no entry of the map, which a reader of one block reads
 // as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
 // whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
+// parameter, so the planner can prove embeddings_window_owner's partial predicate and reach the
+// owner's rows through that index.
 //
 // It lives here, with the writes of the rows it reads, so the list of window kinds is held in
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
@@ -1323,10 +1323,9 @@ type blockState struct {
 // it. The delete cannot race the enqueue: it names only ids the new set does not hold, and the
 // enqueue writes only ids it does.
 //
-// The lock and the delete name the kind twice, as the parameter and in the literal list of every
-// window kind, because a generic plan knows nothing of what the parameter holds: the literal list
-// is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
-// rows through that index.
+// The lock and the delete find the owner's rows through dispatch_embedding_window_keys, which reads
+// embeddings_window_owner: a policy keeps a request's own condition on an expression of the id out
+// of that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		return queueWindowsBounded(b, kind, ownerKey, windows, state, windowsStatementTimeout)
@@ -1339,7 +1338,7 @@ const takeWindowSlot = `select public.search_upkeep_touch_slots(array[public.sea
 
 const lockWindows = `
 	select from embeddings
-	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+	where kind = $1 and id = any(array(select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held))
 	order by kind, id
 	for update`
 
@@ -1405,8 +1404,8 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 		),
 		dropped as (
 			delete from embeddings
-			where kind = $1 and kind in ` + WindowKinds + `
-			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
+			where kind = $1 and id <> all($4::text[])
+			  and id = any(array(select held.id from public.dispatch_embedding_window_keys($1, array[$2::text]) held))
 		)
 		select embedding_windows_enqueue($1, $2, $3::jsonb)
 	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil

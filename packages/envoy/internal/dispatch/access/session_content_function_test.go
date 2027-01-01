@@ -3,11 +3,14 @@ package access
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -81,11 +84,62 @@ func TestTheContentFunctionIsTheBodyGoRenders(t *testing.T) {
 		t.Errorf("session_content_visible's stored body differs from the one sessionContentFunctionBody makes, from byte %d: held %q, rendered %q; a migration must replace the function\nheld:     %s\nrendered: %s",
 			at, held[at:min(at+120, len(held))], rendered[at:min(at+120, len(rendered))], held, rendered)
 	}
-	if len(settings) > 0 {
-		t.Errorf("session_content_visible sets %v on each of its calls, want none", settings)
+	if want := []string{"search_path=pg_catalog, public, pg_temp"}; !slices.Equal(settings, want) {
+		t.Errorf("session_content_visible runs with the settings %q, want %q alone, since it runs as its owner", settings, want)
 	}
+
 	if cost != float32(0.0001) {
 		t.Errorf("session_content_visible is declared at cost %v, want 0.0001", cost)
+	}
+}
+
+// TestARequestAsksTheSessionRuleOnANewDatabase asks both functions as the roles of a request, once these may no longer read
+// two tables of the rule. A migration that writes a body anew also takes the owner's rights, unless it gives them again.
+func TestARequestAsksTheSessionRuleOnANewDatabase(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into session_projects_filled default values;
+		insert into session_projects (session_id, project_key) values ('ses_public', 'PUB'), ('ses_private', 'PRIV');
+		revoke all on session_projects, session_reached_projects from dispatch_app, dispatch_open;
+	`); err != nil {
+		t.Fatalf("place a session in each project, and close the tables: %v", err)
+	}
+	const (
+		full    = `{"open":true,"private":true,"sees":["PUB"],"person":"erin@example.com"}`
+		limited = `{"open":false,"private":true,"sees":["PUB"],"person":"erin@example.com"}`
+	)
+	ask := func(role, prepare, read, session, viewer string) (bool, error) {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, prepare+"set local role "+role); err != nil {
+			t.Fatalf("become %s: %v", role, err)
+		}
+		var sees bool
+		err = tx.QueryRow(ctx, read, session, viewer).Scan(&sees)
+		return sees, err
+	}
+	for signature, read := range map[string]string{
+		"public.session_clause_visible(text, jsonb, boolean)": `select public.session_clause_visible($1, $2::jsonb, true)`,
+		"public.session_content_visible(text, jsonb)":         `select public.session_content_visible($1, $2::jsonb)`,
+	} {
+		for _, role := range []string{store.RequestRole, store.OpenRole} {
+			for session, want := range map[string]bool{"ses_public": true, "ses_private": false} {
+				if sees, err := ask(role, "", read, session, full); err != nil || sees != want {
+					t.Errorf("%s asks %s about %s: %t, %v, want %t", role, signature, session, sees, err, want)
+				}
+			}
+			if _, err := ask(role, "", read, "ses_public", limited); err != nil {
+				t.Errorf("%s asks %s for a limited member: %v", role, signature, err)
+			}
+		}
+		if _, err := ask(store.RequestRole, "alter function "+signature+" security invoker; ", read, "ses_public", limited); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("control: %s asks %s, which runs with its caller's rights: %v, want insufficient_privilege", store.RequestRole, signature, err)
+		}
 	}
 }
 
@@ -275,14 +329,14 @@ func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T
 		}
 		return viewer
 	}
-	for person, asked := range map[string]int{alice: 2, bob: 1} {
+	for person, asked := range map[string]int{alice: 3, bob: 1} {
 		viewer := resolve(person)
 		if !viewer.AnyPrivate {
 			t.Fatalf("%s resolves as %+v, want a deployment that holds a private project", person, viewer)
 		}
 		for _, mode := range planModes {
 			if calls := functionCalls(t, database, mode, read, viewerArg(t, viewer)); len(calls) != 50*asked {
-				t.Errorf("under %s, %s's read over fifty sessions made %d calls, want %d a session: session_content_visible, which asks session_clause_visible for a full member", mode, person, len(calls), asked)
+				t.Errorf("under %s, %s's read over fifty sessions made %d calls, want %d a session: session_content_visible, which for a full member asks session_clause_visible, which asks dispatch_session_recorded", mode, person, len(calls), asked)
 			}
 		}
 	}

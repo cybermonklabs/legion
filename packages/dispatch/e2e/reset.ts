@@ -387,6 +387,11 @@ interface Kept {
 }
 
 const kept: Readonly<Record<string, Kept>> = {
+  row_security_switch: {
+    class: "server",
+    reason:
+      "whether an operator has turned the row policies on (migration 20261229080402), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
+  },
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
