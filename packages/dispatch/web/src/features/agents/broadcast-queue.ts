@@ -7,8 +7,9 @@ import type { BroadcastCreated } from "../../api/types";
 import { movedToV2 } from "../writes/earlier-conversation-write";
 import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
+import { defineWriteKind, ofKind, type WriteKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import { defineWriteKind, ofKind, type WriteKind, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest, RestoredBroadcast } from "./broadcast-plan";
 

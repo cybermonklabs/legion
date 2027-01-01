@@ -41,9 +41,10 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import "./kinds";
+import { defineWriteKind, plainWrite } from "./write-kind";
 import { lastMadeOf, type Write } from "./write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
-import { defineWriteKind, plainWrite, Writes } from "./write-store";
+import { Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });

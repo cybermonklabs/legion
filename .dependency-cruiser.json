@@ -484,6 +484,7 @@
           "^packages/dispatch/web/src/features/writes/useWrites\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-entry\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-groups\\.ts$",
+          "^packages/dispatch/web/src/features/writes/write-kind\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-rows\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-storage\\.ts$",
           "^packages/dispatch/web/src/features/writes/write-store\\.ts$",
