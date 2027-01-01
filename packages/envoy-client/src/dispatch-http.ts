@@ -47,6 +47,7 @@ import type {
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
+  DispatchKeyedCreateOutcome,
   DispatchLimits,
   DispatchServiceErrorShape,
   DocumentAdvised,
@@ -127,6 +128,7 @@ import {
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
+  dispatchApiCallProblem,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -690,6 +692,10 @@ interface RequestRead extends DocumentRead {
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
 
+interface RouteRead extends CutlessRead {
+  responseTime?(time: string): void;
+}
+
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
 }
@@ -894,6 +900,9 @@ export const DISPATCH_WRITE_RETRY: DispatchWriteRetry = {
 };
 
 const LAST_ASKS_PAUSE_MIN_MS = 100;
+const KEYED_CREATE_RETRY_MS = 8_000;
+const KEYED_CREATE_DEADLINE_MS = 16_000;
+const KEYED_CREATE_RECEIPT = z.unknown();
 
 export interface DispatchRunWait {
   readonly key: string;
@@ -1027,6 +1036,7 @@ interface WriteCall {
   readonly refusals: readonly RefusalWording[];
   readonly prefer: string | undefined;
   readonly saysWait: boolean;
+  readonly keyedOutcome?: true;
 }
 
 interface ProxyTransport {
@@ -2208,12 +2218,75 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
-  async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
+  async readRoute(path: string, read: RouteRead = {}): Promise<RouteAnswer> {
     return this.#route("GET", path, undefined, read);
   }
 
-  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
-    return this.#route(method, path, body);
+  async sendRoute(
+    method: DispatchApiMethod,
+    path: string,
+    body?: string,
+    key?: string
+  ): Promise<RouteAnswer> {
+    return this.#route(method, path, body, {}, key);
+  }
+
+  async sendKeyedCreate(
+    path: string,
+    key: string,
+    body?: string
+  ): Promise<DispatchKeyedCreateOutcome> {
+    const problem = dispatchApiCallProblem({
+      path,
+      method: "POST",
+      idempotency_key: key,
+      keyed_outcome: true,
+    });
+    if (problem !== undefined) throw new Error(problem);
+    const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
+    const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
+    const write = {
+      ...this.#writeCall("POST", url, KEYED_CREATE_RECEIPT, { key }),
+      keyedOutcome: true,
+    } as const;
+    const answer = await this.#sendWrite(
+      "POST",
+      url,
+      encoded,
+      "application/json",
+      AbortSignal.timeout(KEYED_CREATE_DEADLINE_MS),
+      write
+    );
+    const { response, code, json, replayed, echoed } = answer;
+    const credentials = this.#sent.with(this.token);
+    if (
+      credentials.some((credential) => answer.text.includes(credential)) ||
+      jsonHoldsCredential(json?.value, credentials)
+    ) {
+      throw new DispatchCredentialEchoError(response.status);
+    }
+    if (echoed && response.status === 409) {
+      if (code === IDEMPOTENCY_KEY_COMMITTED) return { status: "committed_no_receipt" };
+      if (code === IDEMPOTENCY_KEY_IN_FLIGHT) return { status: "in_flight" };
+    }
+    if (echoed && response.ok && json !== undefined && !isAttachment(response.headers)) {
+      if (answerNotKept(response.status, replayed, json.value)) {
+        return { status: "committed_no_receipt" };
+      }
+      if (json.value !== null) {
+        return replayed
+          ? { status: "replayed", receipt: json.value }
+          : { status: "created", receipt: json.value };
+      }
+    }
+    if (echoed && code !== undefined && storedNothing(response.status, code)) {
+      return { status: "refused", code };
+    }
+    throw new DispatchWriteUnsettledError(
+      new Error(`${write.request} returned no proven outcome (HTTP ${response.status})`),
+      write.progress.sent,
+      key
+    );
   }
 
   async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
@@ -3878,10 +3951,12 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {}
+    read: RouteRead = {},
+    key?: string
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
     const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
+    const idempotencyKey = key ?? (keyed ? crypto.randomUUID() : undefined);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
@@ -3918,7 +3993,7 @@ export class DispatchClient {
       writes
         ? {
             Prefer: WRITE_RECIPIENTS_PREFERENCE,
-            ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: crypto.randomUUID() } : {}),
+            ...(idempotencyKey === undefined ? {} : { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey }),
           }
         : undefined,
       writes ? undefined : { spent: false }
@@ -3931,6 +4006,12 @@ export class DispatchClient {
     }
     const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
+    if (read.responseTime) {
+      const cut = response.headers.get(DISPATCH_AS_OF_HEADER);
+      const date = Date.parse(response.headers.get("Date") ?? "");
+      if (cut !== null) read.responseTime(cut);
+      else if (Number.isFinite(date)) read.responseTime(new Date(date).toISOString());
+    }
     return answer;
   }
 
@@ -4233,7 +4314,10 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
+    const lastAsk =
+      write.keyedOutcome === true
+        ? this.#now() + KEYED_CREATE_RETRY_MS
+        : (lastAskAt ?? this.#madeAt + inFlightWithinMs);
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
@@ -4359,7 +4443,7 @@ export class DispatchClient {
       const step = writeStep(state, event, stores);
       state = step.state;
       if ((event === "silence" || event === "in-flight") && !upload) {
-        if (!stores) {
+        if (!stores || write.keyedOutcome === true) {
           inFlight = true;
         } else if (runUntil === undefined && mayStartRunAt !== undefined) {
           runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
@@ -4375,6 +4459,14 @@ export class DispatchClient {
           }
           return last.answer;
         case "end":
+          if (
+            write.keyedOutcome === true &&
+            event === "exhausted" &&
+            last.event === "in-flight" &&
+            last.answer?.echoed === true
+          ) {
+            return last.answer;
+          }
           throw await this.#endWrite(
             method,
             url,

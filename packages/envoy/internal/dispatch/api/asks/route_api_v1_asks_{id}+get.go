@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
@@ -16,7 +17,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:   core.SightPathForAPI,
 	Description: "Read one ask with its replies, edit history, answers and followers, plus claimant (the session holding its issue's claim) and route (its issue's route), whom a person's answer and replies also reach, and route_holder (the live session that route reaches now: the session itself or the role's holder); each is null when absent, route_holder also when nobody holds the route or the caller may not see who does, or when the Envoy listener did not answer, and all are null on a project document's ask." +
-		" answers lists user-authored answers in write order, oldest first.",
+		" answers lists user-authored answers in write order, oldest first." + asks.ApprovalRequestDescription,
 	Handler:   askRoute((*askroutes.Routes).Get),
 	Successor: core.SuccessorIs(http.MethodGet, "/asks/{id}"),
 	ID:        &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},

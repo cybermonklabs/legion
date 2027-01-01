@@ -5,7 +5,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
@@ -25,7 +25,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"and repeated exclude_project values remove those projects. exclude_question_prefix skips questions beginning with that literal text. " +
 		"Filtering by kind, waiting_on, multiple projects, exclude_project or exclude_question_prefix leaves out approval_gate. " +
 		"With view=keys, each result contains its id, owner keys, kind, revision and timestamps. A question with a document includes artifact_slug. " +
-		"An approval includes its document ids, slugs when available, and requested versions. No question, options, answer or thread appears in that projection. " +
+		"A question handed to another person includes asked_of_at. " +
+		"An approval includes its document ids, slugs when available, and requested versions." + asks.ApprovalRequestDescription +
+		" No question, options, answer or thread appears in that projection. " +
 		"With confirm_empty=true, a successful read with no matching asks returns an object with status none_waiting in place of the empty list.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).listInbox(arg0, arg1)

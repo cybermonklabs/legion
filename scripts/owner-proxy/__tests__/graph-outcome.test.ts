@@ -424,7 +424,7 @@ test("gitHistory reads each version of a path, oldest first, with its time and S
     { commit: second, at: T2, session: "owner-proxy.graph_items.e1", text: "second\n" },
   ]);
   expect((await gitHistory(clone)("a.md", T1, T3)).map((v) => v.commit)).toEqual([second]);
-}, 30_000);
+});
 
 test("githubHistory pages the commits of a window and reads each version at its commit", async () => {
   const requests: string[] = [];

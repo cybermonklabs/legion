@@ -31,6 +31,7 @@ export class SourceReadFailures {
         key: `source_unreadable:${wakeAt}:${cause}`,
         at,
         kind,
+        sourceFailure: cause,
         message:
           reads.length === 1
             ? `${reads[0]} failed: ${cause}`

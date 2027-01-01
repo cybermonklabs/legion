@@ -113,6 +113,7 @@ type Shown struct {
 	// ScopeDocument is the document that the ask's text belongs to, or nil.
 	ScopeDocument *string
 	SnoozedUntil  *time.Time
+	ApprovalRequestKey
 }
 
 // OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting
@@ -155,11 +156,12 @@ type Case struct {
 	hangs hanging
 	// ids are the asks of a case that names them, so that what hangs on them goes in the same round
 	// trip as their rows.
-	ids      []string
-	one      bool
-	unscoped bool
-	lenient  bool
-	planned  bool
+	ids             []string
+	one             bool
+	unscoped        bool
+	lenient         bool
+	planned         bool
+	approvalRequest bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
 }
@@ -191,6 +193,12 @@ func One(id string) Case {
 // Planned reads what hangs on the asks of a case by the plan that suits any of them.
 func (c Case) Planned() Case {
 	c.planned = true
+	return c
+}
+
+// WithApprovalRequest takes the request time and sequence from the same event as each approval.
+func (c Case) WithApprovalRequest() Case {
+	c.approvalRequest = true
 	return c
 }
 
@@ -475,7 +483,12 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
+	request := ""
+	if c.approvalRequest {
+		request = `, ` + approvalRequestColumns
+		s.join(approvalRequestJoin)
+	}
+	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer + request +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -561,7 +574,13 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		for found.Next() {
 			var holder, scope *string
 			var viewer []byte
-			shown, err := ScanShown(found, &holder, &scope, &viewer)
+			var requestedAt *time.Time
+			var requestSeq *int
+			columns := []any{&holder, &scope, &viewer}
+			if c.approvalRequest {
+				columns = append(columns, &requestedAt, &requestSeq)
+			}
+			shown, err := ScanShown(found, columns...)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
@@ -579,6 +598,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
+			shown.ApprovalRequestKey = ApprovalRequestOf(requestedAt, requestSeq)
 			shown.ScopeDocument = holder
 			if !c.unscoped {
 				shown.Scope = model.ScopeNamed(scope)

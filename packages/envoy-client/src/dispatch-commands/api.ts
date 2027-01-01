@@ -9,6 +9,7 @@ import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
   defined,
+  optionalBoolean,
   optionalString,
   type SessionContext,
   stringArg,
@@ -16,6 +17,8 @@ import {
 } from "./context";
 import { searchNotRun } from "./failures";
 import { withWriteRecipients } from "./results";
+
+export const API_RESPONSE_TIME = "DISPATCH_API_RESPONSE_TIME";
 
 export interface WriteRoute {
   readonly method: DispatchApiMethod;
@@ -262,14 +265,26 @@ async function checkedOwner(client: DispatchClient, expected: string) {
 
 export async function sendApiCall(
   args: ToolArguments,
-  client: DispatchClient
+  client: DispatchClient,
+  includeResponseTime = false
 ): Promise<DispatchToolResult> {
   const path = stringArg(args, "path");
+  const body = optionalString(args, "body");
+  const key = optionalString(args, "idempotency_key");
+  if (optionalBoolean(args, "keyed_outcome") === true) {
+    const outcome = await client.sendKeyedCreate(path, stringArg(args, "idempotency_key"), body);
+    return {
+      text: JSON.stringify(outcome),
+      details: { path, method: "POST", status: outcome.status },
+      refused: outcome.status === "refused",
+    };
+  }
   const method = optionalString(args, "method") as DispatchApiMethod | undefined;
   const expectedOwner = optionalString(args, "expect_owner");
   const identity =
     expectedOwner === undefined ? undefined : await checkedOwner(client, expectedOwner);
   const cuts: ReadCut[] = [];
+  let responseTime: string | undefined;
   const guardedIdentity = path === PAGE_IDENTITY ? identity : undefined;
   const answer =
     guardedIdentity ??
@@ -280,12 +295,18 @@ export async function sendApiCall(
               cuts.push(new ReadCut(cut));
             },
             absent: (pointers) => cuts[0]?.absent(pointers),
+            ...(includeResponseTime && {
+              responseTime: (time: string) => {
+                responseTime = time;
+              },
+            }),
           })
           .catch((error: unknown) => {
             throw searchNotRun(error);
           })
-      : await client.sendRoute(method, path, optionalString(args, "body")));
+      : await client.sendRoute(method, path, body, key));
   const warnings = cuts.map((cut) => cut.line());
+  if (responseTime !== undefined) warnings.push(`Dispatch response time: ${responseTime}`);
   const details = { path, ...defined("method", method) };
   const warned = warnings.length === 0 ? {} : { warnings };
   if ("body" in answer) {
@@ -304,5 +325,9 @@ export async function sendApiCall(
 }
 
 export async function apiCommand(context: SessionContext): Promise<DispatchToolResult> {
-  return await sendApiCall(context.args, context.newClient());
+  return await sendApiCall(
+    context.args,
+    context.newClient(),
+    context.input.env?.[API_RESPONSE_TIME] === "1"
+  );
 }

@@ -101,8 +101,10 @@ type inboxAskKey struct {
 	Kind         string            `json:"kind" enum:"approval,question"`
 	CreatedAt    time.Time         `json:"created_at"`
 	EditedAt     *string           `json:"edited_at" format:"date-time"`
+	AskedOfAt    *string           `json:"asked_of_at,omitempty" format:"date-time"`
 	Revision     int               `json:"revision"`
 	Approval     *inboxApprovalKey `json:"approval,omitempty"`
+	asks.ApprovalRequestKey
 }
 
 type inboxEmpty struct {
@@ -247,6 +249,8 @@ func (s *Server) readInboxKeys(ctx context.Context, credential []byte, waiting a
 		if key.EditedAt != nil {
 			ask.EditedAt = new(apiform.Timestamp(*key.EditedAt))
 		}
+		ask.AskedOfAt = apiform.TimestampPtr(key.AskedOfAt)
+		ask.ApprovalRequestKey = key.ApprovalRequestKey
 		if key.Approval != nil {
 			if err := json.Unmarshal(key.Approval, &ask.Approval); err != nil {
 				return nil, err

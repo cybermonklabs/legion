@@ -19,11 +19,20 @@ import {
 
 const origin = "https://dispatch.example.org";
 const email = "owner@example.org";
-const config = { owner: { email, github: "owner" } } as ProxyConfig;
+const config = {
+  owner: { email, github: "owner" },
+  kinds: {
+    approvals: "shadow",
+    questions: "shadow",
+    code_owner_reviews: "off",
+    deployments: "off",
+  },
+  projects: {},
+} as ProxyConfig;
 const id = "3fb428e2-f3d7-481d-a0b3-112793c84b83";
 const at = "2026-12-29T10:00:00Z";
-const inbox = "/api/v1/inbox?assignee=me";
-const page = "/api/v1/events/log?after=40&limit=1000";
+const inbox = "/api/v1/inbox?assignee=me&kind=ask&waiting_on=human&view=keys&confirm_empty=true";
+const page = "/api/v1/events/log?view=ids&after=40&limit=1000";
 const ask = { id, kind: "question", issue_key: "LIVE-1", created_at: at, edited_at: null };
 const liveAsk = { ...ask, state: "open", waiting_on: "human", waiting_on_person: email };
 const opened = { id: 41, type: "ask.opened", project: "LIVE", created_at: at, payload: liveAsk };
@@ -39,7 +48,7 @@ function legacy(receipts: unknown[] = [], baseUrl = origin) {
   );
 }
 
-test("legacy reads queue only owner human turns in scope", async () => {
+test("legacy reads with both Dispatch kinds live queue only the owner's human turns", async () => {
   const receipts: unknown[] = [];
   const calls: string[] = [];
   const fallback = legacy(receipts);
@@ -51,31 +60,69 @@ test("legacy reads queue only owner human turns in scope", async () => {
         { ...liveAsk, waiting_on: "agent", issue_key: "LIVE-2" },
         { ...liveAsk, waiting_on_person: "someone@example.org", issue_key: "LIVE-3" },
         { ...liveAsk, kind: "approval", issue_key: "LIVE-4" },
-        { ...liveAsk, issue_key: "OFF-1" },
       ];
-    if (route === page) return [opened, { ...opened, id: 42, project: "OFF" }];
+    if (route === page) return [opened];
     throw new Error(`Unexpected route ${route}`);
   };
   const [, questions] = createDispatchKindSources(read);
-  const scope = { config, excludeProjects: ["OFF"], dispatchFallback: fallback };
+  const scope = { config, dispatchFallback: fallback };
   expect(await questions.readWaiting(scope)).toMatchObject({
     ok: true,
     count: 1,
     items: [{ item: `dispatch://LIVE-1/ask/${id}` }],
   });
-  const [opening, excluded] = await readDispatchEventIndex(config, 40, read, fallback);
-  if (!opening || !excluded) throw new Error("Missing events");
+  const [opening] = await readDispatchEventIndex(config, 40, read, fallback);
+  if (!opening) throw new Error("Missing event");
   expect(await questions.fromEvents?.(opening, scope)).toMatchObject({ id: 41, state: "waiting" });
-  expect(await questions.fromEvents?.(excluded, scope)).toBeNull();
   expect(calls).toEqual([inbox, page]);
   expect(receipts).toMatchObject([
     {
       origin,
       route: inbox,
-      filters: ["owner", "human turn", "kind:question", "exclude projects:OFF"],
+      filters: ["owner", "human turn", "kind:question"],
     },
     { origin, route: page, filters: ["owner", "human turn", "kind", "project"] },
   ]);
+});
+
+test("legacy Inbox refuses a project exclusion before reading or writing a receipt", async () => {
+  const receipts: unknown[] = [];
+  const fallback = legacy(receipts);
+  let requests = 0;
+  const [, questions] = createDispatchKindSources(async () => {
+    requests++;
+    return [liveAsk];
+  });
+  const scope = { config, excludeProjects: ["OFF"], dispatchFallback: fallback };
+  expect(await questions.readWaiting(scope)).toMatchObject({
+    ok: false,
+    error: expect.stringContaining("requires scoped reads"),
+  });
+  expect(requests).toBe(0);
+  expect(receipts).toEqual([]);
+});
+
+test("an admitted origin can answer the filtered Inbox and projected event requests", async () => {
+  const fallback = legacy();
+  const routes: string[] = [];
+  const read = async (_config: ProxyConfig, route: string) => {
+    routes.push(route);
+    if (route === inbox) return [{ ...ask, project: "LIVE", revision: 1 }];
+    if (route === page) return [{ id: 41, type: "ask.opened", kind: "question", project: "LIVE" }];
+    if (route === "/api/v2/events/41?assignee=me&kind=ask") return opened;
+    throw new Error(`Unexpected route ${route}`);
+  };
+  const [, questions] = createDispatchKindSources(read);
+  const scope = { config, dispatchFallback: fallback };
+  expect(await questions.readWaiting(scope)).toMatchObject({
+    ok: true,
+    count: 1,
+    items: [{ item: `dispatch://LIVE-1/ask/${id}` }],
+  });
+  const [opening] = await readDispatchEventIndex(config, 40, read, fallback);
+  if (!opening) throw new Error("Missing event");
+  expect(await questions.fromEvents?.(opening, scope)).toMatchObject({ id: 41, state: "waiting" });
+  expect(routes).toEqual([inbox, page, "/api/v2/events/41?assignee=me&kind=ask"]);
 });
 
 test("configured v1 guard refuses inherited decide", async () => {
@@ -170,7 +217,7 @@ test.each(["missing cut", "different ask", "unknown turn"] as const)(
       payload: { ...ask, state: "answered", answer },
     };
     const afterClosure = { id: 43, type: "issue.updated" };
-    const pageAfterOpening = "/api/v1/events/log?after=41&limit=1000";
+    const pageAfterOpening = "/api/v1/events/log?view=ids&after=41&limit=1000";
     let repair = false;
     const read = async (_config: ProxyConfig, route: string, asOf?: string) => {
       if (route === page) return [opened, closed, afterClosure];

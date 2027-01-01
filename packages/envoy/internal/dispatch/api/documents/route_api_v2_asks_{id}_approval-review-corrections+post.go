@@ -33,8 +33,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/approval-review-corrections", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: askroutes.NoAsk,
-		IDs: &core.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound},
+		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
+		HidesRow: func(id string) error { return askroutes.NoAsk(id) },
+		IDs:      &core.IDRoute{Kind: "ask", NotFound: apicode.AskNotFound},
 		Description: "Correct an answered approval request as the person who gave its current answer. " +
 			"Token callers must name their worker session in actor. Browser callers may omit actor. " +
 			"Give its expected_answer_at and expected_edited_at, using null for a request that was never edited. " +
@@ -215,7 +216,7 @@ func correctionDocuments(documents []approvalCorrectionDocument) (map[string]app
 	return expected, nil
 }
 
-func lockCorrectionDocuments(ctx context.Context, tx pgx.Tx, ask model.Ask, expected map[string]approvalCorrectionDocument) (map[string]model.Artifact, error) {
+func lockCorrectionDocuments(ctx context.Context, tx pgx.Tx, ask asks.Ask, expected map[string]approvalCorrectionDocument) (map[string]model.Artifact, error) {
 	moved := core.Errorf(apicode.ReviewVersionMoved, "the approval request, document versions or current reviews changed; reread them before correcting the approval")
 	if ask.Approval == nil || len(expected) == 0 || len(ask.Approval.Documents) != len(expected) {
 		return nil, moved

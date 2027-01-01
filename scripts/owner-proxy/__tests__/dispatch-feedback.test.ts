@@ -667,13 +667,11 @@ test("a failed read stays unknown instead of returning a zero feedback count", a
 test("scoped feedback reads one recorded ask and rejects a server without the scoped route", async () => {
   const original = answerRow(11, answer(1, proxyAct));
   const correction = changeEvent(25, 3, original.answer);
+  const ownerAnswer = answerRow(25, correction.payload.answer);
   const read = async (path: string) => {
     const url = new URL(path, "https://dispatch.example");
     if (url.pathname === `/api/v2/asks/${askId}/my-answers`) {
-      const { rows, ...page } = offsetPage(url, [
-        answerRow(25, correction.payload.answer),
-        original,
-      ]);
+      const { rows, ...page } = offsetPage(url, [ownerAnswer]);
       return { ...page, items: rows };
     }
     if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === askId) {
@@ -686,7 +684,7 @@ test("scoped feedback reads one recorded ask and rejects a server without the sc
     }
     throw new Error(`Unexpected read: ${path}`);
   };
-  expect(await readDispatchAskFeedback(read, sources, [askId, askId])).toMatchObject([
+  expect(await readDispatchAskFeedback(read, sources, [askId, askId], [original])).toMatchObject([
     {
       kind: "disagreement",
       originalAnswerEventId: 11,

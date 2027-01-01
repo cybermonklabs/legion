@@ -19,10 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -95,7 +95,7 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	if scoped.Code != http.StatusOK {
 		t.Fatalf("scoped answer page: status=%d body=%s", scoped.Code, scoped.Body.String())
 	}
-	one := apitest.DecodeBody[routing.Page[testserver.MyAnswerRowRead]](t, scoped)
+	one := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, scoped)
 	if one.Total != 1 || len(one.Items) != 1 || one.Items[0].AskID != firstAsk.ID || one.Items[0].EventID == 0 || one.Items[0].EventID != answers.Rows[2].EventID {
 		t.Fatalf("scoped answer page = %#v, want only Alice's first ask and original event", one)
 	}
@@ -183,7 +183,7 @@ func TestScopedMyAnswersFiltersByRecordedSessionAndTokenID(t *testing.T) {
 					t.Errorf("%s: status=%d body=%s", query, response.Code, response.Body)
 					return
 				}
-				page := apitest.DecodeBody[routing.Page[testserver.MyAnswerRowRead]](t, response)
+				page := apitest.DecodeBody[core.Page[testserver.MyAnswerRowRead]](t, response)
 				var got []int64
 				for _, row := range page.Items {
 					got = append(got, row.EventID)
@@ -700,7 +700,7 @@ func TestMyAnswersUnfilteredUnchanged(t *testing.T) {
 		Rows  []map[string]json.RawMessage `json:"rows"`
 		Total int                          `json:"total"`
 	}](t, v1)
-	page := apitest.DecodeBody[routing.Page[map[string]json.RawMessage]](t, v2)
+	page := apitest.DecodeBody[core.Page[map[string]json.RawMessage]](t, v2)
 	for _, item := range page.Items {
 		if !bytes.Equal(item["answer_event_id"], item["event_id"]) {
 			t.Fatalf("v2 answer receipt aliases differ: %s", v2.Body)

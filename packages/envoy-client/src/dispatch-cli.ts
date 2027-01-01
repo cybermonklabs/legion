@@ -13,7 +13,7 @@ import {
   type ParsedCommand,
   parseCommand,
 } from "./dispatch-command";
-import { sendApiCall } from "./dispatch-commands/api";
+import { API_RESPONSE_TIME, sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import { askOnceWithin, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
@@ -423,6 +423,7 @@ export async function runDispatchCli(
     );
     return refuse(messageFor(refusal), REFUSED, tool);
   }
+  const keyedOutcome = parsed.tool === "dispatch_api" && parsed.args.keyed_outcome === true;
   const askProblem =
     parsed.tool === "dispatch_ask"
       ? askInputProblem(parsed.args.question, "question")
@@ -497,11 +498,12 @@ export async function runDispatchCli(
       const client = new DispatchClient(url, credential, dispatchFetch(credential), {
         userAgent: io.userAgent,
       });
-      const result = await sendApiCall(args, client);
+      const result = await sendApiCall(args, client, env[API_RESPONSE_TIME] === "1");
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
+      if (keyedOutcome) for (const line of held.splice(0)) io.stderr(`${line}\n`);
       if (result.body === undefined) print(result.text);
       else writeBody(result.body);
-      return OK;
+      return result.refused === true ? REFUSED : OK;
     } catch (error) {
       // The hostless call returns here, not through the tail below, so the status is stated here
       // too: a reader of this command needs the number from every path it refuses by.
@@ -771,6 +773,7 @@ export async function runDispatchCli(
     }
   };
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
+  if (keyedOutcome) for (const line of held.splice(0)) io.stderr(`${line}\n`);
   const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
   print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output);
   return code;

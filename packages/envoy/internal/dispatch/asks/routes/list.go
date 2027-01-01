@@ -24,6 +24,7 @@ import (
 type AskRead struct {
 	Ask displaymodel.ShapedAsk `json:"ask"`
 	displaymodel.AskThread
+	asks.ApprovalRequestKey
 }
 
 // Get reads an ask with what followed it, on /api/v1.
@@ -45,19 +46,23 @@ func (h *Routes) Get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Routes) read(ctx context.Context, who model.Actor, id string, trees bool) (AskRead, error) {
-	found, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, asks.One(id).Planned(), asking.Showing{
+	found, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, asks.One(id).Planned().WithApprovalRequest(), asking.Showing{
 		Threads: true, Answers: true, Trees: trees,
 		AskAt: func(int) string { return "/ask" }, ThreadAt: func(int) string { return "" },
 	})
 	if err != nil {
 		return AskRead{}, err
 	}
-	ask := found.Asks[0].Wire()
+	shown := found.Asks[0]
+	ask := shown.Wire()
 	if ask.AnchorPosition, err = h.Asks.PositionOf(ctx, ask.Anchor, "/ask", found.UndatedBlocks[ask.ID]); err != nil {
 		return AskRead{}, err
 	}
 	reader := h.Kit.Trees(ctx, trees)
-	read := AskRead{Ask: displaymodel.ShapedAsk{Ask: ask}, AskThread: shapedThreadOf(ctx, found.Threads, ask.ID, reader)}
+	read := AskRead{
+		Ask: displaymodel.ShapedAsk{Ask: ask}, AskThread: shapedThreadOf(ctx, found.Threads, ask.ID, reader),
+		ApprovalRequestKey: shown.ApprovalRequestKey,
+	}
 	reader.ShapeAsk(&read.Ask)
 	reader.Resolve()
 	return read, nil

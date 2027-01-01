@@ -128,7 +128,7 @@ test("the backtest leaves out an answer the judge's caller would refuse, and cou
 
   expect(run.code).toBe(2);
   expect(report).toContain("whose answer the judge's caller would refuse 2");
-}, 30_000);
+});
 
 test("the backtest is UNKNOWN when Dispatch's projects are no list", async () => {
   const run = await backtest(

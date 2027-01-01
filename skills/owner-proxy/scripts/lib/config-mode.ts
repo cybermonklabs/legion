@@ -1,7 +1,9 @@
 import type { Kind, Mode, ProxyConfig } from "./config.ts";
-import { credentialFor } from "./config-credentials.ts";
+import { type CredentialPermission, credentialFor } from "./config-credentials.ts";
+import { compareDatedTimes } from "./dated-time.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject, field, stringField } from "./json.ts";
+import { latestHistoricalRound } from "./spec-round-versions.ts";
 
 export type EffectiveModeResult =
   | { mode: "decide"; scope: "owner" | "project"; reason?: never }
@@ -21,19 +23,20 @@ function measuredMode(
   const mode = projectMode ?? config.kinds[kind];
   if (mode !== "decide") return { mode };
 
-  const modeProject = projectMode === undefined ? undefined : project;
-  let shadowRound: ProxyEntry | undefined;
+  let ownerRound: ProxyEntry | undefined;
+  let projectRound: ProxyEntry | undefined;
   let historicalRound: ProxyEntry | undefined;
   let ownerHold: ProxyEntry | undefined;
   let projectHold: ProxyEntry | undefined;
   for (const record of records) {
     if (record.kind !== kind) continue;
     if (record.type === "round") {
-      if (record.measurement === "shadow" && record.project === modeProject) {
-        shadowRound = latest(shadowRound, record);
-      }
-      if (record.measurement === "historical" && record.project === undefined) {
-        historicalRound = latest(historicalRound, record);
+      if (record.measurement === "shadow" && record.project === undefined) {
+        ownerRound = latest(ownerRound, record);
+      } else if (record.measurement === "shadow" && record.project === project) {
+        projectRound = latest(projectRound, record);
+      } else if (record.measurement === "historical" && record.project === undefined) {
+        historicalRound = latestHistoricalRound(historicalRound, record);
       }
     } else if (record.type === "mode_hold" || record.type === "mode_hold_cleared") {
       if (record.project === undefined) {
@@ -44,7 +47,7 @@ function measuredMode(
     }
   }
 
-  const round = shadowRound;
+  const round = projectRound ?? ownerRound;
   if (!round) return { mode: "shadow", reason: "No measured shadow round for this kind" };
   if (round.state !== "met") {
     return {
@@ -63,20 +66,19 @@ function measuredMode(
   ) {
     return { mode: "shadow", reason: `Shadow round requires at least ${minimum} owner answers` };
   }
-  const roundAt = Date.parse(round.at);
-  const configAt = Date.parse(config.changed_at);
   const answered = records.some((record) => {
     if (
       record.type !== "shadow_report" ||
       record.kind !== kind ||
       record.project !== round.project ||
       record.round_id !== round.id ||
-      record.report !== round.report ||
-      typeof record.answered_at !== "string"
+      record.report !== round.report
     )
       return false;
-    const answeredAt = Date.parse(record.answered_at);
-    return roundAt <= answeredAt && answeredAt < configAt;
+    return (
+      compareDatedTimes(record.opened_at ?? round.at, record.answered_at) <= 0 &&
+      compareDatedTimes(record.answered_at, config.changed_at) < 0
+    );
   });
   if (!answered) {
     return {
@@ -95,7 +97,7 @@ function measuredMode(
       reason: "Requires a met result from the latest owner-wide historical round",
     };
   }
-  return { mode: "decide", scope: modeProject === undefined ? "owner" : "project" };
+  return { mode: "decide", scope: round.project === undefined ? "owner" : "project" };
 }
 
 export function modeForGrantRequests(
@@ -105,6 +107,57 @@ export function modeForGrantRequests(
   project?: string
 ): Mode {
   return measuredMode(config, records, kind, project).mode;
+}
+
+type GitHubKind = "code_owner_reviews" | "deployments";
+
+export function githubGrantOrganizations(
+  config: ProxyConfig,
+  kind: GitHubKind,
+  repository?: string
+) {
+  const repo = repository?.toLowerCase();
+  if (kind === "code_owner_reviews") {
+    const organization = repo?.split("/", 1)[0];
+    return new Set(
+      config.github.orgs
+        .map((org) => org.toLowerCase())
+        .filter((org) => !repo || org === organization)
+    );
+  }
+  return new Set(
+    config.github.deploy_repositories
+      .map((value) => (typeof value === "string" ? value : value.repository).toLowerCase())
+      .filter((included) => !repo || included === repo)
+      .map((included) => included.split("/", 1)[0])
+  );
+}
+
+export function githubGrantCredential(
+  config: ProxyConfig,
+  permission: CredentialPermission,
+  organization: string
+) {
+  const github = config.credentials.github;
+  const key =
+    typeof github === "object"
+      ? Object.keys(github).find((name) => name.toLowerCase() === organization)
+      : organization;
+  return credentialFor(config, "github", permission, key);
+}
+
+function unavailableGrant(
+  status: ProxyEntry,
+  source: "Dispatch" | "GitHub",
+  permission: CredentialPermission,
+  secret: string | undefined,
+  now: number
+): string | undefined {
+  if (!secret || !stringField(status[`${permission}_grants`], secret))
+    return `No verified ${source} ${permission} grant for this start`;
+  const expiry = field(status[`${permission}_grant_expiries`], secret);
+  if (expiry !== null && !(typeof expiry === "string" && Date.parse(expiry) > now))
+    return `${source} ${permission} grant expired or has no verified expiry`;
 }
 
 export function effectiveModeResult(
@@ -122,25 +175,36 @@ export function effectiveModeResult(
     const entry = records[index];
     if (entry.kind !== "proxy") continue;
     if (entry.type === "grant_status" && entry.config_at === config.changed_at) status ??= entry;
+    if (entry.type === "stop") break;
     if (entry.type === "start") {
       started = true;
       if (status?.start_id !== entry.id) status = undefined;
       break;
     }
   }
-  if (!started)
-    return dispatch ? { mode: "shadow", reason: "The owner proxy has not started" } : measured;
+  if (!started) return { mode: "shadow", reason: "The owner proxy has not started" };
   if (!status)
     return { mode: "shadow", reason: "Write grants have not been checked for this start" };
   const reason = asObject(status.write_holds)?.[kind];
   if (typeof reason === "string") return { mode: "shadow", reason };
+  const now = Date.now();
   if (dispatch) {
     const secret = credentialFor(config, "dispatch", "write");
-    if (!secret || !stringField(status.write_grants, secret))
-      return { mode: "shadow", reason: "No verified Dispatch write grant for this start" };
-    const expiry = field(status.write_grant_expiries, secret);
-    if (expiry !== null && !(typeof expiry === "string" && Date.parse(expiry) > Date.now()))
-      return { mode: "shadow", reason: "Dispatch write grant expired or has no verified expiry" };
+    const unavailable = unavailableGrant(status, "Dispatch", "write", secret, now);
+    return unavailable ? { mode: "shadow", reason: unavailable } : measured;
+  }
+  const repository = project?.startsWith("github:")
+    ? project.slice("github:".length)
+    : project && stringField(status.github_project_repositories, project);
+  const organizations = githubGrantOrganizations(config, kind, repository);
+  if (organizations.size === 0)
+    return { mode: "shadow", reason: "No configured GitHub grant scope for this kind and project" };
+  for (const organization of organizations) {
+    for (const permission of ["read", "write"] as const) {
+      const secret = githubGrantCredential(config, permission, organization);
+      const unavailable = unavailableGrant(status, "GitHub", permission, secret, now);
+      if (unavailable) return { mode: "shadow", reason: `${unavailable} for ${organization}` };
+    }
   }
   return measured;
 }

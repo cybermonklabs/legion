@@ -3577,11 +3577,34 @@ function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
   readonly restore: () => void;
 } {
   let chipReads = 0;
+  let laid: Map<Element, DOMRect> | undefined;
+  let width = room.width;
+  let narrowing = room.narrowWhenDrawn;
+  const changes = new MutationObserver(() => {
+    laid = undefined;
+  });
+  changes.observe(document.body, {
+    attributes: true,
+    attributeFilter: ["class", "style", "data-testid", "data-header-label"],
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
     if (this.matches("[data-header-label]")) chipReads += 1;
-    return labelsLaidOut(room.width, room.narrowWhenDrawn).get(this) ?? new DOMRect();
+    if (
+      changes.takeRecords().length > 0 ||
+      width !== room.width ||
+      narrowing !== room.narrowWhenDrawn
+    ) {
+      laid = undefined;
+      width = room.width;
+      narrowing = room.narrowWhenDrawn;
+    }
+    laid ??= labelsLaidOut(width, narrowing);
+    return laid.get(this) ?? new DOMRect();
   });
   const computed = window.getComputedStyle;
   const styles = spyOn(window, "getComputedStyle").mockImplementation((element, pseudo) => {
@@ -3602,6 +3625,7 @@ function layOutLabels(room: { width: number; narrowWhenDrawn?: number }): {
   return {
     chipReads: () => chipReads,
     restore: () => {
+      changes.disconnect();
       boxes.mockRestore();
       styles.mockRestore();
     },
