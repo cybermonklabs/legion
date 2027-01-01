@@ -89,12 +89,15 @@ type zKept struct {
 // It is kept in its order with the viewer and the role, so that a statement run again has the same settings.
 var zPlanner = regexp.MustCompile(`^(set local |select set_config\(')(enable_|work_mem|hash_mem|max_parallel|parallel_|min_parallel|plan_cache_mode|jit|random_page_cost|join_collapse|from_collapse|hnsw)`)
 
+// zSnapshot is how a second connection of a search takes the snapshot of the first, which is gone when a statement runs again.
+var zSnapshot = regexp.MustCompile(`(?i)\s*set transaction snapshot '[^']*'\s*;?`)
+
 // keepRanked keeps the last ranking by words of each kind, with the viewer, the role and the settings that it runs under.
-func (z *zTrace) keepRanked(conn *pgx.Conn, kind, setting string, one *pgx.QueuedQuery) {
+func (z *zTrace) keepRanked(conn *pgx.Conn, kind string, settings []string, one *pgx.QueuedQuery) {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	before := slices.Clone(z.viewers[conn.PgConn().PID()])
-	if strings.HasPrefix(setting, "set local ") {
+	for _, setting := range settings {
 		before = append(before, zKept{sql: setting})
 	}
 	if z.ranked == nil {
@@ -123,6 +126,11 @@ func (z *zTrace) explainNamed(ctx context.Context, database *store.Store, name s
 	if !ok {
 		return nil, fmt.Errorf("no ranking is held as %q", name)
 	}
+	return z.explained(ctx, database, kept, "explain (analyze, buffers, settings, timing off, format json) ")
+}
+
+// explained runs a held statement once under EXPLAIN, on a connection that ends after it.
+func (z *zTrace) explained(ctx context.Context, database *store.Store, kept zKept, explain string) (json.RawMessage, error) {
 	config := database.Pool.Config().ConnConfig.Copy()
 	config.Tracer = nil
 	conn, err := pgx.ConnectConfig(ctx, config)
@@ -139,8 +147,39 @@ func (z *zTrace) explainNamed(ctx context.Context, database *store.Store, name s
 		return nil, err
 	}
 	var plan []byte
-	err = tx.QueryRow(ctx, "explain (analyze, buffers, settings, timing off, format json) "+kept.sql, kept.args...).Scan(&plan)
+	err = tx.QueryRow(ctx, explain+kept.sql, kept.args...).Scan(&plan)
 	return plan, err
+}
+
+var (
+	zReach  = regexp.MustCompile(`f\.place = \S+::bigint \* 5 / 4 \+ 100`)
+	zBeyond = "where (select reach.half < 'infinity' from reach)"
+)
+
+// explainNearest explains the last search by meaning two times: as it is, and with the exact comparison of all the
+// nearest copies, 6,000 texts or 1,500 issues, and no read of every full vector after them.
+func (z *zTrace) explainNearest(ctx context.Context, database *store.Store) (map[string]json.RawMessage, error) {
+	z.mu.Lock()
+	kept := z.page
+	z.page = zKept{}
+	z.mu.Unlock()
+	if kept.sql == "" {
+		return nil, fmt.Errorf("no search by meaning is held")
+	}
+	kinds := strings.Count(kept.sql, zBeyond)
+	if kinds == 0 || len(zReach.FindAllString(kept.sql, -1)) != kinds {
+		return nil, fmt.Errorf("the statement has %d reads of every vector and %d reaches", kinds, len(zReach.FindAllString(kept.sql, -1)))
+	}
+	whole := strings.ReplaceAll(zReach.ReplaceAllString(kept.sql, "f.place = 1000000000"), zBeyond, "where false and (select reach.half < 'infinity' from reach)")
+	found := map[string]json.RawMessage{}
+	for name, sql := range map[string]string{"as it is": kept.sql, "all the copies": whole} {
+		plan, err := z.explained(ctx, database, zKept{sql, kept.args, kept.before}, "explain (analyze, buffers, verbose, format json) ")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		found[name] = plan
+	}
+	return found, nil
 }
 
 // zViewed says whether a statement tells the connection its viewer, its role, or both.
@@ -166,6 +205,7 @@ func (z *zTrace) told(conn *pgx.Conn, sql string, args []any) {
 	}
 	if begins {
 		_, sql, _ = strings.Cut(sql, ";")
+		sql = zSnapshot.ReplaceAllString(sql, "")
 	}
 	if viewer || role || planner {
 		z.viewers[pid] = append(slices.Clone(z.viewers[pid]), zKept{sql: sql, args: args})
@@ -209,9 +249,13 @@ func (z *zTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.T
 		}
 	}
 	if len(own) > 1 && ctx.Value(zSpentKey{}) != nil {
+		var settings []string
 		for _, one := range own {
+			if strings.HasPrefix(one.SQL, "set local ") {
+				settings = append(settings, one.SQL)
+			}
 			if kind := zRankedKind(one.SQL); kind != "" {
-				z.keepRanked(conn, kind, own[0].SQL, one)
+				z.keepRanked(conn, kind, settings, one)
 				return context.WithValue(ctx, zBatchedKey{}, &zBatched{sql: one.SQL, kind: kind, at: time.Now()})
 			}
 		}
@@ -902,6 +946,14 @@ func TestTesterServe(t *testing.T) {
 			return
 		}
 		_, _ = w.Write(plan)
+	})
+	mux.HandleFunc("GET /_nearest", func(w http.ResponseWriter, r *http.Request) {
+		plans, err := trace.explainNearest(r.Context(), database)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(plans)
 	})
 	mux.HandleFunc("GET /_held", func(w http.ResponseWriter, _ *http.Request) {
 		statements, settings := trace.take()
