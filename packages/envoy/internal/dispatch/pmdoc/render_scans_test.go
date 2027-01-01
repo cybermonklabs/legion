@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func frozenFreeDelimiterRuns(text string, delimiter byte) int {
+func freeDelimiterRunsByByte(text string, delimiter byte) int {
 	runs := 0
 	for start := 0; start < len(text); start++ {
 		if text[start] != delimiter {
@@ -31,7 +31,7 @@ func frozenFreeDelimiterRuns(text string, delimiter byte) int {
 	return runs
 }
 
-func frozenWritesAddressSyntax(text string) (colons, dots, ats bool) {
+func addressSyntaxByByte(text string) (colons, dots, ats bool) {
 	for offset := range len(text) {
 		switch text[offset] {
 		case ':':
@@ -45,7 +45,7 @@ func frozenWritesAddressSyntax(text string) (colons, dots, ats bool) {
 	return colons, dots, ats
 }
 
-func frozenLinkLabel(text string) string {
+func wholeLinkLabel(text string) string {
 	var label strings.Builder
 	scan := newForwardScan(text)
 	for offset := 0; offset < len(text); offset++ {
@@ -58,7 +58,7 @@ func frozenLinkLabel(text string) string {
 	return label.String()
 }
 
-func frozenEscapeDestination(href string, escapePipes bool, ampersand string) string {
+func destinationByByte(href string, escapePipes bool, ampersand string) string {
 	angle := strings.ContainsAny(href, " ()")
 	var written strings.Builder
 	if angle {
@@ -89,7 +89,7 @@ func frozenEscapeDestination(href string, escapePipes bool, ampersand string) st
 	return written.String()
 }
 
-func TestTheRenderersScansAnswerAsTheFrozenOnesDo(t *testing.T) {
+func TestTheRenderersScansAnswerAsAReadingOfEachByte(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(7430, 78))
 	pieces := []string{"a", "word", "1", "é", " ", "\t", "\n", "\r", "\x00", "\x7f", "*", "**", "_", "__", "~", "[", "]", "[", "]", "[x]", "](", "[a](b)", "]:", "(", ")",
@@ -102,14 +102,14 @@ func TestTheRenderersScansAnswerAsTheFrozenOnesDo(t *testing.T) {
 		}
 		text := drawn.String()
 		for _, delimiter := range []byte("*_") {
-			got, want := freeDelimiterRuns(text, delimiter), frozenFreeDelimiterRuns(text, delimiter)
+			got, want := freeDelimiterRuns(text, delimiter), freeDelimiterRunsByByte(text, delimiter)
 			if got != want {
 				t.Fatalf("freeDelimiterRuns(%q, %q) = %d, want %d", text, delimiter, got, want)
 			}
 			seen["free runs"] += want
 		}
 		colons, dots, ats := writesAddressSyntax([]*Node{typedText(text)})
-		wantColons, wantDots, wantAts := frozenWritesAddressSyntax(text)
+		wantColons, wantDots, wantAts := addressSyntaxByByte(text)
 		if colons != wantColons || dots != wantDots || ats != wantAts {
 			t.Fatalf("writesAddressSyntax(%q) = %t, %t, %t, want %t, %t, %t", text, colons, dots, ats, wantColons, wantDots, wantAts)
 		}
@@ -117,7 +117,7 @@ func TestTheRenderersScansAnswerAsTheFrozenOnesDo(t *testing.T) {
 			seen["addresses"]++
 		}
 		link := typedLink(text, "https://x.test")
-		got, want := linkLabelBrackets(bracketsInLinkLabel([]*Node{link}, 0, link.Marks[0])), linkLabelBrackets(frozenLinkLabel(text))
+		got, want := linkLabelBrackets(bracketsInLinkLabel([]*Node{link}, 0, link.Marks[0])), linkLabelBrackets(wholeLinkLabel(text))
 		if got != want {
 			t.Fatalf("the brackets of the label %q are %d, want %d", text, got, want)
 		}
@@ -125,7 +125,7 @@ func TestTheRenderersScansAnswerAsTheFrozenOnesDo(t *testing.T) {
 			seen["escaped brackets"]++
 		}
 		for _, escapePipes := range []bool{false, true} {
-			got, want := escapeDestination(text, escapePipes, "&amp;"), frozenEscapeDestination(text, escapePipes, "&amp;")
+			got, want := escapeDestination(text, escapePipes, "&amp;"), destinationByByte(text, escapePipes, "&amp;")
 			if got != want {
 				t.Fatalf("escapeDestination(%q, %t) = %q, want %q", text, escapePipes, got, want)
 			}

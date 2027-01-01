@@ -252,6 +252,8 @@ func TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink(t *testing.T) {
 	}{
 		{"after a quote and after a space, both bare", []*Node{text(`see "`), link("www.a.test"), text(`" and `), link("Www.b.test"), text(".")},
 			"see \"www.a.test\" and Www.b.test.\n"},
+		{"whose address names no scheme", []*Node{urlLink("www.a.test"), text(" b")},
+			"[www.a.test](www.a.test) b\n"},
 		{"after a letter", []*Node{text("ab"), link("www.a.test"), text(" c")},
 			"ab[www.a.test](http://www.a.test) c\n"},
 		{"text opening with an email", []*Node{text("see "), link("www.x@y.com"), text(" b")},
