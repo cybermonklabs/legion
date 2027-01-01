@@ -140,7 +140,7 @@ var writeMatrixUploadsCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_INPUT"), nil)},
 	{tool: "dispatch_artifact", state: "replace-naming-no-version",
 		targets: map[string]string{"issue": matrixUpload(matrixUploadReplaced)}, arguments: map[string]any{"name": matrixStandingDocument, "content": "# Standing notes\n\nA replacement.\n"},
-		want: matrixIssuesWant(apitest.CallRefused("PRECONDITION_REQUIRED"), nil)},
+		want: matrixIssuesWant(apitest.CallAnswers(http.StatusPreconditionRequired, "PRECONDITION_REQUIRED"), nil)},
 	{tool: "dispatch_artifact", state: "replace-naming-a-token",
 		targets:   map[string]string{"issue": matrixUpload(matrixUploadReplacedNamingAToken)},
 		arguments: map[string]any{"name": matrixStandingDocument, "content": "# Standing notes\n\nA replacement.\n", "precondition": map[string]any{"document": matrixStaleToken}},
