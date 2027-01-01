@@ -75,6 +75,12 @@ const (
 	ownersTryLock    = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
 )
 
+var ownerKeysWait = advisorystore.WaitKeys(ownerKeys([]Owner{{Kind: OwnerIssue}}), []advisorystore.Mode{advisorystore.Exclusive}).SQL()
+
+func ownerKeys(owners []Owner) []advisorystore.TakeKey {
+	return advisorystore.OwnerLocks(advisorystore.Exclusive, lockKeys(owners)).Keys()
+}
+
 type ownerLockLevel struct {
 	statement string
 	named     string

@@ -70,6 +70,11 @@ func TestPartsKeepEveryStatementInOrderWithinTheBound(t *testing.T) {
 			bound: 16, ends: []int{4},
 		},
 		{
+			name:  "the registry's wait over owner keys shares one part with its lift",
+			sql:   []string{SaveStatementTimeout, LiftDefaultStatementTimeout, ownerKeysWait, RestoreStatementTimeout},
+			bound: 16, ends: []int{4},
+		},
+		{
 			name: "an unqualified derived lock lifts before its prepare",
 			sql: []string{SaveStatementTimeout, LiftDefaultStatementTimeout,
 				PullRequestHeadsLock,
