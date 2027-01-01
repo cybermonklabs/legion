@@ -38,7 +38,6 @@ packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its 
 packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no CI job runs it: scripts/e2e/hub-file-restart-kind.sh builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
-packages/envoy/cmd/dispatch/restore_approvals_test.go no job runs it today: it starts a build of an earlier release
 packages/envoy/cmd/dispatch/version_size_test.go the version-size before-merge measurement runs by name with go test -tags versionmeasure,testhooks ./cmd/dispatch in an external build Job
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
 packages/envoy/internal/dispatch/mdengine/limit_controls_test.go the external editor-engine proof job runs the resource limit controls from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine

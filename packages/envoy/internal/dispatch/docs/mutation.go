@@ -50,8 +50,6 @@ type versionWrite struct {
 	index            indexPart
 	keptEditor       *model.Actor
 	staged           *stagedVersion
-	// kept for one release: decisions-step
-	steps decisionStepCases
 }
 
 func mergeInto[K comparable, V any](dst *map[K]V, src map[K]V) {
@@ -81,16 +79,14 @@ const (
 )
 
 type liveOperation struct {
-	tx         pgx.Tx
-	write      *liveWrite
-	fork       *crdt.Doc
-	read       forkReadMark
-	updates    [][]byte
-	recorded   bool
-	panicked   bool
-	capRebuild capRebuildKind
-	// kept for one release: decisions-step
-	decisionsStep  bool
+	tx             pgx.Tx
+	write          *liveWrite
+	fork           *crdt.Doc
+	read           forkReadMark
+	updates        [][]byte
+	recorded       bool
+	panicked       bool
+	capRebuild     capRebuildKind
 	decidedComment string
 	settled        *settledPlaces
 	logger         *slog.Logger
@@ -150,8 +146,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		op.fork = fork
 	}
 	if refusal := refuseUndecodable(op.fork); refusal != nil {
-		// kept for one release: decisions-step
-		if op.capRebuild == capRebuildNone && !op.decisionsStep {
+		if op.capRebuild == capRebuildNone {
 			return refusal
 		}
 		var err error
@@ -203,12 +198,10 @@ func withoutPrevious(mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, tra
 }
 
 type liveWriteOptions struct {
-	rendered   *renderedTree
-	stamp      *RenderStamp
-	capRebuild capRebuildKind
-	readSaved  func(*crdt.Snapshot, pmdoc.ValidDocument, bool) error
-	// kept for one release: decisions-step
-	decisionsStep  bool
+	rendered       *renderedTree
+	stamp          *RenderStamp
+	capRebuild     capRebuildKind
+	readSaved      func(*crdt.Snapshot, pmdoc.ValidDocument, bool) error
 	refuse         *batchWrite
 	decidedComment string
 	asRead         **pmdoc.Node
@@ -221,8 +214,6 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	defer op.abandon()
 	op.capRebuild = opts.capRebuild
-	// kept for one release: decisions-step
-	op.decisionsStep = opts.decisionsStep
 	op.decidedComment = opts.decidedComment
 	again := false
 	made, err := underDocumentSchema(ctx, artifactID, func() (writtenOperation, error) {
@@ -1470,7 +1461,7 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 }
 
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
-	text, err := s.renderedRead(ctx, artifactID, readRendered, func(tree *pmdoc.Node) (renderedDocument, error) {
+	text, err := s.renderedRead(ctx, artifactID, readCommitted, func(tree *pmdoc.Node) (renderedDocument, error) {
 		markdown, err := documentMarkdown(tree)
 		return renderedDocument{markdown: markdown}, err
 	})
@@ -1892,14 +1883,14 @@ func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
 }
 
 func (s *Service) SnapshotVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, false, decisionStepCases{})
+	return s.snapshotVersion(ctx, artifactID, actor, false)
 }
 
 func (s *Service) SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error) {
-	return s.snapshotVersion(ctx, artifactID, actor, true, decisionStepCases{})
+	return s.snapshotVersion(ctx, artifactID, actor, true)
 }
 
-func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool, steps decisionStepCases) (VersionResult, error) {
+func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor model.Actor, settles bool) (VersionResult, error) {
 	ctx = commentMarkOperation(ctx)
 	tx, joined := txFromContext(ctx)
 	if !joined {
@@ -1914,7 +1905,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		return VersionResult{}, err
 	}
 	if latest.holds(rendered.markdown) {
-		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+		return VersionResult{Version: latest.Version}, nil
 	}
 	if !pmdoc.OtherRenderer(latest.rendererVersion) {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
@@ -1922,7 +1913,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 			return VersionResult{}, err
 		}
 		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+			return VersionResult{Version: latest.Version}, nil
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -1937,18 +1928,13 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		return VersionResult{}, ErrIssueClosed
 	}
 	closedIssue := settles && !open
-	index := indexUnlessMuchChanged
-	if steps.restore || steps.wholeIndex { // kept for one release: decisions-step
-		index = indexWhole
-	}
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
-		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
-		index:            index,
+		index:            indexUnlessMuchChanged,
 		removals: func(tree *pmdoc.Node) error {
 			return holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, tree), capture.roomAuthors())
 		},
@@ -2903,8 +2889,11 @@ func newestVersionRow(ctx context.Context, q versions.Querier, artifactID string
 	}, nil
 }
 
-func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID string, cursor int64) (bool, error) {
-	pending := pendingRoomOf(ctx, tx, artifactID)
+func contentChangedSinceVersion(ctx context.Context, q store.Queryer, artifactID string, cursor int64) (bool, error) {
+	var pending *pendingRoom
+	if tx, inside := q.(pgx.Tx); inside {
+		pending = pendingRoomOf(ctx, tx, artifactID)
+	}
 	var ceiling *int64
 	if pending != nil {
 		if pending.changed {
@@ -2913,7 +2902,7 @@ func contentChangedSinceVersion(ctx context.Context, tx pgx.Tx, artifactID strin
 		ceiling = pending.recovered
 	}
 	var changed bool
-	if err := tx.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select exists(
 			select 1 from doc_updates
 			where artifact_id = $1 and version > $2 and content_changed
@@ -3025,7 +3014,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, versions.Stored{Text: markdown}, tree, actor, spec.keptEditor, spec.settlement); err != nil {
 			return versionWriteResult{}, err
 		}
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
+		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, eventSink(ctx)); err != nil {
 			return versionWriteResult{}, err
 		}
 	}
