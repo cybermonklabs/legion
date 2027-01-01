@@ -669,7 +669,7 @@ type Machine struct {
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	podRoundWakeOwed      bool
-	podRoundWakeIssue     string
+	podRoundWakeDue       bool
 	awaitsPod             *podRoundWait
 	credentialWaits       int
 	credentialSince       time.Time
@@ -2021,10 +2021,10 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) unlockAndWakePodRound() {
-	issue := m.podRoundWakeIssue
-	m.podRoundWakeIssue = ""
+	due, issue := m.podRoundWakeDue, m.claim.Issue
+	m.podRoundWakeDue = false
 	m.mu.Unlock()
-	if issue != "" {
+	if due {
 		m.deps.PodRoundWanted(issue)
 	}
 }
@@ -3063,7 +3063,7 @@ func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
-		m.podRoundWakeIssue = m.claim.Issue
+		m.podRoundWakeDue = true
 	}
 }
 
@@ -3625,8 +3625,13 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}

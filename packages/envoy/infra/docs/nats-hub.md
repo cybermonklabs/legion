@@ -2503,6 +2503,7 @@ Unset, the hub renders one account's users with no step tag, and the auth servic
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A session on the mail path `native` is refused at each step, since a step places sessions in `CLIENTS` ([A session's mail path](#a-sessions-mail-path)).
 A step needs `authCallout`, since it places every client the callout admits.
+A step refuses the hub's own session listener, given by `listener` or `tailnet` ([The comparison in a deploy](#the-comparison-in-a-deploy)).
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
@@ -2545,7 +2546,10 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`; no call of the four crosses into `CLIENTS`.
+Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds the call's store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -2683,12 +2687,10 @@ A refusal names each server, each account and the kind of what differs:
 ### The comparison on another build of nats-server
 
 **Before you give a hub's servers another build of nats-server,** show that the comparison holds on that build.
-At a commit of this repository, on Linux, give the test the absolute path of the finished program:
+At a commit of this repository, on Linux, name the absolute path of the finished program in the shell and run the test with `bazel run`:
 
 ```bash
-bazel test //packages/envoy/infra/serversbuild:serversbuild_natslive_test \
-  --test_env=NATS_SERVER_PROGRAM=/path/to/nats-server \
-  --nocache_test_results --test_output=all --test_arg=-test.v
+NATS_SERVER_PROGRAM=/path/to/nats-server bazel run //packages/envoy/infra/serversbuild:serversbuild_natslive
 ```
 
 The test starts clusters of three servers of that program, on a file with the accounts of the newest `accountLayout`.
@@ -2696,19 +2698,25 @@ It compares them with the file in both ways: signed in to the hub, and at the mo
 Each way has to pass servers that run the file, and to name each server that runs other accounts, both where one does and where all three do.
 
 - The log holds the SHA-256 of the program, and the version and the commit that each server reports.
-- Bazel knows the program by its path alone.
-  Without `--nocache_test_results` it can repeat the result of another program that had the same path.
-- Keep the program outside `/tmp`, since Bazel's `linux-sandbox` gives each test an empty `/tmp` of its own.
+- `bazel run` gives the test the shell's environment and keeps no result, so each run compares the program that the path names at that time.
+- The target is no test (`go_test_by_hand`, `bazel/go/by_hand.bzl`), so no test run selects it: a full run of `main` runs the manual test targets too, and it has no such program.
 - The test fails where `NATS_SERVER_PROGRAM` is empty or not set.
-- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way.
+- CI runs `serversbuild_test` of the same package, which compares the nats-server of `go.mod` in the same way and leaves this test out.
   It fails where the variable is set, so that it cannot pass in place of this one.
 
 ### The comparison in a deploy
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
 So a deploy that compares opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
-One store escapes this at `first-hold`: a session listener of the hub without `streamsOperatorMade` makes `ENVOY_NOTIFICATIONS` where it is missing, and it does not wait for the comparison.
-Set `streamsOperatorMade: true` in a deploy before the first `accountLayout`.
+A hub with accounts shares neither its namespace nor the namespace of `compareJob` with another hub, also not with one without accounts, since the ConfigMap of the proof and the Job of the comparison have one name each.
+
+**The hub's own session listener does not run beside accounts.**
+With `accountLayout` set, the preview refuses `listener`, and `tailnet`, which needs a listener.
+The listener starts with the servers, so before the comparison.
+It makes `ENVOY_NOTIFICATIONS`, the stream of all messages, or with `streamsOperatorMade` waits for it, and the deploy would wait for the listener.
+This refusal ends with the change that moves that stream to the new servers.
+`websocket` needs neither input and works beside accounts.
+`streamsOperatorMade` stays allowed there, and then only narrows the static users.
 
 |Input|Value|
 |---|---|
@@ -2718,17 +2726,24 @@ Set `streamsOperatorMade: true` in a deploy before the first `accountLayout`.
 |`accounts`|The output `accounts` of `gcp:ClusteredNatsHub`. It is `none` for a hub whose file declares no accounts, with a login level or without one, and else what `envoy-infra:index:declaredGraphDigest` gives of the file.|
 |`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
-|`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release, and `podLabels`.|
-|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job.|
+|`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release or a later one, pinned by digest, and `podLabels`.|
+|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
 
 **Place it between the hub and the stores.**
 It depends on the hub component, and the Job that makes the stores depends on it, as does whatever gives a store a new subject.
 Give the pod template of that Job the annotation `envoy-infra.sjawhar.dev/stores-hash` with the value of `storesJob.hash`.
 Without it, each deploy compares.
+A deploy that names its targets, such as `pulumi up --target` with the URN of that Job, leaves `AccountGate` out.
 
-**The stack makes the ConfigMap `envoy-deny-proofs` in the hub's namespace, empty, before its first deploy with accounts.**
-The hub component does not make it, and an update that has to compare fails without it.
-The stack's declaration of it never changes the live data: else a later deploy takes the keys away, or brings an old one back.
+**The stack makes the ConfigMap `envoy-deny-proofs` in the hub's namespace, empty, and `AccountGate` depends on it.**
+The hub component does not make it, and an update that has to compare fails without it and names it.
+The stack's declaration of it never changes the live data: else a later deploy takes the key `layout` away, or brings an old one back.
+
+**The first deploy of a new hub with accounts needs no second one.**
+One deploy can make the hub, this ConfigMap and the stores.
+It waits for the servers, compares them, and only then starts the Job that makes the stores.
+Where a later deploy brings that Job, the first one compares too, and the later one compares once more before the Job starts.
+No login service has to run for the comparison.
 
 **It asks in each update,** and in a preview it reads and starts nothing.
 It compares where one of these holds, and else reads some objects and changes none:
@@ -2737,12 +2752,17 @@ It compares where one of these holds, and else reads some objects and changes no
 
 - The StatefulSet is not the one of the last pass: its generation or its UID is another.
 
+- The key is not from the last comparison that passed in a deploy.
+  Another deploy can have written it, such as one that ended before Pulumi recorded it, and [`Prove`](#the-file-that-each-server-runs) by hand too.
+
 - The Job that makes the stores is not there, has not succeeded or shows another hash.
 
-- `storesJob` is not the one of the last pass.
+- `storesJob` names another Job than at the last pass, or names one again after a deploy without it.
   A deploy that was killed can leave the Job of before, and the way back to it is a change.
 
-Where none of these holds, a server that has no pod for a moment and comes back with the same template changes nothing: the update passes and leaves both keys.
+Without `storesJob`, the last two are no reason to compare, and the others stay.
+
+Where none of these holds, a server that has no pod for a moment and comes back with the same template changes nothing: the update passes and leaves the key.
 A server that came back with an older template, or has no pod and would come back with one, counts as one that lacks the template (below).
 Where one of them holds, so does a server that has the template and would lose it in a restart, as one below a `partition` does until the roll has ended.
 
@@ -2768,41 +2788,53 @@ For about a second after all servers of a hub have started at one time, `Account
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
-**It fails where the StatefulSet names another file than this deploy gave it,** also on a hub without accounts and where nothing is due.
+**It fails where the StatefulSet names another file than this deploy gave it,** also where nothing is due.
 A deploy that did not end can have written that file, and Pulumi's record does not show it, so a deploy back to the file before changes no server.
 The error names the refresh that comes first ("After a deploy that was cancelled or killed" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+A deploy that did not end and changed only `nats.conf` or an image gives no error here, since the file with the accounts has the same name.
+No account differs then, and the same refresh comes first.
 
 **It waits for the servers that start.**
-While the StatefulSet still gives its pod template to a server that nothing holds, the update waits for that server, ten minutes at most, and names it in one line.
+While the StatefulSet still gives its pod template to a server, the update waits for that server, 100 minutes at most, as a deploy of the StatefulSet itself does, and names it in one line.
 It waits as long for the end of a pod that the StatefulSet still counts and no longer declares.
+A lost connection to the Kubernetes API does not end the wait, and the update prints the first look that failed.
 Then it compares, and the comparison asks a server that does not answer yet, or still restores its stores, again, for five minutes.
-If the ten minutes end first, the update fails, both keys are gone, and the next deploy compares.
+If the 100 minutes end first, the update fails, the key `layout` is gone, and the next deploy compares.
 So a hub whose StatefulSet has the annotation `pulumi.com/skipAwait` still gets its comparison in the same deploy.
+`AccountGate` waits there until each server has the template, and not until it is ready.
+So a server that still loads its stores when the five minutes end fails the update, and the next deploy compares.
 
-**The hub component takes the keys `layout` and `apart` away before it writes the StatefulSet.**
-So neither stands from the first server that a change can reach until a comparison has passed, also where a deploy is cut off.
+**The component of a hub with accounts takes the key `layout` away before it writes the StatefulSet.**
+So it does not stand from the first server that a change can reach until a comparison has passed, also where a deploy is cut off.
 The component does this with a Pulumi resource hook.
 The hook asks the cluster with the kubeconfig of the component's own providers.
-So on every hub that gives `kubeconfig`, that input has to hold the text of the file, and not its path.
-On a hub that gives `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`, as they do.
+So where such a hub gives `kubeconfig`, that input has to hold the text of the file, and not its path.
+Where it gives `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`, as they do.
 A Pulumi CLI without resource hooks fails the update before the write.
-So does an account that may not `get` the ConfigMap, on a hub without accounts too, and one that may not `update` it while a key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
+So does an account that may not `get` the ConfigMap, and one that may not `update` it while the key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
 
 **A transform of your stack that touches the StatefulSet passes `args.Opts` on.**
 It may change properties, and options in a copy of `args.Opts`.
-One that returns options of its own drops the hook, and the keys then stand while the servers change.
-In its next update, `AccountGate` says that a key still stood beside a changed StatefulSet.
+One that returns options of its own drops the hook, and the key then stands while the servers change.
+In its next update, `AccountGate` says that the key still stood beside a changed StatefulSet.
 A change from outside the deploy, such as a restart by hand, gives the same line.
 It compares in both cases.
 
 **While a setting holds the roll half way,** some servers lack the pod template of now.
-Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of them, the update passes, compares nothing and names them in one line.
+The update first waits for each that the StatefulSet still gives the template, also for one that has no pod for a moment.
+It does not wait for a server below the `partition` that still runs, since Kubernetes does not restart it.
+After a deploy back to the file before, such a server can still run the file that the hub left.
+Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of the others, the update passes, compares nothing and names them in one line.
 The key `layout` is gone then.
-The Job that makes the stores has to ask for it before it makes a new one: `AccountGate` does not stop that Job.
+`AccountGate` does not stop the Job that makes the stores in such a roll, so that Job has to ask for the key itself before it makes a store or gives one a new subject.
+`envoy-infra topology apply` does not ask for it yet.
+So before a set of servers starts with accounts, its Job runs a release that does.
 A server that nothing holds and that the StatefulSet does not give the template, such as one below a `partition` that `rollPartition` does not name, fails the update.
 Once each server has the template, the next update compares.
 
-**On a hub whose file declares no accounts,** with a login level or without one, the update compares nothing and takes both keys away where they still stand.
+**On a hub whose file declares no accounts,** with a login level or without one, `AccountGate` asks the cluster nothing, and the component has no hook.
+Neither touches `envoy-deny-proofs`, so a key `layout` from before the hub went back to such a file stays there.
+It serves no later file: the deploy that brings accounts again takes it away and compares.
 `envoy-infra accounts-compare` itself still compares such a hub, for a repair.
 
 |Who|Needs|
@@ -2857,7 +2889,7 @@ For this the component reads `<name>-config` in each preview and each update whi
 While `auth.conf` is still there, it reads the StatefulSet and `envoy-deny-proofs` too.
 So the account that runs the preview needs `get` on `<name>-config` for as long as the setting is on, and on the other two until the text is gone.
 A preview that does not know the `kubeconfig`, or a value of `gkeCluster`, yet reads none of them, and then only the update refuses for what they show.
-A `kubeconfig` has to hold the text of the file, as on every hub: Pulumi's Kubernetes provider also takes a path, and this read does not.
+A `kubeconfig` has to hold the text of the file, as on every hub with accounts: Pulumi's Kubernetes provider also takes a path, and this read does not.
 With `gkeCluster`, this read runs `gke-gcloud-auth-plugin` on the machine that runs Pulumi, as Pulumi's Kubernetes provider does.
 Change the file in another deploy: otherwise the account also needs `get` on the ConfigMap of the file before, whose name nobody knows in advance.
 
@@ -2868,22 +2900,46 @@ A hub that begins with a layout step has no `auth.conf` in `<name>-config` from 
 So a roll can go on after its deploy has failed: wait for the end of `kubectl -n <namespace> rollout status statefulset/<name>`, then deploy the same configuration again for the rest of the stack.
 
 **A held roll.** The component sets no `partition` on the StatefulSet, and keeps one that a stack sets with a Pulumi transform.
-A server below the partition keeps its file, also when it restarts.
+On a hub with a layout step, a server below the partition keeps its file, also when it restarts, because its pod template names that file.
+On a hub without a layout step, the partition holds back the pod template alone.
+There every server reads the one `auth.conf` in `<name>-config`: each running server reloads the new file or refuses it, and a server below the partition that restarts by itself starts with it.
 The transform that sets `partition` also sets the annotation `pulumi.com/skipAwait: "true"` on the StatefulSet.
 Without it, Pulumi waits until every server has the new pod template, and the deploy fails after 100 minutes.
 With it, a deploy passes before the servers have restarted, so take both out together when the hold ends.
-[`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, ten minutes at most.
+[`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, 100 minutes at most.
+
+**Taking a roll back while a server is not ready.** This is for a roll that has not finished, where one server is not ready and another one already has the new file or login level.
+Kubernetes 1.36 restarts the server with the highest number first, also where that one is healthy and another is not.
+Then two of three servers can be down.
+So set the partition to the number of servers in the apply that takes the roll back, and the StatefulSet restarts none by itself.
+Where the hub has [`AccountGate`](#the-comparison-in-a-deploy), give its `rollPartition` the same number.
+Then restart the servers by hand:
+
+1. Delete the pod of the server that is not ready.
+   Go on once it is ready and has the earlier file or level.
+   It gets them because the roll has not finished: after a finished roll, a pod below the partition comes back with the new ones.
+
+2. Delete the pod of each other server that still has the new file or level, one at a time, and each once the others are ready.
+   Do not restart one by another deploy with a lower partition, since that also restarts each server with a higher number.
+
+3. Take the partition, `rollPartition` and `pulumi.com/skipAwait` out together.
+
+Where every server is ready, or no other server has the new file or level, the StatefulSet may restart the servers by itself.
 
 **Going back.** Apply the earlier configuration.
+Where a server is not ready, first read "Taking a roll back while a server is not ready", above.
 The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
 A server that still runs that file does not restart.
 To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
 `<name>-config` gets the file before the first server restarts.
+[`AccountGate`](#the-comparison-in-a-deploy) asks nothing in that deploy.
 
 **After a deploy that was cancelled or killed** while the servers restarted, Pulumi's record still holds the earlier file.
 Without [`AccountGate`](#the-comparison-in-a-deploy), a deploy of the earlier file then passes and leaves the servers on the later one.
 With it, that deploy fails and names the refresh.
-So go back in three steps:
+It does not see a cut-off deploy that changed only `nats.conf` or an image, since the servers' `auth.conf` is then the same.
+It does not see one either where the earlier file has no step, since it asks nothing there.
+So always go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.
    A killed process leaves a state in a bucket locked.
@@ -2896,7 +2952,7 @@ A deploy whose `partition` differs from the one in Pulumi's record needs no refr
 
 A server that never got ready on the later file goes back the same way.
 In a held roll it stays on that file, also when its container restarts, while its number is below the partition.
-Lower the partition to its number, and the StatefulSet replaces its pod.
+Where no server with a higher number has the later file, lower the partition to its number, and the StatefulSet replaces its pod.
 If Kubernetes leaves that pod in place, delete it: the next one starts with the earlier file.
 
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
@@ -2961,18 +3017,64 @@ On each new connection it asks for the queue of each level that it offers, and k
   A stack without the census or that line cannot pass the deployed-grant check.
 
 - You can stay at the new level.
-  **On a hub that has the stream ENVOY_NOTIFICATIONS, no way leads back from level 4, 5 or 6 to a level below 4, or from any level to 0.**
+  **On a hub that has the stream ENVOY_NOTIFICATIONS, most steps down are closed for good.**
   That stream already captures subject families whose deny the lower level does not promise.
-  From level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1, the check below decides.
+  "To lower the level", below, names the steps that stay open.
+  A hub's first raise alone can be taken out of the file again, and only for a short time ("To take a first raise back", below).
 
 **To raise the level:**
 
-1. Roll out an auth service that offers the new level, on each deployment that answers this hub's
-   sign-ins. Check the name of each of its connections at the servers' `/connz`.
-2. Set `loginLevel` to the new level and apply. The servers restart one after another. A sign-in that
-   is under way on a server when it stops can fail, and succeeds when the client tries again.
-3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`. An
-   auth service that does not offer the level answers nobody once the last server has restarted.
+1. Roll out an auth service that offers the new level, on each deployment that answers this hub's sign-ins.
+   Read `/connz?auth=1` on each server, and check the name of each of its connections.
+   Any client can take such a name, so count only a connection whose `authorized_user` is the public NKey of the auth service.
+
+   Where you hold the roll before its last server, as on each first raise, check also that at least one copy of the auth service is connected to that server.
+   It stays connected there until that server restarts.
+   If there is none, and the copies reach the hub at one Service address, restart one copy after another until one connects there.
+   A copy with a list of addresses connects to the first that answers, so put that server first in the list of one copy.
+   Otherwise all copies can end up on servers with the level, and a fault at that level then locks out every new sign-in.
+
+2. Set `loginLevel` to the new level and apply.
+   On a first raise, hold the roll before its last server in this same apply ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)), and follow the steps below.
+   Once the last server has restarted, a first raise cannot be taken back.
+   The servers restart one after another.
+   A sign-in that is under way on a server when it stops can fail, and succeeds when the client tries again.
+
+3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`.
+   An auth service that does not offer the level answers nobody once the last server has restarted.
+
+**When you hold the roll before its last server,** look at the auth service before you let that server restart.
+The servers restart from the highest number down, so on a hub of three, the partition 1 holds before the last server, and 2 after the first.
+A sign-in at a raised server does not show that the auth service works at the new level.
+While another server has no level, an auth service that is connected to that other server signs the raised server's clients in too.
+You can look after the first server or after the second.
+After the second, a fault costs the restart of two servers.
+
+The hold does not hold the file.
+On a hub without a layout step, a held server that restarts by itself comes up with the level.
+So keep the time between the servers short.
+
+1. After the apply, read `metadata."envoy-login-level"` at `/varz` on each server.
+   With `pulumi.com/skipAwait`, the deploy ends before any server has restarted.
+   Go on once each server from the partition on is ready and reports the new level.
+
+2. Find a copy that is connected to a raised server, at that server's `/connz?auth=1`.
+   If you restarted a copy for this, read `/connz?auth=1` of the last server again.
+   Go on only when a copy is still connected there.
+   The copy at the raised server has to show all of these:
+
+   - `broker_nats_callout_login_level` is the new level.
+
+   - `broker_nats_callout_login_refused` is 0.
+
+   - `broker_nats_callout_decisions_total` with `outcome="admitted"` rises.
+
+   - Its log does not show `natscallout: answers that could not be sent`, since that metric also counts an answer whose sending failed.
+
+3. Sign in at the raised server with each kind of login that the auth service gives.
+
+4. Only then let the last server restart.
+   From then on, a first raise cannot be taken back.
 
 **To lower the level,** first check that nothing needs it. All of these must hold for each subject family
 whose deny the lower level does not promise:
@@ -2989,8 +3091,53 @@ Take a step down from level 6 only while no fan-out service runs, since a client
 From level 3 to 2 it passes, since both deny the same subjects.
 From level 3 or 2 to 1 it fails once the hub holds `envoy_role_leases`, `envoy_role_succession`, `envoy_role_outcomes` or `envoy_role_groups`, the four stores whose keys level 2 denies and level 1 does not.
 Where the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply.
-Never unset it.
+Where a server is not ready and another one has the higher level, follow "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart).
+Otherwise, where a roll is held, take the partition and `pulumi.com/skipAwait` out in this same apply.
+Do not end the hold before it: that restarts the last server at the higher level, and a fault of the auth service at that level then locks out every new sign-in.
+Wait until each server from the old partition on is ready and reports the lower level.
+A server below it still reports the higher level if it restarted by itself during the hold.
+Restart each such server by hand after that wait, one at a time, and each once the others are ready.
+Each server must report the lower level before you move an auth service to a release that does not offer the higher one.
+Never unset it, except to take a first raise back.
 A file with no level lets in every auth service, those from before the levels included, and the component cannot see that the hub had a level.
+
+**To take a first raise back,** take `loginLevel` out of the configuration again.
+A first raise is one from a file without a level.
+This way is open once the raise's deploy has ended, and only while at least one server still reports no level.
+By then, no check that asks for the level can have passed.
+It needs the operator's word, and it is open on a hub that has ENVOY_NOTIFICATIONS too.
+
+Until no server reports the level, move no auth service to a release that does not offer it.
+
+1. Read `metadata."envoy-login-level"` at `/varz` on each server.
+   The partition of a held roll is no evidence, since a server below it that restarted by itself can have the level ("A held roll" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+   Where every server reports the level, this way is closed.
+
+2. Take `loginLevel` out, leave the partition as it is, and apply.
+   Where a server is not ready and another one has the level, set the partition as "Taking a roll back while a server is not ready" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart) says, and follow that in place of the steps below.
+   Do not set `loginLevel` to 0: a server without a level refuses that file until it restarts.
+   If you did, take the line out now: such a server accepts the file without it at once.
+
+3. Wait until that apply has restarted its servers.
+   It changes the pod template, so the StatefulSet restarts each server from the partition on by itself, one after another.
+   With `pulumi.com/skipAwait`, the deploy ends before that, and all servers can be ready although the first restart has not begun.
+   `kubectl rollout status` is no help here: the held servers already have this pod template, so it can end before the first restart.
+   Wait until each server from the partition on is ready and reports no level at `/varz`.
+   Restart no server by hand before that: it can stop beside one that the StatefulSet restarts, and then two of three servers are down.
+
+4. Read each server again.
+   Restart each server that still reports the level, one at a time, and each once the others are ready.
+   A reload does not take the level away.
+
+There are two ways to restart such a server:
+
+- Delete its pod, where your account may do that.
+
+- Deploy once more with a change of the pod template, and with the partition at that server's number.
+  This also restarts each server with a higher number.
+
+Once no server reports the level, take the partition and `pulumi.com/skipAwait` out together.
+After the second way, this restarts the servers below the partition too, one after another.
 
 **What is normal in the servers' logs.** Neither of these lines is a fault:
 
@@ -3007,16 +3154,19 @@ A server takes a new level only when it starts. While a change of the level roll
 has not restarted refuses the new file with `config reload not supported for AuthCallout`. It keeps the old
 level, and every other old value of the file, until it restarts.
 
-**If the auth service cannot answer after a raise,** new sign-ins fail, and a client that is signed in
-stays so for 15 minutes at most. `broker_nats_callout_login_refused` is 1 on each broker pod that the hub
-refuses. Take the first of these ways that applies:
+**If the auth service cannot answer after a raise,** new sign-ins fail, and a client that is signed in stays so for 15 minutes at most.
+`broker_nats_callout_login_refused` is 1 on each broker pod that the hub refuses.
+While a server still reports no level after the hub's first raise, you can take that raise back, as above.
+Otherwise take the first of these ways that applies:
 
-1. Take the auth service back to a release that still offers the level. This is one apply, and the
-   hub does not change.
-2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
-   auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply. On a hub that has ENVOY_NOTIFICATIONS, this
-   way can apply from level 6 to 5, from 6 or 5 to 4, from 3 to 2, and from 3 or 2 to 1: for every other step only ways 1 and 3 remain.
+1. Take the auth service back to a release that still offers the level.
+   This is one apply, and the hub does not change.
+
+2. Where no such release exists, and "To lower the level" above leaves the step open, lower the level.
+   This way begins with the hub alone, since an auth service that offers the lower level too follows the hub.
+   Take the auth service back after that only if its release does not offer the lower level.
+   Sign-ins then fail until this second apply.
+
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose

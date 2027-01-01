@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -89,10 +89,7 @@
+ 	if project == contracts.NoProject {
+ 		project = ""
+ 	}
+-	protected, err := frameprojects.ProtectedProjects(message.Frame.Data())
+-	if err != nil {
+-		return Form{}, fmt.Errorf("copyform: the message at %d: %w", message.Seq, err)
+-	}
++	protected, _ := frameprojects.ProtectedProjects(message.Frame.Data())
+ 	return Form{
+ 		message:  message,
+ 		envelope: envelope,

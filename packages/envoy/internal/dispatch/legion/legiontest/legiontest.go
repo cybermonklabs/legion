@@ -98,11 +98,9 @@ const person = `{"kind":"user","id":"alice"}`
 // the hours an open issue has run are the hours the caller's own computation measures. An empty
 // Project takes the package's own, and a zero Now takes this moment.
 //
-// The other fields are off where zero, and a Spec that sets none of them writes the history every
-// golden file of this change was recorded over, row for row. They shape the history a check of
-// the eval registry's Legion measures reads, which needs a window before the project's first
-// observation and one after it, finished issues that sat parked, merged pull requests and filings
-// of every class.
+// The other fields are off where zero. They shape the history a check of the eval registry's Legion
+// measures reads, which needs a window before the project's first observation and one after it,
+// finished issues that sat parked, merged pull requests and filings of every class.
 type Spec struct {
 	Project string
 	Trees   int
@@ -131,8 +129,7 @@ type Spec struct {
 	// implementing again for the reviewed one.
 	InBacklogOrIcebox bool
 	// Merged gives each issue the merger closes (each root and its implemented and reviewed
-	// children) a merged pull request naming it, merged an hour before its close, which
-	// metrics reads as Issue.MergedAt.
+	// children) a merged pull request naming it, merged an hour before its close.
 	Merged bool
 	// Filings has each tree's Legion sessions file one issue of each class metric 4 counts besides
 	// the architect's own at design (metrics.ClassInTreeAtDesign): the implemented child's

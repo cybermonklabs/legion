@@ -9,13 +9,12 @@ import tempfile
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from dispatch_read import (DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, program_wrong,
                            read_items)
-from quality_run import block_reference
+from quality_run import block_reference, parse_time
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
 
@@ -259,7 +258,7 @@ class ItemReads:
         if stamp is None:
             return None
         try:
-            at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            at = parse_time(stamp)
             if at.tzinfo is not None:
                 return at
         except (AttributeError, ValueError):
@@ -377,14 +376,7 @@ class ItemReads:
 
     def _cache(self, target, payload):
         self.cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.cache, delete=False) as stream:
-            temporary = Path(stream.name)
-            try:
-                json.dump(payload, stream)
-                stream.close()
-                temporary.replace(target)
-            finally:
-                temporary.unlink(missing_ok=True)
+        write_whole(target, lambda stream: json.dump(payload, stream))
 
     def text_sources(self, key):
         """The item keys whose text the judge text of key may hold, or None when Dispatch does not have it."""
@@ -539,6 +531,19 @@ def _block_excerpt(text, blocks, block_sha256):
         return None
     start = max(0, min(offset + width // 2 - 750, len(text) - 1500))
     return text[start:start + 1500]
+
+
+def write_whole(path, write):
+    """Write the file at path whole or not at all: write fills a temporary file beside it, which then
+    replaces it, so a write cut off part way leaves the previous file as it was."""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            write(stream)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def write_artifact(issue, name, path, *, token=None, quiet=False):

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -293,6 +294,10 @@ type pageView struct {
 // Each other pending record is read for the person the same way, though the list just showed it
 // them: a record whose secret the policy tagged with a private project since the list read it is
 // left off, never printed with a project nobody asked whether they may see.
+//
+// Everything that the page shows is one decision (projectaccess.Settle), the person's member kind
+// included: however long its reads take, a loss of access that the broker learns of before the page is
+// written takes from it what the person lost. A page that losses overtake twice answers 503.
 func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session) {
 	id := r.PathValue("record")
 	if !record.ValidID(id) {
@@ -304,86 +309,178 @@ func (p *Page) ServeRecord(w http.ResponseWriter, r *http.Request, sess Session)
 		p.beginSignIn(w, r, id, "", switching)
 		return
 	}
-	if !p.mayShowRecords(w, r, sess, id, switching) {
-		return
-	}
-	detail, err := p.cfg.Machine.ReadRecordFor(r.Context(), id, sess.Login)
-	unanswered := errors.Is(err, requests.ErrProjectAccessUnavailable)
-	switch {
-	case unanswered:
-		slog.Warn("approval page: Dispatch could not say whether the person may see the request", "record", id, "login", sess.Login, "error", err)
-		detail = requests.RecordDetail{RecordID: id}
-	case errors.Is(err, pgx.ErrNoRows):
-		m := say("No such request", "The secrets broker has no credential request "+id+".")
-		m.Login = sess.Login
-		writeMessage(w, http.StatusNotFound, codeRecordNotFound, m)
-		return
-	case err != nil:
-		writeUnavailable(w, "read the request", err)
-		return
-	}
 	if switching {
-		p.beginSignIn(w, r, id, approverHint(detail.Approver), true)
+		p.signInFrom(w, r, sess, id)
 		return
 	}
-
-	now := time.Now()
-	main, status := unansweredView(id), http.StatusServiceUnavailable
-	if !unanswered {
-		main, status = p.recordView(detail, sess.Login, now), http.StatusOK
+	shows, err := projectaccess.Settle(r.Context(), func(ctx context.Context) (shownPage, error) {
+		return p.gather(ctx, r.URL.Query(), id, sess.Login)
+	})
+	if err != nil {
+		writeUnshown(w, r, sess, id, err)
+		return
 	}
-	view := pageView{
-		chrome:          chrome{Title: "Approve a secret request", Login: sess.Login, Record: id},
+	view, status := shows.view, http.StatusOK
+	if shows.own.unanswered != nil {
+		logUnanswered(id, sess.Login, shows.own.unanswered)
+		status = http.StatusServiceUnavailable
+	}
+	if len(shows.printed) > 0 {
+		if view.Form, err = pageForm(sess.secret, time.Now().Add(tokenLifetime).Unix(), shows.printed, shows.digests); err != nil {
+			writeUnavailable(w, "sign the page's decision form", err)
+			return
+		}
+	}
+	if len(shows.printed) > 1 {
+		view.ApproveAll = shows.printed
+	}
+	writePage(w, status, "record.html", view)
+}
+
+// signInFrom starts the sign-in of somebody else from the page of record id, which sess's person opened.
+// It names the record's approver where the page would show sess's person the record.
+func (p *Page) signInFrom(w http.ResponseWriter, r *http.Request, sess Session, id string) {
+	own, err := projectaccess.Settle(r.Context(), func(ctx context.Context) (ownRecord, error) {
+		return p.readOwn(ctx, id, sess.Login)
+	})
+	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, new(*unread)) {
+		writeUnshown(w, r, sess, id, err)
+		return
+	}
+	if own.unanswered != nil {
+		logUnanswered(id, sess.Login, own.unanswered)
+	}
+	p.beginSignIn(w, r, id, approverHint(own.detail.Approver), true)
+}
+
+func logUnanswered(id, login string, err error) {
+	slog.Warn("approval page: Dispatch could not say whether the person may see the request", "record", id, "login", login, "error", err)
+}
+
+// ownRecord is the record that a page's address names. Where unanswered is set Dispatch could not say
+// whether the reader may see it, and detail holds its id alone.
+type ownRecord struct {
+	detail     requests.RecordDetail
+	unanswered error
+}
+
+// readOwn reads record id for login, once the page may show login a secret request at all. Each of its
+// errors shows nothing of any record (writeUnshown), pgx.ErrNoRows for a record that login may not see.
+func (p *Page) readOwn(ctx context.Context, id, login string) (ownRecord, error) {
+	if err := p.mayShowRecords(ctx, login); err != nil {
+		return ownRecord{}, err
+	}
+	detail, err := p.cfg.Machine.ReadRecordFor(ctx, id, login)
+	switch {
+	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+		return ownRecord{detail: requests.RecordDetail{RecordID: id}, unanswered: err}, nil
+	case errors.Is(err, pgx.ErrNoRows):
+		return ownRecord{}, err
+	case err != nil:
+		return ownRecord{}, &unread{"read the request", err}
+	}
+	return ownRecord{detail: detail}, nil
+}
+
+// shownPage is what a page shows: its view without the decision forms, and the records that the forms
+// name, each with the digest of the scope that the page prints.
+type shownPage struct {
+	own     ownRecord
+	view    pageView
+	printed []string
+	digests map[string]string
+}
+
+// gather reads everything that the page of record id shows login. It writes nothing to the caller, since a
+// loss of access has it run again (projectaccess.Settle).
+func (p *Page) gather(ctx context.Context, query url.Values, id, login string) (shownPage, error) {
+	own, err := p.readOwn(ctx, id, login)
+	if err != nil {
+		return shownPage{}, err
+	}
+	now := time.Now()
+	main := unansweredView(id)
+	if own.unanswered == nil {
+		main = p.recordView(own.detail, login, now)
+	}
+	shows := shownPage{own: own, digests: make(map[string]string), view: pageView{
+		chrome:          chrome{Title: "Approve a secret request", Login: login, Record: id},
 		Records:         []recordView{main},
 		MachineLoginURL: p.cfg.MachineLoginURL,
+	}}
+	if shows.view.Outcomes, err = p.outcomes(ctx, query.Get("decided"), query.Get("refused"), login, now, own.detail, own.unanswered != nil); err != nil {
+		return shownPage{}, &unread{"read the decided requests", err}
 	}
-	if view.Outcomes, err = p.outcomes(r.Context(), r.URL.Query().Get("decided"), r.URL.Query().Get("refused"), sess.Login, now, detail, unanswered); err != nil {
-		writeUnavailable(w, "read the decided requests", err)
-		return
-	}
-	var printed []string
-	digests := make(map[string]string)
 	if main.Buttons {
-		printed = append(printed, id)
-		digests[id] = detail.ScopeDigest
+		shows.printed = append(shows.printed, id)
+		shows.digests[id] = own.detail.ScopeDigest
 	}
-	pending, err := p.cfg.Machine.PendingForApprover(r.Context(), sess.Login, requests.PendingStates{})
+	pending, err := p.cfg.Machine.PendingForApprover(ctx, login, requests.PendingStates{})
 	if err != nil {
-		writeUnavailable(w, "list the pending requests", err)
-		return
+		return shownPage{}, &unread{"list the pending requests", err}
 	}
 	for _, s := range pending {
 		if s.Kind != record.KindAgentSecret || s.RecordID == id {
 			continue
 		}
-		if len(printed) == maxRecords {
-			view.Unshown++
+		if len(shows.printed) == maxRecords {
+			shows.view.Unshown++
 			continue
 		}
-		other, err := p.cfg.Machine.ReadRecordFor(r.Context(), s.RecordID, sess.Login)
+		other, err := p.cfg.Machine.ReadRecordFor(ctx, s.RecordID, login)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows), errors.Is(err, requests.ErrProjectAccessUnavailable):
 			continue
 		case err != nil:
-			writeUnavailable(w, "read a pending request", err)
-			return
+			return shownPage{}, &unread{"read a pending request", err}
 		}
-		if v := p.recordView(other, sess.Login, now); v.Buttons {
-			view.Records = append(view.Records, v)
-			printed = append(printed, v.ID)
-			digests[v.ID] = other.ScopeDigest
-		}
-	}
-	if len(printed) > 0 {
-		if view.Form, err = pageForm(sess.secret, now.Add(tokenLifetime).Unix(), printed, digests); err != nil {
-			writeUnavailable(w, "sign the page's decision form", err)
-			return
+		if v := p.recordView(other, login, now); v.Buttons {
+			shows.view.Records = append(shows.view.Records, v)
+			shows.printed = append(shows.printed, v.ID)
+			shows.digests[v.ID] = other.ScopeDigest
 		}
 	}
-	if len(printed) > 1 {
-		view.ApproveAll = printed
+	return shows, nil
+}
+
+// unread is a read that failed while the page was gathered. op says which, in the words of
+// writeUnavailable. It does not unwrap, so a cause is never taken for an answer about the page's own record.
+type unread struct {
+	op  string
+	err error
+}
+
+func (u *unread) Error() string { return u.op + ": " + u.err.Error() }
+
+var errRestrictedViewer = errors.New("approval page: Dispatch calls the person a restricted member")
+
+// writeUnshown answers for a page that shows nothing of any record, for err, an error of readOwn, of gather
+// or of their Settle. Only an unread is a fault of the page's own and writes an ERROR line: Dispatch not
+// answering for the person's member kind is none, and nor are losses of access that overtook the page twice.
+func writeUnshown(w http.ResponseWriter, r *http.Request, sess Session, id string, err error) {
+	var failed *unread
+	switch {
+	case errors.As(err, &failed):
+		writeUnavailable(w, failed.op, failed.err)
+	case errors.Is(err, pgx.ErrNoRows):
+		m := say("No such request", "The secrets broker has no credential request "+id+".")
+		m.Login = sess.Login
+		writeMessage(w, http.StatusNotFound, codeRecordNotFound, m)
+	case errors.Is(err, errRestrictedViewer):
+		m := say("Not yours to decide", restrictedViewer)
+		m.Login, m.Record = sess.Login, id
+		writeMessage(w, http.StatusForbidden, codeRestrictedViewer, m)
+	case errors.Is(err, projectaccess.ErrOvertaken):
+		slog.Warn("approval page: losses of access overtook the page twice", "record", id, "login", sess.Login, "error", err)
+		writeMessage(w, http.StatusServiceUnavailable, "", unavailable("read the request"))
+	default:
+		if r.Context().Err() == nil {
+			slog.Warn("approval page: Dispatch could not say whether the person may decide secret requests", "login", sess.Login, "error", err)
+		}
+		m := say("Unavailable", kindUnreadViewer)
+		m.Login, m.Record = sess.Login, id
+		writeMessage(w, http.StatusServiceUnavailable, "", m)
 	}
-	writePage(w, status, "record.html", view)
 }
 
 // The words of the page that shows a signed-in person no secret request (mayShowRecords). The 403
@@ -395,40 +492,22 @@ const (
 	kindUnreadViewer = "The secrets broker could not ask Dispatch whether you may decide secret requests, so this page shows you none, nor what became of a decision you made. Try again shortly."
 )
 
-// mayShowRecords reports whether the page may show sess's person a secret request at all, and
-// otherwise answers for it, having read no record: a person Dispatch calls a restricted member is
-// refused 403 NOT_APPROVER, and one whose member kind the broker cannot learn 503, which writes no
-// ERROR line, since Dispatch not answering is no fault of the page's. A person refused here who
-// asks to sign in as someone else (switching) is sent to sign in, naming no login_hint: the
-// record that would name one is not read. The person's kind is read as the decision reads it
-// (requests.Machine.DecidesSecrets), so a page that shows a request offers a decision that reads
-// the same answer while it is young, and within projectaccess.RelayedReadBound on the page's clock
+// mayShowRecords is nil where the page may show login a secret request at all. It is errRestrictedViewer for
+// a person Dispatch calls a restricted member, and the *projectaccess.MemberKindUncheckable of a kind that
+// the broker cannot learn. A person refused here who asks to sign in as someone else is sent to sign in,
+// naming no login_hint: the record that would name one is not read. The person's kind is read as the
+// decision reads it (requests.Machine.DecidesSecrets), so a page that shows a request offers a decision that
+// reads the same answer while it is young, and within projectaccess.RelayedReadBound on the page's clock
 // (pageClock), so a Dispatch that does not answer leaves the person waiting no longer than a route
 // Dispatch relays: one call to Dispatch may take longer.
-func (p *Page) mayShowRecords(w http.ResponseWriter, r *http.Request, sess Session, id string, switching bool) bool {
-	read, cancel := p.pageClock().WithTimeout(r.Context(), projectaccess.RelayedReadBound)
-	decides, err := p.cfg.Machine.DecidesSecrets(read, sess.Login)
-	cancel()
-	if err == nil && decides {
-		return true
+func (p *Page) mayShowRecords(ctx context.Context, login string) error {
+	read, cancel := p.pageClock().WithTimeout(ctx, projectaccess.RelayedReadBound)
+	defer cancel()
+	decides, err := p.cfg.Machine.DecidesSecrets(read, login)
+	if err == nil && !decides {
+		return errRestrictedViewer
 	}
-	if switching {
-		p.beginSignIn(w, r, id, "", true)
-		return false
-	}
-	if err != nil {
-		if r.Context().Err() == nil {
-			slog.Warn("approval page: Dispatch could not say whether the person may decide secret requests", "login", sess.Login, "error", err)
-		}
-		m := say("Unavailable", kindUnreadViewer)
-		m.Login, m.Record = sess.Login, id
-		writeMessage(w, http.StatusServiceUnavailable, "", m)
-		return false
-	}
-	m := say("Not yours to decide", restrictedViewer)
-	m.Login, m.Record = sess.Login, id
-	writeMessage(w, http.StatusForbidden, codeRestrictedViewer, m)
-	return false
+	return err
 }
 
 // restrictedDecider reports whether Dispatch calls login, the page's signed-in person, a

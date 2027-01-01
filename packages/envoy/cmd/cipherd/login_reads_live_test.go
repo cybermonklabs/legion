@@ -52,16 +52,28 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 	}
 }
 
+// requireNoFailedRead allows one late read for each sign-in that a slow machine refused path_try_again, as
+// the test then signs in again. The path and the project list each have a limit, so that read is either one.
 func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
 		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row", "end no_answer"}
-	want := map[string]float64{"path no_answer": s.unreadPaths(t)}
-	counts := s.reads(t)
+	late := map[string]bool{"path no_answer": true, "project_list no_answer": true}
+	refused, counts := s.unreadPaths(t), s.reads(t)
+	unread := 0.0
 	for _, pair := range failed {
-		if count, stands := counts[pair]; !stands || count != want[pair] {
-			t.Errorf("%s the count of %s is %v (it stands: %t), want %v", when, pair, count, stands, want[pair])
+		count, stands := counts[pair]
+		switch {
+		case !stands:
+			t.Errorf("%s the count of %s does not stand", when, pair)
+		case late[pair]:
+			unread += count
+		case count != 0:
+			t.Errorf("%s the count of %s is %v, want 0", when, pair, count)
 		}
+	}
+	if unread != refused {
+		t.Errorf("%s the counts of path and project_list no_answer add up to %v, want %v, one for each sign-in refused path_try_again", when, unread, refused)
 	}
 }
 

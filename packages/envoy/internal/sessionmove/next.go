@@ -64,8 +64,9 @@ type Outcome struct {
 }
 
 // Taken is the record after an answer, and what follows for the run. Again says that the same request
-// has to be sent once more, Waits what it waits for where that is not the end of the old logins, Person why the record stays open until a person has acted, Forward that the
-// old path has ended, so there is no way back any more, and Why why the session ends on the old side.
+// has to be sent once more, Waits what it waits for where that is not the end of the old logins, Person
+// why the record stays open until a person has acted, Forward that the old path has ended, so there is
+// no way back any more, and Why why the session ends on the old side.
 type Taken struct {
 	Record  native.Transfer
 	Again   bool

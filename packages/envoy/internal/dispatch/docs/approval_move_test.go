@@ -73,6 +73,35 @@ func openStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 	})
 }
 
+func openIssueAsk(t *testing.T, database *store.Store, issue string, new asks.New) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the ask of %s: %v", issue, err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := queueWrites(ctx, tx)
+	lock, err := store.HoldOwner(ctx, tx, store.IssueOwner(issue))
+	if err != nil {
+		t.Fatalf("take issue %s's owner lock: %v", issue, err)
+	}
+	new.IssueKey = &issue
+	ask, opened, err := asks.Open(joined, ledger.Asks, lock, new)
+	if err != nil {
+		t.Fatalf("open the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		return opened.Append(b, events.NewBroker(), func(model.Event) {})
+	}); err != nil {
+		t.Fatalf("queue the event of the ask of %s: %v", issue, err)
+	}
+	if err := ledger.Commit(joined); err != nil {
+		t.Fatalf("commit the ask of %s: %v", issue, err)
+	}
+	return ask.ID
+}
+
 func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID string, number int, markdown string) []model.Event {
 	t.Helper()
 	ctx := context.Background()
