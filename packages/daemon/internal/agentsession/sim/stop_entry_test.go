@@ -1,4 +1,4 @@
-//go:build simstop
+//go:build linux && simstop
 
 package sim
 

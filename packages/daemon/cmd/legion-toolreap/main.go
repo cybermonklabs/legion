@@ -1,3 +1,5 @@
+//go:build linux
+
 // Command legion-toolreap is the independent supervisor of one executor generation's tool
 // processes. The executor starts it, drives it over a unix socket, and may die and come back: the
 // reaper keeps every child it started and tells a reconnecting executor what it still owns.
