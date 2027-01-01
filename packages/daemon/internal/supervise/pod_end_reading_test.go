@@ -118,7 +118,7 @@ func (h *harness) wantNothingCharged(when string) {
 	}
 }
 
-func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorkerOrHoldsTheController(t *testing.T) {
+func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdExhaustsAWorkerOrHoldsTheController(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, kind := range outsideEndClaims {
@@ -144,11 +144,11 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorke
 				}
 				return
 			}
-			h.wantState(StateFailed)
-			// The third death fails the claim on its deaths before its relaunch charges a third launch failure.
+			h.wantState(StateExhausted)
+			// The third death ends the worker's claim on its deaths before its relaunch charges a third launch failure.
 			if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 2, Deaths: 3}) || got.FailureCause != CauseDied ||
 				got.Failure != "deaths with work outstanding ran out" {
-				t.Fatalf("the failed claim carries budgets %+v, cause %q and failure %q, want budgets %+v, cause %q and failure %q",
+				t.Fatalf("the exhausted claim carries budgets %+v, cause %q and failure %q, want budgets %+v, cause %q and failure %q",
 					got.Budgets, got.FailureCause, got.Failure, Budgets{LaunchFailures: 2, Deaths: 3}, CauseDied, "deaths with work outstanding ran out")
 			}
 		})

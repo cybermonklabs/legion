@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -23,7 +24,18 @@ type Store struct {
 	controllerPublish  atomic.Pointer[controllerPublication]
 	leftSessionsQueued atomic.Pointer[func(issue string)]
 	workerEvents       atomic.Pointer[func(context.Context, pgx.Tx, workerevent.Event) error]
+	architectFailures  atomic.Pointer[architectFailurePublication]
 	releasing          sync.Map
+}
+
+type architectFailurePublication struct {
+	limit int
+	queue func(context.Context, pgx.Tx, supervise.Claim) error
+}
+
+// PublishArchitectFailures queues a notice in the transaction that records a crossing of the launch failure limit.
+func (s *Store) PublishArchitectFailures(limit int, queue func(context.Context, pgx.Tx, supervise.Claim) error) {
+	s.architectFailures.Store(&architectFailurePublication{limit: limit, queue: queue})
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
