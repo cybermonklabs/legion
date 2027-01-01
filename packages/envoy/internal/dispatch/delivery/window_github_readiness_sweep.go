@@ -106,7 +106,7 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 		observations := make([]windowReadinessSubject, 0, len(pulls))
 		for _, p := range pulls {
 			cost.readinessSubjects++
-			if scope.candidate(p) {
+			if scope.candidate(p) || scope.readsReviewCheckPolicy(p) {
 				cost.readinessCandidates++
 				candidates = append(candidates, p.Number)
 				listed[p.Number] = scope.censusHead(p)
@@ -335,6 +335,15 @@ func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	return ok && task.head == p.Head && task.base == p.BaseRef
 }
 
+func (repo windowReadinessRepo) readsReviewCheckPolicy(p windowGitHubPull) bool {
+	task, ok := repo.taskSubjects[p.Number]
+	repositoryID, pullID := p.readinessPullIDs()
+	return ok && p.State == "OPEN" && p.Mergeable != "CONFLICTING" &&
+		windowReviewDecision(p.ReviewDecision) == "REVIEW_REQUIRED" && windowReadinessRulesRef(p) != "" &&
+		task.head == p.Head && task.base == p.BaseRef &&
+		repositoryID > 0 && pullID > 0 && task.repositoryID == repositoryID && task.pullID == pullID
+}
+
 type windowReadinessSubject struct {
 	pull    windowGitHubPull
 	started time.Time
@@ -480,6 +489,9 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 			repositoryID > 0 && pullID > 0 && repositoryID == task.repositoryID && pullID == task.pullID &&
 			o.RepositoryID == repositoryID && o.PullID == pullID
 	}
+	if repo.readsReviewCheckPolicy(p) {
+		return o.Rules != nil && o.HeadChecks != nil
+	}
 	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
 		return true
 	}
@@ -526,6 +538,12 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		where f.repo = $1 and f.number = $2 for update of f`,
 		repo.full, p.Number, observed).Scan(&held, &fence, &invalidated, &settlement, &checkVersion, &policyAt); err != nil {
 		return false, err
+	}
+	if p.State == "MERGED" && held != nil && held.Rules != nil && held.Head == p.Head && held.BaseRef == p.BaseRef {
+		repositoryID, pullID := p.readinessPullIDs()
+		if repositoryID > 0 && pullID > 0 && held.RepositoryID == repositoryID && held.PullID == pullID {
+			return true, tx.Commit(ctx)
+		}
 	}
 	if (invalidated != nil && !started.After(*invalidated)) || (policyAt != nil && !started.After(*policyAt)) {
 		_, native := repo.taskSubjects[p.Number]

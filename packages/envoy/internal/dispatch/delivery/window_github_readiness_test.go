@@ -1353,6 +1353,46 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	}
 }
 
+func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	const repositoryID, pullID = 101, 701
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := windowReadinessRepo{windowRepo: repo, trunk: "main", taskSubjects: map[int]windowReadinessTaskSubject{
+		7: {head: "head-7", base: "main", repositoryID: repositoryID, pullID: pullID},
+	}}
+	p := readinessTestPull("UNKNOWN", "base")
+	p["reviewDecision"], p["fullDatabaseId"] = "REVIEW_REQUIRED", pullID
+	p["repository"] = map[string]any{"fullDatabaseId": repositoryID}
+	fake.direct[7] = p
+	read := func() {
+		t.Helper()
+		uncovered, err := r.readReadinessBatch(ctx, scope, []int{7}, nil, &windowPassCost{})
+		if err != nil || len(uncovered) != 0 {
+			t.Fatalf("read the native pull's checks: uncovered %v, error %v", uncovered, err)
+		}
+	}
+	requirePolicy := func() {
+		t.Helper()
+		var got *mergewindow.GitHubReadiness
+		err := r.pool.QueryRow(ctx, `select github_readiness from pull_request_window_facts
+			where repo = $1 and number = 7`, repo.full).Scan(&got)
+		if err != nil || got == nil || got.Rules == nil || !got.Rules.Checks.Read ||
+			got.RepositoryID != repositoryID || got.PullID != pullID || !got.NonCandidate {
+			t.Fatalf("the native pull's check policy was not retained: %+v, %v", got, err)
+		}
+	}
+	read()
+	requirePolicy()
+	p["state"] = "MERGED"
+	read()
+	requirePolicy()
+}
+
 // TestGitHubReadinessBasePushPreservesHeadEvidence masks the test merge on a base
 // push without masking the head rollup, rules or review.
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {

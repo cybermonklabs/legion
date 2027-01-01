@@ -231,13 +231,13 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			return err
 		}
 		p.GitHubReadiness = readiness.forPull(p, configured, baseCurrent, policyCurrent)
-		currentReadiness := facts.latest && configured && baseCurrent && readiness != nil &&
-			readiness.Head == p.Head && readiness.BaseRef == p.Base &&
-			!readiness.ReadAt.IsZero() && (conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) &&
+		sameReadinessSubject := facts.latest && configured && readiness != nil &&
+			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
-		facts.currentConflict = currentReadiness && latestIdentity && readiness.Conflict == "CONFLICTING"
-		if currentReadiness && policyCurrent && !readiness.NonCandidate && readiness.Rules != nil && readiness.Rules.Checks.Read {
+		facts.currentConflict = sameReadinessSubject && latestIdentity && baseCurrent &&
+			(conflictInvalidatedAt == nil || readiness.ReadAt.After(*conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
+		if sameReadinessSubject && policyCurrent && readiness.Rules != nil && readiness.Rules.Checks.Read {
 			facts.reviewCheckPolicy = readiness
 		}
 		w.addPull(p, facts)

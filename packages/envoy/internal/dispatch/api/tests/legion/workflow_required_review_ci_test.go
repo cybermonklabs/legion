@@ -17,13 +17,17 @@ import (
 
 func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		required  string
-		readiness string
-		decision  report.TaskDecision
+		name            string
+		required        string
+		readiness       string
+		decision        report.TaskDecision
+		approvalMissing bool
+		mergeBeforeCI   bool
 	}{
-		{"known empty requirements", `[]`, report.GitHubReadinessYes, report.TaskPass},
-		{"known required check with an empty rollup", `["ci-ok"]`, report.GitHubReadinessUnknown, report.TaskWaiting},
+		{name: "known empty requirements", required: `[]`, readiness: report.GitHubReadinessYes, decision: report.TaskPass},
+		{name: "known required check with an empty rollup", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting},
+		{name: "GitHub approval is required", required: `["ci-ok"]`, readiness: report.GitHubReadinessNo, decision: report.TaskWaiting, approvalMissing: true},
+		{name: "pull merged before its required check ended", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting, mergeBeforeCI: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
@@ -38,16 +42,20 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 			apitest.SeedExec(t, r.Database, "record the protected base as current", `
 				insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())
 				on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, mergewindowtest.Repo, r.base)
+			reviewState := "NONE"
+			if tc.approvalMissing {
+				reviewState = "REVIEW_REQUIRED"
+			}
 			apitest.SeedExec(t, r.Database, "observe effective policy and an empty rollup at the pull's current head", `
 				insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 				values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main', 'base', $4::text,
-				    'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0,
+				    'conflict', 'MERGEABLE', 'review', $8::text, 'open_review_requests', 0, 'non_candidate', $9::boolean,
 				    'read_at', clock_timestamp(), 'repository_id', $5::bigint, 'pull_id', $6::bigint,
 				    'rules', jsonb_build_object('ref', 'main', 'required', $7::jsonb, 'checks', jsonb_build_object('read', true),
 				        'reviews', jsonb_build_object('approvals', 0), 'policy_at', (select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1)),
 				    'head_checks', jsonb_build_object('commit', $3::text, 'contexts', '[]'::jsonb)))
 				on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
-				mergewindowtest.Repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required)
+				mergewindowtest.Repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required, reviewState, tc.approvalMissing)
 			workflow := r.Workflow(t)
 			pull := workflow.Pull(mergewindowtest.Repo, number)
 			if pull == nil || pull.GitHubReadiness == nil || pull.GitHubReadiness.Head != head || pull.GitHubReadiness.State != tc.readiness {
@@ -82,6 +90,31 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 					}
 				}
 				t.Fatal("the review still owed a check-state read after five rounds")
+			}
+			if tc.mergeBeforeCI {
+				merge := r.Commit(t, head, "Merge the reviewed change", map[string]string{"merged.txt": "merged\n"})
+				r.writeFact(t, number, "authored-work", head, "merged", merge)
+				apitest.SeedExec(t, r.Database, "advance the base to the merge", `
+					update workflow_task_readiness_base_tips set sha = $2, observed_at = clock_timestamp()
+					where repo = $1 and base_ref = 'main'`, mergewindowtest.Repo, merge)
+				workflow := r.Workflow(t)
+				pull := workflow.Pull(mergewindowtest.Repo, number)
+				if pull == nil || pull.State != "merged" || pull.Head != head {
+					t.Fatalf("the pull must be merged at the reviewed head: %+v", pull)
+				}
+			}
+			if tc.approvalMissing {
+				apitest.SeedExec(t, r.Database, "observe the required check ending in the GitHub rollup", `
+					update pull_request_window_facts
+					set github_readiness = jsonb_set(github_readiness, '{head_checks,contexts}',
+					    '[{"name":"ci-ok","run":9511,"state":"COMPLETED"}]'::jsonb)
+					where repo = $1 and number = $2`, mergewindowtest.Repo, number)
+				settle()
+				got := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
+				if got.Decision != report.TaskPass || !got.PassStands || got.Report == nil || got.Report.ID != review.ID {
+					t.Fatalf("the GitHub rollup did not settle the original review: decision %q, checks %+v", got.Decision, got.ReviewChecks)
+				}
+				return
 			}
 			ci := cieventstest.New(t, r.Database.Pool)
 			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "unrelated", ID: 9501, SuiteID: 9500, Conclusion: "success"})

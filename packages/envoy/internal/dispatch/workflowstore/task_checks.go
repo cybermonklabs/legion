@@ -468,11 +468,14 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 			if err != nil {
 				return nil, err
 			}
-			required := w.unfinishedReviewChecks(pull, head, held)
-			if !held.Known && saved != report.TaskWaiting && len(required) == 0 {
+			required, hasRequiredResult := w.unfinishedReviewChecks(pull, head, held)
+			if !held.Known && saved != report.TaskWaiting && len(required) == 0 && !hasRequiredResult {
 				continue
 			}
 			read.Reason, read.Checks = reviewCheckReason(held)
+			if !held.Known && hasRequiredResult {
+				read.Reason = "checks_complete"
+			}
 			if len(required) != 0 {
 				if read.Reason != "checks_pending" {
 					read.Reason, read.Checks = "checks_unread", nil
@@ -489,10 +492,10 @@ func (w *TaskWorkflow) readReviewChecks(ctx context.Context, q store.Queryer, a 
 	return reads, nil
 }
 
-func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held ReviewCIEvidence) []string {
+func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held ReviewCIEvidence) ([]string, bool) {
 	policy := w.pullFacts(pull).reviewCheckPolicy
 	if policy == nil || policy.Head != head {
-		return nil
+		return nil, false
 	}
 	observed := make([]taskPullCheck, 0, len(held.Runs)+len(held.Statuses))
 	for _, run := range held.Runs {
@@ -505,7 +508,13 @@ func (w *TaskWorkflow) unfinishedReviewChecks(pull *TaskPull, head string, held 
 	for _, status := range held.Statuses {
 		observed = append(observed, taskPullCheck{Name: status.Context, State: strings.ToUpper(string(status.State)), At: status.CreatedAt})
 	}
-	return policy.unfinishedRequiredChecks(observed)
+	var hasRequiredResult bool
+	if policy.HeadChecks != nil && policy.HeadChecks.Commit == head {
+		hasRequiredResult = slices.ContainsFunc(policy.HeadChecks.Contexts, func(check taskPullCheck) bool {
+			return !checknames.DispatchWritten(check.Name) && slices.Contains(policy.Rules.Required, check.Name)
+		})
+	}
+	return policy.unfinishedRequiredChecks(observed), hasRequiredResult
 }
 
 func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
