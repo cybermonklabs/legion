@@ -1,6 +1,8 @@
 {
   "pi_envoy": {
     "npm": ["@sjawhar/pi-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-envoy.sh",
     "patch_paths": [
       "skills/agent-secrets/",
       "skills/asd-ste100/",
@@ -47,6 +49,8 @@
   },
   "pi_legion": {
     "npm": ["@sjawhar/pi-legion"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-legion.sh",
     "patch_paths": [
       "skills/legion-fast-feedback/",
       "skills/legion-plan-review/",
@@ -85,6 +89,8 @@
   },
   "pi_dispatch": {
     "npm": ["@sjawhar/pi-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-pi-dispatch.sh",
     "patch_paths": [
       "skills/asd-ste100/",
       "skills/asking-well/",
@@ -104,6 +110,7 @@
       "plugins/pi-dispatch/",
       "packages/dispatch-client/",
       "packages/envoy-client/",
+      "packages/pi-shared/",
       "packages/contracts/",
       "packages/cipher-client/",
       "skills/asd-ste100/",
@@ -122,7 +129,37 @@
     ]
   },
   "claude_envoy": {
-    "npm": ["@sjawhar/claude-envoy", "@sjawhar/codex-envoy"],
+    "npm": ["@sjawhar/claude-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-claude.sh",
+    "patch_paths": [
+      "packages/pi-shared/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "packages/pi-legion/agents/",
+      "skills/",
+      "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "packages/claude-envoy/",
+      "packages/pi-shared/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "packages/pi-legion/agents/",
+      "skills/",
+      "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ]
+  },
+  "codex_envoy": {
+    "npm": ["@sjawhar/codex-envoy"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-codex.sh",
     "patch_paths": [
       "packages/pi-shared/",
       "packages/envoy-client/",
@@ -308,6 +345,7 @@
   },
   "pi_cipher": {
     "npm": ["@sjawhar/pi-cipher"],
+    "content_decision": true,
     "patch_paths": [
       "skills/agent-secrets/",
       "scripts/pi-plugin-prepack.sh",
@@ -322,6 +360,7 @@
   },
   "claude_code_cipher": {
     "npm": ["@sjawhar/claude-code-cipher"],
+    "content_decision": true,
     "patch_paths": [
       "skills/agent-secrets/",
       "scripts/fronted-pack-skills.sh",
@@ -336,6 +375,7 @@
   },
   "codex_cipher": {
     "npm": ["@sjawhar/codex-cipher"],
+    "content_decision": true,
     "patch_paths": [
       "skills/agent-secrets/",
       "scripts/fronted-pack-skills.sh",
@@ -346,6 +386,73 @@
       "skills/agent-secrets/",
       "scripts/fronted-pack-skills.sh",
       "scripts/plugin-skills.ts"
+    ]
+  },
+  "claude_code_dispatch": {
+    "npm": ["@sjawhar/claude-code-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-claude-dispatch.sh",
+    "patch_paths": [
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "packages/claude-code-dispatch/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "plugins/host-abi/",
+      "packages/pi-shared/",
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ]
+  },
+  "codex_dispatch": {
+    "npm": ["@sjawhar/codex-dispatch"],
+    "content_decision": true,
+    "pre_build": ".github/scripts/release-pack-prebuild-codex-dispatch.sh",
+    "patch_paths": [
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "plugins/codex-dispatch/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "plugins/host-abi/",
+      "skills/asd-ste100/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/plain-words/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/plugin-skills.ts",
+      "patches/"
     ]
   }
 }

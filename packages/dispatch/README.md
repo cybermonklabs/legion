@@ -24,6 +24,18 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
 
+A scenario lists its endpoints in order, and the first one whose method and path take a request
+answers it, even where that endpoint then refuses the request's query. To answer with a
+scenario's own endpoint in place of one from a shared group, list
+`...replacing(shellEndpoints, ownInbox)` where the scenario would list `...shellEndpoints`
+(`e2e/fake/hidden.ts`): the scenario's own endpoints come first, and a shared one that answers
+paths they do not take still answers those. The report's `hidden` list names each endpoint that
+never answers because one listed before it takes every request it would, with the position and
+the group or scenario of each and how to fix it; the fake also prints each one when it starts.
+`offContract` also names a successful or 304 answer without a header the page needs and the
+contract does not declare: `Dispatch-As-Of` on `GET /api/v2/me/inbox`, or a strong `ETag` on
+`GET /api/v2/comments/{id}/body`.
+
 `bun run ui:shot <route>` checks one page of a running `bun run ui` at desktop size (1440x900) and
 at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
 `bun run ui:shot / --expect Inbox --dark` opens the Inbox in dark mode and prints, for each size,

@@ -45,15 +45,16 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	}
 	// untold logs the end once it is stored, since the transaction of one that is not can run again.
 	untold := func(level slog.Level, why string) (model.CommitComment, error) {
-		return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
+		return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
 			if err := last(ctx, tx); err != nil {
-				return err
+				return time.Time{}, err
 			}
 			if err := tx.Commit(ctx); err != nil {
-				return err
+				return time.Time{}, err
 			}
+			committed := s.Deps.Events.CommitReturned()
 			slog.Log(ctx, level, "dispatch: a delivery to a role ended, and no comment tells of it", append(attrs, "why", why)...)
-			return nil
+			return committed, nil
 		}, nil
 	}
 	switch {
@@ -94,12 +95,13 @@ func (s *Server) QueueUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.E
 	if err != nil {
 		return nil, fmt.Errorf("comment on what was undelivered to role %s: %w", end.Role, err)
 	}
-	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) error {
-		if err := commit(ctx, last); err != nil {
-			return err
+	return func(ctx context.Context, last func(context.Context, pgx.Tx) error) (time.Time, error) {
+		committed, err := commit(ctx, last)
+		if err != nil {
+			return time.Time{}, err
 		}
 		slog.Warn("dispatch: a delivery to a role ended; a comment on its issue or document tells of it", attrs...)
-		return nil
+		return committed, nil
 	}, nil
 }
 
