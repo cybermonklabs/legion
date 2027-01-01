@@ -27,6 +27,7 @@ const notQueued = -1
 type task struct {
 	kind      kind
 	session   string
+	project   string
 	at        time.Time
 	index     int
 	cause     Copy
@@ -41,6 +42,10 @@ type unread struct {
 	look  *task
 	wake  *task
 	woken string
+}
+
+func (u *unread) isWoken(session string) bool {
+	return u.woken == session || u.wake != nil && u.wake.session == session
 }
 
 type schedule struct {
@@ -133,13 +138,16 @@ func (s *schedule) looked(now time.Time, t *task, found seen) *task {
 		of.woken = ""
 		return nil
 	}
-	if of.woken == found.session || of.wake != nil && of.wake.session == found.session {
+	if of.isWoken(found.session) {
 		of.woken = found.session
+		return nil
+	}
+	if !found.hasProject {
 		return nil
 	}
 	s.endWake(now, of.wake)
 	of.woken = found.session
-	of.wake = &task{kind: wake, session: found.session, index: notQueued, cause: t.cause,
+	of.wake = &task{kind: wake, session: found.session, project: found.project, index: notQueued, cause: t.cause,
 		messageID: "legion.wake.fanout." + found.session + "." + id.New()}
 	return of.wake
 }
@@ -199,6 +207,15 @@ func (s *schedule) sent(now time.Time, t *task, isAccepted bool) {
 	default:
 		delete(s.owed, t.session)
 	}
+}
+
+func (s *schedule) dropWake(t *task) {
+	if t.hasEnded {
+		return
+	}
+	t.hasEnded = true
+	of := s.unread[t.cause.Session]
+	of.wake, of.woken = nil, ""
 }
 
 type queue []*task

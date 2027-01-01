@@ -713,7 +713,7 @@ func TestEachCallOfFanoutsGrantCrosses(t *testing.T) {
 		for _, i := range mustAccount(t, l, "FANOUT").ServiceImports {
 			require.Empty(t, i.Alias, i.Subject)
 			imported = append(imported, i.Subject)
-			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects"} {
+			for _, stream := range []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_session_records", "KV_envoy_private_projects", "KV_legion_agents"} {
 				if slices.Contains(strings.Split(i.Subject, "."), stream) {
 					require.Equal(t, containmentHolderAt(step, stream), i.From, i.Subject)
 				}

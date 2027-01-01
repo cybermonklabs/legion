@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,6 +57,17 @@ func TestEachStreamOfTheReadServicesGrantHasItsServers(t *testing.T) {
 		streams = append(streams, call.Target)
 	}
 	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_session_records"}, onNativeServers(t, streams))
+}
+
+func TestEachStreamThatFanoutReadsHasItsServers(t *testing.T) {
+	t.Parallel()
+	var streams []string
+	for _, call := range natsgrant.Fanout().Publish {
+		if stream, isRead := strings.CutPrefix(call, "$JS.API.STREAM.MSG.GET."); isRead {
+			streams = append(streams, stream)
+		}
+	}
+	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records"}, onNativeServers(t, streams))
 }
 
 func TestAStreamWithoutNamedServersIsRefused(t *testing.T) {

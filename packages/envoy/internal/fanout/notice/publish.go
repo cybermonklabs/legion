@@ -25,11 +25,7 @@ type wakeReport struct {
 	At      int64  `json:"at"`
 }
 
-func (n *Notices) publish(ctx context.Context, t *task) error {
-	lanes, err := n.lanes(t)
-	if err != nil {
-		return err
-	}
+func (n *Notices) publish(ctx context.Context, t *task, lanes []string) error {
 	var refused error
 	for _, lane := range lanes {
 		if slices.Contains(t.accepted, lane) {
@@ -44,22 +40,49 @@ func (n *Notices) publish(ctx context.Context, t *task) error {
 	return refused
 }
 
-func (n *Notices) lanes(t *task) ([]string, error) {
-	project, isPrivate, err := n.slice.Project(t.session)
-	if err != nil {
-		return nil, err
+func (n *Notices) lanesOf(ctx context.Context, t *task) ([]string, error) {
+	project := t.project
+	if t.kind == ready {
+		var err error
+		if project, err = n.projectOf(ctx, t.session); err != nil {
+			return nil, err
+		}
 	}
-	if t.kind == wake && project == "" {
+	return n.lanes(t.kind, project)
+}
+
+func (n *Notices) projectOf(ctx context.Context, session string) (string, error) {
+	ctx, cancel := n.clock.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	return n.slice.Project(ctx, session)
+}
+
+func (n *Notices) lanes(of kind, project string) ([]string, error) {
+	if project == "" {
 		return []string{bus.LegionWakeTopic}, nil
 	}
-	lane, err := listenerwire.ProjectWakeSubject(project, isPrivate)
+	private, err := n.slice.PrivateProjects()
 	if err != nil {
 		return nil, err
 	}
-	if t.kind == wake && !isPrivate {
+	name, isPrivate := named(private, project)
+	lane, err := listenerwire.ProjectWakeSubject(name, isPrivate)
+	if err != nil {
+		return nil, err
+	}
+	if of == wake && !isPrivate {
 		return []string{bus.LegionWakeTopic, lane}, nil
 	}
 	return []string{lane}, nil
+}
+
+func named(private []string, project string) (name string, isPrivate bool) {
+	for _, name := range private {
+		if token, err := listenerwire.LegionProjectToken(name); err == nil && token == project {
+			return name, true
+		}
+	}
+	return project, false
 }
 
 func (n *Notices) publishOn(ctx context.Context, t *task, lane string) error {

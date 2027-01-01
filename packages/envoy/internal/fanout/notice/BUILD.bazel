@@ -11,6 +11,7 @@ go_library(
     srcs = [
         "notice.go",
         "presence.go",
+        "projects.go",
         "publish.go",
         "schedule.go",
     ],
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/look",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/legionagents",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/presence",
@@ -48,6 +50,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/legionagents",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
