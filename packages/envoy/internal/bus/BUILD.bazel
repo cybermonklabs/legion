@@ -297,6 +297,7 @@ go_test(
         "keeper_hold_test.go",
         "keeper_test.go",
         "kept_cursor_test.go",
+        "kept_duplicate_test.go",
         "kept_expiry_test.go",
         "kept_hooks_test.go",
         "kept_identity_test.go",
