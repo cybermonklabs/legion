@@ -231,6 +231,8 @@ type DispatchArgs struct {
 	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
 
+	ListenerAlarms *ListenerAlarmsArgs `pulumi:"listenerAlarms,optional"`
+
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
@@ -459,6 +461,9 @@ func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 }
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
+	if input, ok := args.ListenerAlarms.seededInput("listenerAlarms"); ok {
+		return input, true
+	}
 	for _, value := range []struct {
 		input string
 		value string
@@ -1291,6 +1296,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
+		{"listenerAlarms", args.ListenerAlarms != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
 		{"connectionBudget", args.ConnectionBudget != nil},
@@ -1939,6 +1945,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.ClusterOnly != nil && *args.ClusterOnly {
 		return newDispatchClusterOnlySettings(args)
+	}
+	if err := args.ListenerAlarms.check("listenerAlarms"); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err

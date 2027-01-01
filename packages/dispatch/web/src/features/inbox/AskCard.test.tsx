@@ -2678,7 +2678,7 @@ for (const note of ["", "Looks right to me."]) {
   });
 }
 
-test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
+test("the approval's foot holds Approve while a picture pasted into the note uploads, takes no click like the one on it while held as it frees, and Enter sends the note with it", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-upload-holds-approve" };
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
@@ -2709,6 +2709,9 @@ test("the approval's foot holds Approve while a picture pasted into the note upl
     const withPicture = `${APPROVAL_NOTE} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
     await waitFor(() => expect(box.value).toBe(withPicture));
     await user.click(scope.getByRole("button", { name: "Approve" }));
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
     expect(answer.mock.calls[0]?.[1]).toMatchObject({
       selected: ["Approve"],

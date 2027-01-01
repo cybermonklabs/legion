@@ -2217,6 +2217,29 @@ test("an agent's unread reply shows on its row until its conversation is opened,
   }
 });
 
+test("an Enter held down on an agent's row or on a group's heading presses it once", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({});
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const row = card(region, "Planner").querySelector<HTMLElement>("[data-agent-toggle]");
+    if (row === null) throw new Error("the Planner row has no toggle");
+    const group = groupToggle(region, "needs-you");
+    for (const [toggle, before, after] of [
+      [row, "false", "true"],
+      [group, "true", "false"],
+    ] as const) {
+      expect(toggle).toHaveAttribute("aria-expanded", before);
+      act(() => toggle.focus());
+      await user.keyboard("{Enter>2/}");
+      expect(toggle).toHaveAttribute("aria-expanded", after);
+    }
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("the New replies pill is held while its row is open, and a press on it then changes nothing", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
@@ -2240,6 +2263,8 @@ test("the New replies pill is held while its row is open, and a press on it then
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
     const toggle = planner.querySelector("[data-agent-toggle]");
     const pill = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    expect(pill).toHaveAttribute("data-design-focus");
+    expect(pill).toHaveAccessibleDescription("Replies from Planner you have not read");
     expect(pill).not.toHaveAttribute("aria-disabled");
     act(() => pill.focus());
     await user.keyboard("{Enter}");
@@ -2247,6 +2272,7 @@ test("the New replies pill is held while its row is open, and a press on it then
     await waitFor(() => expect(page.putAgentState).toHaveBeenCalledTimes(1));
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(pill).toHaveAttribute("aria-disabled", "true");
+    expect(pill).toHaveAccessibleDescription("This conversation is open.");
 
     await user.keyboard("{Enter}");
     expect(pill).toHaveFocus();
