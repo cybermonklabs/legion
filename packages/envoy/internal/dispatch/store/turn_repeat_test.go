@@ -86,6 +86,41 @@ func TestAnEditThatRepeatsKeepsItsPlaceAndLoadsAgain(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAWriterPassesARepeatOnlyWhileItsDocumentLoads(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-repeat-pass", defaultTurnLimits)
+	overtaken := true
+	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
+	first, again := newParkedLoad(issues[0], true), newParkedLoad(issues[0], true)
+	first.finish()
+	t.Cleanup(again.finish)
+	attempt := process.granted(process.startLoading(ctx, "the overtaken edit", first.TurnLoad, claimDocuments(issues[0], first.Key, "another")), "the overtaken edit")
+	comment := process.start(turnRequestContext(t), "a comment", lockEach(issues[0]))
+	process.awaitCounts("the comment behind the attempt", turnCounts{inMemory: 1, working: 1})
+	edit := process.start(turnRequestContext(t), "an edit of the other document", claimDocuments(issues[0], "another"))
+	process.awaitCounts("the edit behind the attempt", turnCounts{inMemory: 2, working: 1})
+	if err := attempt.Rollback(ctx); err != nil {
+		t.Fatalf("roll the attempt back: %v", err)
+	}
+	process.awaitCounts("the attempt's place and the writers behind it", turnCounts{inMemory: 2, kept: 1})
+
+	repeated := process.startLoading(ctx, "the repeat", again.TurnLoad, claimDocuments(issues[0], again.Key))
+	testwait.Receive(t, "the repeat to load", again.reached)
+	passed := process.granted(comment, "the comment while the repeat loads")
+	process.awaitCounts("the edit behind the place", turnCounts{inMemory: 1, loading: 1, working: 1, kept: 1})
+	again.finish()
+	process.awaitCounts("the loaded repeat behind the comment", turnCounts{inMemory: 2, working: 1, kept: 1})
+	requireTurnCommit(t, passed)
+	repeat := process.granted(repeated, "the repeat before the edit")
+	process.awaitCounts("the edit behind the repeat", turnCounts{inMemory: 1, working: 1})
+	overtaken = false
+	requireTurnCommit(t, repeat)
+	requireTurnCommit(t, process.granted(edit, "the edit of the other document"))
+	release()
+	process.requireNobodyLeft()
+}
+
 func TestAStepThatRepeatsNoMoreLeavesItsPlace(t *testing.T) {
 	t.Parallel()
 	for _, step := range []struct {
