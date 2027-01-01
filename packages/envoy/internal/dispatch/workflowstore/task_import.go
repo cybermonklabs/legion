@@ -452,7 +452,9 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 	if launch.Session != receipt.Session {
 		return ErrTaskStale
 	}
-	if (attempt.Result || !attempt.Current && receipt.PullRequest != nil) &&
+	// An unselected historical report can name a pull its launch never recorded.
+	hasPlacedPull := launch.Placement != nil && launch.Placement.PullRequest > 0
+	if (attempt.Result || !attempt.Current && receipt.PullRequest != nil && hasPlacedPull) &&
 		!importedResultPullMatches(receipt.PullRequest, launch.Placement) {
 		return ErrTaskStale
 	}
