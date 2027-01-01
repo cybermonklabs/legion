@@ -459,6 +459,9 @@ func TestServerKeepWarmLifecycle(t *testing.T) {
 				default:
 				}
 			}
+			if started := process.startedJobs(t); slices.Contains(started, jobs[jobEmbedderKeepWarm].name) != enabled {
+				t.Errorf("the server started the jobs %q, want its keep-warm among them: %t", started, enabled)
+			}
 			if warming := process.goroutinesIn(t, functionName(embed.KeepWarm)); (len(warming) != 0) != enabled {
 				t.Errorf("%d goroutines of the server run its keep-warm, which is on: %t:\n%s", len(warming), enabled, strings.Join(warming, "\n\n"))
 			}

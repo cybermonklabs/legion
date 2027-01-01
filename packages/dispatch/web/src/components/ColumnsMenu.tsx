@@ -27,7 +27,7 @@ export function ColumnsMenu<TData>({
       size={size}
     >
       {() => (
-        <div className="flex flex-col px-2 xl:any-pointer-coarse:gap-4">
+        <div className="flex flex-col px-2">
           {columns
             .filter((column) => column.getCanHide())
             .map((column) => (

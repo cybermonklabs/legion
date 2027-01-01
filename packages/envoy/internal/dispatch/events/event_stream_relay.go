@@ -135,7 +135,7 @@ type EventStreamRelay struct {
 	gapLimit, keptLimit   int
 	counts                readAheadCounts
 
-	relayTestHooks
+	hooks relayTestHooks
 
 	running duty.Work
 
@@ -188,6 +188,9 @@ func (r *EventStreamRelay) Subscribe(ctx context.Context, buffer int) (RelaySubs
 	return subscription, err
 }
 
+// Callers that come while a run starts wait for that start, by a flight of its own and not by
+// singleflight: after a failed start the next caller tries again on its own context, where
+// singleflight would hand one caller's error to all.
 func (r *EventStreamRelay) join(ctx context.Context, subscribeLocked func(g *relayGeneration)) error {
 	for {
 		r.mu.Lock()
@@ -356,7 +359,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			}
 		}
 		gaps.stop()
-		ended := r.beforeRead()
+		ended := r.hooks.beforeRead()
 		started := timers.Now()
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
@@ -371,7 +374,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		gaps.schedule(safe, gap)
 		r.measureLag(g, timers.Now(), timers.Now().Sub(started))
 		r.readAhead(ctx, g, checkReset)
-		r.runAfterRead(safe, gap)
+		r.hooks.runAfterRead(safe, gap)
 	}
 }
 
@@ -435,7 +438,7 @@ func gapAbove(horizon *Horizon, safe int64) Gap {
 }
 
 func (r *EventStreamRelay) page(ctx context.Context, after, through int64) (page, stored []model.Event, log string, err error) {
-	defer r.beforePage()()
+	defer r.hooks.beforePage()()
 	page, stored, log, err = r.deps.ReadLog(ctx, after, through, r.deps.PageLimit)
 	if err == nil {
 		err = knownEventLog(log)

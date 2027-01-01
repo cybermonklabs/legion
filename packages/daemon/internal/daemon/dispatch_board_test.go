@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -54,7 +56,7 @@ type liveDispatch struct {
 	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
-	rankInputs        dispatch.RankReadSet
+	rankInputs        issues.RankReadSet
 	rankRequests      int
 	heldRank          chan struct{}
 	held              map[string]chan struct{}
@@ -83,6 +85,9 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	refusesListings   bool
+	historyAfterRead  map[string]int64
+	historyRead       map[string]bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -121,6 +126,7 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -275,16 +281,21 @@ type liveDispatchWrite struct {
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
-	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
+	b := newLiveDispatchWithoutServer(t, project)
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
+	t.Cleanup(server.Close)
+	b.url = server.URL
+	return b
+}
+
+func newLiveDispatchWithoutServer(t *testing.T, project string) *liveDispatch {
+	t.Helper()
+	return &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
-	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
-	t.Cleanup(server.Close)
-	b.url = server.URL
-	return b
 }
 
 func (b *liveDispatch) show(key, status string) {
@@ -432,6 +443,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
 		(req.URL.Query().Has("after") || req.URL.Query().Has("ids")) {
+		b.mu.Lock()
+		refused := !req.URL.Query().Has("ids") && b.historyRefusedLocked(key)
+		b.mu.Unlock()
+		if refused {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		b.serveIssueEvents(key, req, w)
 		return
 	}
@@ -496,7 +514,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: dispatchbody.EscapeNoticeParties(input.Body)}, w)
-	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
+	case req.Method == http.MethodPatch && key != "" && path == "/api/v2/issues/"+key:
 		b.mu.Lock()
 		refusing := b.refusing[key]
 		if refusing {
@@ -522,21 +540,21 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews") &&
 		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")) != "":
 		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")))
-	case req.Method == http.MethodGet && (strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/changes") ||
-		strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews")):
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") &&
+		(strings.HasSuffix(path, "/changes") || strings.HasSuffix(path, "/reviews")):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"artifact not found"}`)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
-		b.putRating(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/rating"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/experiment"):
-		b.putExperiment(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/experiment"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/") && strings.HasSuffix(path, "/commit-set"):
-		b.putCommits(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), "/commit-set"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/steps/"):
-		b.putStep(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/steps/"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/plans/"):
-		b.putPlan(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/plans/"), req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v1/issues/"+key+"/attestations/"):
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
+		b.putRating(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), "/rating"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/experiment"):
+		b.putExperiment(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), "/experiment"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/commit-set"):
+		b.putCommits(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), "/commit-set"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/"):
+		b.putStep(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/"):
+		b.takePlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
+	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/workflow" && b.showsWorkflow(key):
 		b.serveWorkflow(key, req, w)
@@ -546,8 +564,6 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.bindRunLaunch(key, path, req, w)
 	case req.Method == http.MethodDelete && key != "" && isRunLaunchPath(path, key):
 		b.retireRunLaunch(key, path, req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/") && (b.showsWorkflow(key) || b.storedPlansOnly):
-		b.takeTaskPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
 	case req.Method == http.MethodGet && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
 		b.showRunReport(key, strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/issues/"+key+"/runs/"), "/report"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") && strings.HasSuffix(path, "/report"):
@@ -666,6 +682,10 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.refusesListings && req.URL.Query().Has("project") {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	listed := make([]map[string]any, 0, len(b.issues))
 	query := req.URL.Query()
 	statuses := query["status"]
@@ -691,8 +711,8 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 
 // TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
 // Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
-// (packages/envoy/internal/dispatch/api/core/v2_issues.go) and keeps an issue when the query names no parent or when
-// the issue's parent_key is that parent's key (issueListParentFilterV2 in core/issue_list_v2.go). So ListChildren
+// (packages/envoy/internal/dispatch/api/issues/v2_issues.go) and keeps an issue when the query names no parent or when
+// the issue's parent_key is that parent's key (issueListParentFilterV2 in issues/issue_list_v2.go). So ListChildren
 // answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
 // no parent answers every issue as before.
 func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
@@ -1000,6 +1020,7 @@ func (b *liveDispatch) daemonWrite(key, what string, req *http.Request, w http.R
 		return nil, false
 	}
 	delete(write, "actor")
+	maps.DeleteFunc(write, func(_ string, member any) bool { return member == nil })
 	return write, true
 }
 
@@ -1074,6 +1095,25 @@ func setOnce(nodes map[string]map[string]any, key, id string, write map[string]a
 		}
 	}
 	return stored
+}
+
+func (b *liveDispatch) takePlan(key, id string, req *http.Request, w http.ResponseWriter) {
+	body, err := io.ReadAll(req.Body)
+	var plan map[string]any
+	if err == nil {
+		err = json.Unmarshal(body, &plan)
+	}
+	if err != nil {
+		b.t.Errorf("decode the plan %s of %s: %v", id, key, err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	req.Body = io.NopCloser(bytes.NewReader(body))
+	if liveTaskForm(plan) {
+		b.takeTaskPlan(key, id, req, w)
+		return
+	}
+	b.putPlan(key, id, req, w)
 }
 
 func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.ResponseWriter) {
@@ -1415,7 +1455,7 @@ func (b *liveDispatch) rankReadCount() int {
 }
 
 func (b *liveDispatch) deliveryRankPath() string {
-	return "/api/v1/projects/" + b.project + "/delivery-rank"
+	return "/api/v2/projects/" + b.project + "/delivery-rank"
 }
 
 func (b *liveDispatch) holdsEventID(id int64) bool {
@@ -1481,6 +1521,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	}
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
+	if b.historyAfterRead[key] == id {
+		b.historyRead[key] = true
+	}
 	stored, ok := b.events[key][id]
 	if !ok {
 		stored, ok = b.filledEventLocked(key, id)
@@ -1683,7 +1726,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 			}
 		}
 	}
-	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
@@ -1719,6 +1762,31 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 		b.refusesWorkflow = map[string]bool{}
 	}
 	b.refusesWorkflow[key] = refuse
+}
+
+func (b *liveDispatch) refuseProjectListings(refuse bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusesListings = refuse
+}
+
+func (b *liveDispatch) refuseHistoryUntilReadLocked(key string, id int64) {
+	if b.historyAfterRead == nil {
+		b.historyAfterRead, b.historyRead = map[string]int64{}, map[string]bool{}
+	}
+	b.historyAfterRead[key] = id
+	delete(b.historyRead, key)
+}
+
+func (b *liveDispatch) historyRefusedLocked(key string) bool {
+	_, gated := b.historyAfterRead[key]
+	return gated && !b.historyRead[key]
+}
+
+func (b *liveDispatch) openHistory(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.historyAfterRead, key)
 }
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
@@ -1892,7 +1960,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is workflowAdmissionEligible;
 //     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
 //   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
-//     published (PUT /api/v1/issues/{key}/plans/{id}).
+//     published (PUT /api/v2/issues/{key}/plans/{id}).
 //     Derived: where the daemon published none for an issue the board holds handed and in flight, the plan is the
 //     positional default plan the engine publishes for it (workflow/plan.go, planNode): id workflow.PlanID(key,
 //     generation), source default, one task "default" without a role, at the greatest generation of the issue's
@@ -1909,6 +1977,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)

@@ -23,6 +23,17 @@ export function versionsOf(artifact: DocumentArtifact): Artifact["versions"] | u
   return "versions" in artifact ? artifact.versions : undefined;
 }
 
+export function leavesOutVersion(artifact: DocumentArtifact, number: number): boolean {
+  const listed = versionsOf(artifact);
+  if (listed === undefined) return artifact.kind === "doc";
+  const versions = listed ?? [];
+  return (
+    "version_count" in artifact &&
+    artifact.version_count > versions.length &&
+    !versions.some((version) => version.number === number)
+  );
+}
+
 export async function readUploadedFile(
   client: DispatchClient,
   artifact: Artifact,

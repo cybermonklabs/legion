@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		CrossProject: true,
 		Query:        prioritiesV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: prioritiesV2{}},
-		List:         core.ListBoundsForAPI{Default: core.DefaultListLimitForAPI, Max: core.MaxListLimitForAPI, Counts: true},
+		List:         core.ListBoundsForAPI{Default: DefaultListLimitForAPI, Max: core.MaxListLimitForAPI, Counts: true},
 		Refusals:     core.ListRefusals(),
 		RefusalForm:  core.RefusalProblem,
 	}

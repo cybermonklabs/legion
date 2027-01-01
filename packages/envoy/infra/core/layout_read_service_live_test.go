@@ -1,8 +1,10 @@
 package core_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -102,6 +104,18 @@ func TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout(t *te
 			require.NoError(t, answering.Publish(crossed, []byte("an answer")))
 			require.NoError(t, answering.FlushWithContext(rigContext(t)))
 			require.ErrorContains(t, answering.LastError(), `Permissions Violation for Publish to "`+crossed+`"`)
+
+			t.Run("login", func(t *testing.T) {
+				answer, err := answering.RequestWithContext(rigContext(t), natsgrant.LoginSubject, nil)
+				require.NoError(t, err)
+				var login struct {
+					Data struct {
+						Expires time.Duration `json:"expires"`
+					} `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(answer.Data, &login), "%s", answer.Data)
+				require.Positive(t, login.Data.Expires, "%s", answer.Data)
+			})
 		})
 	}
 }

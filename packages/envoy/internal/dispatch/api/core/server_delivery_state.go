@@ -14,6 +14,6 @@ type ServerDeliveryState struct {
 	DeliveryHub           *DeliveryHub             `json:"-" dispatch:"private"`
 	DeliveryAcceptLatency *metrics.Histogram       `json:"-" dispatch:"private"`
 	EventRelay            *events.EventStreamRelay `json:"-" dispatch:"private"`
+	RelayJoin             duty.Work                `json:"-" dispatch:"private"`
 	Detached              duty.Work                `json:"-" dispatch:"private"`
-	BeforeTreeStore       func()                   `json:"-" dispatch:"private"`
 }

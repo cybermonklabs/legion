@@ -335,7 +335,7 @@ test("a change of tab or record on one issue keeps that issue's reads together, 
 });
 
 for (const opened of [true, false]) {
-  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec tab holds the reads that become ready in separate tasks and sends them together`, async () => {
+  test(`after the issue's Threads tab ${opened ? "with a thread open" : "with no thread open"}, its Spec view holds the reads that become ready in separate tasks and sends them together`, async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const reads = answerReads();
     const tree = (page: string, records: readonly string[], held: boolean) => (
@@ -368,7 +368,7 @@ for (const opened of [true, false]) {
         expect(client.getQueryState(["comment", "second"])?.fetchStatus).toBe("fetching")
       );
       await afterLoaderTurn();
-      expect(reads, "a read the Spec tab holds").not.toHaveBeenCalled();
+      expect(reads, "a read the Spec view holds").not.toHaveBeenCalled();
       view.rerender(tree("/issues/CORE-1/spec", ["first", "second"], false));
       await waitFor(() => expect(view.getByLabelText("second").textContent).toBe("second"));
       expect(reads.mock.calls).toEqual([[["/api/v1/comments/first", "/api/v1/comments/second"]]]);
