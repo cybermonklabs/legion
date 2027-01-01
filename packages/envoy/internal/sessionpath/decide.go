@@ -127,8 +127,9 @@ type Seen struct {
 	Answered  bool
 }
 
-// Decide says which side serves a session, and what is missing where that is NotKnown. told is nil where
-// no request of the session's program is at hand: for a repair, for a restart and for the relays.
+// Decide says which side serves a session, and what is missing where that is NotKnown, or is NotOld from an
+// earlier read. told is nil where no request of the session's program is at hand: for a repair, for a restart
+// and for the relays.
 //
 // The record comes before the stored path, which names the old side from the first step of a way back
 // on, while the new side still delivers. "Not the old side" stays until another answer is known, since

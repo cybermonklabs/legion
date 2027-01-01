@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -290,7 +292,7 @@ func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
 	records.delivery.returned.ctx = nil
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
-	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }, nil); err != nil {
+	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }); err != nil {
 		t.Fatal(err)
 	}
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-2")).requireRefused(t, http.StatusServiceUnavailable, listenerwire.CodePathUnknown)
@@ -325,6 +327,83 @@ func TestATopicThatIsEndedOnTheWayBackIsAskedForAgain(t *testing.T) {
 	ends(role, http.StatusOK, "", true)
 	records.put(t, session, moveEnded(native.SideLegacy, false))
 	ends(topicBeforeTheMove, http.StatusOK, "", false)
+}
+
+func TestATopicThatIsEndedDuringTheFirstLookStaysOut(t *testing.T) {
+	t.Parallel()
+	const session = "ses_ends_one_at_the_start"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	begun, released := make(chan struct{}), make(chan struct{})
+	var asked atomic.Int64
+	wait := func(ctx context.Context) {
+		if asked.Add(1) == 1 {
+			records.follow()
+			testwait.Receive(t, "the first look to begin", begun)
+			return
+		}
+		if asked.Load() == 2 {
+			close(begun)
+		}
+		select {
+		case <-released:
+		case <-ctx.Done():
+		}
+	}
+	records.reads.wait.Store(&wait)
+	if err := records.delivery.takeReturnBeforeRemoval(testwait.Context(t), rig.deps, session, []string{otherTopic}); err != nil {
+		t.Fatal(err)
+	}
+	records.reads.wait.Store(nil)
+	close(released)
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); err != nil || row.Stay != 2 {
+		t.Fatalf("before the topic leaves it, the row is %+v, %v; want the one of the stay 2, which no look takes over again", row, err)
+	}
+}
+
+func TestTopicsThatASessionEndedStayOutThoughItsKnownRecordIsDamaged(t *testing.T) {
+	t.Parallel()
+	const session = "ses_ended_all_damaged"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil {
+		t.Fatal(err)
+	}
+	known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := known.Get(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutItsPieces := append([]byte(`{"chunked":{"generation":"gone","chunks":1,"bytes":1,"sha256":""},`), whole.Value()[1:]...)
+	if _, err := known.Put(session, withoutItsPieces); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Delete(session); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the listener to see the damage and that the row is gone", func() bool {
+		_, held := rig.deps.known.Get(session)
+		return !held && !tookReturn(rig.deps, session, 2)
+	})
+	if err := records.delivery.takeReturn(testwait.Context(t), rig.deps, session, 2); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session)
+	if err != nil || slices.Contains(row.Topics, otherTopic) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want one of the stay 2 without the topic that the session ended", row, err)
+	}
 }
 
 func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.T) {

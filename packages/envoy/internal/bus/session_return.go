@@ -100,7 +100,7 @@ func (s *SessionConsumers) beginStay(sessionID string) SessionReturn {
 
 func (s *SessionConsumers) infoOfStay(ctx context.Context, sessionID, name string, back SessionReturn) (*jetstream.ConsumerInfo, error) {
 	info, err := s.info(ctx, name)
-	if err != nil || back.IsOf(ConsumerStay(info)) {
+	if err != nil || ConsumerStay(info) >= back.Stay {
 		return info, err
 	}
 	if err := s.dropOfAnotherStay(ctx, sessionID); err != nil {

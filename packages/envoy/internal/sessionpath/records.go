@@ -32,7 +32,7 @@ const (
 // side: no consumer then tells the listener what the session has read, and the move cannot go back. Word
 // says that the session's program has itself named another path, which the other listeners do not hear.
 // GoesBack says that an open move takes the session back to the old side, which then follows the topics that the
-// session had on the new side. Lack says what is missing where Side is NotKnown.
+// session had on the new side. Lack says what is missing where Side is NotKnown, or is NotOld from an earlier read.
 type Answer struct {
 	Side       Side
 	Unread     bool

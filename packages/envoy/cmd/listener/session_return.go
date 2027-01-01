@@ -62,12 +62,15 @@ func (m *sessionDelivery) readReturn(ctx context.Context, sessionID string, stay
 	return change, err
 }
 
-func accountedFor(known *session.KnownSessions, sessionID string, stay uint64) func() (bool, error) {
+func accountedFor(ctx context.Context, known *session.KnownSessions, sessionID string, stay uint64) func() (bool, error) {
 	return func() (bool, error) {
-		if known == nil {
+		if known == nil || known.BucketMissing() {
 			return false, nil
 		}
-		record, held, err := known.Lookup(sessionID)
+		record, held, err := known.Read(ctx, sessionID)
+		if errors.Is(err, session.ErrMalformedKnownSession) {
+			return false, nil
+		}
 		return held && record.Returned != nil && record.Returned.Stay == stay, err
 	}
 }
@@ -87,7 +90,7 @@ func (m *sessionDelivery) takeReturn(ctx context.Context, d *listenerDeps, sessi
 	if err != nil {
 		return err
 	}
-	_, err = d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(d.known, sessionID, stay), nil)
+	_, err = d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(ctx, d.known, sessionID, stay))
 	return err
 }
 
@@ -115,7 +118,7 @@ func (m *sessionDelivery) takeReturnBeforeRemoval(ctx context.Context, d *listen
 	if last.GoesBack && slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) }) {
 		return errServedElsewhere
 	}
-	return m.takeReturn(ctx, d, sessionID, m.returnOf(sessionID).Stay)
+	return m.takeReturn(ctx, d, sessionID, cmp.Or(last.Back.Stay, m.returnOf(sessionID).Stay))
 }
 
 func (m *sessionDelivery) settleReturn(sessionID string) {
@@ -162,7 +165,7 @@ func (m *sessionRelays) finishReturnOnce(ctx context.Context, sessionID string) 
 	if err != nil {
 		return false, err
 	}
-	if _, err := m.cfg.registry.TakeReturn(ctx, sessionID, back.Stay, change.Start.Topics, accountedFor(m.cfg.known, sessionID, back.Stay), nil); err != nil {
+	if _, err := m.cfg.registry.TakeReturn(ctx, sessionID, back.Stay, change.Start.Topics, accountedFor(ctx, m.cfg.known, sessionID, back.Stay)); err != nil {
 		return false, err
 	}
 	done, err := m.accountForReturn(ctx, sessionID, back, change)
@@ -286,7 +289,10 @@ func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID strin
 	stay := change.Stay()
 	if !tells {
 		err := m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) {
-			done.Told = done.Told || done.Letter == nil || owed != nil && *owed == *done.Letter
+			if !done.Told && owed != nil && done.Letter != nil && *owed == *done.Letter {
+				done.LostSince, done.WentToSince, done.Letter = time.Time{}, time.Time{}, nil
+			}
+			done.Told = done.Told || done.Letter == nil
 			waits = !done.Told
 		})
 		return waits, err
