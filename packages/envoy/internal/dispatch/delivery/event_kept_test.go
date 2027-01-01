@@ -53,7 +53,6 @@ func startEventRig(t *testing.T) *eventRig {
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
-	records := recordsOfOneSuccess()
 
 	rig := &eventRig{pool: pool, failing: &failingCalls{}, client: intakeTestClient(t), outcomes: NewEventOutcomes(metrics.New()), logs: captureIntakeLogs(t)}
 	tuning := tuningFor(t)
@@ -62,12 +61,12 @@ func startEventRig(t *testing.T) *eventRig {
 	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
-	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{traced}, records, records
+	intake.pushes, intake.windowCI = branchPushes{traced}, recordsOfOneSuccess()
 	intake.outcomes = rig.outcomes
 	startIntake(t, intake)
 	awaitBoundDurable(t, rig.client)
 	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
-		ReadMergedHeadCI(records).ImportPushes(branchPushes{pool}).CountOutcomes(rig.outcomes)
+		ImportPushes(branchPushes{pool}).CountOutcomes(rig.outcomes)
 	return rig
 }
 
@@ -201,24 +200,16 @@ func TestAHeadAndAWindowThatBothFailAreBothKept(t *testing.T) {
 	}
 }
 
-func TestAMergeWhoseHeadCannotBeStoredKeepsTheCIOfItsMergedHead(t *testing.T) {
+func TestAMergeWhoseHeadCannotBeStoredIsGivenUp(t *testing.T) {
 	t.Parallel()
 	rig := startEventRig(t)
 	const number = firstEventNumber
 	event := eventCaseNamed(t, "pull request merged")
-	seedEventPullRequest("merged")(t, rig.pool, number)
+	event.seed(t, rig.pool, number)
 	refuseHeadValues(t, rig.pool, number)
 	rig.publish(t, event, number)
 	awaitAcknowledged(t, rig.client)
-	if kept := keptCIRuns(t, rig.pool, number); kept != 1 {
-		t.Errorf("the database keeps %d CI runs of the merged head, want the one of the listener's record", kept)
-	}
 	rig.requireGivenUp(t, partPullRequest, eventGUID(number), event.envelope(t, eventGUID(number), number).Topic)
-}
-
-func keptCIRuns(t *testing.T, pool *store.Pool, number int) int {
-	t.Helper()
-	return count(t, t.Context(), pool, `select count(*) from ci_merged_head_runs where head_sha = $1`, eventHead(number))
 }
 
 func refuseHeadValues(t *testing.T, pool *store.Pool, number int) {
