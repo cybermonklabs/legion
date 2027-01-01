@@ -1,7 +1,6 @@
 {
   "level": 9,
   "denies": [
-    {"subject":"notifications.envoy.mailbox.>","exempt":["Operator(held)","OperatorHeldIn","kind:fanout","kind:role-move","kind:role-storage"]},
     {"subject":"notifications.envoy.agentinput.cut","exempt":["Operator(held)","OperatorHeldIn"]},
     {"subject":"notifications.envoy.context.>"},
     {"subject":"notifications.envoy.retire.>","exempt":["kind:fanout"]},

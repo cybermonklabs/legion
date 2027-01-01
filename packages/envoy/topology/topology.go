@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -305,15 +304,12 @@ func Declared() []Store {
 		intake[1],
 		{
 			Stream: &nats.StreamConfig{
-				Name:              ControllerFeedReceiptsStream,
-				Subjects:          []string{ControllerFeedReceiptSubjects},
-				Storage:           nats.FileStorage,
-				Replicas:          3,
-				Retention:         nats.LimitsPolicy,
-				Discard:           nats.DiscardNew,
-				MaxAge:            contracts.DeliveryDuplicateWindow,
-				MaxMsgsPerSubject: 1,
-				MaxBytes:          controllerFeedReceiptsMaxBytes,
+				Name:      ControllerFeedReceiptsStream,
+				Subjects:  []string{ControllerFeedReceiptSubjects},
+				Storage:   nats.FileStorage,
+				Replicas:  3,
+				Retention: nats.LimitsPolicy,
+				MaxBytes:  controllerFeedReceiptsMaxBytes / 2,
 			},
 			Source: "dispatch://INFRA-9487/artifact/spec@v20; the byte limit is controllerFeedReceiptsLimit's",
 			Limit:  controllerFeedReceiptsLimit(),

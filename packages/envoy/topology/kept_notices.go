@@ -86,7 +86,7 @@ func keptNotices() Store {
 			Replicas:   3,
 			Discard:    nats.DiscardNew,
 			MaxAge:     keptNoticesAge,
-			MaxMsgs:    keptNoticesMaxMsgs,
+			MaxMsgs:    keptNoticesMaxMsgs - 1,
 			MaxBytes:   keptNoticesMaxBytes,
 			DenyDelete: true,
 			Duplicates: keptNoticesAge,
@@ -94,7 +94,7 @@ func keptNotices() Store {
 		Consumers: []Consumer{{
 			Config: nats.ConsumerConfig{
 				Durable:       MarkedExpiryDurable,
-				FilterSubject: MarkedExpirySubject,
+				FilterSubject: KeptNoticesSubjects,
 				AckPolicy:     nats.AckExplicitPolicy,
 				AckWait:       2 * time.Minute,
 				MaxDeliver:    -1,
