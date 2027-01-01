@@ -1107,7 +1107,7 @@ func (w wrapper) gated(t *testing.T, gate string, stdin *os.File, env []string, 
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-func leftover(t *testing.T, dir, mark, planted string) []string {
+func leftover(t *testing.T, dir, mark string, planted map[string]string) []string {
 	t.Helper()
 	var found []string
 	entries, err := os.ReadDir(dir)
@@ -1119,7 +1119,8 @@ func leftover(t *testing.T, dir, mark, planted string) []string {
 		if err != nil {
 			t.Fatalf("the test cannot read %s in the wrapper's TMPDIR: %v", e.Name(), err)
 		}
-		if strings.Contains(string(data), mark) || len(data) != 0 && string(data) != planted {
+		want, put := planted[e.Name()]
+		if strings.Contains(string(data), mark) || len(data) != 0 && (!put || string(data) != want) {
 			found = append(found, e.Name())
 		}
 	}
@@ -1157,11 +1158,11 @@ exec ` + loader + ` "$@"
 	for _, c := range []struct {
 		name, message string
 		code          int
-		run           func(t *testing.T, a authority, dir, tmp, mark string) result
+		run           func(t *testing.T, a authority, dir, tmp, mark string, planted map[string]string) result
 	}{
 		{
 			"standard input that grows after the wrapper read it, named again by -K -", "names it a second time", 2,
-			func(t *testing.T, a authority, dir, tmp, mark string) result {
+			func(t *testing.T, a authority, dir, tmp, mark string, _ map[string]string) result {
 				input := writeFile(t, "input", mark+"\n")
 				in, err := os.Open(input)
 				if err != nil {
@@ -1181,12 +1182,14 @@ exec ` + loader + ` "$@"
 		},
 		{
 			"a file put at the name of the wrapper's file while it reads the next config", "the wrapper cannot create", 2,
-			func(t *testing.T, a authority, dir, tmp, mark string) result {
+			func(t *testing.T, a authority, dir, tmp, mark string, planted map[string]string) result {
 				return w.gated(t, fifo(t, dir), nil, []string{"TMPDIR=" + tmp}, func(pid int) {
-					planted := writeFile(t, "replacement", replacement)
-					if err := os.Rename(planted, filepath.Join(tmp, fmt.Sprintf("curl-wrapper.%d.3.0", pid))); err != nil {
+					name := fmt.Sprintf("curl-wrapper.%d.3.0", pid)
+					if err := os.Rename(writeFile(t, "replacement", replacement), filepath.Join(tmp, name)); err != nil {
 						t.Error(err)
+						return
 					}
+					planted[name] = replacement
 				}, curlArguments("-K", writeFile(t, "input", mark+"\n"), "--config", filepath.Join(dir, "gate"), a.url)...)
 			},
 		},
@@ -1195,32 +1198,32 @@ exec ` + loader + ` "$@"
 		{"an rm that lets the file's owner write it", "readable by its owner alone", 2, removing(w, bin, realRm, "chmod", header)},
 		{
 			"an ls that fails after it shows the file", "ls did not show", 2,
-			func(t *testing.T, a authority, _, tmp, mark string) result {
+			func(t *testing.T, a authority, _, tmp, mark string, _ map[string]string) result {
 				env := []string{"TMPDIR=" + tmp, "PATH=" + lsBin + ":" + os.Getenv("PATH")}
 				return w.runInput(t, env, mark+"\n"+header, curlArguments("-K", "-", "--cacert", a.certificate, a.url)...)
 			},
 		},
 		{
 			"a pinned curl that fails after it reads back an empty config", "did not read back", 2,
-			func(t *testing.T, a authority, _, tmp, _ string) result {
+			func(t *testing.T, a authority, _, tmp, _ string, _ map[string]string) result {
 				return failing.runInput(t, []string{"TMPDIR=" + tmp}, "", curlArguments("-K", "-", "--cacert", a.certificate, a.url)...)
 			},
 		},
 		{
 			"a pinned curl that fails after it reads back a config", "did not read back", 2,
-			func(t *testing.T, a authority, _, tmp, mark string) result {
+			func(t *testing.T, a authority, _, tmp, mark string, _ map[string]string) result {
 				return failing.runInput(t, []string{"TMPDIR=" + tmp}, mark+"\n"+header, curlArguments("-K", "-", "--cacert", a.certificate, a.url)...)
 			},
 		},
 		{
 			"a TMPDIR that does not exist", "the wrapper cannot create", 2,
-			func(t *testing.T, a authority, dir, tmp, mark string) result {
+			func(t *testing.T, a authority, dir, tmp, mark string, _ map[string]string) result {
 				return w.runInput(t, []string{"TMPDIR=" + filepath.Join(tmp, "absent")}, mark+"\n"+header, curlArguments("-K", "-", a.url)...)
 			},
 		},
 		{
 			"a config on standard input and in a file", "", 60,
-			func(t *testing.T, a authority, dir, tmp, mark string) result {
+			func(t *testing.T, a authority, dir, tmp, mark string, _ map[string]string) result {
 				config := mark + "\n" + header
 				return w.runInput(t, []string{"TMPDIR=" + tmp}, config, curlArguments("-K", "-", "-K", writeFile(t, "config", config), a.url)...)
 			},
@@ -1235,11 +1238,12 @@ exec ` + loader + ` "$@"
 			})
 			dir, tmp := t.TempDir(), t.TempDir()
 			mark := "# the config of " + t.Name()
-			got := c.run(t, a, dir, tmp, mark)
+			planted := map[string]string{}
+			got := c.run(t, a, dir, tmp, mark, planted)
 			if got.code != c.code || !strings.Contains(got.stderr, c.message) || (c.code == 2 && !strings.Contains(got.stderr, "curl wrapper: ")) || requests.Load() != 0 {
 				t.Fatalf("curl exited %d and the server answered %d requests, want %d with %q and none:\n%s", got.code, requests.Load(), c.code, c.message, got.stderr)
 			}
-			if left := leftover(t, tmp, mark, replacement); len(left) != 0 {
+			if left := leftover(t, tmp, mark, planted); len(left) != 0 {
 				t.Fatalf("the wrapper left %q in TMPDIR, which hold the config's bytes or others that the test did not put there", left)
 			}
 		})
@@ -1255,8 +1259,8 @@ func fifo(t *testing.T, dir string) string {
 	return gate
 }
 
-func removing(w wrapper, bin, realRm, action, header string) func(t *testing.T, a authority, dir, tmp, mark string) result {
-	return func(t *testing.T, a authority, _, tmp, mark string) result {
+func removing(w wrapper, bin, realRm, action, header string) func(t *testing.T, a authority, dir, tmp, mark string, planted map[string]string) result {
+	return func(t *testing.T, a authority, _, tmp, mark string, _ map[string]string) result {
 		env := []string{"TMPDIR=" + tmp, "PATH=" + bin + ":" + os.Getenv("PATH"), "CURLWRAPPER_RM=" + action, "CURLWRAPPER_REAL_RM=" + realRm}
 		return w.runInput(t, env, mark+"\n"+header, curlArguments("-K", "-", a.url)...)
 	}
