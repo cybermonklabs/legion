@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -15,8 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
@@ -47,13 +50,15 @@ func (cut EventCut) text(field string) (value string) {
 }
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
-// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. The
-// zero value shows none.
+// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
+// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
+// attempt 1.
 type EventNames struct {
 	SeesSession func(session string) bool
 	Results     map[string]string
 	Answered    map[string]bool
 	Cited       map[string]bool
+	Attempts    map[string]int
 }
 
 func (names EventNames) seesSession(session string) bool {
@@ -64,7 +69,8 @@ func (s *Server) ReadablePosts(ctx context.Context, viewer model.Viewer, cuts []
 	results, unread := s.readableResultRoles(ctx, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, viewer, cuts)
-	return EventNames{Results: results, Answered: answered, Cited: cited}, errors.Join(unread, unasked, unplaced)
+	attempts, uncounted := s.attemptsSeen(ctx, viewer, cuts)
+	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
@@ -122,7 +128,8 @@ func (cut EventCut) apply(sees func(project string) bool, seesEveryProject func(
 	if err != nil {
 		return err
 	}
-	if answeredHidden := cut.hideAnswered(names.Answered); answeredHidden || resultsHidden || sessionsHidden {
+	answeredHidden, recounted := cut.hideAnswered(names.Answered), cut.recountAttempt(names.Attempts, seesEveryProject)
+	if answeredHidden || recounted || resultsHidden || sessionsHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -186,6 +193,42 @@ func (cut EventCut) hideAnswered(readable map[string]bool) bool {
 	delete(cut.payload, "reply_body")
 	cut.payload["reply_block"] = json.RawMessage("null")
 	return true
+}
+
+func (cut EventCut) recountAttempt(attempts map[string]int, seesEveryProject func() bool) bool {
+	stored := cut.payload["attempt"]
+	if cut.event.Type != model.StepRecordedEventType || stored == nil {
+		return false
+	}
+	seen := strconv.AppendInt(nil, int64(max(attempts[cut.text("id")], 1)), 10)
+	if bytes.Equal(stored, seen) || seesEveryProject() {
+		return false
+	}
+	cut.payload["attempt"] = seen
+	return true
+}
+
+func (s *Server) attemptsSeen(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]int, error) {
+	runs := map[string]string{}
+	for _, cut := range cuts {
+		if cut.event.Type == model.StepRecordedEventType {
+			runs[cut.text("id")] = cut.text("issue")
+		}
+	}
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	ctx = WithHeldViewer(asof.WithoutCut(ctx), viewer)
+	steps, err := workflowstore.IssuesStepReads(ctx, s.Deps.Store.Pool, slices.Compact(slices.Sorted(maps.Values(runs))))
+	if err != nil {
+		return nil, fmt.Errorf("count the attempts that the events name: %w", err)
+	}
+	visible := RunSeen(ctx)
+	attempts := make(map[string]int, len(runs))
+	for id, issue := range runs {
+		attempts[id] = workflowstore.AttemptSeen(steps[issue], id, visible)
+	}
+	return attempts, nil
 }
 
 func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {

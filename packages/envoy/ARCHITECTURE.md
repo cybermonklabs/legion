@@ -2694,6 +2694,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame gives the receiving session its own id and no other session's.
   A `session_id` that must stand is then `""` or `null`, never left out where a reader takes that for "nobody": the controller of a project, the session of a step, the recipient of a delivery.
+  On the same condition, a frame leaves out the `attempt` of a `step.recorded`, because the listener cannot count the runs that the session sees.
   `holders` and `previous_holders` of an `issue.role_holders_changed` go whole as soon as one holder is hidden, because a shorter list would look complete, and an empty one says that nobody holds a role.
   A session that a post's own text or address names stays.
   The agent that acted for a person is such a session too, because an `act` has no place for its project: its `session` becomes `dispatch`, without proof, title or directory, wherever an actor stands (`contracts.RedactDispatchActors`), and only that agent reads its own id.
@@ -2718,10 +2719,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
   An entry of `references_changed` can tell no project: a question on a project's document, or an agent's file.
   Dispatch looks its item up and keeps it for a reader who sees it, where the listener, which cannot, leaves it out.
+  The `attempt` of a `step.recorded` is stored as the run's place among all runs of its step.
+  While a project is private, each read counts it again among the runs that its reader sees (`workflowstore.AttemptSeen`), because a count stored for one audience is wrong for another and once a project turns private.
+  A reader of every project gets the stored number.
 
 - A page's live socket cuts its events by the same function as the lists (`EventCut.apply`, `internal/dispatch/api/core/event_names.go`).
   It asks one question about agents for all the events that it sends together, since an open page gets an event for each delivery.
-  Where such a question fails, the event goes out without what the question asked about, and the server logs it.
+  Where such a question fails, the event goes out without what the question asked about, a run of a step with the attempt 1, and the server logs it.
   It leaves out an event of a hidden child whole, where a list gives `event.withheld`: a page takes an event as a sign to read again, and counts no numbers.
 
 - The layer that hides agents' origins (`hideAgentOrigins`) also passes each answer whose declared shape can hold a delivery through a second cut (`withoutHiddenReasons`, `internal/dispatch/api/failure_reasons.go`), also a replay of a request key and a read of an earlier time.

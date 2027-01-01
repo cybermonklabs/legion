@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -59,10 +60,14 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 	testserver.SettleServed(t, f.Rig.Served)
 }
 
-func seedStepRun(t *testing.T, database *store.Store, id, issue, madeBy string) {
+func seedStepRun(t *testing.T, database *store.Store, id, issue string, maker model.Actor, generation int64) {
 	t.Helper()
-	apitest.SeedExec(t, database, "the run "+id+" of "+issue, `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('step', $1, 'step', 'project', 'live', jsonb_build_object('issue', $2::text), now(), $3::text::jsonb, 0)`, id, issue, madeBy)
+	apitest.AccessWrite(t, database, "the run "+id+" of "+issue, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			ID: id, Issue: issue, Task: new("default"), Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Place: new(1), Generation: &generation,
+		}, maker, apitest.StepStart)
+		return err
+	})
 }
 
 func plantDocumentQuestion(t *testing.T, f *testserver.SightFixture, document string) string {
@@ -504,8 +509,10 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 		return map[string]any{"role": "tester", "session": session, "recorded_at": "2026-12-01T00:00:00Z"}
 	}
 	seenRun, hiddenRun := uuid.NewString(), uuid.NewString()
-	seedStepRun(t, f.Rig.Database, seenRun, f.Seen.Issue, `{"kind":"user","id":"alice"}`)
-	seedStepRun(t, f.Rig.Database, hiddenRun, f.Seen.Issue, `{"kind":"session","id":"legion-daemon:`+f.Hidden.Key+`"}`)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedStepRun(t, f.Rig.Database, hiddenRun, f.Seen.Issue, model.Actor{Kind: "session", ID: "legion-daemon:" + f.Hidden.Key}, 1)
+	seedStepRun(t, f.Rig.Database, uuid.NewString(), f.Seen.Issue, alice, 2)
+	seedStepRun(t, f.Rig.Database, seenRun, f.Seen.Issue, alice, 3)
 	const words = "The words of the message that is answered"
 	hiddenMessage := plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)
 	answer := func(name, kind, message string, hidden, kept []string, instead string) namingEvent {
@@ -535,6 +542,8 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 			[]string{f.HiddenSession}, []string{`"holders":[{`, `"previous_holders":[{`, seen}, ""},
 		{plantedEvent{name: "the session that worked a step", kind: model.StepRecordedEventType, payload: map[string]any{"id": seenRun, "issue": f.Seen.Issue, "session": f.HiddenSession}},
 			[]string{f.HiddenSession}, []string{`"session":`}, ""},
+		{plantedEvent{name: "a run of a step after a visible one and one that the hidden project recorded", kind: model.StepRecordedEventType,
+			payload: map[string]any{"id": seenRun, "issue": f.Seen.Issue, "attempt": 3}}, []string{`"attempt":3`}, []string{seenRun}, `"attempt":2`},
 		{plantedEvent{name: "a step that the hidden project recorded", kind: model.StepRecordedEventType, closed: true,
 			payload: map[string]any{"id": hiddenRun, "issue": f.Seen.Issue}}, nil, []string{hiddenRun}, ""},
 		{plantedEvent{name: "a message that a hidden agent refused", kind: "message.delivery",
@@ -614,7 +623,8 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 // authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
 // may read that message alone; an agent whose token lacks its person's scope gets no such answer, since the visible agent acts for
 // another person. A delivery to a role that names no session does not say whose title it holds, so while a project is private nobody
-// gets that title. The event of a step that a writer of the hidden project recorded is in none of their lists. Controls: the member on
+// gets that title. The event of a step that a writer of the hidden project recorded is in none of their lists, and a later run of that step
+// gets the attempt that it has without that one, also in the log at a past time. Controls: the member on
 // the list and an agent of theirs with either token on the project get each other event whole, and everyone gets each of them whole
 // once the project is public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
@@ -655,6 +665,13 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	unseen := []eventReader{personReader(t, apitest.SightOutsider), agentReader(t, f, f.Seen.Key), tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key)}
 	for _, reader := range unseen {
 		require(reader, false)
+	}
+	past := testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", after), apitest.DatabaseCut(t, f.Rig.Database))
+	_, then := eventRows(t, f, past, unseen[0])
+	for _, event := range planted {
+		if event.kind == model.StepRecordedEventType && !event.closed {
+			event.check(t, past+" as "+unseen[0].name, then[event.id], false)
+		}
 	}
 	require(personReader(t, apitest.SightRestricted), false)
 	require(personReader(t, apitest.SightControl), true)

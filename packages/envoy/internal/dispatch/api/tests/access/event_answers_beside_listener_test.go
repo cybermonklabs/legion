@@ -159,7 +159,7 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	apitest.RequireTaken(t, "write on the visible issue", said, http.StatusCreated)
 	message := apitest.DecodeBody[model.Message](t, said).ID
 	run := uuid.NewString()
-	seedStepRun(t, rig.Database, run, names.owner, agentActor)
+	seedStepRun(t, rig.Database, run, names.owner, model.Actor{Kind: "session", ID: "an-agent"}, 1)
 	after := apitest.EventHead(t, rig.Database)
 
 	paths, err := filepath.Glob("../../../model/testdata/event_payloads/*.json")

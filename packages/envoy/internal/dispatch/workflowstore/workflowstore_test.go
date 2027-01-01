@@ -628,7 +628,14 @@ func TestAttemptCountsWithinTaskStepAndKind(t *testing.T) {
 
 	attempts := map[string][]int{}
 	var order []string
-	for _, step := range issueSteps(t, pool, "LEG-1") {
+	steps := issueSteps(t, pool, "LEG-1")
+	for _, step := range steps {
+		if seen := AttemptSeen(steps, step.ID, func(model.Actor) bool { return true }); seen != step.Attempt {
+			t.Errorf("a reader who sees every run reads the attempt %d of %s, want %d", seen, step.ID, step.Attempt)
+		}
+		if seen := AttemptSeen(steps, step.ID, func(model.Actor) bool { return false }); seen != 1 {
+			t.Errorf("a reader who sees no other run reads the attempt %d of %s, want 1", seen, step.ID)
+		}
 		key := step.Task + "/" + step.Kind + "/" + strconv.Itoa(step.Place)
 		attempts[key] = append(attempts[key], step.Attempt)
 		order = append(order, step.ID)

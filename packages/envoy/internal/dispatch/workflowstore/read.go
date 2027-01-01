@@ -57,19 +57,36 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return reads, nil
 }
 
+type runPlace struct {
+	task, kind string
+	step       int
+}
+
+func (step Step) runPlace() runPlace { return runPlace{step.Task, step.Kind, step.Place} }
+
 func withAttempts(steps []Step) []StepRead {
-	type place struct {
-		task, kind string
-		step       int
-	}
 	reads := make([]StepRead, 0, len(steps))
-	attempts := map[place]int{}
+	attempts := map[runPlace]int{}
 	for _, step := range steps {
-		key := place{step.Task, step.Kind, step.Place}
+		key := step.runPlace()
 		attempts[key]++
 		reads = append(reads, StepRead{Step: step, Attempt: attempts[key]})
 	}
 	return reads
+}
+
+// AttemptSeen answers the attempt of the run id for a reader who sees the runs whose maker visible admits: its place among those of
+// steps, the runs of one issue in the order they happened. It counts the run itself whoever made it, and answers 1 for a run that
+// steps does not hold.
+func AttemptSeen(steps []StepRead, id string, visible func(model.Actor) bool) int {
+	attempt := 1
+	index := slices.IndexFunc(steps, func(step StepRead) bool { return step.ID == id })
+	for _, step := range steps[:max(index, 0)] {
+		if step.runPlace() == steps[index].runPlace() && visible(step.MadeBy) {
+			attempt++
+		}
+	}
+	return attempt
 }
 
 // IssueFirstRuns is what IssuesFirstStepReads answers of one issue: the runs it read, in the order

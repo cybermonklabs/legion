@@ -2,11 +2,13 @@ package issues
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 
 	"time"
@@ -181,6 +183,10 @@ func (s *Server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write workflowstore.StepWrite, actor model.Actor, key string, assignee bool, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
+	shown := func(steps []workflowstore.StepRead, record model.StepRecord) model.StepRecord {
+		record.Attempt = workflowstore.AttemptSeen(steps, record.ID, core.RunSeen(r.Context()))
+		return record
+	}
 	if unchanged != nil && !assignee {
 		if id, err := uuid.Parse(r.PathValue("id")); err == nil {
 			steps, err := workflowstore.IssueSteps(r.Context(), s.Deps.Store.Pool, key)
@@ -190,7 +196,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				core.WriteJSON(w, http.StatusOK, steps[index].Record())
+				core.WriteJSON(w, http.StatusOK, shown(steps, steps[index].Record()))
 				return
 			}
 		}
@@ -246,7 +252,7 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	record := steps[index].Record()
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
-	}, record)
+	}, shown(steps, record))
 }
 
 func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
@@ -519,6 +525,25 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 		return err
 	})
 	return read, err
+}
+
+// ProjectKeptRun is a kept answer that is a run of a step, with the attempt that the request's viewer counts now.
+func ProjectKeptRun(ctx context.Context, q store.Queryer, stored []byte) ([]byte, error) {
+	var run model.StepRecord
+	var members map[string]json.RawMessage
+	if err := errors.Join(json.Unmarshal(stored, &run), json.Unmarshal(stored, &members)); err != nil {
+		return nil, fmt.Errorf("decode a kept run: %w", err)
+	}
+	steps, err := workflowstore.IssueSteps(ctx, q, run.Issue)
+	if err != nil {
+		return nil, err
+	}
+	attempt := workflowstore.AttemptSeen(steps, run.ID, core.RunSeen(ctx))
+	if attempt == run.Attempt {
+		return stored, nil
+	}
+	members["attempt"] = strconv.AppendInt(nil, int64(attempt), 10)
+	return contracts.EncodeInStoredOrder(stored, members)
 }
 
 func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
