@@ -534,14 +534,15 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		for hour := 1; hour <= persistingHours; hour++ {
 			if !testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
 				makeStartsDue()
+				// The start right after the first refused launch launches at once, so hold h follows launch h+1.
 				refused, _ := rt.counts()
-				return refused >= hour && held()
+				return refused >= hour+1 && held()
 			}) {
 				refused, launched := rt.counts()
 				state, failedLaunches := storedClaim()
 				t.Fatalf("a system prompt too large at every launch: after %d refused and %d launched launches %s's architect's claim is stored %s "+
 					"with %d failed launches of the hour, want it held after its launch %d: neither failed nor exhausted, with %d failed launches of the hour",
-					refused, launched, key, state, failedLaunches, hour, rootFailureLimit)
+					refused, launched, key, state, failedLaunches, hour+1, rootFailureLimit)
 			}
 			if hour < persistingHours {
 				clock.passTheHold(holdEnd())
