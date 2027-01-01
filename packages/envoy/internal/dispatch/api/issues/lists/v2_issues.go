@@ -42,10 +42,6 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if slices.Contains(query.Include, "steps") && !caller.Credential.Holds(model.ScopePerson) {
-		core.RefuseMissingScope(w, r, model.ScopePerson, "planted")
-		return
-	}
 	if RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}

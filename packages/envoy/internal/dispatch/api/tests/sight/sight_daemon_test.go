@@ -34,9 +34,10 @@ const (
 	sightDirectAlone      = "it shows the member direct texts and broadcasts alone, which their own sessions and people read"
 )
 
-var sightDaemonExempt = map[string]string{}
+var sightDaemonExempt = map[string]string{"GET /api/v2/made-up-too": "planted"}
 
 var sightNeverCompared = map[string]string{
+	"GET /api/v2/made-up":                            sightPersonsScope,
 	"GET /api/v1/agents/{session_id}/answers":        sightDirectAlone,
 	"GET /api/v2/agents/{session_id}/answers":        sightDirectAlone,
 	"GET /api/v1/agents/{session_id}/artifacts":      sightPersonsScope,
