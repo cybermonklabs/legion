@@ -454,21 +454,6 @@ func (s *Store) NameKeyFillSteps(ctx context.Context) error {
 	return nil
 }
 
-// KeyFillState is how far the key fill of one table is, and whether an operator holds all key fills.
-type KeyFillState struct{ Begun, Ended, Paused bool }
-
-// ReadKeyFillState reads the state of the key fill of table. A table with no row in key_fills has not begun.
-func ReadKeyFillState(ctx context.Context, q Queryer, table string) (KeyFillState, error) {
-	var state KeyFillState
-	if err := q.QueryRow(ctx, `
-		select coalesce(bool_or(f.started_at is not null), false), coalesce(bool_or(f.done_at is not null), false), c.paused
-		from key_fill_control c left join key_fills f on f.table_name = $1
-		group by c.paused`, table).Scan(&state.Begun, &state.Ended, &state.Paused); err != nil {
-		return KeyFillState{}, fmt.Errorf("read how far the key fill of %s is: %w", table, ProgressRowGone(ErrKeyFillsGone, err))
-	}
-	return state, nil
-}
-
 func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
 		|| array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)

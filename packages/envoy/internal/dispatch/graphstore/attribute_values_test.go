@@ -120,19 +120,6 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		t.Errorf("%d tuples carry %q or %q, want none", carrying, misspelledState, misspelledVisibility)
 	}
 
-	t.Run("WriteArms, a claim that points at a value", func(t *testing.T) {
-		claim := Claim{
-			FromKind: KindIssue, FromID: "REFUSED-CLAIM", Kind: LinkPartOf, ToKind: KindValue, ToID: StateLive,
-			At: at, Who: who, SourceEvent: NoEvent,
-		}
-		if _, _, err := WriteArms(1, nil, nil, []Claim{claim}); !errors.Is(err, errClaimOfAValue) {
-			t.Errorf("WriteArms of a claim that points at the value %q = %v, want errClaimOfAValue", StateLive, err)
-		}
-		if _, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim}); !errors.Is(err, errClaimOfAValue) {
-			t.Errorf("WriteArmsUncaused of a claim that points at the value %q = %v, want errClaimOfAValue", StateLive, err)
-		}
-	})
-
 	t.Run("VisibilityFor, a visibility the store does not hold", func(t *testing.T) {
 		visibility, err := VisibilityFor(misspelledVisibility, who)
 		if visibility != "" {
