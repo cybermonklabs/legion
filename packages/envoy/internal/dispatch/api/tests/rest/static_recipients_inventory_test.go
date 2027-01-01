@@ -210,6 +210,21 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 			})
 			return w.Of(event, map[apitest.AtCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
 		},
+		"assigned sessions check_in.changed": func(t *testing.T) testserver.AtCommitCase {
+			w := newAtCommitWorld(t, testserver.TestServerOptions{})
+			key, _ := w.Issue(t)
+			event := w.BrokerAppend(t, model.Event{
+				IssueKey: new(key), Type: model.CheckInChanged, Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.CheckInChangedPayload{
+					CheckInID: uuid.NewString(), ThreadID: uuid.NewString(), State: "active", Change: model.CheckInChangeAgent,
+					SessionID: atCommitNamed, PreviousSessionID: atCommitPrevious,
+				},
+			})
+			return w.Of(event, map[apitest.AtCommitAddressee]string{
+				apitest.SessionAddressee(atCommitNamed):    model.RecipientReasonCheckInChange,
+				apitest.SessionAddressee(atCommitPrevious): model.RecipientReasonCheckInChange,
+			})
+		},
 
 		"a reply mentions a session that left the thread":                                     atCommitLeaverMentioned(false),
 		"an edit adds a mention of a session that left the thread":                            atCommitLeaverMentioned(true),

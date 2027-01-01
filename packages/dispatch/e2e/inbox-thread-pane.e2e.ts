@@ -22,6 +22,7 @@ import {
   putAgentState,
   replyToMessageDelivery,
 } from "./api";
+import { readsDocument } from "./document-reads";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, openFootConversation, selectRow as openRow, readingView } from "./inbox-pane";
 import { inboxAt, restingColumn } from "./inbox-pane-scroll";
@@ -361,7 +362,7 @@ test("an anchored comment has one level-two heading with its subject while its d
     await holdReadMarks(page);
     const released = Promise.withResolvers<void>();
     await page.route(
-      (url) => url.pathname === `/api/v1/artifacts/${artifactId}`,
+      (url) => readsDocument(url, artifactId),
       async (route) => {
         await released.promise;
         await route.fallback();
