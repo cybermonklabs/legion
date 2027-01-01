@@ -233,3 +233,78 @@ func TestAPostTheWriterRuleRefusesDoesNotReachTheRoleServiceWithNoListener(t *te
 		t.Errorf("the role service was asked %+v, want bob's two asks and none of carol's", asked)
 	}
 }
+
+// A token that is no Legion role Dispatch holds keeps the listener's no-holder answer on every way a post can go, whatever the
+// listener's no-holder answer says of the role's project: Dispatch checks the token before the listener's role publish or the role
+// service takes the post (unheldRoleTarget), fails the post at once with the no-holder text, and marks the failure, so no path sends
+// it. Bob, who sees TEST, writes a message to, and mentions in a comment, the reviewer of TEST-999999, an issue Dispatch does not
+// hold: through the listener's way and through the role service, with the listener's no-holder answer saying that the role's project
+// answers and not saying so, and through the role service with no listener. Each post fails with the no-holder text and keeps
+// nothing: the listener takes no publish for the role, and the role service no request. The control, sent first through the same
+// server: bob's message to, and mention of, the reviewer of TEST-1, a role Dispatch holds, are each kept for the role, by the
+// listener's role publish or by the role service.
+func TestARoleDispatchDoesNotHoldReachesNeitherWayASendGoes(t *testing.T) {
+	t.Parallel()
+	const unheldRole = "legion-test-test-999999-reviewer"
+	refused := listenerwire.NoRoleHolderError(unheldRole)
+	for _, row := range []struct {
+		name                           string
+		atService, answers, noListener bool
+	}{
+		{name: "the listener's way, whose no-holder answer does not say that the project answers"},
+		{name: "the listener's way, whose no-holder answer says that the project answers", answers: true},
+		{name: "the role service, where the listener's no-holder answer does not say that the project answers", atService: true},
+		{name: "the role service, where the listener's no-holder answer says that the project answers", atService: true, answers: true},
+		{name: "the role service, with no listener", atService: true, noListener: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listener := apitest.NewStoppedAgentListener(t)
+			listener.NotAnswering.Store(!row.answers)
+			sender := &toldRoleSender{}
+			options := testserver.TestServerOptions{EnvoyURL: listener.URL}
+			if row.noListener {
+				options.EnvoyURL = ""
+			}
+			if row.atService {
+				options.RoleSender, options.RolesAtService = sender, true
+			}
+			handler, database, deps := testserver.NewTestServer(t, options)
+			apitest.SeedRestrictedCarol(t, handler, database, deps)
+			stored := rolesend.Answer{Outcome: rolesend.Stored}
+			sender.tell(stored, stored, stored, stored)
+			kept := func() int {
+				if row.atService {
+					return len(sender.requests())
+				}
+				return len(apitest.RolePublishes(t, listener, apitest.UnstartedRole))
+			}
+
+			_, message := testserver.MessageRole(t, handler, database, "TEST-1", apitest.UnstartedRole, "bob")
+			_, mention := testserver.MentionRole(t, handler, database, "TEST-1", apitest.UnstartedRole, "bob")
+			if message.State != model.DeliveryStateQueued || mention.State != model.DeliveryStateQueued || kept() != 2 {
+				t.Fatalf("control: bob's message to and mention of role:%s are %s (error %q) and %s (error %q), with %d posts kept, want both queued by two keeps",
+					apitest.UnstartedRole, message.State, core.DerefForTest(message.Error), mention.State, core.DerefForTest(mention.Error), kept())
+			}
+
+			_, message = testserver.MessageRole(t, handler, database, "TEST-1", unheldRole, "bob")
+			_, mention = testserver.MentionRole(t, handler, database, "TEST-1", unheldRole, "bob")
+			for _, attempt := range []struct {
+				what, state       string
+				failure, envelope *string
+			}{
+				{"message", message.State, message.Error, message.EnvelopeID},
+				{"mention", mention.State, mention.Error, mention.EnvelopeID},
+			} {
+				if attempt.state != model.DeliveryStateFailed || core.DerefForTest(attempt.failure) != refused || attempt.envelope != nil {
+					t.Errorf("bob's %s of role:%s is %s (error %q, envelope %q), want it failed %q with nothing kept",
+						attempt.what, unheldRole, attempt.state, core.DerefForTest(attempt.failure), core.DerefForTest(attempt.envelope), refused)
+				}
+			}
+			if published := apitest.RolePublishes(t, listener, unheldRole); len(published) != 0 || kept() != 2 {
+				t.Errorf("the listener took the publishes %v for role:%s, and %d posts were kept in all, want none and the control's two",
+					published, unheldRole, kept())
+			}
+		})
+	}
+}
