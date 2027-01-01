@@ -300,6 +300,10 @@ LISTED_CONDITION = "steps.config.outputs.targets != '[]'"
 # The programs a setup step puts on PATH. Until one does, each name refuses to run.
 SETUP_PROGRAMS = ("go", "gofmt", "bun", "bunx", "legion-cli-release")
 
+TRACE_CONTROL_STEP = "the trace's control step"
+TRACE_CONTROL = {"package.json": "cat package.json >/dev/null 2>&1 || true", "bun.lock": "[ -f bun.lock ] || true"}
+STRACE_EVENTS = "trace=%file,fchdir,clone,clone3,fork,vfork"
+
 # The stand-in for go that actions/setup-go puts on PATH: it logs each call and answers the calls the steps
 # and the release tool make. `go -C tools build` of the release tool gives the Bazel-built tool; a `go build`
 # of a listed program gives a program that prints its name and the version stamped with -X; `go -C <module>
@@ -433,63 +437,102 @@ def command_file(path):
     return values
 
 
-class ActionsRun:
-    """The CLI build and check jobs' real steps, run as GitHub's runner runs them, each under strace, in a tree
-    of only the files a legion_cli list covers and the pull request trigger matches.
+def copy_listed(paths, tree):
+    """A copy in tree of the checkout's files at paths, made by Python alone, with no program from the host: each
+    file's bytes and mode where this test has the file, and an empty file elsewhere."""
+    tree.mkdir(parents=True)
+    for directory in sorted({os.path.dirname(path) for path in paths} - {""}):
+        (tree / directory).mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        if (ROOT / path).is_file():
+            shutil.copy(ROOT / path, tree / path)
+        else:
+            (tree / path).touch()
 
-    The tree holds the tracked files that the legion_cli list `key` covers and the trigger matches,
-    NOT_RELEASE_INPUTS, and the workflow and the local actions the jobs use, which the runner reads; a file's
-    bytes are the checkout's where this test has the file, and empty elsewhere. Its CLI list names one program,
-    built by the stand-in go. Each `run:` step is its script with its expressions replaced, run by bash with the
-    runner's options; a local action's steps run in its place. Each step's GITHUB_OUTPUT, GITHUB_ENV and
-    GITHUB_PATH reach the steps after it. An action the test has no copy of (UNRUN_ACTIONS) has a stand-in, and
-    the files its with: values name must be in the tree. Any other step form, action, condition or expression
-    fails the run. Each job has its own runner temporary directory and home; artifacts pass between jobs."""
 
-    STEP_KEYS = {"id", "name", "if", "uses", "with", "env", "run", "shell", "working-directory", "continue-on-error",
-                 "timeout-minutes"}
-    JOB_KEYS = {"if", "needs", "name", "runs-on", "timeout-minutes", "cache-mode", "permissions", "outputs", "strategy",
-                "env", "steps"}
+def link_listed(source, paths, tree):
+    """A hardlink farm in tree of the files at paths in source."""
+    tree.mkdir(parents=True)
+    for directory in sorted({os.path.dirname(path) for path in paths} - {""}):
+        (tree / directory).mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        os.link(source / path, tree / path)
 
-    def __init__(self, test, scratch, key, patterns, strace):
-        self.test, self.scratch, self.strace = test, scratch, strace
-        self.tree, self.traced, self.outputs, self.count = scratch / "tree", [], {}, 0
+
+class ActionsSetup:
+    """What the traced runs of the CLI jobs (ActionsRun) share: the workflow; for each legion_cli list, the files its
+    tree holds; one copy of the files that any of those trees holds, of which each run's tree is a hardlink farm;
+    and the stand-in programs."""
+
+    def __init__(self, test, scratch, patterns, keys):
+        self.scratch = scratch
         self.workflow = yaml.safe_load((ROOT / CLI_WORKFLOW).read_text())
         test.assertNotIn("defaults", self.workflow)
         runner_files = {CLI_WORKFLOW} | {f"{step['uses'][2:]}/action.yml" for job in CLI_JOBS for step in self.workflow["jobs"][job]["steps"]
                                          if step.get("uses", "").startswith("./")}
         test.assertEqual(sorted(path for path in runner_files if not trigger_matches(patterns, path)), [],
                          "files the runner reads for these jobs that the pull request trigger does not match")
-        self.files = runner_files | {path for path in tracked_paths()
-                                     if path in NOT_RELEASE_INPUTS or trigger_matches(patterns, path) and covered(path, FAMILIES["legion_cli"][key])}
-        self.tree.mkdir(parents=True)
-        present = sorted(path for path in self.files if (ROOT / path).is_file())
-        listing = scratch / "tree-files"
-        listing.write_bytes(b"\0".join(os.fsencode(path) for path in present))
-        pack = subprocess.Popen(["tar", "-C", str(ROOT), "-chf", "-", "--null", "--verbatim-files-from", "-T", str(listing)],
-                                stdout=subprocess.PIPE)
-        subprocess.run(["tar", "-C", str(self.tree), "-xf", "-"], stdin=pack.stdout, check=True)
-        pack.stdout.close()
-        test.assertEqual(pack.wait(), 0, f"tar could not copy the files {listing} names")
-        for path in sorted(self.files - set(present)):
-            (self.tree / path).parent.mkdir(parents=True, exist_ok=True)
-            (self.tree / path).touch()
-        self.directories = {"."} | {path.rsplit("/", i)[0] for path in self.files for i in range(1, path.count("/") + 1)}
-        listed = self.tree / ".github/legion-cli.json"
-        config = json.loads(listed.read_text())
-        config["binaries"] = {"fixture": {"package": "release-paths-fixture/cmd/fixture", "stamp": "main.version",
-                                          "plugins": [], "image": False, "floating": False}}
-        listed.write_text(json.dumps(config))
-        (self.tree / "release-paths-fixture/cmd/fixture").mkdir(parents=True)
-        (self.tree / "release-paths-fixture/go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
-        (self.tree / "release-paths-fixture/cmd/fixture/main.go").write_text("package main\n\nfunc main() {}\n")
+        matched = [path for path in tracked_paths() if path in NOT_RELEASE_INPUTS or trigger_matches(patterns, path)]
+        self.files = {key: runner_files | {path for path in matched if path in NOT_RELEASE_INPUTS or covered(path, FAMILIES["legion_cli"][key])}
+                      for key in keys}
+        self.copy = scratch / "copy"
+        copy_listed(sorted(set().union(*self.files.values())), self.copy)
+        self.copied = self.states()
         for directory, program, text in [(scratch / "setup-go", "go", STAND_IN_GO), (scratch / "goroot/bin", "go", STAND_IN_GO),
                                          *((scratch / "unset", name, f"import sys\nsys.exit('{name}: no setup step of this job put "
                                             f"{name} on PATH')\n") for name in SETUP_PROGRAMS)]:
             directory.mkdir(parents=True, exist_ok=True)
             (directory / program).write_text(f"#!{sys.executable}\n{text}")
             (directory / program).chmod(0o755)
-        self.calls = scratch / "calls"
+
+    def states(self):
+        """Each copied file's size, modification time and mode."""
+        return {path: (state.st_size, state.st_mtime_ns, state.st_mode)
+                for path in set().union(*self.files.values()) for state in [(self.copy / path).stat()]}
+
+    def changed(self):
+        """The copied files that differ from the copy: a step that writes a file of its tree in place writes the copy."""
+        now = self.states()
+        return sorted(path for path, state in self.copied.items() if now[path] != state)
+
+
+class ActionsRun:
+    """The CLI build and check jobs' real steps, run as GitHub's runner runs them, each under strace, in a tree
+    of only the files a legion_cli list covers and the pull request trigger matches.
+
+    The tree holds the tracked files that the legion_cli list `key` covers and the trigger matches,
+    NOT_RELEASE_INPUTS, and the workflow and the local actions the jobs use, which the runner reads; a file's
+    bytes are the checkout's where this test has the file, and empty elsewhere. It is a hardlink farm of the
+    setup's copy (ActionsSetup), but for its CLI list, which names one program, built by the stand-in go. Each
+    `run:` step is its script with its expressions replaced, run by bash with the runner's options; a local
+    action's steps run in its place. Each step's GITHUB_OUTPUT, GITHUB_ENV and GITHUB_PATH reach the steps after
+    it. An action the test has no copy of (UNRUN_ACTIONS) has a stand-in, and the files its with: values name must
+    be in the tree. Any other step form, action, condition or expression fails the run. Each job has its own runner
+    temporary directory and home; artifacts pass between jobs. strace records the syscalls that name a file, and the
+    process and directory changes that place a relative name (STRACE_EVENTS)."""
+
+    STEP_KEYS = {"id", "name", "if", "uses", "with", "env", "run", "shell", "working-directory", "continue-on-error",
+                 "timeout-minutes"}
+    JOB_KEYS = {"if", "needs", "name", "runs-on", "timeout-minutes", "cache-mode", "permissions", "outputs", "strategy",
+                "env", "steps"}
+
+    def __init__(self, test, setup, key, strace):
+        self.test, self.setup, self.strace = test, setup, strace
+        self.scratch = setup.scratch / key
+        self.tree, self.traced, self.outputs, self.count = self.scratch / "tree", [], {}, 0
+        self.workflow, self.files = setup.workflow, setup.files[key]
+        link_listed(setup.copy, sorted(self.files), self.tree)
+        self.directories = {"."} | {path.rsplit("/", i)[0] for path in self.files for i in range(1, path.count("/") + 1)}
+        listed = self.tree / ".github/legion-cli.json"
+        config = json.loads(listed.read_text())
+        config["binaries"] = {"fixture": {"package": "release-paths-fixture/cmd/fixture", "stamp": "main.version",
+                                          "plugins": [], "image": False, "floating": False}}
+        listed.unlink()
+        listed.write_text(json.dumps(config))
+        (self.tree / "release-paths-fixture/cmd/fixture").mkdir(parents=True)
+        (self.tree / "release-paths-fixture/go.mod").write_text("module example.com/fixture\n\ngo 1.22\n")
+        (self.tree / "release-paths-fixture/cmd/fixture/main.go").write_text("package main\n\nfunc main() {}\n")
+        self.calls = self.scratch / "calls"
         self.calls.touch()
         machine = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[os.uname().machine]
         self.target = f"{os.uname().sysname.lower()}/{machine}"
@@ -569,7 +612,7 @@ class ActionsRun:
                 self.test.assertTrue((self.tree / path).is_file(), f"{label} reads {path}, which the tree does not hold")
         action = uses.split("@")[0]
         if action == "actions/setup-go":
-            self.path.insert(0, str(self.scratch / "setup-go"))
+            self.path.insert(0, str(self.setup.scratch / "setup-go"))
         elif action == "oven-sh/setup-bun":
             installed = self.home / ".bun/bin"
             installed.mkdir(parents=True)
@@ -589,27 +632,40 @@ class ActionsRun:
         files = {name: self.scratch / f"{self.count}.{name}" for name in ("GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_PATH", "GITHUB_STEP_SUMMARY")}
         for path in files.values():
             path.touch()
-        (self.scratch / f"{self.count}.sh").write_text(script)
-        environment = {"PATH": os.pathsep.join([*self.path, str(self.scratch / "unset"), os.environ["PATH"]]), "HOME": str(self.home),
+        program = self.scratch / f"{self.count}.sh"
+        program.write_text(script)
+        environment = {"PATH": os.pathsep.join([*self.path, str(self.setup.scratch / "unset"), os.environ["PATH"]]), "HOME": str(self.home),
                        "RUNNER_TEMP": str(self.temp), "GITHUB_WORKSPACE": str(self.tree), "CI": "true", "GITHUB_ACTIONS": "true",
                        "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C.UTF-8", "RELEASE_PATHS_CALLS": str(self.calls),
-                       "RELEASE_PATHS_GOROOT": str(self.scratch / "goroot"),
+                       "RELEASE_PATHS_GOROOT": str(self.setup.scratch / "goroot"),
                        "RELEASE_PATHS_TOOL": runfile("LEGION_CLI_RELEASE_TEST_BINARY", "legion-cli-release"),
                        **self.set_env, **env, **{name: str(path) for name, path in files.items()}}
         if action:
             environment["GITHUB_ACTION_PATH"] = str(self.tree / action)
         options = ["-e"] if shell is None else ["--noprofile", "--norc", "-eo", "pipefail"]
         log = self.scratch / f"{self.count}.trace"
-        step = subprocess.run([self.strace, "-f", "--seccomp-bpf", "-qq", "-y", "-s", "4096", "-e", "trace=%file,%process,fchdir", "-e", "signal=none",
-                               "-o", str(log), "bash", *options, str(self.scratch / f"{self.count}.sh")],
+        step = subprocess.run([self.strace, "-f", "--seccomp-bpf", "-qq", "-y", "-s", "4096", "-e", STRACE_EVENTS, "-e", "signal=none",
+                               "-o", str(log), "bash", *options, str(program)],
                               cwd=directory, env=environment, capture_output=True, text=True)
         self.test.assertEqual(step.returncode, 0, f"{label} failed: {step.stdout}{step.stderr}")
-        self.traced += [(path, label, line) for path, line in traced_paths(log, directory)]
+        found = traced_paths(log, directory)
+        self.test.assertIn(str(program), {path for path, _ in found},
+                           f"{label}: the trace {log} ({log.stat().st_size} bytes) shows no open of the step's script: an empty or blind trace")
+        self.traced += [(path, label, line) for path, line in found]
         self.set_env.update(command_file(files["GITHUB_ENV"]))
         for line in files["GITHUB_PATH"].read_text().splitlines():
             if line:
                 self.path.insert(0, line)
         return command_file(files["GITHUB_OUTPUT"])
+
+    def unseen_control_reads(self):
+        """Run TRACE_CONTROL's reads of files the tree does not hold as a step, and return the files its trace does
+        not name. Its names do not stay in the run's trace."""
+        start = len(self.traced)
+        self.run(TRACE_CONTROL_STEP, "".join(f"{line}\n" for line in TRACE_CONTROL.values()), None, self.tree, {}, None)
+        seen = {os.path.relpath(path, self.tree) for path, _, _ in self.traced[start:] if path.startswith(f"{self.tree}/")}
+        del self.traced[start:]
+        return sorted(set(TRACE_CONTROL) - seen)
 
     def opened(self):
         """Each path in the tree that a traced process or an unrun action's file input names."""
@@ -731,25 +787,36 @@ class ReleasePathsTest(unittest.TestCase):
         """The build and ship_check jobs' real steps (ActionsRun), in a tree of the tracked files that a legion_cli
         list covers and the pull request trigger matches, each step under strace: a tracked path outside that tree
         that a step's processes open, stat or run fails the test, a read that tolerates a missing file too. The
-        trace must see the release tool read the CLI list, and each of NOT_RELEASE_INPUTS opened."""
+        trace must see each step's shell open its script, the release tool read the CLI list, each of
+        NOT_RELEASE_INPUTS opened, and each read of TRACE_CONTROL, which a step makes after the jobs and whose
+        files the tree does not hold: a trace blind to any of those fails the test. The two lists' runs share one
+        setup (ActionsSetup), which no step may change."""
         strace = runfile("LEGION_STRACE", None if "TEST_SRCDIR" in os.environ else shutil.which("strace"))
         self.assertTrue(strace, "no strace: under Bazel LEGION_STRACE names the pinned one; a direct run takes strace from PATH")
         patterns = pull_request_paths(self)
         self.assertEqual(sorted(path for path in NOT_RELEASE_INPUTS if not trigger_matches(patterns, path)), [])
-        for key in ("paths", "patch_paths"):
-            with self.subTest(key=key), tempfile.TemporaryDirectory() as name:
-                run = ActionsRun(self, Path(name).resolve(), key, patterns, strace)
-                for job in CLI_JOBS:
-                    run.job(job)
-                outside = run.outside()
-                self.assertEqual(outside[:20], [], f"{len(outside)} names of tracked paths outside the tree of legion_cli {key}")
-                opened = run.opened()
-                self.assertIn(".github/legion-cli.json", opened, "the trace saw no step read the CLI list")
-                self.assertEqual(sorted(set(NOT_RELEASE_INPUTS) - opened), [], "NOT_RELEASE_INPUTS that no step opens")
-                log = run.calls.read_text().splitlines()
-                for call in (r"go -C tools build .* \./legion-cli-release/cmd/legion-cli-release",
-                             r"go -C \S+/tools/pinned/go-licenses build .* github\.com/google/go-licenses/v2", r"go list -deps .*"):
-                    self.assertTrue(any(re.fullmatch(call, line) for line in log), f"no call {call} in {log}")
+        keys = ("paths", "patch_paths")
+        with tempfile.TemporaryDirectory() as name:
+            setup = ActionsSetup(self, Path(name).resolve(), patterns, keys)
+            for key in keys:
+                with self.subTest(key=key):
+                    run = ActionsRun(self, setup, key, strace)
+                    for job in CLI_JOBS:
+                        run.job(job)
+                    self.assertEqual(sorted(path for path in TRACE_CONTROL if path not in tracked_paths() or path in run.files), [],
+                                     "TRACE_CONTROL reads tracked files that the tree does not hold")
+                    self.assertEqual(run.unseen_control_reads(), [], f"reads of {TRACE_CONTROL_STEP} that the trace does not show")
+                    outside = run.outside()
+                    self.assertEqual(outside[:20], [], f"{len(outside)} names of tracked paths outside the tree of legion_cli {key}")
+                    opened = run.opened()
+                    self.assertIn(".github/legion-cli.json", opened, "the trace saw no step read the CLI list")
+                    self.assertEqual(sorted(set(NOT_RELEASE_INPUTS) - opened), [], "NOT_RELEASE_INPUTS that no step opens")
+                    log = run.calls.read_text().splitlines()
+                    for call in (r"go -C tools build .* \./legion-cli-release/cmd/legion-cli-release",
+                                 r"go -C \S+/tools/pinned/go-licenses build .* github\.com/google/go-licenses/v2", r"go list -deps .*"):
+                        self.assertTrue(any(re.fullmatch(call, line) for line in log), f"no call {call} in {log}")
+                    self.assertEqual(setup.changed(), [], "files of the shared copy that a step changed")
+                    print(f"legion_cli {key}: {strace} traced {run.count} steps, {len(run.traced)} names", file=sys.stderr)
 
     def test_no_exclude_cancels_a_path_its_list_names(self):
         # release-bump.sh hands each list to `git log --`, so git answers, over a scratch index, whether a
