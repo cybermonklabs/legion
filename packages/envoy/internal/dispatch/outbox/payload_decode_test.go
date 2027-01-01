@@ -238,7 +238,7 @@ func TestOutboxPreservesUnknownPayloadMembersAndEventTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps := Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatal(err)
 	}

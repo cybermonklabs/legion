@@ -562,7 +562,7 @@ func timeAPassOverStoredEvents(t *testing.T) {
 		}},
 	)
 
-	rig.deps.Store, rig.deps.Publisher = database, &recordingPublisher{}
+	rig.deps.Store, rig.deps.Publisher, rig.deps.ControllerDeliveryGate = database, &recordingPublisher{}, true
 	outbox := holding(t, rig.deps)
 	pending, stopped, _, err := readBatch(ctx, rig.deps, outbox.instance)
 	if err != nil || stopped || len(pending) != len(written) {
