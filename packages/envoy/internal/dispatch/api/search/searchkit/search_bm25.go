@@ -970,22 +970,19 @@ func ReadSearchEngine(ctx context.Context, querier searchQuerier, q string) (sea
 	return engine, nil
 }
 
-var searchEngineAndKeysReadingSQL = `with key_viewer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
-select e.*, not exists (select from unnest($2::text[]) k
-                         where not exists (select from projects p cross join key_viewer v
-                                            where p.key = k and ` + access.ProjectClause("p.key", "v.arg") + `))
+var searchEngineAndKeysReadingSQL = `select e.*, ` + searchEveryKeyReadable("$2", "$3") + `
   from (` + searchEngineReadingSQL + `) e`
 
 func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, parameters SearchParameters) (searchEngine, error) {
 	if !s.searchMayRerank(parameters) {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
-	projects, credential := searchKeyProjectsAlone(parameters.Text), searchKeyCredential(ctx)
-	if len(projects) == 0 || credential == nil {
+	projects := searchKeyProjectsAlone(parameters.Text)
+	if len(projects) == 0 {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
 	var engine searchEngine
-	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, credential).
+	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, access.VisibilityArgument(parameters.Viewer)).
 		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}

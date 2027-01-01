@@ -263,18 +263,6 @@ func searchKeyProjectsAlone(q string) []string {
 	return projects
 }
 
-func searchKeyCredential(ctx context.Context) []byte {
-	lazy, ok := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer)
-	if !ok {
-		return nil
-	}
-	credential, err := access.CredentialArgument(lazy.Caller)
-	if err != nil {
-		return nil
-	}
-	return credential
-}
-
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {
 	keys, number := searchKeyForms(text)
 	if len(keys) != 0 {
