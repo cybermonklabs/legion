@@ -88,6 +88,7 @@ func TestTheLossesOfAMoveWaitUntilEachCanBeJudged(t *testing.T) {
 	s.unfinishesList()
 	s.tellsNoLoss(mover, mover, 7)
 	s.listsPrivate()
+	require.Len(t, s.hearsAtABeat(mover).Gaps, 1, "no other mail has come")
 	s.tellsLoss(mover, mover, known.Since, false)
 }
 
@@ -129,6 +130,7 @@ func TestAMailboxWhoseMoveIsNotJudgedIsNotFinished(t *testing.T) {
 	s.stands(reader)
 	s.namesStand(reader, nil, replaced)
 	s.moved(replaced, s.moveThatLost(7, native.TransferLoss{Since: moveBegan}))
+	require.Len(t, s.hearsAtABeat(reader).Gaps, 1, "no other mail has come")
 	s.saves(reader, s.tellsLoss(reader, replaced, moveBegan, false))
 	s.leavesAfterTwoLooks(reader)
 }

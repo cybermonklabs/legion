@@ -294,7 +294,7 @@ Nothing is lost by that, since only a receipt moves a place.
 A session that has moved here can have had mail that ended unread on the old path. The record of its move names that mail in `lost`.
 The first page after the move tells the session of it as one gap, with the earliest time of what the session may know of. If it may know of none, or the record names a later move by then, it hears nothing.
 If the record is gone by then, nobody can tell what was lost, and the gap begins 72 hours before the page, or earlier.
-Where the record or the list of private projects cannot be read then, or the record holds a fact that this release does not know, a later page tells it. Nothing asks the session to read again for that.
+Where the record or the list of private projects cannot be read then, or the record holds a fact that this release does not know, a later page tells it. Until one has, one heartbeat of the session about every 10 minutes is answered with `given_again`, so that it asks for its mail also where it gets no other.
 So each replica needs this release before any program writes `lost` into such a record: a replica of an earlier release signs a moved session in without a note of it, and the session never hears of that mail.
 
 Where the hub has no `envoy_session_records` yet, the replica starts all the same and serves the presences alone: the mail is `unknown`, each `list`, `mail`, `receipt` and `refuse` is `unavailable`, nothing goes into the log, and `/readyz` stays at 200.
@@ -342,6 +342,7 @@ Nor is one whose session's record is full, since nothing can be added to it unti
 A copy counts as lost at once where each of the three servers has led the consumer and shown that it lacks the copy.
 Where one of them cannot be asked the mail waits, for at most 10 minutes, and the case is `server_not_asked`.
 The session then hears of the loss, and the service goes on asking for the copy when that session asks for mail, at most once a minute, until its 72 hours are over.
+Meanwhile one heartbeat of the session about every 10 minutes is answered with `given_again`. The session then asks for its mail, also where it gets no other. Not all sessions hear this in the same minute.
 If a server brings it back, the session gets it after all, marked as given again.
 Mail that an operator gives again waits for such a copy too, and longer than 10 minutes: the service passes it only once all three servers have shown that none has it to read, or once its 72 hours are over.
 
