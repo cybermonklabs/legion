@@ -8600,7 +8600,9 @@ grep -qF -- '--' "$tmp/out" || fail "run-job's refusal of a missing -- does not 
 run_cluster run-job --name x --namespace dispatch-scratch --image not-a-digest --active-deadline-seconds 10 -- up
 ((RC != 0)) || fail "run-job accepted an --image that is not a digest"
 LOADTEST_LOG_RUN=i42 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up
-{ ((RC != 0)) && grep -qF "LOADTEST_LOG_RUN 'i42' is not i<4 digits>-<number>" "$tmp/out"; } || fail "run-job accepted a LOADTEST_LOG_RUN of another form: $(cat "$tmp/out")"
+{ ((RC != 0)) && grep -qF "LOADTEST_LOG_RUN 'i42' is not i<4 or 5 digits>-<number>" "$tmp/out"; } || fail "run-job accepted a LOADTEST_LOG_RUN of another form: $(cat "$tmp/out")"
+LOADTEST_LOG_RUN=i10253-11 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up
+{ ((RC == 0)) && grep -qF i10253-11 "$tmp/out"; } || fail "run-job refused the LOADTEST_LOG_RUN of an issue of five digits: $(cat "$tmp/out")"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" -- up
 ((RC != 0)) || fail "run-job accepted a missing --active-deadline-seconds"
 run_cluster status --namespace "$ns"
