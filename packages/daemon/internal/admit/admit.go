@@ -1358,11 +1358,11 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
 		return a.recordObservation(ctx, tx, *stored, o)
 	}
-	orphan, err := a.orphan(ctx, tx, *stored, summary.Status, handed, false, false)
+	decision, err := a.orphan(ctx, tx, *stored, summary.Status, handed, false, false)
 	if err != nil {
 		return err
 	}
-	if orphan {
+	if decision == isOrphan {
 		move, proven := workflow.ReadmissionOf(*stored, summary)
 		if !proven {
 			a.logUnprovenReadmission(ctx, *stored, summary)
@@ -1535,14 +1535,14 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		}
 		return a.readmit(ctx, tx, stored, o, false)
 	}
-	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed, workflow.TodoMoveClearsStop(stored, observation), observation.ClosedRootReopened)
-	if err != nil {
+	decision, err := a.orphan(ctx, tx, stored, observation.Status, handed, workflow.TodoMoveClearsStop(stored, observation), observation.ClosedRootReopened)
+	if err != nil || decision == awaitsReopenedRoot {
 		return err
 	}
-	if orphan && !proven {
+	if decision == isOrphan && !proven {
 		return a.leaveUnproven(ctx, stored, observation)
 	}
-	if orphan {
+	if decision == isOrphan {
 		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
 		return a.readmitOrphan(ctx, tx, stored, o)
 	}
@@ -1616,33 +1616,47 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	return a.readmitHanded(ctx, tx, *stored, o)
 }
 
+type orphanDecision uint8
+
+const (
+	notOrphan orphanDecision = iota
+	isOrphan
+	awaitsReopenedRoot
+)
+
 // orphan is a handed-over child's todo under a tree that is not live (a lingering or ended root): it
 // re-admits the child as its own tree. A child whose record already reads todo re-admits so only on
 // its own authorized move back to todo (ownMove), such as the one that clears its hold. A todo whose
 // closed root Dispatch's parent-status rule reopened in the same write (rootReopened,
-// intake.DispatchIssue.ClosedRootReopened) is no orphan: the child re-enters the root's tree once the
-// root is re-admitted (INFRA-3570 R41), so the issue reconcile reads the root again.
-func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed, ownMove, rootReopened bool) (bool, error) {
+// intake.DispatchIssue.ClosedRootReopened) waits for the root (INFRA-3570 R41): admission records
+// nothing of it, so the child's record stays behind Dispatch, and the issue reconcile reads the root
+// again. A later read of the child decides its todo again: the child re-enters the root's tree once the
+// root is re-admitted, and if a person took the root out of admission first, the read finds no
+// reopened root and re-admits the child as its own tree.
+func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed, ownMove, rootReopened bool) (orphanDecision, error) {
 	if status != "todo" || !handed || claim.IsTreeRoot(stored.Key, stored.Tree) || (stored.Status == "todo" && stored.HandedOver && !ownMove) {
-		return false, nil
+		return notOrphan, nil
 	}
 	root, err := a.store.Issue(ctx, tx, stored.Tree)
 	if err != nil {
-		return false, fmt.Errorf("read the tree root of %s: %w", stored.Key, err)
+		return notOrphan, fmt.Errorf("read the tree root of %s: %w", stored.Key, err)
 	}
 	if root == nil {
-		return true, nil
+		return isOrphan, nil
 	}
 	live, err := record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps())
 	if err != nil {
-		return false, fmt.Errorf("read whether %s's tree is live: %w", stored.Key, err)
+		return notOrphan, fmt.Errorf("read whether %s's tree is live: %w", stored.Key, err)
 	}
-	if !live && rootReopened && root.Readmittable() {
+	if live {
+		return notOrphan, nil
+	}
+	if rootReopened && root.Readmittable() {
 		a.logOnCommit(ctx, reopenedRootChildLine, "issue", stored.Key, "root", root.Key)
 		a.engine.RereadOnCommit(ctx, root.Key)
-		return false, nil
+		return awaitsReopenedRoot, nil
 	}
-	return !live, nil
+	return isOrphan, nil
 }
 
 const reopenedRootChildLine = "admission: a child's todo waits for the re-admission of the closed root Dispatch reopened with it"

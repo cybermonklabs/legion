@@ -1161,8 +1161,10 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 // still with the legion label and no parent (the only roots the listing re-admits on the rule's reopen,
 // takesAncestorReopen), and the root's history after the record holds the rule's reopen
 // (intake.ReadTaskAncestorReopen), the move that re-admits the root. Only such a todo reads Dispatch
-// (intake.DispatchIssue.ClosedRootReopened). When it is false the todo waits for no root, and admission
-// takes it as any child's todo under a tree that is not live (admit.Admission.orphan).
+// (intake.DispatchIssue.ClosedRootReopened). When it is true, admission records nothing of the todo and
+// reads the root again (admit.Admission.orphan), so a later read of the child decides its todo again,
+// against the root as it then stands. When it is false the todo waits for no root, and admission takes
+// it as any child's todo under a tree that is not live.
 func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
 	if fact.Status != "todo" || !fact.HandedOver {
 		return false, nil
