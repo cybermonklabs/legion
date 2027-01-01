@@ -144,7 +144,7 @@ func TestAReplyIndexesAnOwedMessageUnderTheIDOfItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply to an owed message", "before")
-	named := apitest.CreateInteractionIssue(t, handler, "TEST", "The issue that the message names", "before")
+	named := apitest.CreateIssue(t, handler, map[string]any{"project": "TEST", "title": "The issue that the message names"}, "alice")
 	body := "Ship tonight?\n\nOr after " + named.Key + "?"
 	asked := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": body}, "alice")
 	oweMessageIndex(t, database, asked.ID)
