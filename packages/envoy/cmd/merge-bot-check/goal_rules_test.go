@@ -275,6 +275,58 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 	}
 }
 
+// #21 is based on feature, the head branch of #20, which reuses the branch of #10. A pull request is
+// a layer below only while it is open at the time the layer above is ready, and only with its head
+// branch in the repository, as the window reads a chain made by hand; two open pull requests of the
+// repository with one head branch still leave the merge target of the layer above unknown.
+func TestGoalTakesAsTheLayerBelowOnlyAPullRequestOfTheRepositoryOpenWhenTheLayerAboveIsReady(t *testing.T) {
+	t.Parallel()
+	const h, m = time.Hour, time.Minute
+	chain := func(merged time.Time, first ...goalRow) *goalRecord {
+		b := newGoalBuild().pr(10, 1, goalAt(-h), merged).pr(20, 2, goalAt(h), goalNotMerged).pr(21, 3, goalAt(h), goalNotMerged).
+			headed(10, "feature").headed(20, "feature").based(21, "feature")
+		if len(first) > 0 {
+			b.group("first", goalAt(10*m), first...)
+		}
+		return b.group("ready", goalAt(2*h), goalIn(20), goalIn(21)).record()
+	}
+	closed := func(at time.Time) func(map[string]any) {
+		return func(record map[string]any) {
+			goalJSONRow(record, "pull_requests", 0)["closed_at"] = at.Format(time.RFC3339)
+		}
+	}
+	fork := func(record map[string]any) { goalJSONRow(record, "pull_requests", 0)["cross_repository"] = true }
+	const unknown = "UNKNOWN: #21 is ready in the window and its merge target is unknown: its base feature is the head branch of more than one pull request: #10, #20"
+	for _, tc := range []struct {
+		name         string
+		record       *goalRecord
+		raw          func(map[string]any)
+		want, absent []string
+	}{
+		{"#10 merged before #21 is ready", chain(goalAt(30*m), goalIn(10)), nil, []string{"top-ranked 10%: 1 of 3 ready pull requests"}, []string{"UNKNOWN: #21", "not counted"}},
+		{"#10 merged after #21 is ready", chain(goalAt(3*h), goalIn(10)), nil, []string{unknown}, []string{"not counted: #21"}},
+		{"#10 closed unmerged before #21 is ready", chain(goalNotMerged, goalIn(10)), closed(goalAt(30 * m)), []string{"top-ranked 10%: 1 of 3 ready pull requests"}, []string{"UNKNOWN: #21", "not counted"}},
+		{"#10 closed unmerged after #21 is ready", chain(goalNotMerged, goalIn(10)), closed(goalAt(3 * h)), []string{unknown}, []string{"not counted: #21"}},
+		{"#10 open from a fork", chain(goalNotMerged), fork, []string{"top-ranked 10%: 1 of 2 ready pull requests"}, []string{"UNKNOWN: #21", "not counted"}},
+		{"#10 open from the repository", chain(goalNotMerged), nil, []string{unknown}, []string{"not counted: #21"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			report := replayGoal(t, tc.record, tc.raw).report()
+			for _, want := range tc.want {
+				if !strings.Contains(report, want) {
+					t.Errorf("the report omits %q:\n%s", want, report)
+				}
+			}
+			for _, absent := range tc.absent {
+				if strings.Contains(report, absent) {
+					t.Errorf("the report gives %q:\n%s", absent, report)
+				}
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestGoalJobMinutesComeFromTheFile(t *testing.T) {
 	t.Parallel()

@@ -212,7 +212,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 						if pr.MergedBy != "" {
 							mergedBy = map[string]string{"login": pr.MergedBy, "type": pr.MergedByType}
 						}
-						_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]string{"sha": pr.Head, "ref": pr.HeadRef}, "base": map[string]string{"ref": pr.Base}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
+						headRepo := "acme/widgets"
+						if pr.Number == 2 {
+							headRepo = "fork/widgets"
+						}
+						_ = json.NewEncoder(w).Encode(map[string]any{"number": pr.Number, "head": map[string]any{"sha": pr.Head, "ref": pr.HeadRef, "repo": map[string]string{"full_name": headRepo}},
+							"base": map[string]any{"ref": pr.Base, "repo": map[string]string{"full_name": "acme/widgets"}}, "merged_by": mergedBy, "created_at": pr.CreatedAt, "merged_at": mergedAt, "closed_at": mergedAt, "merge_commit_sha": pr.MergeCommitSHA})
 						return
 					}
 				}
@@ -385,6 +390,22 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			i := slices.IndexFunc(fixture.PullRequests, func(f pullRequest) bool { return f.Number == pr.Number })
 			if i < 0 || pr.MergedBy != fixture.PullRequests[i].MergedBy || pr.MergedByType != fixture.PullRequests[i].MergedByType || pr.HeadRef != fixture.PullRequests[i].HeadRef {
 				t.Fatalf("#%d recorded merged_by %q of type %q and head_ref %q; GitHub's facts give %+v", pr.Number, pr.MergedBy, pr.MergedByType, pr.HeadRef, fixture.PullRequests[max(i, 0)])
+			}
+		}
+		var facts struct {
+			PullRequests []struct {
+				Number          int        `json:"number"`
+				ClosedAt        *time.Time `json:"closed_at"`
+				CrossRepository bool       `json:"cross_repository"`
+			} `json:"pull_requests"`
+		}
+		if err := json.Unmarshal(b, &facts); err != nil {
+			t.Fatal(err)
+		}
+		for _, pr := range facts.PullRequests {
+			merged := fixture.PullRequests[slices.IndexFunc(fixture.PullRequests, func(f pullRequest) bool { return f.Number == pr.Number })].MergedAt
+			if (pr.ClosedAt == nil) != (merged == nil) || pr.ClosedAt != nil && !pr.ClosedAt.Equal(*merged) || pr.CrossRepository != (pr.Number == 2) {
+				t.Fatalf("#%d recorded closed_at %v and cross_repository %t; GitHub's facts give it closed at its merge %v, and a head branch in a fork for #2 alone", pr.Number, pr.ClosedAt, pr.CrossRepository, merged)
 			}
 		}
 		if len(collected.Journal) != len(fixture.Journal) || len(collected.Landed) != 1 || collected.Landed[0].Staging != fixture.Stagings[0].ID || collected.Landed[0].Commit != landedC {
