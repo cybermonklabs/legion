@@ -51,15 +51,19 @@ func (h TaskPullHead) Identified() bool {
 	return h.RepositoryID > 0 && h.PullRequestID > 0
 }
 
+// TaskPullBinding answers the issue and the task a pull request is bound to, and pgx.ErrNoRows where it has no binding.
+func TaskPullBinding(ctx context.Context, q store.Queryer, repository string, number int) (issue, task string, err error) {
+	err = q.QueryRow(ctx, `select issue_key, task_key from workflow_task_pull_requests where repo = $1 and number = $2`,
+		repository, number).Scan(&issue, &task)
+	return issue, task, err
+}
+
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
 	var current TaskPullHead
 	err := q.QueryRow(ctx, `
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
-		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
-		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
-		       h.state, h.attribution_complete,
+		       coalesce(h.pull_request_author, ''), h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
 		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_repository_id, 0) end,

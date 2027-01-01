@@ -57,7 +57,14 @@ func countAuthorFirst(ctx context.Context, tx pgx.Tx, parameters SearchParameter
 	if !parameters.countsAuthorFirst() {
 		return nil, nil
 	}
-	return countMatched(ctx, tx, parameters, engine, deadline, "")
+	matched, err := countMatched(ctx, tx, parameters, engine)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now()))); err != nil {
+		return nil, err
+	}
+	return matched, nil
 }
 
 func searchBM25AuthorFirst(kind, anyWord, filters, author, must, ordered string, cutoff int) (cte, scan string) {

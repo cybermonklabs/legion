@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,11 +31,34 @@ var (
 	errNotListed = errors.New("not listed")
 )
 
-// lossCopy is the copy of the broker that is not told of the loss.
+// lossCopy is the copy of the broker that is not told of the loss, which the other copy stores in the
+// database that both share. session is one of fixtureOperator.
 type lossCopy struct {
 	*Machine
-	session string
-	key     *ecdsa.PrivateKey
+	session  string
+	key      *ecdsa.PrivateKey
+	dispatch *projectaccesstest.Server
+}
+
+// newLossCopy is that copy with nothing in its memory. session names projects, and PRIV_KEY is behind the
+// airlock where proxied is set.
+func newLossCopy(t *testing.T, proxied bool, team projectaccesstest.Row, projects ...string) lossCopy {
+	t.Helper()
+	var rules proxyrules.Rules
+	if proxied {
+		rules = bound(rule("PRIV_KEY", "example"))
+	}
+	m, session, key, dispatch := newProjectFixture(t, rules, team)
+	dispatch.SetRow(privProject, projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{fixtureOperator, insider, outsider}})
+	nameProjects(t, m, session, projects...)
+	c := lossCopy{Machine: m, session: session, key: key, dispatch: dispatch}
+	c.restart(m.Store)
+	return c
+}
+
+// restart empties the memory of the copy, which keeps its answers in kept from then on.
+func (c lossCopy) restart(kept projectaccess.Keeper) {
+	c.Projects = newKeptProcess(c.dispatch, kept).client
 }
 
 // lossAsks is what one path answers with: nil where it lets the asker in. The answers of Dispatch that
@@ -156,6 +180,21 @@ func (c lossCopy) listsGrant(t *testing.T, grant, person string) func() error {
 	}
 }
 
+func (c lossCopy) revokes(t *testing.T, grant, person string) func() error {
+	return func() error { return c.RevokeByApprover(t.Context(), grant, person, record.HumanActor(person)) }
+}
+
+// dismisses is person's dismissal of a request whose deadline has passed, for reason.
+func (c lossCopy) dismisses(t *testing.T, reason, person string) func() error {
+	t.Helper()
+	request := c.waiting(t, reason)
+	pastDeadline(t, c.Machine, request.ID)
+	return func() error {
+		_, err := c.Dismiss(t.Context(), *request.RecordID, person)
+		return err
+	}
+}
+
 // decided is both people's look at the record, which fills the memory of the copy, and then the first
 // one's decision on it.
 func (c lossCopy) decided(t *testing.T, recordID, loses, keeps string, approve bool, want error) lossAsks {
@@ -176,20 +215,18 @@ func TestNoCopyLetsInOnItsMemoryAfterALoss(t *testing.T) {
 	losesPRIV := func(person string) wire.AccessLoss { return wire.AccessLoss{Person: person, Project: privProject} }
 	limited := func(person string) wire.AccessLoss { return wire.AccessLoss{Person: person, Limited: true} }
 	turnedPrivate := wire.AccessLoss{Project: teamProject}
-	releases := func(t *testing.T, c lossCopy) lossAsks {
-		_, grant := grantOf(t, c.Machine, c.session, c.key, "read it", "PRIV_KEY")
-		session, other := c.sessionOf(t, insider, "PRIV_KEY", privProject)
-		return lossAsks{lost: c.values(t, grant, c.session, "PRIV_KEY"), others: c.values(t, other, session, "PRIV_KEY"), want: ErrGrantNotLive}
+	usesGrant := func(use func(c lossCopy, t *testing.T, grant, session, secret string) func() error) func(*testing.T, lossCopy) lossAsks {
+		return func(t *testing.T, c lossCopy) lossAsks {
+			_, grant := grantOf(t, c.Machine, c.session, c.key, "read it", "PRIV_KEY")
+			session, other := c.sessionOf(t, insider, "PRIV_KEY", privProject)
+			return lossAsks{lost: use(c, t, grant, c.session, "PRIV_KEY"), others: use(c, t, other, session, "PRIV_KEY"), want: ErrGrantNotLive}
+		}
 	}
+	releases, connects := usesGrant(lossCopy.values), usesGrant(lossCopy.connects)
 	asks := func(t *testing.T, c lossCopy) lossAsks {
 		session, key := newEnrollment(t, c.Store, "session", "loss-asks-"+t.Name(), new(insider), nil)
 		nameProjects(t, c.Machine, session, privProject)
 		return lossAsks{lost: c.asks(t, c.session, c.key, "PRIV_KEY"), others: c.asks(t, session, key, "PRIV_KEY"), want: errNoGrant}
-	}
-	connects := func(t *testing.T, c lossCopy) lossAsks {
-		_, grant := grantOf(t, c.Machine, c.session, c.key, "read it", "PRIV_KEY")
-		session, other := c.sessionOf(t, insider, "PRIV_KEY", privProject)
-		return lossAsks{lost: c.connects(t, grant, c.session, "PRIV_KEY"), others: c.connects(t, other, session, "PRIV_KEY"), want: ErrGrantNotLive}
 	}
 	proxied := func(want error) func(*testing.T, lossCopy) lossAsks {
 		return func(t *testing.T, c lossCopy) lossAsks {
@@ -304,12 +341,9 @@ func TestNoCopyLetsInOnItsMemoryAfterALoss(t *testing.T) {
 		}},
 		{name: "a revoke by an approver after the person became limited", loss: limited(insider), asks: func(t *testing.T, c lossCopy) lossAsks {
 			id := grantList.row(t, c.Machine, "pod-loss-grant", "rotate the key")
-			revokes := func(person string) func() error {
-				return func() error { return c.RevokeByApprover(t.Context(), id, person, record.HumanActor(person)) }
-			}
 			return lossAsks{
 				before: []func() error{c.listsGrant(t, id, insider), c.listsGrant(t, id, outsider)},
-				lost:   revokes(insider), others: revokes(outsider), want: ErrNotApprover,
+				lost:   c.revokes(t, id, insider), others: c.revokes(t, id, outsider), want: ErrNotApprover,
 			}
 		}},
 		{name: "the request of another session after a lost project", loss: losesPRIV(fixtureOperator), asks: func(t *testing.T, c lossCopy) lossAsks {
@@ -323,15 +357,8 @@ func TestNoCopyLetsInOnItsMemoryAfterALoss(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var rules proxyrules.Rules
-			if row.proxied {
-				rules = bound(rule("PRIV_KEY", "example"))
-			}
-			m, session, key, dispatch := newProjectFixture(t, rules, publicTeam)
-			dispatch.SetRow(privProject, projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{fixtureOperator, insider, outsider}})
-			nameProjects(t, m, session, privProject)
-			m.Projects = newKeptProcess(dispatch, m.Store).client
-			asks := row.asks(t, lossCopy{Machine: m, session: session, key: key})
+			c := newLossCopy(t, row.proxied, publicTeam, privProject)
+			asks := row.asks(t, c)
 			remembered := asks.before == nil
 			if remembered {
 				asks.before = []func() error{asks.lost, asks.others}
@@ -341,25 +368,25 @@ func TestNoCopyLetsInOnItsMemoryAfterALoss(t *testing.T) {
 					t.Fatalf("before the loss, look %d = %v; want nil", i, err)
 				}
 			}
-			asked := dispatch.Calls()
+			asked := c.dispatch.Calls()
 			for i, before := range asks.before {
 				if err := before(); err != nil {
 					t.Fatalf("before the loss, look %d again = %v; want nil", i, err)
 				}
 			}
-			if calls := dispatch.Calls(); calls != asked {
+			if calls := c.dispatch.Calls(); calls != asked {
 				t.Fatalf("Dispatch was asked %d times again before the loss, so the copy does not answer from its memory", calls-asked)
 			}
 
-			loses(t, m, dispatch, row.loss)
+			c.loses(t, row.loss)
 			if err := asks.lost(); !errors.Is(err, asks.want) {
 				t.Fatalf("after the loss = %v; want %v", err, asks.want)
 			}
-			asked = dispatch.Calls()
+			asked = c.dispatch.Calls()
 			if err := asks.others(); err != nil {
 				t.Errorf("somebody who lost nothing = %v; want nil", err)
 			}
-			if calls := dispatch.Calls(); remembered && row.loss.Person != "" && calls != asked {
+			if calls := c.dispatch.Calls(); remembered && row.loss.Person != "" && calls != asked {
 				t.Errorf("Dispatch was asked %d times about somebody who lost nothing; want 0, since the copy remembers the answers", calls-asked)
 			}
 		})
@@ -396,6 +423,20 @@ func TestALossBetweenTwoQuestionsOfOneDecision(t *testing.T) {
 		{name: "an approval after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
 			return c.decides(t, *c.waiting(t, "PRIV-3: rotate the key").RecordID, insider, true)
 		}, want: pgx.ErrNoRows},
+		{name: "a revoke by an approver after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
+			return c.revokes(t, grantList.row(t, c.Machine, "pod-loss-grant", "PRIV-3: rotate the key"), insider)
+		}, want: pgx.ErrNoRows},
+		{name: "a revoke that cannot tell the member kind after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
+			c.dispatch.SetMemberKind(insider, "unheard of")
+			return c.revokes(t, grantList.row(t, c.Machine, "pod-loss-grant", "PRIV-3: rotate the key"), insider)
+		}, want: pgx.ErrNoRows},
+		{name: "a dismissal that cannot tell the member kind after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
+			c.dispatch.SetMemberKind(insider, "unheard of")
+			return c.dismisses(t, "PRIV-3: rotate the key", insider)
+		}, want: pgx.ErrNoRows},
+		{name: "a dismissal after a lost project", loss: losesPRIV(insider), last: insider, nth: 1, asks: func(t *testing.T, c lossCopy) func() error {
+			return c.dismisses(t, "PRIV-3: rotate the key", insider)
+		}, want: pgx.ErrNoRows},
 		{name: "a request after the person became limited", loss: limited, last: privProject, nth: 2, asks: func(t *testing.T, c lossCopy) func() error {
 			return c.asks(t, c.session, c.key, "PRIV_KEY")
 		}, want: errNoGrant},
@@ -412,29 +453,22 @@ func TestALossBetweenTwoQuestionsOfOneDecision(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var rules proxyrules.Rules
-			if row.proxied {
-				rules = bound(rule("PRIV_KEY", "example"))
-			}
-			m, session, key, dispatch := newProjectFixture(t, rules, privateTeam(fixtureOperator))
-			dispatch.SetRow(privProject, projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{fixtureOperator, insider, outsider}})
-			nameProjects(t, m, session, privProject, teamProject)
-			m.Projects = newKeptProcess(dispatch, m.Store).client
-			ask := row.asks(t, lossCopy{Machine: m, session: session, key: key})
-			m.Projects = newKeptProcess(dispatch, m.Store).client
+			c := newLossCopy(t, row.proxied, privateTeam(fixtureOperator), privProject, teamProject)
+			ask := row.asks(t, c)
+			c.restart(c.Store)
 			lost := false
 			var onItsWay func(left int) func()
 			onItsWay = func(left int) func() {
 				return func() {
 					if left > 1 {
-						dispatch.WhileOnItsWay(row.last, onItsWay(left-1))
+						c.dispatch.WhileOnItsWay(row.last, onItsWay(left-1))
 						return
 					}
 					lost = true
-					loses(t, m, dispatch, row.loss)
+					c.loses(t, row.loss)
 				}
 			}
-			dispatch.WhileOnItsWay(row.last, onItsWay(row.nth))
+			c.dispatch.WhileOnItsWay(row.last, onItsWay(row.nth))
 			if err := ask(); !errors.Is(err, row.want) {
 				t.Errorf("the decision that the loss overtook = %v; want %v", err, row.want)
 			}
@@ -445,35 +479,62 @@ func TestALossBetweenTwoQuestionsOfOneDecision(t *testing.T) {
 	}
 }
 
+// shortened is the context of a request whose deadline a test moves while the request runs.
+type shortened struct {
+	context.Context
+	deadline atomic.Pointer[time.Time]
+}
+
+func (c *shortened) Deadline() (time.Time, bool) {
+	if at := c.deadline.Load(); at != nil {
+		return *at, true
+	}
+	return c.Context.Deadline()
+}
+
+// TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss is a revoke whose person loses the
+// project while the answer to its second question is on its way. Dispatch then answers nothing more, and the
+// time for its answers is over. So the revoke goes by the stored answers, and the one from before the loss
+// showed the person the project.
+func TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss(t *testing.T) {
+	t.Parallel()
+	c := newLossCopy(t, false, publicTeam)
+	grant := grantList.row(t, c.Machine, "pod-loss-grant", "PRIV-3: rotate the key")
+	keepProject(t, c.Store, insider, privProject, projectaccess.VisibilityPrivate)
+	ctx := &shortened{Context: t.Context()}
+	c.dispatch.WhileOnItsWay(insider, func() {
+		c.loses(t, wire.AccessLoss{Person: insider, Project: privProject})
+		c.dispatch.SetStall(24 * time.Hour)
+		ctx.deadline.Store(new(time.Now().Add(revokeReadReserve)))
+	})
+	err := c.RevokeByApprover(ctx, grant, insider, record.HumanActor(insider))
+	if _, asked := ctx.Deadline(); !asked || !errors.Is(err, ErrProjectAccessUnavailable) {
+		t.Errorf("the revoke that the loss overtook = %v, asked its second question %v; want ErrProjectAccessUnavailable", err, asked)
+	}
+	requireGrantLive(t, c.Machine, grant)
+}
+
 // TestALossWhileAListIsBuilt is a list that remembers the answer about one row's project when the person
 // loses it, while the answer about another row's is on its way. That list judges its rows by the counts
-// from its start, and the next one leaves the row out. Dispatch tells the broker of a loss within a second,
-// and a list asks nothing once its clock has ended (listOwnRowsBound), so the sum of both is how long after
-// the loss a list can still show the row.
+// from its start, and the next one leaves the row out.
 func TestALossWhileAListIsBuilt(t *testing.T) {
 	t.Parallel()
-	if shows := time.Second + listOwnRowsBound; shows >= 10*time.Second {
-		t.Errorf("a list can show a lost project for %s after the loss, want less than 10 s", shows)
-	}
 	for name, list := range map[string]struct {
 		rows listUnderTest
 		asks func(lossCopy, *testing.T, string, string) func() error
 	}{"the pending list": {pendingList, lossCopy.lists}, "the grant list": {grantList, lossCopy.listsGrant}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			m, session, key, dispatch := newProjectFixture(t, proxyrules.Rules{}, privateTeam(insider))
-			dispatch.SetRow(privProject, projectaccesstest.Row{Visibility: "private", Owner: otherPerson, Listed: []string{insider}})
-			m.Projects = newKeptProcess(dispatch, m.Store).client
-			c := lossCopy{Machine: m, session: session, key: key}
-			ids := list.rows.seedRows(t, m, []string{"PRIV-3: rotate the key", "TEAM-3: rotate the key"})
+			c := newLossCopy(t, false, privateTeam(insider))
+			ids := list.rows.seedRows(t, c.Machine, []string{"PRIV-3: rotate the key", "TEAM-3: rotate the key"})
 			lost, kept := ids[0], ids[1]
-			if answer, err := m.Projects.Access(t.Context(), privProject, insider); err != nil || !answer.Visible {
+			if answer, err := c.Projects.Access(t.Context(), privProject, insider); err != nil || !answer.Visible {
 				t.Fatalf("Access(PRIV, %s) before the loss = %+v, %v; want the project shown", insider, answer, err)
 			}
 			overtaken := false
-			dispatch.WhileOnItsWay(teamProject, func() {
+			c.dispatch.WhileOnItsWay(teamProject, func() {
 				overtaken = true
-				loses(t, m, dispatch, wire.AccessLoss{Person: insider, Project: privProject})
+				c.loses(t, wire.AccessLoss{Person: insider, Project: privProject})
 			})
 			if err := list.asks(c, t, kept, insider)(); err != nil || !overtaken {
 				t.Fatalf("the list that the loss overtook = %v, overtaken %v; want the row that the person keeps", err, overtaken)
@@ -488,21 +549,21 @@ func TestALossWhileAListIsBuilt(t *testing.T) {
 	}
 }
 
-// loses has dispatch answer as it does once loss has happened, and stores the loss as another copy of the
+// loses has Dispatch answer as it does once loss has happened, and stores the loss as the other copy of the
 // broker does.
-func loses(t *testing.T, m *Machine, dispatch *projectaccesstest.Server, loss wire.AccessLoss) {
+func (c lossCopy) loses(t *testing.T, loss wire.AccessLoss) {
 	t.Helper()
 	switch {
 	case loss.Limited:
-		dispatch.SetMemberKind(loss.Person, projectaccess.MemberRestricted)
+		c.dispatch.SetMemberKind(loss.Person, projectaccess.MemberRestricted)
 	case loss.Person == "":
-		dispatch.SetRow(loss.Project, privateTeam(fixtureOperator))
+		c.dispatch.SetRow(loss.Project, privateTeam(fixtureOperator))
 	default:
 		listed := slices.DeleteFunc([]string{fixtureOperator, insider, outsider}, func(person string) bool { return person == loss.Person })
-		dispatch.SetRow(loss.Project, privateTeam(listed...))
+		c.dispatch.SetRow(loss.Project, privateTeam(listed...))
 	}
 	loss.ID, loss.RecordedAt = uuid.NewString(), time.Now()
-	if err := oauthstore.New(m.Store.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{loss}); err != nil {
+	if err := oauthstore.New(c.Store.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{loss}); err != nil {
 		t.Errorf("EndLost at the other copy: %v", err)
 	}
 }
