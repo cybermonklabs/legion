@@ -522,8 +522,15 @@ func (w questionWork) keepable(read heldRead) (bool, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
-			prosed, err := proser.Prose(ctx, bound, system, input, onText)
+		return w.checked(ctx, input, going.ProseTime, func(ctx context.Context, bound going.Bound, piece func()) (changeplan.Written, error) {
+			pieces := onText
+			if onText != nil {
+				pieces = func(text string) error {
+					piece()
+					return onText(text)
+				}
+			}
+			prosed, err := proser.Prose(ctx, bound, system, input, pieces)
 			return changeplan.Written{Words: prosed.Words, Tokens: prosed.Tokens, Paced: prosed.Paced}, err
 		})
 	}

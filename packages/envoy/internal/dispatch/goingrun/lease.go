@@ -289,6 +289,16 @@ func Renew(ctx context.Context, pool *store.Pool, id, instance, token string) (t
 	return until, tx.Commit(ctx)
 }
 
+// GiveUp ends the live lease its holder gives up, so the holder saves no step and makes no call
+// under it, and the next claim takes the run and counts that stop of its work as it counts any
+// lease that ran out.
+func GiveUp(ctx context.Context, pool *store.Pool, id, instance, token string) error {
+	_, err := pool.Exec(ctx, `update going_runs set lease_ends_at = statement_timestamp()
+		where id = $1::uuid and lease_owner = $2 and lease_token = $3::uuid and state = 'working'
+		  and lease_ends_at > statement_timestamp()`, id, instance, token)
+	return err
+}
+
 // Acquire the row before checking the deadline so lock waits do not let an expired worker write.
 func lockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	var held int
