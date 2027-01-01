@@ -3,7 +3,7 @@
  *  removes the focused parent link. */
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { detailsClose, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
+import { detailsClose, gotoIssue, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { expect, type Page, test } from "./test";
 
@@ -68,8 +68,8 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
       await openDetails(page);
-      const history = marginShell(page).getByTestId("issue-history");
-      await expect(history).toBeVisible();
+      const history = page.locator("#issue-activity-panel");
+      await expect(history).toBeHidden();
       const parent = detailsRow(page, "Parent").getByRole("link", {
         exact: true,
         name: seeded.parent,

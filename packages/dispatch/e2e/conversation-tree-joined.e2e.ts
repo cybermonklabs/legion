@@ -1,7 +1,8 @@
 /** @stack real one visit to an issue's page, on a phone by touch and on a wide screen: a person goes
- *  to a row from Contents, writes a new line, starts a branch under a row that is not the last,
- *  replaces an older post, and corrects saved words; after a reload every row stands under the
- *  parent it was written under. A Spec whose words were cut out and a write the server refused
+ *  to a row from Contents, writes a new line, answers an agent's post at its own level, starts a
+ *  branch under a row that is not the last, replaces the agent's post, and corrects saved words;
+ *  after a reload every row stands under the parent it was written under, and the answer is
+ *  replaced with the post. A Spec whose words were cut out and a write the server refused
  *  stand after a reload too. */
 
 import { createIssue, createProject, getArtifact } from "./api";
@@ -71,6 +72,18 @@ async function writeIn(hand: Hand, words: string): Promise<void> {
   await leave(hand, line);
 }
 
+/** Answers another's post at the post's own level: the row is selected, and then Enter, or a second
+ *  tap, opens a line after it. */
+async function answerBeside(hand: Hand, id: string, words: string, answer: string): Promise<void> {
+  const row = rowOf(hand.page, id);
+  const text = row.getByText(words);
+  await press(hand, text);
+  await expect(row).toHaveAttribute("aria-selected", "true");
+  if (hand.touch) await text.tap();
+  else await hand.page.keyboard.press("Enter");
+  await writeIn(hand, answer);
+}
+
 async function writeUnder(hand: Hand, id: string, words: string): Promise<void> {
   const menu = rowOf(hand.page, id).getByRole("button", { exact: true, name: "Menu of this row" });
   await press(hand, menu);
@@ -124,8 +137,8 @@ for (const { at, use } of SCREENS) {
       await withIssuePage(context, "alice");
     });
 
-    // SLOW(>=2s): six seeded rows, two page loads, three stored writes and a mark.
-    test(`joined-writes ${at}: a row opened from Contents, a new line, a branch, a replaced post and corrected words each keep their parent after a reload`, async ({
+    // SLOW(>=2s): six seeded rows, two page loads, four stored writes and a mark.
+    test(`joined-writes ${at}: a row opened from Contents, a new line, an answer beside a post, a branch, a replaced post and corrected words each keep their parent after a reload`, async ({
       page,
     }) => {
       const hand = { page, touch };
@@ -133,7 +146,7 @@ for (const { at, use } of SCREENS) {
       const issue = `dispatch://${key}`;
       const log = await comment(key, issue, "The log keeps each write in order.", "alice");
       const under = `${issue}/comment/${log}`;
-      const older = await comment(key, under, "One writer at a time.", "alice");
+      const older = await comment(key, under, "One writer at a time.", "session");
       const clock = await comment(
         key,
         `${issue}/comment/${older}`,
@@ -165,6 +178,18 @@ for (const { at, use } of SCREENS) {
           "A late reader sees each write.",
         ]);
 
+      const answer = "One writer is slow on a busy log.";
+      await answerBeside(hand, older, "One writer at a time.", answer);
+      await expect
+        .poll(() => childrenOf(key, log), "the answer is stored after the post it answers")
+        .toEqual([
+          "One writer at a time.",
+          answer,
+          "Readers never wait.",
+          beside,
+          "A late reader sees each write.",
+        ]);
+
       const branch = "They read the newest whole write.";
       await writeUnder(hand, readers, branch);
       await expect.poll(() => storedAt(key, [branch])).toEqual([`comment/${readers}`]);
@@ -190,10 +215,12 @@ for (const { at, use } of SCREENS) {
         .toBe(corrected);
 
       const replacement = await idOf(key, replacing);
+      const answered = await idOf(key, answer);
       const places = [
         `comment/${log} under the issue`,
         `comment/${older} under comment/${log}`,
         `comment/${clock} under comment/${older}`,
+        `comment/${answered} under comment/${log}`,
         `comment/${readers} under comment/${log}`,
         `comment/${await idOf(key, branch)} under comment/${readers}`,
         `comment/${await idOf(key, beside)} under comment/${log}`,
@@ -212,10 +239,10 @@ for (const { at, use } of SCREENS) {
       const superseded = (await readNodes(key))
         .filter((node) => node.superseded?.state === "settled")
         .map(({ id }) => id);
-      expect(superseded, "the older post and its branch are replaced, and nothing else").toEqual([
-        older,
-        clock,
-      ]);
+      expect(
+        superseded,
+        "the older post, its branch and its answer are replaced, and nothing else"
+      ).toEqual([older, clock, answered]);
     });
 
     // SLOW(>=2s): one issue, three page loads and a save of a live document.
