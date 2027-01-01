@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The hub derives catch-up's production storage imports from its storage grant. Session live
+  frames cross into CLIENTS from the mailbox stream's account, not from SERVING.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-8632

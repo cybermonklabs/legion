@@ -82,6 +82,7 @@ What several processes share, and what each keeps of its own:
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
+  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops in order ends its step, whose join then starts again from the beginning.
   A process that is killed in a step before it has sent the join to PostgreSQL leaves nothing joined.
@@ -505,5 +506,5 @@ A protection in the server's code, such as a generation, a hold or a lock, works
 ## Native GitHub cost receipts
 
 Keep opening-through-closing coverage of Dispatch's `github-native-cost-receipt/v1` receipts for the approved interval, including boundary-spanning attempts and their later prices.
-Run the [native-cost reader's binary](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/githubrate/native-cost.md) directly, not through `go run`, which replaces its nonzero statuses with exit 1.
+Run the native-cost reader's binary directly, not through `go run`, which replaces its nonzero statuses with exit 1.
 Do not treat sampled installation usage as a caller's charge or reading-only historical inputs as prospective evidence.

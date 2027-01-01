@@ -231,15 +231,19 @@ func (r linkCompletionRig) complete(origin string, cookies []*http.Cookie, code,
 }
 
 func (r linkCompletionRig) completeWith(origin string, cookies []*http.Cookie, form io.Reader) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, linkCompleteRequest(origin, cookies, form))
+	return response
+}
+
+func linkCompleteRequest(origin string, cookies []*http.Cookie, form io.Reader) *http.Request {
 	request := httptest.NewRequest(http.MethodPost, origin+githubLinkCompletePath, form)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Origin", origin)
 	for _, cookie := range cookies {
 		request.AddCookie(cookie)
 	}
-	response := httptest.NewRecorder()
-	r.handler.ServeHTTP(response, request)
-	return response
+	return request
 }
 
 // TestAnAbortedLinkStartKeepsItsPooledConnection: the link start, mounted beside the route table,

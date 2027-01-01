@@ -1,0 +1,14 @@
+# nats-loss-read-without-a-limit: a read of the notes that hangs is never given up
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestTheGaugeRisesWhileTheNotesCannotBeRead
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -122,7 +122,7 @@
+ // read reads the oldest notes and sets since by them. readAt is from just before.
+ func (s *sender) read(ctx context.Context) (losses []cipherwire.AccessLoss, readAt time.Time, err error) {
+ 	readAt = s.clock.Now()
+-	reading, end := s.clock.WithTimeout(ctx, statementTimeout)
++	reading, end := context.WithCancel(ctx)
+ 	defer end()
+ 	rows, err := s.pool.Query(reading, `
+ 		select id::text, person, project, limited, recorded_at from access_losses order by recorded_at, id limit $1
