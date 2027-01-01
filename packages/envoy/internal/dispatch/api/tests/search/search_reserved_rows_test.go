@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"net/http"
 	"net/url"
 	"os"
@@ -52,7 +53,8 @@ func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector [
 // answers: a row that alice reserved is shown to her and not to bob, by its words, by its meaning and
 // by its key. The check for related items reads as nobody, so it offers such a row to neither. No
 // server takes such a row (requestkit.IndexesSplittingReaders), and the reads hold no test of these
-// kinds while none does, so this runs in a child process whose gate keeps them.
+// kinds while none does, so this runs in a child process whose gate keeps them. A document's block is
+// the one kind whose test every build keeps.
 func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(refs.GateKeepsKindsEnvForTest) == "" {
@@ -67,9 +69,11 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	w := newVectorArmWorldWith(t, project, testserver.TestServerOptions{ForceMeaningVectorWalk: true, RelatedBound: apitest.MeaningVerdictBound(t)})
 	apitest.CreateInteractionIssue(t, w.handler, other, "Another subject", "Its text.")
 	shared, reserved := w.reservableRows(t, "bronze", apitest.AngledVector(0.9, 30)), w.reservableRows(t, "steel", apitest.AngledVector(0.95, 31))
+	strained := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "strained.md", "The tackle strains.\n")
 	covering := []reservableRow{
 		{kind: "comment", id: w.searchAtCutWorld.Comment(t, "The tackle creaks."), nodeKind: refs.ItemComment.BlockKind()},
 		{kind: "message", id: w.Message(t, "The tackle holds."), nodeKind: refs.ItemMessage.BlockKind()},
+		{kind: "document", id: strained.ID, nodeKind: refs.BlockNodeKind, nodeID: strained.RefKey},
 	}
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 	axis := 10
@@ -96,18 +100,18 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			var block string
 			owner := cutItem{kind: row.kind, id: row.id}.owner()
 			if err := tx.QueryRow(t.Context(), `select covers[1] from embeddings where kind = $1 and split_part(id, '#', 1) = $2 and cardinality(covers) = 1`,
-				row.nodeKind, owner).Scan(&block); err != nil {
+				searchMeaningArmKinds[row.kind], owner).Scan(&block); err != nil {
 				return err
 			}
 			blocks[row.kind] = block
-			if err := graphseedtest.SeedAuthorOnly(t.Context(), tx, graphstore.Node{Kind: row.nodeKind, ID: owner + "#" + block, Supertag: "block",
+			if err := graphseedtest.SeedAuthorOnly(t.Context(), tx, graphstore.Node{Kind: row.nodeKind, ID: cmp.Or(row.nodeID, owner) + "#" + block, Supertag: "block",
 				State: graphstore.StateLive, MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent}); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("reserve the block of a comment and of a message for alice: %v", err)
+		t.Fatalf("reserve a block of a comment, of a message and of a document for alice: %v", err)
 	}
 
 	search := func(t *testing.T, login string, query url.Values) searchAnswer {
@@ -163,16 +167,18 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			}
 		}
 	})
-	t.Run("the blocks of a comment and of a message", func(t *testing.T) {
-		comment, message := covering[0], covering[1]
+	t.Run("the blocks of a comment, of a message and of a document", func(t *testing.T) {
+		message := covering[1]
 		hers, his := search(t, "alice", byMeaning), search(t, "bob", byMeaning)
 		for _, row := range covering {
 			if hit := hers.hit(row.kind, row.id); hit == nil || hit.BlockID == nil || *hit.BlockID != blocks[row.kind] {
 				t.Errorf("control: alice is not shown her %s by the block %s", row.kind, blocks[row.kind])
 			}
 		}
-		if his.hit(comment.kind, comment.id) != nil {
-			t.Error("bob is shown a comment by the meaning of a block that alice reserved")
+		for _, row := range []reservableRow{covering[0], covering[2]} {
+			if his.hit(row.kind, row.id) != nil {
+				t.Errorf("bob is shown a %s by the meaning of a block that alice reserved", row.kind)
+			}
 		}
 		if hit := his.hit(message.kind, message.id); hit == nil || hit.BlockID != nil {
 			t.Errorf("bob's result for the message is %+v, want one that names no block", hit)
