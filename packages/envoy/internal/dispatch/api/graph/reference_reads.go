@@ -143,8 +143,8 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					_, route, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
-					(&memberPanic{path: logform.Path(route, escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
+					_, pattern, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
+					(&memberPanic{path: logform.Path(strings.TrimPrefix(pattern, http.MethodGet+" "), escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
 			answers[index] = s.ReferenceRead(ctx, w, r, read)
@@ -169,6 +169,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
 	} else {
+		route := strings.TrimPrefix(pattern, http.MethodGet+" ")
 		if readCtx, err := poolguard.ForConcurrentRead(sub.Context()); err != nil {
 			s.WriteHandlerError(answer, r, err)
 		} else {
@@ -178,7 +179,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", route))
 			}
 		}
-		accesslog.Member(r, strings.TrimPrefix(pattern, http.MethodGet+" "), sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
+		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())
 	}
 	return ReferenceRead{
 		Read:       read,
