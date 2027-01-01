@@ -8,7 +8,7 @@ import {
   type FailureReceipt,
   sendFailureWithDestination,
 } from "./failure-delivery.ts";
-import { planDelivery } from "./failure-report-plan.ts";
+import { planDelivery, replaceFullListLink } from "./failure-report-plan.ts";
 import { type Ledger, openLedger } from "./ledger.ts";
 import {
   assertFailureReportDestination,
@@ -16,6 +16,8 @@ import {
   reportFilePath,
 } from "./report-destination.ts";
 import { deliverReportDocument, type ReportDocument } from "./report-document.ts";
+import { relocateReportDocument, reportDocumentURL } from "./report-document-markdown.ts";
+import { reportDocumentByteLimit } from "./report-notice.ts";
 import { reportFields, writeFailureCheckpoint, writeNamedReport } from "./report-records.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 import { reserveWakeReportSlot } from "./report-wake-queue.ts";
@@ -53,6 +55,7 @@ export interface ReportDelivery {
   body: string;
   notice?: { key: string; at: string };
   replacementIssue?: string;
+  prepareReplacement?(issue: string): Promise<string>;
 }
 
 export const reportTargets = ["owner", "session", "role"] as const;
@@ -156,11 +159,44 @@ export async function deliverFailure(
     );
     if (problem) return { ...attempt, ...problem, ownerUnknown: undefined };
   }
+  let replacementDocumentProblem: Awaited<ReturnType<typeof deliverReportDocument>>;
+  const prepareReplacement =
+    fullList && typeof fullList !== "string"
+      ? async (issue: string) => {
+          if (issue === destination) return delivery.body;
+          const relocated = relocateReportDocument(
+            fullList,
+            destination,
+            issue,
+            reportDocumentByteLimit()
+          );
+          const body = replaceFullListLink(
+            config,
+            delivery,
+            reportDocumentURL(destination, fullList.slug),
+            reportDocumentURL(issue, relocated.slug)
+          );
+          replacementDocumentProblem = await deliverReportDocument(
+            config,
+            issue,
+            relocated,
+            delivery.key,
+            failure.at
+          );
+          if (replacementDocumentProblem) throw new Error(replacementDocumentProblem.errors[0]);
+          return body;
+        }
+      : undefined;
   try {
     const replacementIssue =
       config.report_to && REPORT_ISSUE.test(config.report_to) ? config.report_to : undefined;
-    const receipt = await send({ ...delivery, replacementIssue }, () =>
-      reserveWakeReportSlot(config)
+    const receipt = await send(
+      {
+        ...delivery,
+        replacementIssue,
+        prepareReplacement,
+      },
+      () => reserveWakeReportSlot(config)
     );
     return {
       ...attempt,
@@ -171,6 +207,8 @@ export async function deliverFailure(
     };
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
+    if (replacementDocumentProblem)
+      return { ...attempt, ...replacementDocumentProblem, ownerUnknown: undefined };
     if (error instanceof DispatchCreateRefused) {
       return {
         ...attempt,

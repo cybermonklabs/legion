@@ -1,5 +1,6 @@
 import { dispatchCreateKey } from "./commands.ts";
-import { normalizeDispatchCommentBody } from "./failure-delivery.ts";
+import { MAX_REPORT_UNITS } from "./config-values.ts";
+import { failureCommentBody, normalizeDispatchCommentBody } from "./failure-delivery.ts";
 import type {
   ProxyFailure,
   ReportConfig,
@@ -65,4 +66,25 @@ export function planDelivery(
       ),
     ...(notice && { notice }),
   });
+}
+
+export function replaceFullListLink(
+  config: ReportConfig,
+  delivery: ReportDelivery,
+  previous: string,
+  next: string
+): string {
+  const sections = delivery.body.split("\n\n");
+  const link = sections.indexOf(`Full list: ${previous}`);
+  if (link < 0) throw new Error("The saved notice does not link its full list");
+  sections[link] = `Full list: ${next}`;
+  const limit = config.report_notice_units ?? MAX_REPORT_UNITS;
+  let body = sections.join("\n\n");
+  while (failureCommentBody({ ...delivery, body }).length > limit) {
+    if (sections.length === link + 1)
+      throw new Error("The replacement notice cannot fit its full-list link");
+    sections.pop();
+    body = sections.join("\n\n");
+  }
+  return body;
 }
