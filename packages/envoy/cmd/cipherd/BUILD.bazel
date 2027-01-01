@@ -218,6 +218,7 @@ _ENDED_RIGHTS_LIVE_TESTS = [
     "TestARevokedRightIsCutWithinTenSeconds",
     "TestAReadThatHangsHoldsUpNoOtherService",
     "TestServicesThatSignInAtTheSameMomentAreAllLetIn",
+    "TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn",
 ]
 
 _FROZEN_SERVER_LIVE_TESTS = [
