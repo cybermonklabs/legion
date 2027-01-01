@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/notice/schedule.go b/packages/envoy/internal/fanout/notice/schedule.go
+--- a/packages/envoy/internal/fanout/notice/schedule.go
++++ b/packages/envoy/internal/fanout/notice/schedule.go
+@@ -118,7 +118,6 @@
+ 	if of == nil || of.look != t {
+ 		return nil
+ 	}
+-	s.plan(t, now.Add(lookAgain))
+ 	owesWake := isAbsent && !of.isWoken && of.wake == nil
+ 	of.isWoken = isAbsent
+ 	if !owesWake {

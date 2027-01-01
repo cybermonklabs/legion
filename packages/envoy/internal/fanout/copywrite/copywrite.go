@@ -51,6 +51,11 @@ const (
 	codeStoreFailed jetstream.ErrorCode = 10077
 )
 
+const (
+	missingTries = 20
+	missingWait  = 100 * time.Millisecond
+)
+
 // Answer holds how a copy ended, and a sequence: for Stored that of the entry that stands, for HeldBack that of
 // the entry with the highest number, and for LowerNumber the one that the session has in the stream now.
 type Answer struct {
@@ -706,7 +711,10 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 	var newest *nats.RawStreamMsg
 	var err error
 	if numbered {
-		newest, err = w.mail.At(w.ctx, at)
+		newest, err = w.refusedBy(at)
+		if errors.Is(err, bus.ErrUnreadableSubject) {
+			return entries{{Answer: Answer{Outcome: Stored, Seq: at}, Before: pos.seq, At: time.Now().UnixNano()}}, nil
+		}
 	} else {
 		newest, err = w.mail.Newest(w.ctx, session)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -734,6 +742,22 @@ func (w *Writer) settle(session string, pos *position, failed error) (entries, e
 		}
 		return true, nil
 	})
+}
+
+// refusedBy reads the entry that a refusal names. The mailboxes' leader can list an entry that it cannot give out:
+// it counts as missing once that leader has said so in twenty tries, and the next copy goes behind it.
+func (w *Writer) refusedBy(seq uint64) (*nats.RawStreamMsg, error) {
+	for try := 1; ; try++ {
+		entry, err := w.mail.At(w.ctx, seq)
+		if try == missingTries || !errors.Is(err, bus.ErrUnreadableSubject) {
+			return entry, err
+		}
+		select {
+		case <-w.ctx.Done():
+			return nil, w.ctx.Err()
+		case <-time.After(missingWait):
+		}
+	}
 }
 
 func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, error) {

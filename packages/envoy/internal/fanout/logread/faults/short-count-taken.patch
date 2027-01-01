@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -92,9 +92,6 @@
+ 	if answer.Config.Name != stream {
+ 		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, stream, answer.Config.Name)
+ 	}
+-	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
+-		return Info{}, fmt.Errorf("the state of stream %s: %w", stream, err)
+-	}
+ 	id := answer.Config.Metadata[bus.StreamIDMetadataKey]
+ 	if id == "" {
+ 		return Info{}, fmt.Errorf("log %s has no %s identity", stream, bus.StreamIDMetadataKey)
