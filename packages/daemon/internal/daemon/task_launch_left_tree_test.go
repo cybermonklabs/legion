@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"cmp"
+	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -119,6 +122,81 @@ func readsSoon(q *taskIssueQueue, issue string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return asked || q.issues[issue] != nil
+}
+
+// A child leaves its tree between two tasks of one agent key. The launch of the second task ends the ready worker in
+// the tree the child left (stopTaskIssueElsewhere), and that end lets the process go and keeps the session and the role
+// (supervise letGo): the worker is queued with no process and no recorded end. The next passes start the task in the
+// child's own tree as the task needs (INFRA-9239, the architect's orders A and B on #18515):
+//   - a task of another role starts in a fresh session of its own role. The kept session is compared with the task
+//     (keptSession, taskSessionMismatch), as after a stop on request; before, the worker resumed the old session as
+//     the old role;
+//   - a launch that Dispatch confirmed in the worker's session, whose answer was lost, resumes that session and
+//     records it on the launch. Before, each pass returned at the check that the binding carries Dispatch's session.
+func TestAChildThatLeavesItsTreeBetweenTwoTasksOfOneAgentStartsTheSecondAsItNeeds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		setup closingTreeSetup
+		lost  bool
+	}{
+		{name: "a task of another role after the move", setup: closingTreeSetup{childOf: closingTreeMovedTo, nextRole: string(claim.RoleReviewer)}},
+		{name: "a launch whose confirmed session the daemon did not record, the worker ended by the move",
+			setup: closingTreeSetup{childOf: closingTreeMovedTo, sameModel: true}, lost: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newClosingTreeLaunch(t, row.setup)
+			held := f.m.Claim()
+			if held.State != supervise.StateReady || held.Session == "" || held.SessionRun.Role != claim.RoleImplementer {
+				t.Fatalf("setup: the first worker is %s with session %q of role %q, want it ready in a session of role %s",
+					held.State, held.Session, held.SessionRun.Role, claim.RoleImplementer)
+			}
+			if row.lost {
+				f.client.loseAt = 1
+				lost := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
+				testwait.Returns(t, "the launch whose answer was lost to settle", f.m.Wait)
+				saved, found, err := f.st.LatestTaskLaunch(f.ctx, custodyTestIssue, f.slot.Key, custodyTestAttempt)
+				launches := f.client.launches(closingTreeAgent, nil)
+				if !errors.Is(lost, io.ErrUnexpectedEOF) || err != nil || !found || saved.Launch != 1 || saved.Session != "" ||
+					saved.ProcessGeneration != 0 || len(launches) != 1 || launches[0].Session != held.Session {
+					t.Fatalf("setup: the launch whose answer was lost answered %v; launch %d holds session %q at process generation %d (found %t, %v); Dispatch's launches %+v; want Dispatch alone to hold session %q on launch 1",
+						lost, saved.Launch, saved.Session, saved.ProcessGeneration, found, err, launches, held.Session)
+				}
+			}
+			if _, err := f.st.Pool().Exec(f.ctx, `update issues set tree = key, parent = null where key = $1`, custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+			prompts := len(f.conn.Prompts())
+			r := f.r.rt
+			starts, answers := f.launchUntilStarted(t, nil)
+			now := f.m.Claim()
+			saved, found, err := f.st.LatestTaskLaunch(f.ctx, custodyTestIssue, f.slot.Key, custodyTestAttempt)
+			t.Logf("the passes after the move answered %v and started %s; the claim is %s as role %s in tree %s, session %q (abandoned %q); launch %d holds session %q at process generation %d (found %t, %v)",
+				answers, roleSessionStarts(starts), now.State, now.Role, now.Tree, now.Session, now.Abandoned.Session,
+				saved.Launch, saved.Session, saved.ProcessGeneration, found, err)
+			if closingTreeStops(r, f.worker) != 1 || len(starts) != 1 || starts[0].Spec.Tree != custodyTestIssue || now.Tree != custodyTestIssue ||
+				len(f.conn.Prompts()) != prompts {
+				t.Fatalf("after the move the worker was stopped %d times, the passes started workers in trees %v, the claim is in tree %s and the old session got %d prompts; want one stop in the tree the child left, then one start in tree %s and no prompt",
+					closingTreeStops(r, f.worker), movedTaskTrees(starts), now.Tree, len(f.conn.Prompts())-prompts, custodyTestIssue)
+			}
+			if !row.lost {
+				if starts[0].Method != "Spawn" || starts[0].Spec.Role != claim.RoleReviewer || starts[0].Spec.ResumeSessionID != "" ||
+					starts[0].Spec.ResumeSessionFile != "" || starts[0].Spec.ResumeSession != "" || now.Role != claim.RoleReviewer ||
+					now.Abandoned.Session != held.Session {
+					t.Fatalf("the reviewer task after the move started %s and left the claim as role %s with session %q abandoned; want one fresh Spawn as role %s, resuming no session, and the kept session %q of role %s abandoned",
+						roleSessionStarts(starts), now.Role, now.Abandoned.Session, claim.RoleReviewer, held.Session, claim.RoleImplementer)
+				}
+				return
+			}
+			resumed := cmp.Or(starts[0].Spec.ResumeSessionID, starts[0].Spec.ResumeSession)
+			if starts[0].Method != "Resume" || resumed != held.Session || err != nil || !found || saved.Launch != 1 ||
+				saved.Session != held.Session || saved.ProcessGeneration != now.Generation {
+				t.Fatalf("the passes after the move started %s; launch %d holds session %q at process generation %d (found %t, %v); want one Resume of session %q, recorded on launch 1 with the new process at generation %d",
+					roleSessionStarts(starts), saved.Launch, saved.Session, saved.ProcessGeneration, found, err, held.Session, now.Generation)
+			}
+		})
+	}
 }
 
 func leftTreeCloseWoken(t *testing.T, f *closingTreeLaunch, due time.Time) bool {
