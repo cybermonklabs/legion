@@ -186,3 +186,49 @@ func TestMergeBotLandsAGroupWhoseGitHubRunFailedForNoMember(t *testing.T) {
 		})
 	}
 }
+
+// A GitHub group whose run failed only for a test that no member can have caused, and whose one
+// member GitHub auto-merged outside the landing at the tested tree, still puts that failure on
+// main's record (spec R5), with the run as its evidence, at the commit of the auto-merge. The
+// landing fails, as the merge carries another run's trailer, and the staging is discarded.
+func TestMergeBotRecordsAGitHubRunsFailureWhenItsGroupMergedOutsideTheLanding(t *testing.T) {
+	requireDatabaseInCI(t)
+	r, g := testerGitHubStaging(t, "failure")
+	records := &testerMainFailureStore{Store: r.s, targetReports: map[string]json.RawMessage{}}
+	r.b.Stagings = records
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	r.group.Members = r.group.Members[:1]
+	g.members = 1
+	r.recordGroup(t)
+	file := testerBuildFailure(testerUnrelatedTarget, "z/z.go")
+	file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
+	r.g.failures[100] = wholeTreeFailures(mergebot.CICheck, file)
+	runs, statuses := passedStagingCommit()
+	runs[0].Conclusion, runs[0].Failed = "failure", true
+	g.stagingChecks = map[string][]mergewindow.CheckRun{"sha": runs}
+	g.stagingStatuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
+	g.autoMerge[1] = true
+	g.onMerge = func() {
+		commit := g.commits[g.main]
+		commit.Message += "\n\nTrain-Run: wrong-run"
+		g.commits[g.main] = commit
+	}
+	r.landSteps(t, g, 6)
+	commit := g.pulls[1].mergeCommit
+	s := r.first(t)
+	if !slices.Contains(g.calls, "auto-merge #1") || commit == "" || g.main != commit || g.commits[commit].Tree != s.Tree ||
+		landed(t, r) || !strings.Contains(landingFailure(t, r), noTrailers) {
+		t.Fatalf("fixture did not reach an unconfirmed auto-merge at the tested tree: commit=%q main=%q failure=%q calls=%v logs=%s",
+			commit, g.main, landingFailure(t, r), g.calls, r.logs.String())
+	}
+	for range 2 {
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failures := map[string]string{testerUnrelatedTarget: "https://github.com/" + stagingRepo + "/actions/runs/100"}
+	if len(records.writes) != 1 || records.writes[0].staging != s.ID || records.writes[0].push != 1 ||
+		records.writes[0].commit != commit || !maps.Equal(records.writes[0].failures, failures) {
+		t.Fatalf("main failure writes = %+v; want one for staging %s push 1 at the auto-merge %s with %v", records.writes, s.ID, commit, failures)
+	}
+}
