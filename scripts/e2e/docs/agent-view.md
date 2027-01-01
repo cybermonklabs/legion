@@ -8,7 +8,17 @@
   The agent gets each result once, which it shows by writing the command's output into a file.
   A subagent that such a stop ended starts no turn, and the agent knows at its next message that it does not run.
   One case runs with a model that has the first version of Codex's subagents by itself, and shows that its subagent runs the second.
-  It needs `LEGION_TEST_CODEX_ACP`, the directory of an install of `@agentclientprotocol/codex-acp`, `LEGION_TEST_MODEL_URL`, a model gateway that speaks OpenAI's responses API under `/v1`, and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token; `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model, `openai` when it is empty.
-  `LEGION_TEST_CODEX` is the program of Codex, the one of that install when it is empty.
-  Our image has the version of `.codex-pin`, which can differ from the one of the install, so run the case with both; `packages/daemon/docker/install-codex.sh` installs the version of the pin.
+  `--case message-ids` runs `TestMessageIDsOnCodex` or `TestMessageIDsOnClaudeCode`: the program's saved conversation has each message in one row, under the ID that the launcher gave it.
+  Messages come as prompts, with the same words, with a large picture, while a tool runs, while the model writes, and just before a death.
+  The IDs are still there after a compaction and after a death, and a message that comes again starts no turn.
+  A message that the model did not read before the death gets its turn, also when a person orders a compaction first.
+  Run it for both programs before a version of an adapter, of `.claude-code-pin` or of `.codex-pin` moves, and after a change of `change-acp-adapter.sh`: no program promises to keep the ID.
+  It fails when the program, or the adapter of Claude Code, has another version than the image.
+
+  Each case needs `LEGION_TEST_CODEX_ACP` or `LEGION_TEST_CLAUDE_ACP`, the directory of an install of `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp` that `packages/daemon/docker/change-acp-adapter.sh` changed;
+  `LEGION_TEST_MODEL_URL`, a model gateway that speaks the APIs of OpenAI and Anthropic under `/v1`;
+  and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token.
+  `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model of OpenAI, `openai` when it is empty.
+  `LEGION_TEST_CODEX` or `LEGION_TEST_CLAUDE` is the program, the one of that install when it is empty; `message-ids` cannot do without it.
+  Our image has the Codex of `.codex-pin`, which can differ from the one of the install, so run `own-turns` with both; `packages/daemon/docker/install-codex.sh` installs the version of the pin.
   A skip or a test that did not run is a failure.

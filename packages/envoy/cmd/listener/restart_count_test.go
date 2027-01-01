@@ -401,7 +401,7 @@ func (r *restartRig) awaitEnded(t *testing.T) {
 
 func (r *restartRig) deletes(t *testing.T) {
 	t.Helper()
-	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil); done != consumerDeleted {
+	if done := r.deps.consumers.tryDelete(testwait.Context(t), r.deps, landedCreateSession, nil, nil); done != consumerDeleted {
 		t.Fatalf("the delete ended %v, want the consumer deleted", done)
 	}
 }
@@ -473,7 +473,7 @@ func (r *restartRig) forgetsTheEnded(t *testing.T) {
 
 func (r *restartRig) losesTheLease(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	r.relays.looks.relaysBy(r.relays.wantedInOrder)
 	if ours, why, _ := r.relays.wantedInOrder(landedCreateSession); ours || why != relayCancelTermEnded {
 		t.Fatalf("the plant did not take: the listener relays the session %t, %v, want the term ended", ours, why)
@@ -587,7 +587,7 @@ func TestABatchOfRepeatedDeletesForgetsNoSessionThatWaitsForItsTurn(t *testing.T
 		}
 		r.pruneLate()
 	}
-	r.deps.consumers.retryFailedDeletes(testwait.Context(t), r.deps)
+	r.deps.consumers.retryFailedDeletes(testwait.Context(t), r.deps, nil)
 	if slices.Sort(turns); !slices.Equal(turns, []string{landedCreateSession, second}) {
 		t.Fatalf("the batch deleted %v, want both sessions", turns)
 	}

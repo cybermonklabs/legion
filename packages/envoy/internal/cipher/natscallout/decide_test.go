@@ -92,6 +92,15 @@ func (s *session) authorize(t testing.TB, authority native.TokenAnswer) {
 	require.NoError(t, err)
 }
 
+func (s *session) saysMember(t testing.TB, word string) *session {
+	t.Helper()
+	stated, err := native.DecodeTokenAnswer(s.answer.Authority)
+	require.NoError(t, err)
+	stated.Member = word
+	s.authorize(t, stated)
+	return s
+}
+
 const jobService = "system:serviceaccount:example-ns:example-job"
 
 func newJobSession(t testing.TB, id string, life time.Duration, scope string, projects ...string) *session {

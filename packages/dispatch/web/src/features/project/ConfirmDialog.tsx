@@ -10,7 +10,6 @@ export function ConfirmDialog({
   title,
   children,
   busyLabel,
-  changes,
   confirmLabel,
   focusFirst = "confirm",
   onCancel,
@@ -20,7 +19,6 @@ export function ConfirmDialog({
   title: string;
   children: string;
   busyLabel?: string;
-  changes?: readonly string[];
   confirmLabel: string;
   focusFirst?: "cancel" | "confirm";
   onCancel: () => void;
@@ -42,16 +40,6 @@ export function ConfirmDialog({
         {title}
       </h2>
       <p className={`text-sm [overflow-wrap:anywhere] ${textSecondaryOnSurface}`}>{children}</p>
-      {changes === undefined ? null : (
-        <ul
-          aria-label="Changes"
-          className={`list-disc space-y-1 pl-6 text-sm ${textPrimaryOnSurface}`}
-        >
-          {changes.map((change) => (
-            <li key={change}>{change}</li>
-          ))}
-        </ul>
-      )}
       {problem === undefined ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
           {problem}

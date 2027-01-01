@@ -525,7 +525,7 @@ func (s *Service) checkProjects(ctx context.Context, in Enrollment) error {
 		slog.WarnContext(ctx, "broker: a session naming no project enrolled unchecked, since Dispatch could not be asked what kind of member its person is",
 			"person", *in.Operator, "runtime_id", in.RuntimeID, "error", err)
 		return nil
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+	case errors.Is(err, projectaccess.ErrUnknownMemberKind), errors.Is(err, projectaccess.ErrKeptUnread):
 		err = &projectaccess.UnreadKindError{Err: err}
 	}
 	return fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
@@ -1552,14 +1552,23 @@ func (s *Service) requestReasons(ctx context.Context, live []LiveCredential) err
 }
 
 func (s *Service) RevokeCredential(ctx context.Context, id, person, actor string) error {
-	return s.revokeCredential(ctx, id, person, actor, true)
+	return s.revokeCredential(ctx, id, person, actor, "its machine login was revoked", true)
 }
 
 func (s *Service) RevokeOwnCredential(ctx context.Context, id, person, actor string) error {
-	return s.revokeCredential(ctx, id, person, actor, false)
+	return s.revokeCredential(ctx, id, person, actor, "its machine login was revoked", false)
 }
 
-func (s *Service) revokeCredential(ctx context.Context, id, person, actor string, services bool) error {
+func (s *Service) RevokeOwnCredentialAsOperator(ctx context.Context, id, person, operator string) error {
+	actor, reason := revokedBy(person, operator, "its machine login")
+	err := s.revokeCredential(ctx, id, person, actor, reason, false)
+	if errors.Is(err, ErrNotApprover) {
+		return ErrNoCredential
+	}
+	return err
+}
+
+func (s *Service) revokeCredential(ctx context.Context, id, person, actor, reason string, services bool) error {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -1595,7 +1604,7 @@ func (s *Service) revokeCredential(ctx context.Context, id, person, actor string
 	if revokedAt != nil {
 		return nil
 	}
-	if _, err := s.endCredential(ctx, tx, id, host, service, actor, "its machine login was revoked"); err != nil {
+	if _, err := s.endCredential(ctx, tx, id, host, service, actor, reason); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -1641,13 +1650,21 @@ func (s *Service) RevokeReusedCredential(ctx context.Context, tx pgx.Tx, id stri
 	return err
 }
 
-func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, actor string) (int, error) {
+func revokedBy(person, operator, what string) (actor, reason string) {
+	if operator != "" {
+		return record.OperatorActor(operator), "the operator revoked " + what
+	}
+	return record.HumanActor(person), "the person revoked " + what
+}
+
+func (s *Service) RevokePersonSignIn(ctx context.Context, id, person, operator string) (int, error) {
 	tx, err := s.Store.Pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, "the person revoked this machine's sign-in")
+	actor, reason := revokedBy(person, operator, "this machine's sign-in")
+	_, ended, err := s.endSignIn(ctx, tx, id, person, actor, reason)
 	if err != nil {
 		return 0, err
 	}
@@ -1669,6 +1686,7 @@ func (s *Service) endSignIn(ctx context.Context, tx pgx.Tx, id, person, actor, r
 const NoAccountSignInActor = "broker:sign-in-recording-no-account"
 
 func (s *Service) RecordPersonSignIn(ctx context.Context, tx pgx.Tx, in store.SignInTrade, credentialSubject string) (store.SignInState, error) {
+	in.CredentialSubject = credentialSubject
 	state, err := store.RecordPersonSignIn(ctx, tx, in)
 	if err != nil || !state.Ended {
 		return state, err

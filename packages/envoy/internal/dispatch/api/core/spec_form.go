@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -551,7 +552,7 @@ func (j *specFormJudge) baseContext(ctx context.Context, project string) (specfo
 		projects := viewer.Sees
 		if !restricted {
 			var err error
-			projects, err = SpecFormStrings(ctx, j.q, `select key from projects`)
+			projects, err = access.ProjectKeys(ctx, j.q)
 			if err != nil {
 				return specform.Context{}, fmt.Errorf("read the project keys: %w", err)
 			}
@@ -598,7 +599,7 @@ func specFormMarkdown(ctx context.Context, q Queryer, artifact model.Artifact, v
 		return "", 0, Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.ID, err)
 	}
 	return stored.Text, stored.SchemaVersion, nil
 }

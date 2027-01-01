@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -126,6 +127,7 @@ func (p *PgVersioned) foldBuffer() int64 {
 
 type storedLog struct {
 	stamp      DocumentStamp
+	through    int64
 	generation int64
 	rows       int
 	bytes      int64
@@ -135,11 +137,15 @@ type storedLog struct {
 }
 
 func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog, error) {
+	return readStoredLogThrough(ctx, q, room, math.MaxInt64)
+}
+
+func readStoredLogThrough(ctx context.Context, q store.Queryer, room string, bound int64) (storedLog, error) {
 	var stored storedLog
 	if err := q.QueryRow(ctx, `
-		select s.version, s.row_xmin, r.updates, r.bytes,
+		select s.version, s.row_xmin, least(s.version, $2::bigint), r.updates, r.bytes,
 			coalesce((select min(version) from doc_updates where artifact_id = $1), 0),
-			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= s.version),
+			exists (select 1 from doc_guarded_ranges g where g.artifact_id = $1 and g.version <= least(s.version, $2::bigint)),
 			(select count(*) from doc_retired_clients c where c.artifact_id = $1) +
 				(select count(*) from doc_refused_clients c where c.artifact_id = $1),
 			`+historyGenerationSQL+`
@@ -147,9 +153,9 @@ func readStoredLog(ctx context.Context, q store.Queryer, room string) (storedLog
 		) s
 		cross join lateral (
 			select count(*) as updates, coalesce(sum(octet_length(d.update)), 0)::bigint as bytes
-			from doc_updates d where d.artifact_id = $1 and d.version <= s.version
+			from doc_updates d where d.artifact_id = $1 and d.version <= least(s.version, $2::bigint)
 		) r
-	`, room).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
+	`, room, bound).Scan(&stored.stamp.Version, &stored.stamp.Row, &stored.through, &stored.rows, &stored.bytes, &stored.oldest, &stored.marked,
 		&stored.clients, &stored.generation); err != nil {
 		return storedLog{}, fmt.Errorf("read the document's stored updates: %w", err)
 	}
@@ -308,9 +314,13 @@ type LoadedDocument struct {
 }
 
 func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
+	return p.loadDocumentThrough(ctx, room, nil)
+}
+
+func (p *PgVersioned) loadDocumentThrough(ctx context.Context, room string, end func(context.Context, pgx.Tx) (int64, error)) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stored, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
-		doc, err = documentThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
+	stored, err := p.loadStored(ctx, room, end, refuseUncutRows, func(ctx context.Context, through persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		doc, err = documentThrough(ctx, p.logger, room, through, updates, p.maxPendingItems)
 		if err != nil || doc == nil {
 			return err
 		}
@@ -328,7 +338,7 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 // bound must be judged on the folded history with its operation updates replayed.
 func (p *PgVersioned) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	var doc *crdt.Doc
-	stored, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stored, err := p.loadStored(ctx, room, nil, refuseUncutRows, func(ctx context.Context, _ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		if cuts != nil {
 			return nil
 		}

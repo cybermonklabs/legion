@@ -241,6 +241,7 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
 	include := core.V2Query[artifactReadV2Query](r).Include
 	var shape core.ReadShape
 	shape.List("include", include)
@@ -294,6 +295,7 @@ type ApprovalRequestV2 struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
@@ -855,13 +857,13 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {
-	return func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
+	return uploadAnswer{body: func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := core.LoadArtifactRowByID(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
 		return s.uploadRowV2(ctx, tx, r, artifact, version)
-	}
+	}}
 }
 
 func (s *Server) ReplayedUploadV2(ctx context.Context, r *http.Request, point core.UploadRecovery) (any, error) {
@@ -932,7 +934,7 @@ func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 	}
 	reply := ApprovalRequestV2{
 		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
-		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread,
+		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed,
 	}
 	if answer.Ask != nil {
 		ask, err := written.Row(r)

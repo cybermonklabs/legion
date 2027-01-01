@@ -218,7 +218,7 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 		{"summary", true, []string{issues.PrioritySummaryQueryForTest}},
 	} {
 		since := counter.Mark()
-		if _, _, err := api.ServerReadPrioritiesForTest(server, ctx, []string{}, form.summary); err != nil {
+		if _, _, err := api.ServerReadPrioritiesForTest(server, ctx, nil, []string{}, form.summary); err != nil {
 			t.Fatalf("read the %s priorities: %v", form.name, err)
 		}
 		counter.Mu.Lock()

@@ -360,13 +360,19 @@ func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		message int
+		reached string
 		want    apitest.MatrixWant
 		status  int
 	}{
-		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.WantAllowed(), http.StatusOK},
-		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.WantDenied("POST_DELETED"), http.StatusConflict},
+		{"holding the answer", matrixAnsweredWithdrawnMessage, apitest.BrokerTestSession, apitest.WantAllowed(), http.StatusOK},
+		{"holding no answer", matrixUnansweredWithdrawnMessage, apitest.BrokerTestSession, apitest.WantDenied("POST_DELETED"), http.StatusConflict},
+		{"holding another session's answer", matrixAnsweredWithdrawnMessage, "session-another", apitest.WantRuleAtCall("POST_DELETED"), http.StatusConflict},
+		{"holding no answer of another session", matrixUnansweredWithdrawnMessage, "session-another", apitest.WantRuleAtCall("POST_DELETED"), http.StatusConflict},
 	} {
 		id := matrixMessageID(row.message)
+		for _, rows := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+			apitest.SeedExec(t, rows.Database, "the session of the attempt", `update message_deliveries set session_id = $2 where message_id = $1::uuid`, id, row.reached)
+		}
 		step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 			Route: route, Path: strings.Replace(pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: body,
 		})

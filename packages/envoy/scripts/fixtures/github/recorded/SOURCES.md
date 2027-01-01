@@ -454,3 +454,27 @@ step name as a host; that token is in the scan's exemption list (`hostExemptions
 - Source: pull request 12955.
 - Raw SHA256: `12f90af974fe8b2ed73eab89bbc32ca35d9316f82c51a92f3f03c7f0eb311a3b`
 - Committed SHA256: `169f38016d17717976c0ec4b37764e784f7fc0dcf3040bbaad8be001c976ca2b`
+
+## The lists of a commit beside the single reads of its objects
+
+`head-lists.json` is not a webhook example: it holds GitHub REST answers about one commit of a public repository, whose workflows had ended.
+The members `runs`, `suites`, `checks` and `jobs` are lists:
+
+- `GET /repos/{o}/{r}/actions/runs?head_sha=<sha>`
+- `GET /repos/{o}/{r}/commits/<sha>/check-suites`
+- `GET /repos/{o}/{r}/commits/<sha>/check-runs?filter=all`
+- `GET /repos/{o}/{r}/actions/runs/<id>/jobs?filter=all`, of the run with two attempts
+
+The member `alone` holds the single reads of the same objects by kind: 4 attempts of 3 workflow runs, 3 check suites, 6 check runs and 5 jobs.
+Each of the three runs has a suite of its own, and one check run (`govet`) was made by a step of a workflow.
+
+The 22 calls ran on 2026-12-30 between 20:24:35Z and 20:25:59Z, read-only, all answered 200.
+They were joined into one object with jaq 3.1.1, which kept only the entries that the test needs and set each list's `total_count` to their number.
+That join also cut `head_commit`, `actor`, `triggering_actor` and `steps`, and emptied `pull_requests`: they hold names of people, which the scrub leaves, and no reader of the answers takes them.
+The object was then put through `packages/envoy/scripts/scrub-github-fixture` (SHA256 `325213aeecfaa3fd8d3c9d362236b62b5d84735667324ed6224488d2cf3cd0e9`), whose output is the committed file.
+
+- Source: reviewdog/action-golangci-lint at commit `3fec17b014cc9e12bd2ec1b2bf3f9da09b207e81`; workflow runs 52313159509 (two attempts), 52313159557 and 52313159608.
+- Raw SHA256: `d9cb47861b8426d0ca62ab935710e0aa6c795fce070a8626961242cd5525733c`, of the joined object before the scrub.
+- Committed SHA256: `a8f70c866b81fbc2dc3998597ffbacde0df18a00e261bf63be4331246deae4c7`
+- Redactions: 3 logins, 30 numeric ids, 21 node ids; ids mapped inside 220 string fields; hosts in 1587 fields.
+- Use: `internal/dispatch/cievents`'s test of the recovery's lists (`TestOneListAnswersTheOwedObjectsOfAHead`).
