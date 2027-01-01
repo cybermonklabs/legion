@@ -958,9 +958,13 @@ func cutReadsCaseChanges(t *testing.T, database *store.Store, c cutReadsCase, ke
 func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMessage string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		update public.search_text_versions set body = body || ' (then)'
-		where hashtext(id) % $1 = 0 and body not like '% (then)'
-		  and not (kind = 'message' and id = $2)`, every, keepMessage); err != nil {
+		with changed as (
+		  update public.search_text_versions set body = body || ' (then)'
+		  where hashtext(id) % $1 = 0 and body not like '% (then)'
+		    and not (kind = 'message' and id = $2)
+		  returning kind, id)
+		update public.messages m set edited_at = clock_timestamp() + interval '1 hour'
+		  from changed where changed.kind = 'message' and m.id = changed.id::uuid`, every, keepMessage); err != nil {
 		t.Fatal(err)
 	}
 	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
@@ -2128,7 +2132,7 @@ func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explai
 	t.Helper()
 	label += " control of rule 6 with extra scans of embeddings in the head's walks"
 	scans := func(kind string) int {
-		if crossing && kind == "message" {
+		if crossing && kind != "issue" {
 			return 3
 		}
 		return 1

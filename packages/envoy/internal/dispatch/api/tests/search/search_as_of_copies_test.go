@@ -4,6 +4,7 @@ package search_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -144,16 +145,7 @@ func TestASearchAtACutByTheCopiesAnswersAsByEveryFullVector(t *testing.T) {
 func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
-	setTableTriggers(t, t.Context(), s.database, "embeddings", "disable", cutReadsMirrorTriggers...)
-	apitest.SeedExec(t, s.database, "texts at nearly one distance", `
-		update public.embeddings e set embedding = ('[' || 0.9 - n.place * 2e-7 || ',0,' || 0.43 * cos(n.turn) || ',' || 0.43 * sin(n.turn) || repeat(',0', 1532) || ']')::vector
-		  from (select kind, id, row_number() over (partition by kind order by md5(id)) as place,
-		               ('x' || substr(md5('turn' || id), 1, 7))::bit(28)::int / 268435456.0 * pi() / 2 as turn
-		          from public.embeddings where kind = any($1)) n
-		 where e.kind = n.kind and e.id = n.id`, copiedKinds)
-	apitest.SeedExec(t, s.database, "their copies", `
-		update public.meaning_vectors c set embedding = e.embedding::halfvec(1536)
-		  from public.embeddings e where e.kind = c.kind and e.id = c.id and c.kind = any($1)`, copiedKinds)
+	s.textsStandNearlyAt(t, "0.9")
 	const limit = 100
 	if !s.answersTheSame(t, s.sql, limit) {
 		t.Error("where the copies tell the order of the texts wrongly, a search by them answers other rows")
@@ -161,6 +153,22 @@ func TestASearchAtACutTellsTheOrderThatTheCopiesCannot(t *testing.T) {
 	if margin := searchkit.SearchCopiedMarginForTest; s.answersTheSame(t, strings.ReplaceAll(s.sql, margin, "0"), limit) {
 		t.Errorf("without the margin of %s the search answers the same rows, so the texts show nothing", margin)
 	}
+}
+
+const copiedOwner = `split_part(split_part(%s.id, '#', 1), '/', case %[1]s.kind when 'issue' then 1 else 2 end)`
+
+func (s *copiedSearch) textsStandNearlyAt(t *testing.T, toward string) {
+	t.Helper()
+	setTableTriggers(t, t.Context(), s.database, "embeddings", "disable", cutReadsMirrorTriggers...)
+	apitest.SeedExec(t, s.database, "texts at nearly one distance", `
+		update public.embeddings e set embedding = ('[' || `+toward+` - n.place * 2e-7 || ',0,' || 0.43 * cos(n.turn) || ',' || 0.43 * sin(n.turn) || repeat(',0', 1532) || ']')::vector
+		  from (select x.kind, x.id, dense_rank() over (partition by x.kind order by md5(`+fmt.Sprintf(copiedOwner, "x")+`)) as place,
+		               ('x' || substr(md5('turn' || x.id), 1, 7))::bit(28)::int / 268435456.0 * pi() / 2 as turn
+		          from public.embeddings x where x.kind = any($1)) n
+		 where e.kind = n.kind and e.id = n.id`, copiedKinds)
+	apitest.SeedExec(t, s.database, "their copies", `
+		update public.meaning_vectors c set embedding = e.embedding::halfvec(1536)
+		  from public.embeddings e where e.kind = c.kind and e.id = c.id and c.kind = any($1)`, copiedKinds)
 }
 
 func (s *copiedSearch) readsFirst(t *testing.T, texts string) string {
@@ -193,99 +201,105 @@ func TestASearchAtACutGoesOnPastTheFirstOfItsCopies(t *testing.T) {
 	}
 }
 
-// TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee: of the nearest items some have no row of
-// graph_nodes, which hides nothing, and some are for their author alone. The best are counted without the
-// hidden ones, so that each of them takes its exact distance. The control counts the hidden ones too.
+// TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee: of the 120 nearest items of a kind 80 are for
+// their author alone, and 20 have no row of graph_nodes, which hides nothing. The best are counted without the
+// hidden ones, so that each of them takes its exact distance. The control counts the hidden ones too, and then
+// the copies order the texts behind the 120.
 func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
-	query := embed.Literal(s.vector)
-	const nodes = `with near as (
-		select case e.kind when 'ask_part' then 'ask' when 'message_block' then 'message' else 'issue' end as kind,
-		       case e.kind when 'issue' then e.id else split_part(split_part(e.id, '#', 1), '/', 2) end as id,
-		       row_number() over (partition by e.kind order by min(e.embedding <=> $1::vector), min(e.id)) as place
-		  from public.embeddings e where e.kind = any($2) and e.embedding is not null
-		 group by e.kind, 2)
+	s.textsStandNearlyAt(t, "case when n.place <= 120 then 0.9 else 0.84 end")
+	nodes := `with near as (
+		select distinct case x.kind when 'ask_part' then 'ask' when 'message_block' then 'message' else 'issue' end as kind, ` + fmt.Sprintf(copiedOwner, "x") + ` as id,
+		       dense_rank() over (partition by x.kind order by md5(` + fmt.Sprintf(copiedOwner, "x") + `)) as place
+		  from public.embeddings x where x.kind = any($1))
 	`
 	apitest.SeedExec(t, s.database, "items without a node", nodes+`
-		delete from public.graph_nodes n using near where near.place <= 90 and near.place % 3 = 0 and n.kind = near.kind and n.id = near.id`, query, copiedKinds)
+		delete from public.graph_nodes n using near where near.place <= 120 and near.place % 6 = 0 and n.kind = near.kind and n.id = near.id`, copiedKinds)
 	apitest.SeedExec(t, s.database, "items for their author alone", nodes+`
 		update public.graph_nodes n set visibility = 'author', made_by = '{"kind": "user", "id": "mallory"}' from near
-		 where near.place <= 90 and near.place % 3 = 1 and n.kind = near.kind and n.id = near.id`, query, copiedKinds)
+		 where near.place <= 120 and near.place % 6 between 1 and 4 and n.kind = near.kind and n.id = near.id`, copiedKinds)
 	const limit = 300
 	if !s.answersTheSame(t, s.sql, limit) {
 		t.Error("where some of the nearest items are hidden and some have no node, a search by the copies answers other rows")
 	}
-	if s.answersTheSame(t, strings.ReplaceAll(s.sql, "from found f group by f.item", "from tested f group by f.item"), limit) {
+	if s.answersTheSame(t, replacedInEachArm(t, s.sql, "from found f group by f.item", "from tested f group by f.item"), limit) {
 		t.Error("a search that counts hidden items among its best answers the same rows, so the items show nothing")
 	}
 }
 
 // TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor: the exact distance is read for the
 // nearest items, and for the texts near the last one and near the floor. The first control reads it for every
-// text that the search keeps, and the second looks at the texts under the floor.
+// text that the search keeps. Where few texts stand over the floor, the search looks at those alone, and the
+// second control looks past them.
 func TestASearchAtACutReadsFewExactDistancesAndLooksAtNoTextUnderTheFloor(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
 	s.fillStandsAt(t, copiedKinds[0], true)
-	arguments := s.arguments(t, 20)
-	over := map[string]float64{}
-	for _, kind := range copiedKinds {
-		var texts float64
-		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from public.search_texts_nearest($1, $2, $3, null, $4::vector) where distance <= 1 - $5::float8 + 2 * $6::text::float8`,
-			kind, (&apitest.FakeEmbedder{}).Identity(), s.cut.Time(), embed.Literal(s.vector), searchkit.SearchMeaningFloorForTest, searchkit.SearchCopiedMarginForTest).Scan(&texts); err != nil {
-			t.Fatal(err)
-		}
-		over[kind] = texts
-	}
-	work := func(sql string) (looks, exact map[string]float64) {
+	catalog := newPlanIndexCatalog(s.database)
+	work := func(sql string, arguments []any) (looks, exact map[string]float64) {
 		t.Helper()
 		looks, exact = map[string]float64{}, map[string]float64{}
-		tree := explaintest.Nodes(t, searchPlanAtTheCut(t, s.database, explaintest.Statement{SQL: sql, Args: arguments}, *searchkit.SearchMeaningScanForTest, "analyze, verbose, timing off"))
-		for at, node := range tree {
-			for _, kind := range copiedKinds {
-				switch {
-				case node.Relation == "embeddings" && strings.Contains(node.IndexCond, "'"+kind+"'") && node.Alias != "" && node.Alias[0] == 'x':
-					exact[kind] += node.Loops
-				case strings.HasPrefix(node.SubplanName, "CTE tested") && testsKind(tree, at, kind):
+		tree := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, s.database, explaintest.Statement{SQL: sql, Args: arguments}, *searchkit.SearchMeaningScanForTest, "analyze, verbose, timing off"))
+		arms, found := tree.MeaningArms(t, catalog)
+		if !found {
+			t.Fatal("the plan holds no arms")
+		}
+		for kind, nodes := range arms {
+			for _, at := range nodes {
+				switch node := tree.Nodes[at]; {
+				case looksAtTexts(node):
 					looks[kind] += node.Rows * node.Loops
+				case node.Relation == "embeddings" && strings.HasPrefix(node.Alias, "x"):
+					exact[kind] += node.Loops
 				}
 			}
 		}
 		return looks, exact
 	}
-	looks, exact := work(s.sql)
-	everyText, everyExact := work(strings.ReplaceAll(s.sql, "case when f.distance > best.distance", "case when false and f.distance > best.distance"))
-	underToo, _ := work(strings.ReplaceAll(s.sql, "where t.distance <= (select copies.floor", "where t.distance <= 2 + (select copies.floor"))
-	t.Logf("texts over the floor %v, looks %v, exact distances %v, of every kept text %v, looks with the floor open %v", over, looks, exact, everyExact, underToo)
+	arguments := s.arguments(t, 20)
+	looks, exact := work(s.sql, arguments)
+	_, every := work(replacedInEachArm(t, s.sql, "or f.distance > best.distance", "or false and f.distance > best.distance"), arguments)
+	t.Logf("the search looks at %v texts and reads %v exact distances, and %v of every kept text", looks, exact, every)
 	for _, kind := range copiedKinds {
-		if looks[kind] == 0 || looks[kind] > over[kind] {
-			t.Errorf("the search looks at %.0f texts of %s, want some and at most the %.0f that stand over the floor", looks[kind], kind, over[kind])
+		if exact[kind] == 0 || 2*exact[kind] > every[kind] {
+			t.Errorf("the search reads the exact distance of %.0f texts of %s, want some and at most half of the %.0f that it keeps", exact[kind], kind, every[kind])
 		}
-		if exact[kind] == 0 || 2*exact[kind] > everyExact[kind] {
-			t.Errorf("the search reads the exact distance of %.0f texts of %s, want some and at most half of the %.0f that it keeps", exact[kind], kind, everyExact[kind])
+	}
+
+	const few = 40
+	for _, kind := range copiedKinds {
+		var floor, over float64
+		if err := s.database.Pool.QueryRow(t.Context(), `
+			with n as (select distance from public.search_texts_nearest($1, $2, $3, null, $4::vector)),
+			     floor as (select distance from n order by distance offset $5 - 1 limit 1)
+			select 1 - floor.distance, (select count(*) from n where n.distance <= floor.distance + 2 * $6::text::float8) from floor`,
+			kind, (&apitest.FakeEmbedder{}).Identity(), s.cut.Time(), embed.Literal(s.vector), few, searchkit.SearchCopiedMarginForTest).Scan(&floor, &over); err != nil {
+			t.Fatal(err)
 		}
-		if everyText[kind] != looks[kind] {
-			t.Errorf("the control looks at %.0f texts of %s, want the same %.0f", everyText[kind], kind, looks[kind])
+		arguments := slices.Clone(arguments)
+		arguments[9] = floor
+		looks, _ := work(s.sql, arguments)
+		past, _ := work(replacedInEachArm(t, s.sql, "where t.distance <= (select copies.floor", "where t.distance <= 2 + (select copies.floor"), arguments)
+		if looks[kind] < few || looks[kind] > over {
+			t.Errorf("the search looks at %.0f texts of %s, want the %d over the floor and at most the %.0f near it", looks[kind], kind, few, over)
 		}
-		if underToo[kind] <= over[kind] {
-			t.Errorf("with the floor open the search looks at %.0f texts of %s, want more than the %.0f over the floor", underToo[kind], kind, over[kind])
+		if past[kind] <= over {
+			t.Errorf("with the floor open the search looks at %.0f texts of %s, want more than %.0f", past[kind], kind, over)
 		}
 	}
 }
 
-func testsKind(tree []explaintest.Node, root int, kind string) bool {
-	for at := range tree {
-		if up := at; strings.Contains(tree[at].IndexCond+tree[at].Filter+tree[at].FunctionCall, "'"+kind+"'") {
-			for up >= 0 && up != root {
-				up = tree[up].Parent
-			}
-			if up == root {
-				return true
-			}
-		}
+func looksAtTexts(node explaintest.Node) bool {
+	return node.Type == "CTE Scan" && node.CTE == "texts" && node.Alias == "e"
+}
+
+func replacedInEachArm(t *testing.T, text, old, by string) string {
+	t.Helper()
+	if count := strings.Count(text, old); count != len(copiedKinds) {
+		t.Fatalf("the text holds %q %d times, want once for each of %v", old, count, copiedKinds)
 	}
-	return false
+	return strings.ReplaceAll(text, old, by)
 }
 
 // TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft: a kind is read by its copies from the batch that
