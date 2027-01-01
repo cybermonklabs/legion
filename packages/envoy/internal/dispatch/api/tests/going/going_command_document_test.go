@@ -242,8 +242,8 @@ func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
 		t.Fatalf("Undo answered %+v, want the new document's row listed", undo)
 	}
 	for _, field := range undo.Lines[0].Fields {
-		if field.OK || field.Message != apiMoveGoing.GoingSentNotUndoneWordsForTest {
-			t.Fatalf("Undo lists %+v for the new document, want it kept with the words %q", field, apiMoveGoing.GoingSentNotUndoneWordsForTest)
+		if field.OK || field.Message != apiMoveGoing.GoingMadeNotUndoneWordsForTest {
+			t.Fatalf("Undo lists %+v for the new document, want it kept with the words %q", field, apiMoveGoing.GoingMadeNotUndoneWordsForTest)
 		}
 	}
 	if code, body := text(); code != http.StatusOK || !strings.Contains(body, "Check the tide before the ferry leaves.") {
