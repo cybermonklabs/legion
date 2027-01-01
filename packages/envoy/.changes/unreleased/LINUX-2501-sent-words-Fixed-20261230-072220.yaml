@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A message or a comment mention that Dispatch only sent no longer reads as delivered in an issue's
+  Activity, its history and its details, or in the row of a broadcast. It reads as sent, and a repeat
+  that Envoy already held reads as already sent. In Activity, a sent message's line now names the
+  session or role it went to.
+time: 2026-12-30T07:22:20Z

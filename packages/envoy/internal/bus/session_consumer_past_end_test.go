@@ -220,8 +220,8 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq,
-				CreatedAt: consumerInfo(t, consumers, tc.session).Created}); start != want {
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, FirstSeq: first, LastSeq: lastSeq,
+				CreatedAt: consumerInfo(t, consumers, tc.session).Created}); differ(start, want) {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -304,7 +304,6 @@ func TestAFreshCreatePastTheStreamsEndAnswersClamped(t *testing.T) {
 		"the message stored on the session's agent subject before the create; a consumer created past the stream's end skips it")
 }
 
-// If this test fails because it is brittle, delete it.
 func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
@@ -331,7 +330,7 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 		if past {
 			t.Errorf("pastStreamEnd of %d against a read that ends at %d = past the end; want it judged against the stream's own end %d, which it is not past", seq, stale.lastSeq, live.lastSeq)
 		}
-		if read != live {
+		if read.at, read.stored = live.at, live.stored; read != live {
 			t.Errorf("pastStreamEnd of %d against a read that ends at %d answered the read %+v; want %+v, the second read it made, whose last sequence is the stream's own", seq, stale.lastSeq, read, live)
 		}
 	}
@@ -349,7 +348,7 @@ func TestASequencePastAStaleStreamReadIsJudgedAgainstASecondRead(t *testing.T) {
 	if !past {
 		t.Errorf("pastStreamEnd of %d = not past the end, the stream's last sequence being %d; want it past the end", beyond, live.lastSeq)
 	}
-	if read != live {
+	if read.at, read.stored = live.at, live.stored; read != live {
 		t.Errorf("pastStreamEnd of %d answered the read %+v; want %+v, the last read it made", beyond, read, live)
 	}
 

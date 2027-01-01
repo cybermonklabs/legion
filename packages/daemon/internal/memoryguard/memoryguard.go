@@ -39,16 +39,10 @@ func Defaults() Settings {
 	})
 }
 
-func ControllerDefaults() Settings {
+func ControllerStart() Settings {
 	s := Defaults()
 	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	s.Wait = shimwire.MemoryGuardControllerWaitDefault * time.Second
-	return s
-}
-
-func ControllerRolesDirStart() Settings {
-	s := Defaults()
-	s.ActPercent = shimwire.MemoryGuardControllerActDefault
 	return s
 }
 
@@ -116,6 +110,9 @@ type Config struct {
 	Start    Settings
 	IssuePod bool
 	Observe  func(now time.Time, reading, limit uint64)
+	// Self is the PID of the guard's own process, which it never ends; zero is os.Getpid(). A test
+	// sets a PID no kernel assigns, so the processes of its fake /proc can carry any PID.
+	Self int
 }
 
 type phase int
@@ -243,6 +240,11 @@ const bandScanEvery = 10 * time.Second
 
 const stoppedEvery = time.Minute
 
+const (
+	longestCalmWait = time.Second
+	riseASecond     = 11 << 30
+)
+
 const noLimit = 1 << 62
 
 type Guard struct {
@@ -271,6 +273,7 @@ type Guard struct {
 	meminfoData                         []byte
 	smaps                               []byte
 	phase                               phase
+	lastReading, lastLimit              uint64
 	wait                                afterKill
 	window                              window
 	counterAt                           time.Time
@@ -284,6 +287,9 @@ type Guard struct {
 	sizes                               map[procKey]procReads
 	held                                []candidate
 	heldTable                           *Table
+	heldAt                              time.Time
+	heldReading                         uint64
+	lateTable                           *Table
 	stays                               map[procKey]bandStay
 	stayTable                           *Table
 	atKill                              map[procKey]forkRead
@@ -321,7 +327,7 @@ func New(cfg Config) *Guard {
 		clock:        cfg.Clock,
 		signal:       cfg.Signal,
 		observe:      cfg.Observe,
-		self:         os.Getpid(),
+		self:         cmp.Or(cfg.Self, os.Getpid()),
 		issuePod:     cfg.IssuePod,
 		settings:     cmp.Or(cfg.Start, Defaults()),
 		on:           true,
@@ -429,7 +435,7 @@ func (g *Guard) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-g.clock.After(g.interval()):
+		case <-g.clock.After(g.nextWait()):
 		}
 		if !g.step(func() bool { return g.tick(false) }) {
 			<-ctx.Done()
@@ -470,6 +476,7 @@ func (g *Guard) tick(first bool) bool {
 		g.die(reason)
 		return false
 	}
+	g.lastReading, g.lastLimit = reading, limit
 	if g.observe != nil {
 		g.observe(now, reading, limit)
 	}
@@ -525,6 +532,10 @@ func (g *Guard) decideReading(now time.Time, s Settings, on bool, reading, limit
 
 func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64) {
 	mark := share(limit, s.ActPercent)
+	g.lateTable = nil
+	if reading >= mark && now.Sub(g.heldAt) > growthWindow {
+		g.lateTable = g.heldTable
+	}
 	if !on {
 		g.endWait()
 		g.forgetSizes()
@@ -550,7 +561,7 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 		g.forgetSizes()
 		return
 	}
-	if reading >= mark && g.held != nil {
+	if reading >= mark && g.heldTable != nil {
 		sent := g.endHeld(now, s, reading, limit)
 		g.held, g.heldTable = nil, nil
 		if sent {
@@ -575,7 +586,7 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 	switch {
 	case reading < mark:
 		g.sinceStayKill(a.endable, a.table)
-		g.held, g.heldTable = a.endable, a.table
+		g.held, g.heldTable, g.heldAt, g.heldReading = a.endable, a.table, now, reading
 		g.keepStays(a.endable, a.table)
 	default:
 		if g.sinceStayKill(a.endable, a.table) {
@@ -598,12 +609,16 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 	var search startedSearch
 	var cache argsCache
 	urgent := reading >= urgentShare(limit, s.ActPercent)
-	half, whole := now.Add(s.Interval/2), now.Add(s.Interval)
+	late, from := g.lateTable != nil, now
+	if late {
+		from = g.clock.Now()
+	}
+	half, whole := from.Add(s.Interval/2), from.Add(s.Interval)
 	sent := false
-	if !grew || urgent {
+	if !grew || urgent || late {
 		g.rereadHeld(now, half, &cache)
-		grewSince := slices.ContainsFunc(g.held, func(c candidate) bool { return c.growth > 0 })
 		g.discountForks(now, g.held, g.heldTable, &cache)
+		grewSince := slices.ContainsFunc(g.held, func(c candidate) bool { return c.growth > 0 })
 		read = g.heldNewRead(now)
 		if grewSince && urgent {
 			if sizeSum(g.held) < floor {
@@ -627,14 +642,22 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 				return false
 			}
 		}
-		if !grewSince || urgent {
+		if !grewSince || urgent || late {
 			inBudget := func() bool { return g.clock.Now().Before(half) || g.readOnNew(read, whole) }
 			batch := sent && g.sent[0].rule == ruleWarmUp
-			take := func(c *candidate) bool { return inBudget() && (!batch || !g.triedHere(c)) }
 			pastHalf := func() bool { return !g.clock.Now().Before(half) }
+			take := func(c *candidate) bool {
+				return (c.newToStay && inBudget() || late && !pastHalf()) && (!batch || !g.triedHere(c))
+			}
 			g.readHeldNew(now, false, take, &read, &cache, nil)
-			g.startedSince(&search, now, pastHalf, inBudget, &read, &cache, nil)
+			if urgent || !slices.ContainsFunc(g.held, func(c candidate) bool { return late && c.growth >= floor }) {
+				g.startedSince(&search, now, pastHalf, inBudget, &read, &cache, nil)
+			}
 			g.readHeldNew(now, true, take, &read, &cache, nil)
+			if late {
+				g.discountForks(now, g.held, g.heldTable, &cache)
+				g.discountForks(now, search.found, search.t, &cache)
+			}
 		}
 		reread := g.settleNew(now)
 		if !sent && (len(g.held) == 0 || sizeSum(g.held) < floor) {
@@ -650,6 +673,17 @@ func (g *Guard) endHeld(now time.Time, s Settings, reading, limit uint64) bool {
 	if len(search.found) > 0 {
 		g.held = append(g.held, search.found...)
 		sizes = sizesSearch
+	}
+	if late && !urgent {
+		var most, all uint64
+		for i := range g.held {
+			most, all = max(most, g.held[i].growth), all+g.held[i].growth
+		}
+		if most < floor && most+all < reading-min(reading, g.heldReading) {
+			for i := range g.held {
+				g.held[i].growth = g.held[i].inBand
+			}
+		}
 	}
 	g.sinceStayKill(g.held, g.heldTable)
 	rank(g.held)
@@ -721,7 +755,7 @@ func (g *Guard) readHeldNew(now time.Time, forks bool, take func(c *candidate) b
 	defer g.releaseSmaps()
 	kept := g.held[:0]
 	for _, c := range g.held {
-		if c.newToStay && c.nothingAtBand == forks && !g.readAt(&c, now) && take(&c) {
+		if (c.newToStay || forks) && c.nothingAtBand == (forks && c.newToStay) && !g.readAt(&c, now) && take(&c) {
 			size, err := g.size(c.PID, nil)
 			if err != nil || !g.reidentify(c.Process, cache) {
 				continue
@@ -729,7 +763,9 @@ func (g *Guard) readHeldNew(now time.Time, forks bool, take func(c *candidate) b
 			c.size, c.unreached = size+c.descriptorBytes, false
 			g.keepSize(now, &c)
 			g.discountFork(now, &c, g.heldTable, cache)
-			read.add(&c)
+			if c.newToStay {
+				read.add(&c)
+			}
 			if end != nil {
 				end(&c)
 			}
@@ -756,8 +792,8 @@ func (g *Guard) orderHeld(now time.Time) (grew bool, heldBytes uint64) {
 		if len(reads) == 0 {
 			continue
 		}
-		atMark = atMark || len(reads)-windowStart(reads, now) >= 2
-		atBand = atBand || len(reads)-windowStart(reads, reads[len(reads)-1].at) >= 2
+		atMark = atMark || len(reads)-g.windowStart(reads, now) >= 2
+		atBand = atBand || len(reads)-g.windowStart(reads, reads[len(reads)-1].at) >= 2
 	}
 	bandWindow := !atMark && atBand
 	for i := range g.held {
@@ -767,7 +803,8 @@ func (g *Guard) orderHeld(now time.Time) (grew bool, heldBytes uint64) {
 		if bandWindow && len(r.window) > 0 {
 			end = r.window[len(r.window)-1].at
 		}
-		c.growth = growthOver(r.window[windowStart(r.window, end):], c.size)
+		c.inBand = growthOver(r.window[g.windowStart(r.window, end):], c.size)
+		c.growth = c.inBand
 		c.newToStay = r.newToStayAt(now)
 		c.nothingAtBand = c.newToStay && c.rankSize() == 0
 		grew = grew || c.growth > 0
@@ -907,7 +944,7 @@ func (g *Guard) listStarted(sr *startedSearch) {
 	}
 	t := &Table{proc: g.proc, byPID: make(map[int]*Process, len(band.byPID)), children: map[int][]*Process{}, unread: map[int]error{}}
 	var newPIDs []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
 			continue
@@ -1508,7 +1545,7 @@ func (g *Guard) sendBeside(c candidate, rule string) {
 
 func (g *Guard) readOn(now, whole time.Time, sr *startedSearch, read *newRead, cache *argsCache) {
 	before := func() bool { return g.clock.Now().Before(whole) }
-	take := func(c *candidate) bool { return before() && !g.triedHere(c) }
+	take := func(c *candidate) bool { return before() && c.newToStay && !g.triedHere(c) }
 	end := func(c *candidate) {
 		if g.firstKillKept {
 			c.sinceFirstKill = g.growthSinceStayKill(c)
@@ -1623,6 +1660,7 @@ type candidate struct {
 	role            string
 	size            uint64
 	growth          uint64
+	inBand          uint64
 	newToStay       bool
 	unreached       bool
 	nothingAtBand   bool
@@ -1676,6 +1714,12 @@ func (g *Guard) discountFork(now time.Time, c *candidate, t *Table, cache *argsC
 	if r.readAt(now) {
 		i := len(r.atReading) - 1
 		r.atReading[i].fork, r.parents[i].key = c.fork, parent
+		if g.lateTable != nil && (!lists(g.lateTable, key) || anotherProgram(r.before.fork, c.fork)) {
+			c.growth = 0
+			if own := c.rankSize(); own >= growthNoise {
+				c.growth = own
+			}
+		}
 	}
 }
 
@@ -1848,7 +1892,7 @@ func (g *Guard) keepSize(now time.Time, c *candidate) {
 	}
 	r.atReading, r.programs, r.parents = append(r.atReading, forkRead{size: c.size}), append(r.programs, programOf(c.Process)), append(r.parents, readParent{})
 	c.newToStay = r.newToStayAt(now)
-	reads := r.window[:copy(r.window, r.window[windowStart(r.window, now):])]
+	reads := r.window[:copy(r.window, r.window[g.windowStart(r.window, now):])]
 	if again {
 		reads = reads[:len(reads)-1]
 		r.readings--
@@ -1883,9 +1927,9 @@ func (g *Guard) keepStayTable(t *Table) {
 	}
 }
 
-func windowStart(reads []sizeRead, now time.Time) int {
+func (g *Guard) windowStart(reads []sizeRead, now time.Time) int {
 	i := 0
-	for i < len(reads) && now.Sub(reads[i].at) > growthWindow {
+	for i < len(reads) && now.Sub(reads[i].at) > growthWindow && (g.lateTable == nil || !reads[i].at.Equal(g.heldAt)) {
 		i++
 	}
 	return i
@@ -2452,10 +2496,14 @@ func (g *Guard) current() (Settings, bool) {
 	return g.settings, g.on
 }
 
-func (g *Guard) interval() time.Duration {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.settings.Interval
+func (g *Guard) nextWait() time.Duration {
+	s, on := g.current()
+	start := bandStart(g.lastLimit, s.ActPercent)
+	if !on || g.phase != armed || g.lastReading >= start {
+		return s.Interval
+	}
+	toBand := time.Duration(float64(start-g.lastReading) / riseASecond * float64(time.Second))
+	return max(s.Interval, min(toBand-s.Interval, longestCalmWait))
 }
 
 func (g *Guard) release() {

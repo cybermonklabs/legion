@@ -37,9 +37,6 @@ func settleLine(t *testing.T, cfg config.Config, project, name string, rows []co
 			if _, err := st.Pool().Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, project, row.issue); err != nil {
 				t.Fatalf("open the tree of %s: %v", row.token, err)
 			}
-			if _, err := st.Pool().Exec(ctx, `update claims set tree_epoch = 1 where token = $1`, string(row.token)); err != nil {
-				t.Fatalf("bind %s to its tree: %v", row.token, err)
-			}
 		}
 	}
 	rt := fake.NewRuntime()

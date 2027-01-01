@@ -3,8 +3,8 @@
 # must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/uncovered-control-constant
 --- a/packages/envoy/natslayout/verify/scan_test.go
 +++ b/packages/envoy/natslayout/verify/scan_test.go
-@@ -300,7 +300,7 @@
- // and of the control store's subjects, as InputFor gives them (controlCaptures).
+@@ -306,7 +306,7 @@
+ 
  func governedCaptures() []governedCapture {
  	var out []governedCapture
 -	for _, c := range slices.Concat(bus.StreamCarriedSubjects(), controlCaptures()) {

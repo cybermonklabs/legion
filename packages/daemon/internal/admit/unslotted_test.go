@@ -10,117 +10,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
-
-func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, actor, status string
-		phase               phase.Phase
-		handedOverFrom      string
-		generation          uint64
-	}{
-		{name: "a person's in_progress", status: "in_progress", phase: phase.Admitted},
-		{name: "an outside session's in_progress", actor: "ses-outsider", status: "in_progress", phase: phase.Admitted},
-		{name: "an outside session's needs_review", actor: "ses-outsider", status: "needs_review", phase: phase.Admitted},
-		{name: "a person's testing", status: "testing", phase: phase.Admitted},
-		{name: "an outside session's retro", actor: "ses-outsider", status: "retro", phase: phase.Admitted},
-		{name: "a person's in_progress on a root carried into implementing", status: "in_progress", phase: phase.Implementing, handedOverFrom: "LEGION-200", generation: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-			seedSlotted(t, pool, "LEGION-1", "A")
-			seedWaiting(t, pool, "LEGION-5", "B")
-			waiting := issue(t, pool, "LEGION-5")
-			waiting.Phase, waiting.HandedOverFrom = tc.phase, tc.handedOverFrom
-			if tc.generation != 0 {
-				waiting.Generation = tc.generation
-			}
-			putIssue(t, pool, waiting)
-			assertWaiting(t, pool, []string{"LEGION-5"})
-
-			apply(t, pool, admission, "taken", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: tc.status, Title: "LEGION-5", Rank: "B", HandedOver: true, ActorSession: tc.actor}, engine)
-			got := issue(t, pool, "LEGION-5")
-			if got.Phase != phase.Done || got.LingerUntil == nil || got.Status != tc.status {
-				t.Fatalf("LEGION-5 after the %s = %#v, want it out of the workflow: phase done, lingering, status %s", tc.status, got, tc.status)
-			}
-			assertWaiting(t, pool, nil)
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
-			if notices := controllerNotices(t, pool); len(notices) != 0 {
-				t.Fatalf("controller notices = %#v, want none: the root's phase done beside its %s is what the controller reads", notices, tc.status)
-			}
-
-			apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
-			assertSlots(t, pool, nil)
-			if started := architectStarts(t, pool, "LEGION-5"); started != 0 {
-				t.Fatalf("architect starts for LEGION-5 = %d, want none: Legion runs nothing someone else took", started)
-			}
-
-			apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: "LEGION-5", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "LEGION-5", Rank: "B", HandedOver: true}, engine)
-			next := waiting.Generation + 1
-			if got := issue(t, pool, "LEGION-5"); got.Phase != phase.Admitted || got.Generation != next || got.LingerUntil != nil || got.Status != "in_progress" {
-				t.Fatalf("LEGION-5 set back to todo = %#v, want it admitted at generation %d and running", got, next)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-5", Index: 0, AdmittedAt: fixedNow}})
-			if started := architectStarts(t, pool, "LEGION-5"); started != 1 {
-				t.Fatalf("architect starts for LEGION-5 = %d, want one, for its generation %d", started, next)
-			}
-		})
-	}
-
-	t.Run("a person's in_progress on a root whose key an operator's tree holds", func(t *testing.T) {
-		const key = "LEGION-OPS"
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-		seedSlotted(t, pool, "LEGION-1", "A")
-		seedWaiting(t, pool, key, "B")
-		inTx(t, pool, func(tx pgx.Tx) {
-			project, err := claim.ProjectToken(testProject)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := record.NewStore().OpenTreeLifecycle(testpg.Held(t, context.Background()), tx, project, key, treelifecycle.AuthorityOperator); err != nil {
-				t.Fatalf("open the operator's tree under %s: %v", key, err)
-			}
-		})
-		assertWaiting(t, pool, []string{key})
-
-		apply(t, pool, admission, "taken", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: key, Rank: "B", HandedOver: true}, engine)
-		if got := issue(t, pool, key); got.Phase != phase.Done || got.LingerUntil != nil || got.Status != "in_progress" {
-			t.Fatalf("%s after the in_progress = %#v, want it out of the workflow at phase done with no linger, status in_progress", key, got)
-		}
-		if notices := controllerNotices(t, pool); len(notices) != 0 {
-			t.Fatalf("controller notices = %#v, want none: %s at phase done beside its in_progress is what the controller reads", notices, key)
-		}
-
-		apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-1", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done", Title: "LEGION-1", Rank: "A", HandedOver: true}, engine)
-		apply(t, pool, admission, "queued-again", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true}, engine)
-		if got := issue(t, pool, key); got.Phase != phase.Admitted || got.Generation != 2 || got.LingerUntil != nil || got.Status != "todo" {
-			t.Errorf("%s set back to todo = %#v, want it admitted at generation 2, waiting at todo", key, got)
-		}
-		if started := architectStarts(t, pool, key); started != 0 {
-			t.Errorf("architect starts for %s = %d, want none while the operator holds its tree", key, started)
-		}
-		assertSlots(t, pool, nil)
-		assertWaiting(t, pool, []string{key})
-		if notices := controllerNotices(t, pool); len(notices) != 0 {
-			t.Fatalf("controller notices after the todo = %#v, want none", notices)
-		}
-	})
-}
 
 func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 	t.Parallel()
@@ -143,7 +40,7 @@ func TestReleaseAppliesAHeldRunningStatusBeforeUnslottedRepair(t *testing.T) {
 		t.Fatalf("controller notices before release = %#v, want none", notices)
 	}
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "held-position-reached", intake.DispatchConsumerPosition{AckFloorStream: 5}, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "held-position-reached", consumerAt(admission, 5, false), engine, admission); err != nil {
 		t.Fatalf("release held position: %v", err)
 	}
 	got := issue(t, pool, waiting.Key)

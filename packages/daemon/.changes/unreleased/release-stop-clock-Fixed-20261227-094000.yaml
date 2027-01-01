@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    Two tests of a project release that leaves a pod wait on a fake clock, not for 70 and
-    190 real seconds, and check that the release does not end before its deadlines.
-time: 2026-12-27T09:40:00Z
-custom:
-    Issue: INFRA-7828

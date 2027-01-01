@@ -1,0 +1,3 @@
+v1 v2 QUEUED_ON_BUS 404, v1 QUEUED_ON_BUS 404	404	application/json	{}	{"code":"QUEUED_ON_BUS","error":"m"}
+v2 problem v2 QUEUED_ON_BUS 404, v1 QUEUED_ON_BUS 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#queued_on_bus","title":"Not Found","status":404,"detail":"m","code":"QUEUED_ON_BUS","error":"m"}
+v2 v2 QUEUED_ON_BUS 404, v1 QUEUED_ON_BUS 404	404	application/json	{}	{"code":"QUEUED_ON_BUS","error":"m"}

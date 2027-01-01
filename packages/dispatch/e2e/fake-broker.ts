@@ -6,15 +6,14 @@ import type {
   CredentialPendingRow,
   DecisionResponse,
   LauncherCredentialResp,
-  LauncherCredentialsResponse,
   PersonSignInResp,
-  PersonSignInsResponse,
   RecordResponse,
   StateResponse,
 } from "../web/src/api/types";
 import {
   type ExchangeState,
   emptyExchangeState,
+  exchangePerson,
   podTrade,
   readExchangeConfig,
   registerPodSession,
@@ -30,6 +29,7 @@ import {
   readSelf,
   renewEnrollment,
   tokenLogin,
+  uuidShape,
 } from "./fake-broker-launcher";
 import {
   emptyPaneState,
@@ -71,6 +71,8 @@ interface FakeBrokerState {
   launcherCredentials: FakeLauncherCredential[];
   machineLogins: FakeMachineLogin[];
   pending: FakePendingRequest[];
+  revokedLauncherCredentials: readonly string[];
+  revokedSignIns: readonly string[];
   signIns: FakeSignIn[];
   exchange: ExchangeState;
   pane: PaneState;
@@ -86,6 +88,8 @@ function emptyState(): FakeBrokerState {
     launcherCredentials: [],
     machineLogins: [],
     pending: [],
+    revokedLauncherCredentials: [],
+    revokedSignIns: [],
     signIns: [],
     exchange: emptyExchangeState(),
     pane: emptyPaneState(),
@@ -110,8 +114,12 @@ function rowState(row: FakePendingRequest): NonNullable<FakePendingRequest["stat
 
 const BROWSER_HEADER = "Dispatch-Approver-Browser";
 
+function liveSignIns(): FakeSignIn[] {
+  return state.signIns.filter((row) => !state.revokedSignIns.includes(row.signin_id));
+}
+
 function boxSignIn(login: FakeMachineLogin): FakeSignIn | undefined {
-  return state.signIns.find(
+  return liveSignIns().find(
     (row) =>
       row.signin_id === login.signInId &&
       row.person === login.record.approver &&
@@ -335,12 +343,39 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/v1/launcher-credentials") {
       const approver = url.searchParams.get("approver");
-      const body: LauncherCredentialsResponse = {
+      const body: { credentials: LauncherCredentialResp[] } = {
         credentials: state.launcherCredentials
-          .filter((row) => row.listedFor === approver)
+          .filter(
+            (row) =>
+              row.listedFor === approver &&
+              !state.revokedLauncherCredentials.includes(row.credential_id)
+          )
           .map(({ listedFor: _, ...row }) => row),
       };
       return Response.json(body);
+    }
+    const launcherRevoke = /^\/v1\/launcher-credentials\/([^/]+)\/revoke-by-approver$/.exec(
+      url.pathname
+    );
+    if (request.method === "POST" && launcherRevoke?.[1] !== undefined) {
+      const credentialID = decodeURIComponent(launcherRevoke[1]);
+      if (!uuidShape.test(credentialID)) {
+        return brokerError(400, "CREDENTIAL_ID_INPUT", "launcher credential ids are UUIDs");
+      }
+      const { approver } = (await request.json()) as { approver?: string };
+      if (
+        !state.launcherCredentials.some(
+          (row) => row.credential_id === credentialID && row.listedFor === approver
+        )
+      ) {
+        return brokerError(404, "NOT_FOUND", "no machine login of that approver has that id");
+      }
+      state = {
+        ...state,
+        revokedLauncherCredentials: [...state.revokedLauncherCredentials, credentialID],
+      };
+      const revoked: StateResponse = { state: "revoked" };
+      return Response.json(revoked);
     }
     if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
       const issuer = url.origin;
@@ -374,7 +409,11 @@ const server = Bun.serve({
       return tradeAnswer(request);
     }
     if (request.method === "POST" && url.pathname === "/v1/oauth/exchange/pane-sessions") {
-      return registerPaneSession(state.pane, request);
+      return registerPaneSession(
+        state.pane,
+        request,
+        (bearer) => exchangePerson(exchangeConfig, bearer) ?? fakeBrokerOperator
+      );
     }
     if (request.method === "POST" && url.pathname === "/v1/oauth/exchange/pane-sessions/release") {
       return releasePaneSession(state.pane, request);
@@ -426,8 +465,8 @@ const server = Bun.serve({
       if ((person ?? "") === "") {
         return brokerError(400, "PERSON_REQUIRED", "person is required");
       }
-      const body: PersonSignInsResponse = {
-        signins: state.signIns
+      const body: { signins: PersonSignInResp[] } = {
+        signins: liveSignIns()
           .filter((row) => row.person === person)
           .map(({ person: _, ...row }) => row),
       };
@@ -437,15 +476,16 @@ const server = Bun.serve({
       const rest = url.pathname.slice("/v1/person-signins/".length);
       if (rest.endsWith("/revoke")) {
         const signInID = decodeURIComponent(rest.slice(0, -"/revoke".length));
+        if (!uuidShape.test(signInID)) {
+          return brokerError(400, "SIGNIN_ID_INPUT", "sign-in ids are UUIDs");
+        }
         const { person } = (await request.json()) as { person?: string };
-        const found = state.signIns.find(
-          (row) => row.signin_id === signInID && row.person === person
-        );
-        if (found === undefined) {
+        if (!state.signIns.some((row) => row.signin_id === signInID && row.person === person)) {
           return brokerError(404, "NOT_FOUND", "no sign-in of that person has that id");
         }
-        state = { ...state, signIns: state.signIns.filter((row) => row !== found) };
-        return Response.json({ state: "revoked", tokens_ended: 1 });
+        const ended = state.revokedSignIns.includes(signInID) ? 0 : 1;
+        state = { ...state, revokedSignIns: [...state.revokedSignIns, signInID] };
+        return Response.json({ state: "revoked", tokens_ended: ended });
       }
     }
     if (request.method === "POST" && url.pathname === "/v1/machine-logins/lookup") {
@@ -491,7 +531,7 @@ const server = Bun.serve({
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/launcher-credentials") {
       const launcherCredentials = (await request.json()) as FakeLauncherCredential[];
-      state = { ...state, launcherCredentials };
+      state = { ...state, launcherCredentials, revokedLauncherCredentials: [] };
       return Response.json({ ok: true });
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/machine-logins") {
@@ -501,7 +541,7 @@ const server = Bun.serve({
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/signins") {
       const signIns = (await request.json()) as FakeSignIn[];
-      state = { ...state, signIns };
+      state = { ...state, revokedSignIns: [], signIns };
       return Response.json({ ok: true });
     }
     if (request.method === "GET" && url.pathname === "/__fixture/decisions") {

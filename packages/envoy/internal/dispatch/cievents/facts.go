@@ -79,6 +79,13 @@ func (m laneFacts) observed() (epoch, seq int64) {
 	return m.epoch, m.seq
 }
 
+func (m laneFacts) observedAt() time.Time {
+	if m.read != nil {
+		return m.readAt
+	}
+	return m.publishedAt
+}
+
 func (m laneFacts) observe(f *rowFacts, back bool) {
 	epoch, seq := m.observed()
 	if back || positionAfter(epoch, seq, f.StreamEpoch, f.StreamSeq) {

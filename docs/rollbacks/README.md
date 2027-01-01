@@ -1,14 +1,6 @@
 # Rollback files
 
-Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
-A file here holds only instructions that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or instructions to run a non-migration SQL procedure from its executable artifact in `packages/daemon/internal/store`.
-It copies no way back and lists no migration.
-
-A procedure with no migration page of its own stays under `docs/rollbacks/sections/`.
-Several migration pages can link to one procedure.
-
-Before pinning an earlier image for a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
-Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).
+Each store migration carries its own way back, the last paragraph of its file's header.
 
 ## What a new migration adds
 
@@ -22,11 +14,9 @@ A change that adds a store migration adds these files; it edits no shared list o
 
 - a changelog fragment, as `CONTRIBUTING.md` says;
 
-- a file here, `docs/rollbacks/<migration>.md`, with `<migration>` the migration's file name without `.up.sql`, only where its release asks of a rollback a step that no migration file holds.
-
 From the repository root, run `bazel run //:gazelle` and include any `BUILD.bazel` changes it writes, as `AGENTS.md` requires.
 The migration SQL and store test sources use Gazelle-preserved globs, so a new migration and its tests need no shared list edit.
-A new Go package needs no other edit either: its own `BUILD.bazel` puts it in the tree aggregates above it (`bazel/go/defs.bzl`, `all_files`).
+A new Go package needs no other edit either: its own `BUILD.bazel` puts it in the tree aggregates above it (`bazel/go/all_files.bzl`, `all_files`).
 
 One kind of migration does edit tests: one that changes what an earlier migration's way back drops or writes again, such as a check on a column that way back drops and its roll forward adds back.
 `20261215102522_plan_run_generation_bounds` is one: it replaces the check `20261207052831_step_runs` writes on `step_starts.generation`.

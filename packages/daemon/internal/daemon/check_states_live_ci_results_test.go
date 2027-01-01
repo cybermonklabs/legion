@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const statesCIResultsGroup = "ci-results-from-record"
@@ -96,38 +98,21 @@ func isYes(event statesEvent) bool { return event.state == "yes" }
 
 func (r *statesProof) awaitState(issue *statesIssue, head string, from time.Time, after, assertion string, want func(statesEvent) bool) statesEvent {
 	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		events := r.bus.statesOf(issue.key, "k3", head, from)
-		for _, event := range events {
-			if want(event) {
-				return event
-			}
+	var events []statesEvent
+	var wanted statesEvent
+	if !testwait.Holds(statesWait, 100*time.Millisecond, func() bool {
+		events = r.bus.statesOf(issue.key, "k3", head, from)
+		at := slices.IndexFunc(events, want)
+		if at < 0 {
+			return false
 		}
-		if time.Now().After(deadline) {
-			r.fail(assertion, "no state of k3 at %.12s of %s that the row waits for came within %s of %s; the bus carried: %s",
-				head, issue.key, statesWait, after, eventLines(events))
-		}
-		time.Sleep(100 * time.Millisecond)
+		wanted = events[at]
+		return true
+	}) {
+		r.fail(assertion, "no state of k3 at %.12s of %s that the row waits for came within %s of %s; the bus carried: %s",
+			head, issue.key, statesWait, after, eventLines(events))
 	}
-}
-
-func (r *statesProof) daemonHoldsYes(issue *statesIssue, event statesEvent) {
-	r.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
-		held, ok := r.daemonHolds(issue.key, event.repo, event.head, "k3")
-		lines := r.engineHeld(issue.key, "k3", event.head, "yes")
-		if ok && held.State == "yes" && len(lines) > 0 {
-			r.note("read back: the daemon holds k3 at %.12s of %s %s at Dispatch's sequence %d, and its engine logged %q", event.head, issue.key, held.State, held.Seq, statesHeldLine)
-			return
-		}
-		if time.Now().After(deadline) {
-			r.fail("daemon-holds-yes", "within %s of the yes on the bus the daemon holds k3 at %.12s of %s as %+v (held %t) and its engine logged %d %q lines of yes",
-				statesWait, event.head, issue.key, held, ok, len(lines), statesHeldLine)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	return wanted
 }
 
 func (r *statesProof) noSettlerRequests(from time.Time) {
@@ -189,7 +174,6 @@ func (r *statesProof) beforeStart() {
 	r.listener.start()
 	listenerDown = false
 	r.note("started the listener again")
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -214,7 +198,6 @@ func (r *statesProof) recordOnly() {
 		r.fail("yes", "Dispatch's check_states holds k3 at %.12s as %q (%s, held %t), want yes", head, state, reason, held)
 	}
 	r.note("read back: %s, %s after the delivery; Dispatch's check_states holds yes", yes, yes.at.Sub(terminal).Round(time.Millisecond))
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -231,13 +214,20 @@ func (r *statesProof) lateTerminal() {
 	r.github.holds(head, running)
 	r.listener.post("check_run", checkRunHook("created", pull, head, running))
 	r.note("posted acme-unit's check run %d at %.12s in progress; its terminal event is withheld", running.id, head)
-	time.Sleep(statesHold)
-	if yes := r.bus.statesOf(issue.key, "k3", head, started); len(yes) > 0 && isYesAny(yes) {
-		r.fail("no-yes-before-terminal", "k3 at %.12s was published yes while its run went on, before its terminal event: %s", head, eventLines(yes))
-	}
-	state, reason, ciCase, held := r.publishedState(issue.key, "k3", head)
-	if !held || state == "yes" {
-		r.fail("no-yes-before-terminal", "Dispatch's check_states holds k3 at %.12s as %q (%s/%s, held %t) while its run goes on", head, state, reason, ciCase, held)
+	var state, reason, ciCase, broken string
+	if testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
+		yes := r.bus.statesOf(issue.key, "k3", head, started)
+		var held bool
+		state, reason, ciCase, held = r.publishedState(issue.key, "k3", head)
+		switch {
+		case isYesAny(yes):
+			broken = fmt.Sprintf("k3 at %.12s was published yes while its run went on, before its terminal event: %s", head, eventLines(yes))
+		case !held || state == "yes":
+			broken = fmt.Sprintf("Dispatch's check_states holds k3 at %.12s as %q (%s/%s, held %t) while its run goes on", head, state, reason, ciCase, held)
+		}
+		return broken != ""
+	}) {
+		r.fail("no-yes-before-terminal", "%s", broken)
 	}
 	r.note("read back: for %s no yes of k3 at %.12s (%s); Dispatch's check_states holds it %s (%s/%s)", statesHold, head,
 		eventLines(r.bus.statesOf(issue.key, "k3", head, started)), state, reason, ciCase)
@@ -255,7 +245,6 @@ func (r *statesProof) lateTerminal() {
 	}
 	r.note("read back: %s, %s after the terminal event; the listener's settlements of #%d since it: %d", yes,
 		yes.at.Sub(terminal).Round(time.Millisecond), pull.number, len(r.bus.settlementsOf(pull.number, terminal)))
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -303,16 +292,12 @@ func (r *statesProof) formerHead() {
 	if state, reason, ciCase, held := r.publishedState(issue.key, "k3", h1); !held || state == "yes" {
 		r.fail("no-yes-at-h1", "Dispatch's check_states holds k3 at H1 %.12s as %q (%s/%s, held %t), want not yes", h1, state, reason, ciCase, held)
 	}
-	if held, ok := r.daemonHolds(issue.key, yes.repo, h1, "k3"); !ok || held.State == "yes" {
-		r.fail("no-yes-at-h1", "the daemon holds k3 at H1 %.12s as %+v (held %t), want not yes", h1, held, ok)
-	}
-	r.note("read back: k3 at H1 never published yes (%s); Dispatch and the daemon hold it not yes", eventLines(r.bus.statesOf(issue.key, "k3", h1, from)))
+	r.note("read back: k3 at H1 never published yes (%s); Dispatch holds it not yes", eventLines(r.bus.statesOf(issue.key, "k3", h1, from)))
 
 	if reads := r.github.readsOf(h1, from); len(reads) > 0 {
 		r.fail("no-read-of-h1", "the stand-in of GitHub was asked for H1 %.12s, a former head: %s", h1, requestLines(reads))
 	}
 	r.note("read back: receipt recovery read H2 and nothing read H1 %.12s (%s)", h1, r.github.summary(from))
-	r.daemonHoldsYes(issue, yes)
 	r.noSettlerRequests(from)
 }
 
@@ -365,7 +350,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 		r.fail("expired-yes", "the yes of k3 at %.12s did not follow the receipt repair's success: %s, read %s", expired.head, yesAgain, repairRead)
 	}
 	r.note("read back: %s", yesAgain)
-	r.daemonHoldsYes(expired.issue, yesAgain)
 
 	if reads := r.github.readsOf(head, from); len(reads) > 0 {
 		r.fail("no-read-of-hc", "the stand-in of GitHub was asked for %.12s before the backfill ran: %s", head, requestLines(reads))
@@ -381,7 +365,7 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 	backfilled := time.Now()
 	output := r.backfill("backfill-read")
 	lines := strings.Split(strings.TrimSpace(output), "\n")
-	r.note("ran envoy-dispatch ci-backfill --steady-hour %s once; its last line: %s", statesBackfillReading, lines[len(lines)-1])
+	r.note("ran envoy-dispatch ci-backfill once; its last line: %s", lines[len(lines)-1])
 	yes := r.awaitState(issue, head, backfilled, "the backfill", "current-yes", isYes)
 	if yes.ciCase != "success" {
 		r.fail("current-yes", "the yes of k3 at %.12s names the CI case %q, want success", head, yes.ciCase)
@@ -404,7 +388,6 @@ func (r *statesProof) recoveredCurrent(expired statesExpiredPrep) {
 		r.fail("current-yes", "k3 at %.12s was published yes before the backfill read it (%s): %s", head, first, eventLines(r.bus.statesOf(issue.key, "k3", head, from)))
 	}
 	r.note("read back: the backfill's reads of %.12s (%s), then %s", head, requestLines(read), yes)
-	r.daemonHoldsYes(issue, yes)
 
 	gone := r.awaitExpired(expired, repairRead.at)
 	if state, reason, ciCase, held := r.publishedState(expired.issue.key, "k3", expired.head); !held || state != "yes" {
@@ -427,19 +410,16 @@ func (r *statesProof) awaitExpired(expired statesExpiredPrep, last time.Time) ti
 		r.fail("expired", "UNKNOWN: the listener's bucket held no record of #%d at %.12s after its delivery (%v), so its leaving shows nothing", expired.pull.number, expired.head, expired.heldErr)
 	}
 	deadline := last.Add(statesRecordLifetime + statesWait)
-	for {
+	if !testwait.Holds(time.Until(deadline), time.Second, func() bool {
 		held, err := recordHeld(r.ciRecords, expired.pull.number, expired.head)
 		if err != nil {
 			r.t.Fatalf("read the CI record's bucket: %v", err)
 		}
-		if !held {
-			return time.Now()
-		}
-		if time.Now().After(deadline) {
-			r.fail("expired", "the listener's bucket still holds #%d at %.12s %s after its delivery", expired.pull.number, expired.head, time.Since(expired.written).Round(time.Second))
-		}
-		time.Sleep(time.Second)
+		return !held
+	}) {
+		r.fail("expired", "the listener's bucket still holds #%d at %.12s %s after its delivery", expired.pull.number, expired.head, time.Since(expired.written).Round(time.Second))
 	}
+	return time.Now()
 }
 
 func statesBefore(events []statesEvent, at time.Time) []statesEvent {

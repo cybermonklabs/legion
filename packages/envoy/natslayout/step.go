@@ -13,21 +13,25 @@ import (
 type Step string
 
 // The steps a render can declare: none, the first hold, which moves every store and client out of
-// the global account, and the containment cut.
+// the global account, and the containment cut. StepNative follows none of them: servers start with it, and it
+// has the stores of the native message path alone.
 const (
 	StepNone        Step = ""
 	StepFirstHold   Step = "first-hold"
 	StepContainment Step = "containment"
+	StepNative      Step = "native"
 )
+
+const StepAnnotation = "envoy-infra.sjawhar.dev/layout-step"
 
 // ParseStep is the step name names: "" for no layout, or a declared step's own name. Any other
 // name is refused, naming it.
 func ParseStep(name string) (Step, error) {
 	switch step := Step(name); step {
-	case StepNone, StepFirstHold, StepContainment:
+	case StepNone, StepFirstHold, StepContainment, StepNative:
 		return step, nil
 	}
-	return StepNone, fmt.Errorf("natslayout: %q is no layout step; the steps are %q and %q", name, StepFirstHold, StepContainment)
+	return StepNone, fmt.Errorf("natslayout: %q is no layout step; the steps are %q, %q and %q", name, StepFirstHold, StepContainment, StepNative)
 }
 
 // StepTagPrefix begins the one server tag that names a server's step. nats-server copies a

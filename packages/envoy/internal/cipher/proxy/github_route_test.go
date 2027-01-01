@@ -8,7 +8,7 @@ import (
 
 // TestRESTRouteNamesItsTemplate: each part of a REST path that names one object is a placeholder:
 // the owner and repository after /repos/, an owner after /orgs/ and /users/, every all-digit
-// segment, every 40-hex commit, and everything after /contents/, /git/refs/, /git/ref/,
+// segment, every whole commit id, and everything after /contents/, /git/refs/, /git/ref/,
 // /git/matching-refs/, /releases/tags/, /compare/ and /branches/, which is a path, a ref or a tag
 // of its own that may hold slashes, but never after an owner or a repository that bears one of
 // those words as its name. Other segments, the words of GitHub's API, stay as written, a trailing
@@ -18,6 +18,12 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 		{http.MethodGet, "/repos/acme/a/actions/runs/9/jobs", "/repos/{owner}/{repo}/actions/runs/{id}/jobs"},
 		{http.MethodGet, "/repos/Acme/a.b/pulls/550/reviews", "/repos/{owner}/{repo}/pulls/{id}/reviews"},
 		{http.MethodGet, "/repos/acme/a/commits/0123456789abcdef0123456789abcdef01234567/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/0123456789ABCDEF0123456789ABCDEF01234567/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("a", 64) + "/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("A", 64) + "/check-runs", "/repos/{owner}/{repo}/commits/{sha}/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("a", 63) + "/check-runs", "/repos/{owner}/{repo}/commits/" + strings.Repeat("a", 63) + "/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("a", 65) + "/check-runs", "/repos/{owner}/{repo}/commits/" + strings.Repeat("a", 65) + "/check-runs"},
+		{http.MethodGet, "/repos/acme/a/commits/" + strings.Repeat("g", 64) + "/check-runs", "/repos/{owner}/{repo}/commits/" + strings.Repeat("g", 64) + "/check-runs"},
 		{http.MethodGet, "/repos/acme/a/contents/docs/a/b.md", "/repos/{owner}/{repo}/contents/{path}"},
 		{http.MethodGet, "/repos/acme/a/git/refs/heads/feature/x", "/repos/{owner}/{repo}/git/refs/{path}"},
 		{http.MethodGet, "/repos/acme/a/compare/main...feature/x", "/repos/{owner}/{repo}/compare/{path}"},

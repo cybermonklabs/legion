@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  With `consumer_names: fixed`, a reconcile that runs under a time limit no longer loses all of it to
+  one JetStream request for a Dispatch consumer's position that gets no answer. The request ends
+  after 5 s and is sent again while the limit lasts, as the reads at a consumer's open already were.
+time: 2026-12-28T11:48:00Z
+custom:
+    Issue: INFRA-8537

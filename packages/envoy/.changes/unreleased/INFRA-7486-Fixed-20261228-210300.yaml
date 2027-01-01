@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A Define that Dispatch failed to store (`POST /api/v1/definitions`, `POST /api/v2/definitions`)
+  lands when the same request is sent again under its `Idempotency-Key`: the repeat runs the Define.
+  Dispatch kept the first try's 500 under the key, from the time when the Define asked its model
+  before it stored anything, so every repeat got that 500. The model is asked only once a definition
+  is stored, so the failed try has asked it nothing.
+time: 2026-12-28T21:03:00Z
+custom:
+  Issue: INFRA-7486

@@ -50,7 +50,7 @@ type CopyHeaderVectorInput = {
   readonly fence_partition?: string;
   readonly fence_seq?: string;
   readonly nonce?: string;
-  readonly predecessor?: string;
+  readonly expected_last_subject_sequence?: string;
 };
 
 const fixture = JSON.parse(
@@ -155,7 +155,7 @@ function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeH
     originProject: input.origin_project,
     mailboxSubject: input.mailbox_subject,
     mailboxStreamId: input.mailbox_stream_id,
-    predecessor: BigInt(input.predecessor as string),
+    expectedLastSubjectSequence: BigInt(input.expected_last_subject_sequence as string),
   });
 }
 

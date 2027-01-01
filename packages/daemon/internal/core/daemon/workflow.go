@@ -43,8 +43,8 @@ type WorkflowEffect struct {
 	Table    TableEffect
 }
 
-func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []WorkflowEffect) {
-	st := &workflowRouting{l: l, s: s}
+func StepWorkflow(s WorkflowState, e WorkflowEvent) (WorkflowState, []WorkflowEffect) {
+	st := &workflowRouting{s: s}
 	switch e.Part {
 	case PartWorkflow:
 		st.core(e.Issue, e.Workflow)
@@ -55,7 +55,6 @@ func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []
 }
 
 type workflowRouting struct {
-	l       Limits
 	s       WorkflowState
 	effects []WorkflowEffect
 }
@@ -90,7 +89,7 @@ func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Eff
 }
 
 func (st *workflowRouting) give(e TableEvent) {
-	next, effects := StepTable(st.l, st.s.Table, e)
+	next, effects := StepTable(st.s.Table, e)
 	st.s.Table = next
 	for _, f := range effects {
 		st.effects = append(st.effects, WorkflowEffect{Part: PartTable, Table: f})
@@ -101,7 +100,7 @@ func (st *workflowRouting) table(e TableEvent) {
 	if e.Kind != TablePoint {
 		return
 	}
-	next, effects := StepTable(st.l, st.s.Table, e)
+	next, effects := StepTable(st.s.Table, e)
 	st.s.Table = next
 	for _, f := range effects {
 		st.tableEffect(e.At, f)
@@ -109,18 +108,18 @@ func (st *workflowRouting) table(e TableEvent) {
 }
 
 func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
-	if f.Kind == AtWorkPoint {
-		st.workPoint(at, f.Ref)
+	if f.Kind == Wake {
+		st.wake(at, f.Ref)
 		return
 	}
 	st.effects = append(st.effects, WorkflowEffect{Part: PartTable, Table: f})
 }
 
-func (st *workflowRouting) workPoint(at core.Time, ref ID) {
-	if ref.Kind == workflow.ObligationStep || ref.Kind == "start" {
-		if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {
-			st.core(issue, workflow.NewWorkPoint(at, ref.Kind, ref.Subject, ref.Episode))
-		}
+func (st *workflowRouting) wake(at core.Time, ref ID) {
+	if ref.Kind != "start" {
+		return
 	}
-	st.give(OwnerCheckEvent(at, ref))
+	if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {
+		st.core(issue, workflow.NewWorkPoint(at, ref.Kind, ref.Subject, ref.Episode))
+	}
 }

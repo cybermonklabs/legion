@@ -1,0 +1,10 @@
+# nats-mailrules-absent-replay-waits: a copy explicitly absent on all three servers holds the replay as if a server had not answered.
+# package: ./internal/catchup/mailrules/
+# must fail: TestReplayJudgesEachCopyNow/absent_on_all_three_servers
+--- a/packages/envoy/internal/catchup/mailrules/give_again.go
++++ b/packages/envoy/internal/catchup/mailrules/give_again.go
+@@ -117,3 +117,3 @@
+-	if copy.State == "ended" || copy.State == "absent" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
++	if copy.State == "ended" || copy.Kind == "project_removed" || copy.Daemon || copy.Visibility == "deny" {
+ 		return "skip"
+ 	}

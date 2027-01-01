@@ -82,9 +82,10 @@ const ANSWERS_ROUTES = [
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
   "/api/v1/issues/{key}/references",
+  "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
   "/api/v1/agents",
-  "/api/v1/credential-requests",
+  "/api/v2/credential-requests",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";
@@ -418,7 +419,16 @@ function results(when: When): Answered {
             ),
           },
           when,
-          ["compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"]
+          [
+            "compared_with",
+            "compared_nothing",
+            "pass_stands",
+            "ci",
+            "ci_unread",
+            "version",
+            "sha256",
+            "repo",
+          ]
         )
       ),
     },
@@ -427,6 +437,7 @@ function results(when: When): Answered {
       "/checks/*/compared_nothing",
       "/checks/*/pass_stands",
       "/checks/*/ci",
+      "/checks/*/ci_unread",
       "/checks/*/results/*/commit_stands",
       "/checks/*/results/*/currency",
       "/checks/*/version",
@@ -631,7 +642,7 @@ function answerFor(
     case "GET /api/v1/issues":
       return issueListing(when);
     case "GET /api/v1/issues/{key}":
-      return params.key === ISSUE ? issueRead(when) : undefined;
+      return params["key"] === ISSUE ? issueRead(when) : undefined;
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       return { body: EVENTS.filter((event) => event.seq > after) };
@@ -639,9 +650,9 @@ function answerFor(
     case "GET /api/v1/issues/{key}/comments":
       return { body: [] };
     case "GET /api/v1/comments/{id}":
-      return params.id === COMMENT ? commentRead(when) : undefined;
+      return params["id"] === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
-      return params.id === ASK ? askRead(when) : undefined;
+      return params["id"] === ASK ? askRead(when) : undefined;
     case "GET /api/v1/artifacts/{id}/text":
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
@@ -664,12 +675,16 @@ function answerFor(
       };
     case "GET /api/v1/issues/{key}/references":
       return { body: { members: [], truncated: false } };
+    case "GET /api/v2/issues/{key}/reference-summary": {
+      const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
+      return { body: { links: none, linked_from: none } };
+    }
     case "GET /api/v1/issues/{key}/coverage":
       return { body: coverageBody() };
     case "GET /api/v1/agents":
       return { body: [HOLDER_AGENT] };
-    case "GET /api/v1/credential-requests":
-      return { body: { pending: [] } };
+    case "GET /api/v2/credential-requests":
+      return { body: { items: [], total: 0, limit: 200, offset: 0 } };
   }
   return undefined;
 }

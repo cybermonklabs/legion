@@ -5,10 +5,12 @@ import (
 	"strings"
 )
 
+// ClusterLocalHost reports whether host is this machine or a Service of the cluster.
+// This machine is localhost or a loopback address exactly as net/http takes them: it sends any other spelling to HTTP_PROXY.
 func ClusterLocalHost(host string) bool {
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if ip := net.ParseIP(host); ip != nil {
 		return ip.IsLoopback()
 	}
-	return host == "localhost" || strings.HasSuffix(host, ".svc") || strings.HasSuffix(host, ".cluster.local")
+	service := strings.ToLower(strings.TrimSuffix(host, "."))
+	return host == "localhost" || strings.HasSuffix(service, ".svc") || strings.HasSuffix(service, ".cluster.local")
 }

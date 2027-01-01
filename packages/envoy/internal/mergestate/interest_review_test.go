@@ -35,6 +35,9 @@ func TestReviewBaseTriggerRenewsReadInterest(t *testing.T) {
 	if err := observeReviewJSON(listener, "push", `{"ref":"refs/heads/main","repository":{"owner":{"login":"cybermonklabs"},"name":"legion"}}`); err != nil {
 		t.Fatal(err)
 	}
+	if err := listener.WorkPushes(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	r, _ := readRecord(t, bucket, testPR)
 	if !r.Owed || r.OwedSeq == 0 {
 		t.Fatalf("probe recorded no base trigger: %+v", r)

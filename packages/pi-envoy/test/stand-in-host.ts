@@ -40,6 +40,7 @@ export type SessionContext = {
   readonly sessionManager: {
     readonly getSessionId: () => string;
     readonly getSessionName?: () => string | undefined;
+    readonly getHeader?: () => object | null;
     readonly getBranch?: () => readonly unknown[];
     readonly getEntries: () => readonly unknown[];
     readonly getSessionFile: () => string | undefined;
@@ -94,6 +95,11 @@ export type TestPi = {
   ) => void;
   readonly sendUserMessage: (content: string, options?: unknown) => void;
   readonly appendEntry: PiApi["appendEntry"];
+  readonly events: {
+    readonly on: (channel: string, handler: (data: unknown) => void) => () => void;
+    readonly emit: (channel: string, data: unknown) => void;
+    readonly listeners: (channel: string) => number;
+  };
 };
 
 export type Delivery = {
@@ -121,6 +127,7 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
   const deliveries: Delivery[] = [];
   const userMessages: { readonly content: string; readonly options: unknown }[] = [];
   const entries: BranchEntry[] = [];
+  const listeners = new Map<string, Set<(data: unknown) => void>>();
   const pi: TestPi = {
     zod: options.zod ?? z,
     registerTool: (tool) => tools.push(tool),
@@ -142,6 +149,18 @@ export function createStandInHost(options: { readonly zod?: typeof z } = {}) {
     },
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
+    },
+    events: {
+      on: (channel, handler) => {
+        const handlers = listeners.get(channel) ?? new Set();
+        handlers.add(handler);
+        listeners.set(channel, handlers);
+        return () => handlers.delete(handler);
+      },
+      emit: (channel, data) => {
+        for (const handler of listeners.get(channel) ?? []) handler(data);
+      },
+      listeners: (channel) => listeners.get(channel)?.size ?? 0,
     },
   };
   return {
@@ -281,4 +300,54 @@ export function standInListenerFetch(
     }
     return Response.json({});
   }) as typeof fetch;
+}
+
+interface ManagedTimer {
+  readonly run: () => void;
+  readonly delayMs: number;
+  readonly repeats: boolean;
+  dueAt: number;
+}
+
+/**
+ * Oh My Pi's timers for extensions (`ctx.setInterval`, `ctx.setTimeout`, `ctx.clearTimer`) with
+ * the host's `pendingWork()` answer: as in the host's managed-timers.ts, `earliestWakeup` is the
+ * next deadline among these timers alone, and a plain timer never shows in it. Nothing runs until
+ * `tick` runs the live ones, or `runTimeouts` the live one-shot ones.
+ */
+export function managedTimersStandIn(now: () => number = Date.now) {
+  const timers = new Map<object, ManagedTimer>();
+  const start = (run: () => void, delayMs: number, repeats: boolean): Timer => {
+    const handle = {};
+    timers.set(handle, { run, delayMs, repeats, dueAt: now() + delayMs });
+    return handle as unknown as Timer;
+  };
+  const runLive = (which: (timer: ManagedTimer) => boolean): void => {
+    for (const [handle, timer] of [...timers]) {
+      if (!timers.has(handle) || !which(timer)) continue;
+      if (timer.repeats) timer.dueAt = now() + timer.delayMs;
+      else timers.delete(handle);
+      timer.run();
+    }
+  };
+  return {
+    setInterval: (run: () => void, everyMs: number): Timer => start(run, everyMs, true),
+    setTimeout: (run: () => void, delayMs: number): Timer => start(run, delayMs, false),
+    clearTimer: (handle: Timer): void => void timers.delete(handle),
+    pendingWork: () => {
+      const dueAt = Math.min(...[...timers.values()].map((timer) => timer.dueAt));
+      return {
+        turnRunning: false,
+        backgroundJobs: 0,
+        earliestWakeup: Number.isFinite(dueAt) ? new Date(dueAt).toISOString() : null,
+      };
+    },
+    /** Each live timer, as `every <ms> ms` or `once after <ms> ms`. */
+    live: (): string[] =>
+      [...timers.values()].map(({ repeats, delayMs }) =>
+        repeats ? `every ${delayMs} ms` : `once after ${delayMs} ms`
+      ),
+    tick: (): void => runLive(() => true),
+    runTimeouts: (): void => runLive((timer) => !timer.repeats),
+  };
 }

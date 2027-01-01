@@ -12,8 +12,6 @@ import {
 } from "./api";
 import { listTrigger } from "./filters";
 import { functionInPage } from "./function-in-page";
-import { filterRow } from "./issue-page";
-import { assertWhole } from "./unclipped";
 
 export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 
@@ -153,7 +151,7 @@ export function headerLabels(page: Page): Locator {
 }
 
 export function labelsLeft(page: Page): Locator {
-  return issueHeader(page).getByTestId("issue-labels-left");
+  return issueHeader(page).getByTestId("issue-labels-left").getByRole("button");
 }
 
 export function timesDrawn(scope: Locator, words: string): Promise<number> {
@@ -168,8 +166,8 @@ export function timesDrawn(scope: Locator, words: string): Promise<number> {
 export function firstControlOfRowOne(page: Page): Promise<string | null> {
   return identityBand(page).evaluate((band) => {
     const row = band.firstElementChild;
-    const control = [...(row?.querySelectorAll("a, button, select, input, textarea") ?? [])].find(
-      (one) => one.checkVisibility()
+    const control = [...(row?.querySelectorAll("a, button, input, textarea") ?? [])].find((one) =>
+      one.checkVisibility()
     );
     if (control === undefined) return null;
     return control.getAttribute("aria-label") ?? (control.textContent ?? "").trim();
@@ -240,16 +238,15 @@ export function details(page: Page): Locator {
   return page.locator("aside[data-details]");
 }
 
-export async function actionsMenuDrop(page: Page): Promise<number> {
-  const drop = await issueHeader(page)
-    .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions })
-    .evaluate((control) => {
-      const menu = document.getElementById(control.getAttribute("aria-controls") ?? "");
-      if (menu === null || !menu.checkVisibility()) return null;
-      return menu.getBoundingClientRect().top - control.getBoundingClientRect().bottom;
-    });
-  if (drop === null) throw new Error("the actions control names no open menu");
-  return drop;
+export function actionsControl(page: Page): Locator {
+  return issueHeader(page).getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.issue_actions,
+  });
+}
+
+export function actionsMenu(page: Page): Locator {
+  return page.getByRole("menu", { exact: true, name: CONTROL_LABELS.issue_actions });
 }
 
 function cssValue(value: string): string {
@@ -297,6 +294,7 @@ export async function holdReviewReads(
       pathname === `${issue}/artifacts` ||
       pathname === `${issue}/asks` ||
       pathname === artifact ||
+      pathname === `/api/v2/artifacts/${artifactId}` ||
       pathname.startsWith(`${artifact}/`),
     async (route) => {
       if (route.request().method() !== "GET" || !holding) return route.fallback();
@@ -333,7 +331,7 @@ export function headerParts(page: Page): Promise<string[]> {
               .join(" "))
       );
     };
-    const all = [...header.querySelectorAll("a, button, select, h1, textarea, [data-testid]")];
+    const all = [...header.querySelectorAll("a, button, h1, textarea, [data-testid]")];
     const leaves = all.filter(
       (part) => !all.some((other) => other !== part && part.contains(other))
     );
@@ -360,7 +358,7 @@ export function headerParts(page: Page): Promise<string[]> {
 
 export function undersizedTargets(page: Page): Promise<string[]> {
   return issueHeader(page).evaluate((header) => {
-    const targets = [...header.querySelectorAll<HTMLElement>("a, button, select")]
+    const targets = [...header.querySelectorAll<HTMLElement>("a, button")]
       .filter((target) => target.checkVisibility())
       .map((target) => ({
         box: target.getBoundingClientRect(),
@@ -392,22 +390,27 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
             document.getElementById(button.getAttribute("aria-labelledby")?.split(" ")[0] ?? "")
               ?.textContent === name
         ) ?? null;
-      const named: [string, Element | null][] = [
-        ["the status", header.querySelector('select[aria-label="Status"]')],
+      const always: [string, Element | null][] = [
+        ["the status", header.querySelector('[role="combobox"][data-list-part="status"]')],
         ["the priority", trigger(`Priority of ${key}`)],
-        ["the assignee", trigger(`Assignee of ${key}`)],
-        ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
-        ["the labels' count", header.querySelector('[data-testid="issue-labels-left"]')],
         ["Copy issue key", header.querySelector('button[aria-label^="Copy issue key "]')],
+      ];
+      const named: [string, Element | null][] = [
+        ...always,
+        ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
+        ["the labels' count", header.querySelector('[data-testid="issue-labels-left"] button')],
         ...[...header.querySelectorAll("button")]
           .map((button): [string, Element] => [(button.textContent ?? "").trim(), button])
           .filter(([words]) => actions.some((action) => action.test(words))),
       ];
-      return named
-        .filter(([, control]) => control !== null)
-        .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
-        .filter(([, height]) => height < 24 - 0.5)
-        .map(([name, height]) => `${name}: ${height.toFixed(1)} px`);
+      return [
+        ...always.filter(([, control]) => control === null).map(([name]) => `${name}: not found`),
+        ...named
+          .filter(([, control]) => control !== null)
+          .map(([name, control]) => [name, control?.getBoundingClientRect().height ?? 0] as const)
+          .filter(([, height]) => height < 24 - 0.5)
+          .map(([name, height]) => `${name}: ${height.toFixed(1)} px`),
+      ];
     },
     { actionWords, key }
   );
@@ -524,7 +527,7 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const content = node.textContent ?? "";
       const element = node.parentElement;
-      if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
+      if (content.trim() === "" || element === null) continue;
       const room = shown(element) ? roomIn(element) : null;
       if (room === null) continue;
       const range = document.createRange();
@@ -550,7 +553,9 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
         pieces.push({ bottom: box.bottom, left: box.left, text, top: box.top });
       });
     }
-    for (const control of root.querySelectorAll("select, input:not([type='hidden']), textarea")) {
+    for (const control of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      "input:not([type='hidden']), textarea"
+    )) {
       const room = shown(control) ? roomIn(control) : null;
       if (room === null) continue;
       const box = control.getBoundingClientRect();
@@ -561,11 +566,7 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
         room
       );
       if (!inBand(kept)) continue;
-      const text =
-        control instanceof HTMLSelectElement
-          ? (control.selectedOptions[0]?.textContent ?? "").trim()
-          : (control as HTMLInputElement).value;
-      pieces.push({ bottom: kept.bottom, left: kept.left, text, top: kept.top });
+      pieces.push({ bottom: kept.bottom, left: kept.left, text: control.value, top: kept.top });
     }
     pieces.sort((a, b) => a.top - b.top);
     const lines: (typeof pieces)[] = [];
@@ -656,47 +657,6 @@ export async function attachHeaderLabels(page: Page, name: string): Promise<void
     body: await page.screenshot(),
     contentType: "image/png",
   });
-}
-
-export function headerLimit(
-  width: number,
-  requestWaiting: boolean,
-  gatedSteps: number
-): { readonly height: number; readonly lines: number } | undefined {
-  if (width === DESKTOP.width) return { height: 130, lines: gatedSteps >= 2 ? 4 : 3 };
-  if (width !== IPHONE_13.width) return undefined;
-  return requestWaiting ? { height: 280, lines: 9 } : { height: 250, lines: 8 };
-}
-
-export async function expectHeaderWithinItsLimit(
-  page: Page,
-  width: number,
-  requestWaiting: boolean,
-  drawnIn: string,
-  gatedSteps = 1
-): Promise<void> {
-  const limit = headerLimit(width, requestWaiting, gatedSteps);
-  if (limit === undefined) return;
-  const gated = gatedSteps >= 2 ? ` on a project that gates ${gatedSteps} steps` : "";
-  const where = `at ${width} px in ${drawnIn} with ${requestWaiting ? "a request" : "no request"} waiting${gated}`;
-  await expect(filterRow(page), `the page draws no view row ${where}`).toBeVisible();
-  await page.evaluate(() => window.scrollTo(0, 0));
-  const reading = await headerReading(page);
-  if (reading === null) throw new Error(`the page draws no header or no view row ${where}`);
-  const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
-  test.info().annotations.push({ description: `${where}: ${drawnAs}`, type: "header" });
-  expect
-    .soft(
-      reading.lines.length,
-      `the header takes ${drawnAs} ${where}: ${JSON.stringify(reading.lines)}`
-    )
-    .toBeLessThanOrEqual(limit.lines);
-  expect
-    .soft(reading.height, `the header takes ${drawnAs} ${where}`)
-    .toBeLessThanOrEqual(limit.height);
-  if (width === IPHONE_13.width) {
-    await assertWhole(issueHeader(page).getByRole("heading", { level: 1 }));
-  }
 }
 
 export interface StickyReading {
@@ -823,14 +783,24 @@ export async function labelsAgainstTheCount(
   );
 }
 
-export function holdLabelsAtTheirChips(page: Page): Promise<void> {
-  return propertiesLine(page).evaluate((line) => {
-    const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
-    const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
-    if (box === null || last === undefined) throw new Error("the header draws no label");
-    const width = Math.ceil(last.getBoundingClientRect().right - box.getBoundingClientRect().left);
-    box.style.flex = `0 0 ${width}px`;
-  });
+export async function holdLabelsAtTheirChips(page: Page): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        propertiesLine(page).evaluate((line) => {
+          const box = line.querySelector<HTMLElement>('[data-testid="issue-header-labels"]');
+          const last = [...(box?.querySelectorAll("[data-header-label]") ?? [])].at(-1);
+          if (box === null || last === undefined) throw new Error("the header draws no label");
+          if (box.classList.contains("invisible")) return "still reading its labels";
+          const width = Math.ceil(
+            last.getBoundingClientRect().right - box.getBoundingClientRect().left
+          );
+          box.style.flex = `0 0 ${width}px`;
+          return "held";
+        }),
+      { message: "the header did not finish reading how many labels fit" }
+    )
+    .toBe("held");
 }
 
 export function titlesOfLines(page: Page, lines: readonly number[]): Promise<string[]> {

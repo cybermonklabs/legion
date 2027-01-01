@@ -22,12 +22,12 @@ func holdNewStagings(r *stagingRig) {
 
 func TestMergeBotJustInTimeCheckPostsOnlyOnTheHeadAboutToMerge(t *testing.T) {
 	r, g := newLandingRig(t)
-	r.step(t)
+	r.landSteps(t, g, 4)
 	var want []string
 	for _, m := range r.group.Members {
 		want = append(want, "read main", fmt.Sprintf("post #%d %s success", m.Number, m.Head), fmt.Sprintf("merge #%d %s", m.Number, m.Head))
+		want = append(want, "read main")
 	}
-	want = append(want, "read main")
 	if !slices.Equal(g.calls, want) {
 		t.Fatalf("calls =\n%s\nwant\n%s", strings.Join(g.calls, "\n"), strings.Join(want, "\n"))
 	}
@@ -53,10 +53,12 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 	r, g := newLandingRig(t, 3, 4)
 	var unjournalled []string
+	successes := 0
 	g.onPost = func(post githubapp.CheckRunPost) {
 		if post.Conclusion != "success" {
 			return
 		}
+		successes++
 		var rows int
 		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges a where repo=$1 and action='merge' and confirmed_at is null and main_before=$3
 			and exists (select 1 from jsonb_array_elements(a.layers) l where l->>'head'=$2 and l->>'commit'='')`,
@@ -64,11 +66,10 @@ func TestMergeBotJustInTimeCheckJournalsEachSuccessBeforeItsPost(t *testing.T) {
 			unjournalled = append(unjournalled, fmt.Sprintf("%s on main %s (%d rows, %v)", post.HeadSHA, g.main, rows, err))
 		}
 	}
-	for range 3 {
-		r.step(t)
-	}
-	if !landed(t, r) || len(unjournalled) != 0 {
-		t.Fatalf("successes posted with no open journal row: %v; staging=%+v calls=%v", unjournalled, r.first(t), g.calls)
+	r.landSteps(t, g, 3)
+	r.step(t)
+	if !landed(t, r) || successes != len(r.group.Members) || len(unjournalled) != 0 {
+		t.Fatalf("successes=%d, unjournalled=%v; staging=%+v calls=%v", successes, unjournalled, r.first(t), g.calls)
 	}
 }
 
@@ -76,7 +77,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	t.Run("refused", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) || landed(t, r) || landingFailure(t, r) == "" {
 			t.Fatalf("refusal: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}
@@ -92,11 +93,11 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	t.Run("unknown outcome, not applied", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.fail[2] = true
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if c := g.check("head-2"); c != "failure" || len(g.merges()) != 2 {
 			t.Fatalf("after an unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
-		r.step(t)
+		r.landSteps(t, g, 3)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 			t.Fatalf("retry: merges=%v want %v staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
@@ -112,7 +113,7 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		g.mu.Lock()
 		delete(g.failPostFor, "success")
 		g.mu.Unlock()
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if !landed(t, r) {
 			t.Fatalf("retry after a check post of unknown outcome: merges=%v staging=%+v logs=%s", g.merges(), r.first(t), r.logs.String())
 		}
@@ -120,27 +121,94 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 	t.Run("a stack layer's post outcome unknown", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.failPostAt["head-3"] = true
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if c := g.check("head-2"); c != "failure" || slices.Contains(g.merges(), "merge-async #3 head-3") {
 			t.Fatalf("after a layer's post of unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
 	})
 }
 
+// GitHub may have taken a stack merge whose answer the bot did not get, and may still run it, so
+// the bot posts nothing on the unit's heads: the landing ends in doubt, which frees the staging.
 func TestMergeBotJustInTimeCheckStopsWhenAStackOutcomeIsUnknown(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.failStack = true
 	holdNewStagings(r)
-	r.step(t)
+	r.landSteps(t, g, 2)
 	for _, head := range []string{"head-2", "head-3"} {
-		if c := g.check(head); c != "failure" {
-			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q calls=%v", head, c, g.calls)
+		if c := g.check(head); c != "success" {
+			t.Fatalf("after a stack merge of unknown outcome: layer %s merge-bot = %q, want its success left while GitHub may run the merge; calls=%v", head, c, g.calls)
 		}
 	}
-	r.step(t)
 	if landed(t, r) || landingFailure(t, r) == "" || !discarded(t, r) ||
 		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("unknown stack outcome: merges=%v staging=%+v failure=%q", g.merges(), r.first(t), landingFailure(t, r))
+	}
+}
+
+func TestMergeBotJustInTimeCheckEndsALandingInDoubtAfterARestart(t *testing.T) {
+	r, g := lostStackRequest(t)
+	holdNewStagings(r)
+	r.step(t)
+	r.step(t)
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 || landingFailure(t, r) == "" || !discarded(t, r) {
+		t.Fatalf("a landing whose stack merge GitHub may still run: posted %v, failure=%q, staging=%+v", failed, landingFailure(t, r), r.first(t))
+	}
+	if unsettled := unsettledMerges(t, r); unsettled != 1 {
+		t.Fatalf("the stack merge in doubt left %d rows unsettled, want 1", unsettled)
+	}
+	mergebot.RestartForTest(r.b)
+	r.step(t)
+	r.step(t)
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Fatalf("the next start's sweep posted %v on the heads of a stack merge in doubt", failed)
+	}
+}
+
+// A stack merge in doubt holds its pull requests: GitHub may still run that merge, and the bot
+// cannot read its request. So the bot starts no staging for the repository while a row is in
+// doubt. Without that, a later group holds the same pull requests, posts merge-bot success on
+// their heads and calls merge-async again, which GitHub answers 409 for a pending request, and
+// each try posts failure on heads whose merge may be running.
+func TestMergeBotJustInTimeCheckStartsNoStagingWhileAStackMergeIsInDoubt(t *testing.T) {
+	r, g := lostStackRequest(t)
+	for range 6 {
+		r.step(t)
+	}
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Errorf("a later group posted %v on heads that a stack merge in doubt holds", failed)
+	}
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge-async #3 head-3"}) {
+		t.Errorf("a later group called a merge on heads that a stack merge in doubt holds: %v", got)
+	}
+	if all := r.all(t); len(all) != 1 {
+		t.Fatalf("the bot started %d stagings while a stack merge was in doubt, want 1: %+v", len(all), all)
+	}
+	if requestStatus(g, "request-1") != mergebot.StackMergePending {
+		t.Fatalf("control: GitHub's stack merge is no longer pending: %s", requestStatus(g, "request-1"))
+	}
+}
+
+// The bot holds a repository's new stagings only where it lands there. Where the rules are not cut
+// over, the staging step reads no merge row and settles none, so a row in doubt would hold the
+// repository for as long as the rules stay that way, and nothing in the bot could end it.
+func TestMergeBotJustInTimeCheckStagesWhileInDoubtWhereItCannotLand(t *testing.T) {
+	r, g := lostStackRequest(t)
+	r.step(t)
+	if !discarded(t, r) {
+		t.Fatalf("control: the landing in doubt did not free its staging: %+v", r.first(t))
+	}
+	r.readiness.Snapshot.Rules.MergeQueue = true
+	r.group.BaseSHA = r.readiness.Snapshot.BaseSHA
+	r.recordGroup(t)
+	for range 6 {
+		r.step(t)
+	}
+	if failed := failurePosts(g, "head-2", "head-3"); len(failed) != 0 {
+		t.Errorf("with the rules not cut over the bot posted %v", failed)
+	}
+	if all := r.all(t); len(all) < 2 {
+		t.Fatalf("the bot started %d stagings where it cannot land, want a later one: a row in doubt holds a repository whose rows it never reads: %+v", len(all), all)
 	}
 }
 
@@ -158,7 +226,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	}
 	t.Run("a whole landing", func(t *testing.T) {
 		r, g := newLandingRig(t)
-		r.step(t)
+		r.landSteps(t, g, 4)
 		r.step(t)
 		for _, m := range r.group.Members {
 			if c := g.check(m.Head); c != "success" {
@@ -172,11 +240,11 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	t.Run("a stop of its group", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[3] = "Pull Request is not mergeable"
-		r.step(t)
+		r.landSteps(t, g, 3)
 		holdNewStagings(r)
 		r.step(t)
 		r.step(t)
-		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "" {
+		if got := failedOn(g, "head-1", "head-2"); len(got) != 0 || g.check("head-3") != "failure" || g.check("head-4") != "failure" {
 			t.Fatalf("failures on merged heads %v; head-3 %q head-4 %q", got, g.check("head-3"), g.check("head-4"))
 		}
 		var merged int
@@ -188,7 +256,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	t.Run("a lower layer merged by another token while the stack call was pending", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 5
-		r.step(t)
+		r.landSteps(t, g, 2)
 		g.mergeOutside(2)
 		g.mu.Lock()
 		for _, req := range g.requests {
@@ -205,9 +273,7 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 	t.Run("a stack call that resolves merged", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 1
-		for range 3 {
-			r.step(t)
-		}
+		r.landSteps(t, g, 4)
 		if got := failedOn(g, "head-2", "head-3"); !landed(t, r) || len(got) != 0 {
 			t.Fatalf("landed=%t failures on merged layers: %v", landed(t, r), got)
 		}
@@ -216,23 +282,23 @@ func TestMergeBotJustInTimeCheckLeavesEachMergedHeadItsSuccess(t *testing.T) {
 
 type lostStackAnswer struct {
 	*landingGitHub
-	afterLower func()
+	afterLower func(message string)
 }
 
-func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head string, workflows bool) (string, error) {
-	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, workflows); err != nil {
+func (g lostStackAnswer) MergeStack(ctx context.Context, repo string, top int, head, message string, workflows bool) (string, error) {
+	if _, err := g.landingGitHub.MergeStack(ctx, repo, top, head, message, workflows); err != nil {
 		return "", err
 	}
-	g.mergeOutside(2)
+	g.applyLostSquash(2, message)
 	if g.afterLower != nil {
-		g.afterLower()
+		g.afterLower(message)
 	}
 	return "", fmt.Errorf("merge-async's 202 answer was lost")
 }
 
 type refusedStackAnswer struct{ *landingGitHub }
 
-func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+func (g refusedStackAnswer) MergeStack(_ context.Context, _ string, top int, head, _ string, _ bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
@@ -255,7 +321,7 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 				}
 			}
 			r.b.Writes = refusedStackAnswer{g}
-			r.step(t)
+			r.landSteps(t, g, 2)
 			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) != 2 {
 				t.Fatalf("journal = %+v, err=%v", rows, err)
@@ -283,14 +349,14 @@ func TestMergeBotJustInTimeCheckCountsTheLowerLayerWhenAStackCallIsRefused(t *te
 func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Writes = lostStackAnswer{landingGitHub: g}
-	r.step(t)
+	r.landSteps(t, g, 2)
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" ||
-		len(rows[1].Layers) != 2 || rows[1].Layers[0].Commit != "squash-2-of-2" || rows[1].Layers[1].Commit != "" {
+	if err != nil || len(rows) != 2 || rows[1].Request != "" || rows[1].Main != "squash-1-of-1" || !rows[1].StackCall ||
+		len(rows[1].Layers) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].Action != mergebot.MergeSuccessPosted {
 		t.Fatalf("setup journal = %+v, err=%v", rows, err)
 	}
-	if g.check("head-2") != "success" || g.check("head-3") != "failure" {
-		t.Fatalf("after lost 202: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
+	if g.check("head-2") != "success" || g.check("head-3") != "success" {
+		t.Fatalf("after lost 202, with the upper layer's merge in doubt: lower=%q upper=%q calls=%v", g.check("head-2"), g.check("head-3"), g.calls)
 	}
 	holdNewStagings(r)
 	r.step(t)
@@ -298,11 +364,26 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left where repo=$1 and staging=$2 and number=2`, stagingRepo, r.first(t).ID).Scan(&lowerDepartures); err != nil {
 		t.Fatal(err)
 	}
-	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) ||
-		g.check("head-2") != "success" || g.check("head-3") != "failure" ||
+	if lowerDepartures != 0 || landingFailure(t, r) == "" || landed(t, r) || !discarded(t, r) ||
+		g.check("head-2") != "success" || g.check("head-3") != "success" ||
 		!slices.Equal(g.merges(), []string{"merge #1 head-1", "merge-async #3 head-3"}) {
 		t.Fatalf("lost 202: lower departures=%d failure=%q lower=%q upper=%q merges=%v journal=%v",
 			lowerDepartures, landingFailure(t, r), g.check("head-2"), g.check("head-3"), g.merges(), journal(t, r))
+	}
+}
+
+func TestMergeBotJustInTimeCheckRejectsAWrongTrailerOnAFoundStackPrefix(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func(string) {
+		squash := g.commits[g.main]
+		squash.Message = "Lower layer\n\nTrain-Member: #2 wrong-head"
+		g.commits[g.main] = squash
+	}}
+	r.landSteps(t, g, 2)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || !g.pulls[2].merged || g.pulls[3].merged ||
+		!strings.Contains(landingFailure(t, r), "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers) {
+		t.Fatalf("the found lower layer did not refuse its wrong trailer: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
 	}
 }
 
@@ -311,7 +392,7 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			r, g := newLandingRig(t, 2, 3)
 			holdNewStagings(r)
-			r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func() {
+			r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func(message string) {
 				switch change {
 				case "parent":
 					g.pushMain()
@@ -320,9 +401,9 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 					g.pulls[3].head = "new-head-3"
 					g.mu.Unlock()
 				}
-				g.mergeOutside(3)
+				g.applyLostSquash(3, message)
 			}}
-			r.step(t)
+			r.landSteps(t, g, 2)
 			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 			if err != nil || len(rows) < 2 || rows[1].Main != "squash-1-of-1" || rows[1].Request != "" {
 				t.Fatalf("journal = %+v, err=%v", rows, err)
@@ -337,13 +418,19 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 					g.check("head-2") != "success" || g.check("head-3") != "success" {
 					t.Fatalf("valid merge changed its check or commit: row=%+v lower=%q upper=%q", a, g.check("head-2"), g.check("head-3"))
 				}
+				r.landSteps(t, g, 1)
 				if !landed(t, r) || !slices.Contains(g.merges(), "merge #4 head-4") {
 					t.Fatalf("landing did not continue after finding the stack merged: calls=%v staging=%+v", g.calls, r.first(t))
 				}
 				return
 			}
-			if change == "head" && g.check("head-3") != "failure" {
-				t.Fatalf("success stands on the tested but unmerged head: %q", g.check("head-3"))
+			if change == "head" {
+				if !a.StackCall || a.Action != mergebot.MergeSuccessPosted || !a.ConfirmedAt.IsZero() || a.FailurePlan.Reason != "" {
+					t.Fatalf("a different top head without a recorded push must leave the stack in doubt: %+v", a)
+				}
+				if lower, top := g.check("head-2"), g.check("head-3"); lower != "success" || top != "success" {
+					t.Fatalf("the in-doubt stack must keep its successes: head-2 %q, head-3 %q", lower, top)
+				}
 			}
 			if !discarded(t, r) || slices.Contains(g.merges(), "merge #4 head-4") {
 				t.Fatalf("lost reply did not stop the group: calls=%v staging=%+v", g.calls, r.first(t))
@@ -354,7 +441,7 @@ func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 
 type notSentStackAnswer struct{ *landingGitHub }
 
-func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head string, _ bool) (string, error) {
+func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, head, _ string, _ bool) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.record("merge-async #%d %s", top, head)
@@ -364,7 +451,7 @@ func (g notSentStackAnswer) MergeStack(_ context.Context, _ string, top int, hea
 func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Writes = notSentStackAnswer{g}
-	r.step(t)
+	r.landSteps(t, g, 2)
 	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("journal = %+v, err=%v", rows, err)
@@ -386,7 +473,7 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 func TestMergeBotJustInTimeCheckWaitsForAPendingStackCall(t *testing.T) {
 	r, g := newLandingRig(t, 2, 3)
 	g.pending = 3
-	r.step(t)
+	r.landSteps(t, g, 2)
 	r.step(t)
 	if g.check("head-2") != "success" || g.check("head-3") != "success" || slices.Contains(g.merges(), "merge #4 head-4") || !r.first(t).EndedAt.IsZero() {
 		t.Fatalf("while the call was pending: head-2 %q head-3 %q merges=%v staging=%+v", g.check("head-2"), g.check("head-3"), g.merges(), r.first(t))
@@ -418,6 +505,14 @@ func TestMergeBotJustInTimeCheckPostsNothingInPrintOrStage(t *testing.T) {
 			}
 		})
 	}
+	t.Run("land_control", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		r.step(t)
+		if !slices.Contains(g.posts(), "post #1 head-1 success") ||
+			!slices.Contains(g.merges(), "merge #1 head-1") {
+			t.Fatalf("land mode did not post and merge the tested first head: %v", g.calls)
+		}
+	})
 }
 
 func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
@@ -443,7 +538,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 	t.Run("a success its journal does not hold", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.checks["head-3"] = "success"
-		r.step(t)
+		r.landSteps(t, g, 4)
 		before(t, g, "post #3 head-3 failure", "merge #1 head-1")
 		if reads := checkReads(g); len(reads) != 0 {
 			t.Errorf("the list's pages read every open head's check runs whole, yet the sweep read %v alone", reads)
@@ -456,7 +551,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.unpaged["head-3"] = true
 		g.checks["head-3"] = "success"
-		r.step(t)
+		r.landSteps(t, g, 4)
 		before(t, g, "post #3 head-3 failure", "merge #1 head-1")
 		if reads := checkReads(g); !slices.Equal(reads, []string{"head-3 success"}) {
 			t.Errorf("the sweep read %v alone, want head-3 once: every other head's page was whole", reads)
@@ -475,7 +570,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.mu.Lock()
 		g.listFail = false
 		g.mu.Unlock()
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if !landed(t, r) {
 			t.Fatalf("after the list came back: staging=%+v calls=%v", r.first(t), g.calls)
 		}
@@ -515,7 +610,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			}
 			g.checks[row.head] = "failure"
 		}
-		r.step(t)
+		r.landSteps(t, g, 4)
 		g.mu.Lock()
 		reads := slices.Clone(g.checkReads)
 		g.mu.Unlock()
@@ -532,7 +627,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.pulls[7] = &landingPull{head: "head-7", base: botBranch}
 		g.checks["head-7"] = "success"
-		r.step(t)
+		r.landSteps(t, g, 4)
 		before(t, g, "post #7 head-7 failure", "merge #1 head-1")
 		if !landed(t, r) {
 			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
@@ -545,7 +640,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 				g.fail[2] = true
 			}
 		}
-		r.step(t)
+		r.landSteps(t, g, 2)
 		if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
 			t.Fatalf("setup merges = %v", got)
 		}
@@ -553,35 +648,72 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.mu.Lock()
 		g.onMerge = nil
 		g.mu.Unlock()
-		r.step(t)
+		r.landSteps(t, g, 3)
 		if slices.Contains(g.calls, "post #1 head-1 failure") || !landed(t, r) {
 			t.Fatalf("after a restart: calls=%v staging=%+v", g.calls, r.first(t))
 		}
 	})
 	t.Run("an in-flight stack call resolves first", func(t *testing.T) {
-		r, g := newLandingRig(t, 1, 2)
-		id, err := r.s.IntendMerge(t.Context(), stagingRepo, r.first(t).ID, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "base")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := r.s.RecordStackMerge(t.Context(), id, "request-before-the-stop"); err != nil {
-			t.Fatal(err)
-		}
-		g.checks["head-1"], g.checks["head-2"] = "success", "success"
-		g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending}
-		g.checks["head-4"] = "success"
-		g.pending = 4
-		r.step(t)
-		r.step(t)
-		if posts := g.posts(); len(posts) != 0 || len(g.merges()) != 0 {
-			t.Fatalf("while the call was pending the bot posted %v and merged %v", posts, g.merges())
-		}
-		for range 3 {
-			r.step(t)
-		}
-		before(t, g, "post #4 head-4 failure", "merge #3 head-3")
-		if slices.Contains(g.calls, "post #1 head-1 failure") || slices.Contains(g.calls, "post #2 head-2 failure") || !landed(t, r) {
-			t.Fatalf("after the call merged: calls=%v staging=%+v failure=%q", g.calls, r.first(t), landingFailure(t, r))
+		for _, tc := range []struct {
+			name          string
+			recordedProof bool
+		}{
+			{name: "recorded target checks", recordedProof: true},
+			{name: "missing target checks"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r, g := newLandingRig(t, 1, 2)
+				staging := r.first(t)
+				if tc.recordedProof {
+					checks := make(map[int][]mergebot.GroupTargetCheck, len(staging.Members))
+					for _, member := range staging.Members {
+						checks[member.Number] = []mergebot.GroupTargetCheck{}
+					}
+					ok, err := r.s.BindLandingTargetChecks(t.Context(), staging, staging.Pushes[0].N, checks, true)
+					if err != nil || !ok {
+						t.Fatalf("record target checks before the seeded stack call: %t, %v", ok, err)
+					}
+				} else {
+					var missingProof bool
+					err := r.p.QueryRow(t.Context(), `select landing_target_checks is null
+						from merge_bot_stagings where repo=$1 and id=$2 and tester='build'`, staging.Repo, staging.ID).Scan(&missingProof)
+					if err != nil || !missingProof {
+						t.Fatalf("seeded Build Service staging must have no recorded target checks: missing=%t, err=%v", missingProof, err)
+					}
+				}
+				id, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, []mergebot.Member{{Number: 1, Head: "head-1"}, {Number: 2, Head: "head-2"}}, "base")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.s.RecordStackMerge(t.Context(), id, "request-before-the-stop"); err != nil {
+					t.Fatal(err)
+				}
+				g.checks["head-1"], g.checks["head-2"] = "success", "success"
+				message := fmt.Sprintf("Train-Run: build:%s/%d\nTrain-Member: #1 head-1\nTrain-Member: #2 head-2", staging.ID, staging.Pushes[0].N)
+				g.requests["request-before-the-stop"] = &stackRequest{top: 2, status: mergebot.StackMergePending, message: message}
+				g.checks["head-4"] = "success"
+				g.pending = 4
+				r.step(t)
+				r.step(t)
+				if posts := g.posts(); len(posts) != 0 || len(g.merges()) != 0 {
+					t.Fatalf("while the call was pending the bot posted %v and merged %v", posts, g.merges())
+				}
+				r.landSteps(t, g, 4)
+				if !slices.Contains(g.calls, "stack #2 merged") ||
+					slices.Contains(g.calls, "post #1 head-1 failure") || slices.Contains(g.calls, "post #2 head-2 failure") {
+					t.Fatalf("the stack did not resolve before the remaining members were checked: calls=%v", g.calls)
+				}
+				if tc.recordedProof {
+					before(t, g, "post #4 head-4 failure", "merge #3 head-3")
+					if !landed(t, r) {
+						t.Fatalf("after the call merged: calls=%v staging=%+v failure=%q", g.calls, r.first(t), landingFailure(t, r))
+					}
+					return
+				}
+				if st := r.first(t); st.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 {
+					t.Fatalf("resume without proof: verdict=%s failure=%q calls=%v; want refusal before any remaining merge", st.Verdict, landingFailure(t, r), g.calls)
+				}
+			})
 		}
 	})
 	t.Run("an unreadable check run merges nothing", func(t *testing.T) {
@@ -594,7 +726,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.mu.Lock()
 		delete(g.checkReadFail, "head-2")
 		g.mu.Unlock()
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if !landed(t, r) {
 			t.Fatalf("after the read came back: staging=%+v calls=%v", r.first(t), g.calls)
 		}
@@ -612,7 +744,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		if len(g.merges()) != 0 || !slices.Contains(first, "head-3 unreadable") {
 			t.Fatalf("setup: with head-3 unreadable the bot read %v and merged %v", first, g.merges())
 		}
-		r.step(t)
+		r.landSteps(t, g, 4)
 		g.mu.Lock()
 		again := slices.Clone(g.checkReads[from:])
 		g.mu.Unlock()
@@ -642,7 +774,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		if !read || len(g.merges()) != 0 {
 			t.Fatalf("setup: the first step read %v and merged %v", g.checkReads, g.merges())
 		}
-		r.step(t)
+		r.landSteps(t, g, 4)
 		before(t, g, "post #7 head-7b failure", "merge #1 head-1")
 		if !landed(t, r) {
 			t.Fatalf("the group did not land after the sweep: staging=%+v calls=%v", r.first(t), g.calls)
@@ -667,7 +799,7 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 			t.Fatalf("with 5 s of its lease left the bot read %v, posted %v and merged %v; logs:\n%s", reads, g.posts(), g.merges(), r.logs.String())
 		}
 		r.b.WindowLease = lease
-		r.step(t)
+		r.landSteps(t, g, 4)
 		if !landed(t, r) {
 			t.Fatalf("with the whole lease: staging=%+v calls=%v", r.first(t), g.calls)
 		}

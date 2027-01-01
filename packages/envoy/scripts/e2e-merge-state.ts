@@ -1,8 +1,12 @@
 import { createPublicKey, type KeyObject, verify } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
-import { connect, StringCodec } from "nats";
+import { createRequire } from "node:module";
+import type * as JetStream from "@nats-io/jetstream";
+import type * as Nats from "@nats-io/transport-node";
 
-const codec = StringCodec();
+const load = createRequire(new URL("../../../scripts/package.json", import.meta.url));
+const { jetstreamManager }: typeof JetStream = load("@nats-io/jetstream");
+const { connect }: typeof Nats = load("@nats-io/transport-node");
 
 function refuse(message: string): never {
   process.stderr.write(`e2e-merge-state.ts: ${message}\n`);
@@ -15,6 +19,12 @@ function setting(name: string): string {
   return value;
 }
 
+function pullNumber(name: string): number {
+  const number = Number(setting(name));
+  if (!Number.isSafeInteger(number) || number <= 0) refuse(`${name} is no pull request`);
+  return number;
+}
+
 function field(value: unknown, name: string): unknown {
   if (typeof value !== "object" || value === null || !(name in value)) return undefined;
   return (value as Record<string, unknown>)[name];
@@ -25,6 +35,13 @@ interface Pull {
   base: string;
   mergeable: string;
   state: string;
+}
+
+interface Repository {
+  id: number;
+  name: string;
+  number: number;
+  pull: Pull;
 }
 
 const mergeables = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
@@ -87,11 +104,36 @@ function appJWTRefusal(request: Request, key: KeyObject, clientID: string): stri
   return undefined;
 }
 
+const repositoryFields =
+  /(?:(\w+)\s*:\s*)?\brepository\(\s*owner:\s*\$(\w+)\s*,\s*name:\s*\$(\w+)\s*\)\s*\{/g;
+const pullFields = /(\w+)\s*:\s*pullRequest\(\s*number:\s*(\d+)\s*\)/g;
+
+interface AskedRepository {
+  alias: string;
+  owner: unknown;
+  name: unknown;
+  pulls: { alias: string; number: number }[];
+}
+
+function askedRepositories(body: unknown): AskedRepository[] {
+  const query = field(body, "query");
+  const text = typeof query === "string" ? query : "";
+  const variables = field(body, "variables");
+  const found = [...text.matchAll(repositoryFields)];
+  return found
+    .map((match, at) => ({
+      alias: match[1] ?? "repository",
+      owner: field(variables, match[2] as string),
+      name: field(variables, match[3] as string),
+      pulls: [...text.slice(match.index, found[at + 1]?.index).matchAll(pullFields)].map(
+        (pull) => ({ alias: pull[1] as string, number: Number(pull[2]) })
+      ),
+    }))
+    .filter((asked) => asked.pulls.length > 0);
+}
+
 function github(): void {
   const owner = setting("E2E_GITHUB_OWNER");
-  const repo = setting("E2E_GITHUB_REPO");
-  const number = Number(setting("E2E_GITHUB_NUMBER"));
-  if (!Number.isSafeInteger(number) || number <= 0) refuse("E2E_GITHUB_NUMBER is no pull request");
   const clientID = setting("E2E_GITHUB_CLIENT_ID");
   const key = createPublicKey(readFileSync(setting("E2E_GITHUB_PUBLIC_KEY_FILE"), "utf8"));
   const requests = setting("E2E_GITHUB_REQUESTS_FILE");
@@ -104,7 +146,19 @@ function github(): void {
     }
   );
   if (initial instanceof Error) refuse(`the initial pull request: ${initial.message}`);
-  let pull = initial;
+  const tested: Repository = {
+    id: 9001,
+    name: setting("E2E_GITHUB_REPO"),
+    number: pullNumber("E2E_GITHUB_NUMBER"),
+    pull: initial,
+  };
+  const second: Repository = {
+    id: 9002,
+    name: setting("E2E_GITHUB_SECOND_REPO"),
+    number: pullNumber("E2E_GITHUB_SECOND_NUMBER"),
+    pull: { ...initial, mergeable: "MERGEABLE" },
+  };
+  const served = [tested, second];
 
   const installationID = 7001;
   const appID = 7000;
@@ -125,14 +179,14 @@ function github(): void {
     account: { login: owner },
     permissions: granted,
   };
-  const repository = {
-    id: 9001,
-    name: repo,
-    full_name: `${owner}/${repo}`,
+  const shown = ({ id, name }: Repository) => ({
+    id,
+    name,
+    full_name: `${owner}/${name}`,
     owner: { login: owner },
     private: false,
     default_branch: "main",
-  };
+  });
   const appPaths = /^\/app(\/installations(\/\d+)?|\/hook\/deliveries)?$/;
   const mintPath = /^\/app\/installations\/(\d+)\/access_tokens$/;
   const tokens = new Map<string, number>();
@@ -149,57 +203,49 @@ function github(): void {
   };
 
   const graphql = (body: unknown, record: Record<string, unknown>): Response => {
-    const query = field(body, "query");
-    const text = typeof query === "string" ? query : "";
-    const aliases = [...text.matchAll(/(\w+)\s*:\s*pullRequest\(\s*number:\s*(\d+)\s*\)/g)].map(
-      (match) => ({ alias: match[1] as string, number: Number(match[2]) })
-    );
-    if (aliases.length === 0) return json(200, { data: { viewer: { login: `${slug}[bot]` } } });
-    const variables = field(body, "variables");
-    const asked = {
-      owner: field(variables, "owner"),
-      name: field(variables, "name"),
-      numbers: aliases.map((alias) => alias.number),
-    };
-    if (!same(asked.owner, owner) || !same(asked.name, repo)) {
-      record.graphql = { ...asked, answers: {} };
-      const named = `${String(asked.owner)}/${String(asked.name)}`;
-      return json(200, {
-        data: { repository: null },
-        errors: [
-          {
-            type: "NOT_FOUND",
-            path: ["repository"],
-            message: `Could not resolve to a Repository with the name '${named}'.`,
-          },
-        ],
-      });
-    }
+    const asked = askedRepositories(body);
+    if (asked.length === 0) return json(200, { data: { viewer: { login: `${slug}[bot]` } } });
     const data: Record<string, unknown> = {};
     const errors: unknown[] = [];
     const answers: Record<string, Pull> = {};
-    for (const { alias, number: asking } of aliases) {
-      if (asking !== number) {
-        data[alias] = null;
-        errors.push({
-          type: "NOT_FOUND",
-          path: ["repository", alias],
-          message: `Could not resolve to a PullRequest with the number of ${asking}.`,
-        });
+    const notFound = (path: string[], message: string) => {
+      errors.push({ type: "NOT_FOUND", path, message });
+      return null;
+    };
+    for (const { alias, owner: askedOwner, name, pulls } of asked) {
+      const repository = served.find((one) => same(askedOwner, owner) && same(name, one.name));
+      if (repository === undefined) {
+        const named = `${String(askedOwner)}/${String(name)}`;
+        data[alias] = notFound(
+          [alias],
+          `Could not resolve to a Repository with the name '${named}'.`
+        );
         continue;
       }
-      data[alias] = {
-        number,
-        state: pull.state,
-        headRefOid: pull.head,
-        baseRefName: pull.base,
-        mergeable: pull.mergeable,
-      };
-      answers[String(number)] = { ...pull };
+      const { number, pull } = repository;
+      const found: Record<string, unknown> = {};
+      for (const { alias: pullAlias, number: asking } of pulls) {
+        if (asking !== number) {
+          found[pullAlias] = notFound(
+            [alias, pullAlias],
+            `Could not resolve to a PullRequest with the number of ${asking}.`
+          );
+          continue;
+        }
+        found[pullAlias] = {
+          number,
+          state: pull.state,
+          headRefOid: pull.head,
+          baseRefName: pull.base,
+          mergeable: pull.mergeable,
+        };
+        if (repository === tested) answers[String(number)] = { ...pull };
+      }
+      data[alias] = found;
     }
-    record.graphql = { ...asked, answers };
-    const found = { repository: data };
-    return json(200, errors.length === 0 ? { data: found } : { data: found, errors });
+    const repositories = asked.map((one) => `${String(one.owner)}/${String(one.name)}`);
+    record.graphql = { repositories, answers };
+    return json(200, errors.length === 0 ? { data } : { data, errors });
   };
 
   const mint = async (request: Request, record: Record<string, unknown>): Promise<Response> => {
@@ -234,7 +280,7 @@ function github(): void {
     const path = url.pathname;
     const firstPage = Number(url.searchParams.get("page") ?? "1") <= 1;
     if (path === "/__e2e/pull") {
-      if (method === "GET") return json(200, pull);
+      if (method === "GET") return json(200, tested.pull);
       if (method !== "PUT") return json(405, { message: "Method Not Allowed" });
       let change: unknown;
       try {
@@ -242,13 +288,16 @@ function github(): void {
       } catch {
         return json(400, { error: "the body is no JSON" });
       }
-      const next = changedPull(pull, change);
+      const next = changedPull(tested.pull, change);
       if (next instanceof Error) return json(400, { error: next.message });
-      pull = next;
-      record.control = pull;
-      return json(200, pull);
+      tested.pull = next;
+      record.control = next;
+      return json(200, next);
     }
-    const installationLookup = same(path, `/repos/${owner}/${repo}/installation`);
+    const installationLookup = served.some((one) =>
+      same(path, `/repos/${owner}/${one.name}/installation`)
+    );
+    const repository = served.find((one) => same(path, `/repos/${owner}/${one.name}`));
     const appRoute =
       (method === "GET" && (installationLookup || appPaths.test(path))) ||
       (method === "POST" && mintPath.test(path));
@@ -269,7 +318,7 @@ function github(): void {
     }
     const installationRoute =
       (method === "GET" && path === "/installation/repositories") ||
-      (method === "GET" && same(path, `/repos/${owner}/${repo}`)) ||
+      (method === "GET" && repository !== undefined) ||
       (method === "GET" && path === "/rate_limit") ||
       (method === "POST" && path === "/graphql");
     if (!installationRoute) {
@@ -283,14 +332,15 @@ function github(): void {
     }
     record.auth = "installation";
     if (path === "/installation/repositories") {
-      return json(200, { total_count: 1, repositories: firstPage ? [repository] : [] });
+      const repositories = firstPage ? served.map(shown) : [];
+      return json(200, { total_count: served.length, repositories });
     }
     if (path === "/rate_limit") {
       const reset = Math.floor(Date.now() / 1000) + 3600;
       const bucket = { limit: 5000, used: 0, remaining: 5000, reset };
       return json(200, { resources: { core: bucket, graphql: bucket }, rate: bucket });
     }
-    if (method === "GET") return json(200, repository);
+    if (repository !== undefined) return json(200, shown(repository));
     let body: unknown;
     try {
       body = await request.json();
@@ -335,7 +385,7 @@ async function session(): Promise<void> {
   const written = new Map<string, number>();
   for await (const message of subscription) {
     if (message.headers?.get("Envoy-Probe") === "1") {
-      if (message.reply) message.respond(codec.encode("done"));
+      if (message.reply) message.respond("done");
       continue;
     }
     if (!message.reply) throw new Error("a relay frame carries no reply subject");
@@ -344,7 +394,7 @@ async function session(): Promise<void> {
         throw new Error(`a relay frame carries no ${header} header`);
       }
     }
-    message.respond(codec.encode("received"));
+    message.respond("received");
     const streamID = message.headers?.get("Envoy-Stream-Id") ?? "";
     const seq = Number(message.headers?.get("Envoy-Stream-Seq"));
     const at = Date.now();
@@ -356,12 +406,12 @@ async function session(): Promise<void> {
         subject: message.headers?.get("Envoy-Subject"),
         stream_id: streamID,
         seq,
-        envelope: JSON.parse(codec.decode(message.data)),
+        envelope: message.json(),
       };
       appendFileSync(frames, `${JSON.stringify(frame)}\n`);
       written.set(streamID, seq);
     }
-    message.respond(codec.encode("done"));
+    message.respond("done");
   }
 }
 
@@ -373,16 +423,18 @@ async function stream(): Promise<void> {
     name: "envoy-e2e-merge-state-stream",
   });
   try {
-    const jsm = await connection.jetstreamManager();
+    const jsm = await jetstreamManager(connection);
     const consumer = await jsm.consumers.info("ENVOY_NOTIFICATIONS", `s-${sessionID}`);
     const messages = [];
     for (const seq of seqs) {
       const stored = await jsm.streams.getMessage("ENVOY_NOTIFICATIONS", { seq: Number(seq) });
+      if (stored === null)
+        throw new Error(`ENVOY_NOTIFICATIONS holds no message at sequence ${seq}`);
       messages.push({
         seq: stored.seq,
         subject: stored.subject,
         msg_id: stored.header?.get("Nats-Msg-Id") || null,
-        envelope: JSON.parse(codec.decode(stored.data)),
+        envelope: stored.json(),
       });
     }
     const shown = {

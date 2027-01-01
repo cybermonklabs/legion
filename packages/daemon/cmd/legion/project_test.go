@@ -25,7 +25,6 @@ import (
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -68,12 +67,13 @@ func (s pauseState) State(ctx context.Context, tx pgx.Tx) (api.State, []supervis
 	return state, claims, err
 }
 
-func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
-	return s.State(ctx, tx)
+func (s pauseState) Record(ctx context.Context, tx pgx.Tx, _ string) (api.State, error) {
+	state, _, err := s.State(ctx, tx)
+	return state, err
 }
 
-func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, []supervise.Claim, error) {
-	return api.State{}, nil, nil
+func (pauseState) ObservedState(context.Context, pgx.Tx) (api.State, error) {
+	return api.State{}, nil
 }
 
 func (s pauseState) Claim(ctx context.Context, tx pgx.Tx, token legionclaim.Token) (supervise.Claim, bool, error) {
@@ -191,7 +191,7 @@ func TestPauseCommands(t *testing.T) {
 
 		state := d.succeed(append([]string{"state"}, reach...)...)
 		lines := stateLines(state, "paused: ")
-		want := "paused: " + pauseLine + "; waits on 1 claim — LEGION-208 implementer"
+		want := "paused: " + pauseLine + "; waits on no claim"
 		if len(lines) != 1 || lines[0] != want {
 			t.Fatalf("legion state while paused printed %q among\n%s\nwant the one line %q", lines, state, want)
 		}
@@ -247,8 +247,8 @@ func TestPauseCommands(t *testing.T) {
 			t.Fatalf("record the release: %v", err)
 		}
 		code, _, errb := d.legion(append([]string{"project", "pause", "--reason", "an outage"}, reach...)...)
-		if code != 1 || !strings.Contains(errb, "409") || !strings.Contains(errb, "project release "+strconv.FormatInt(release.ID, 10)+" runs") ||
-			!strings.Contains(errb, "nothing was paused") {
+		if code != 1 || !strings.Contains(errb, "409 Conflict (PROJECT_RELEASING)") ||
+			!strings.Contains(errb, "project release "+strconv.FormatInt(release.ID, 10)+" runs") {
 			t.Fatalf("legion project pause while release %d runs = %d, stderr %q; want 1 and the daemon's 409 naming the release", release.ID, code, errb)
 		}
 		if n := d.pauses(); n != 0 {
@@ -340,12 +340,6 @@ func (r *scriptedRelease) Read(ctx context.Context) (api.ProjectReleaseResponse,
 	defer r.mu.Unlock()
 	r.reads++
 	return r.views[min(r.reads, len(r.views)-1)], true, nil
-}
-
-func (*scriptedRelease) AskRound() string { return "" }
-
-func (*scriptedRelease) Answer(context.Context, legionclaim.Token, string, uint64, string) error {
-	return errors.New("the scripted release takes no answer")
 }
 
 func releaseDaemon(t *testing.T, release *scriptedRelease) *operatorDaemon {

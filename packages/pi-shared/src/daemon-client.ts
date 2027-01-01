@@ -2,7 +2,6 @@ import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/ht
 import {
   type LegionActivityRequest,
   LegionAgentActionResponse,
-  LegionChildRequest,
   LegionClaimRequest,
   type LegionClaimTask,
   LegionClaimTaskRequest,
@@ -21,7 +20,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -34,7 +32,6 @@ import {
   LegionIntakeReplayResponse,
   type LegionIssue,
   LegionIssueRecordResponse,
-  LegionIssueStatusRequest,
   type LegionOwed,
   LegionOwedRequest,
   LegionOwedResponse,
@@ -42,8 +39,6 @@ import {
   LegionPhaseBackwardRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
-  LegionPodReleaseConfirmationRequest,
-  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundClearRequest,
@@ -56,23 +51,19 @@ import {
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
-  LegionReviewAssignRequest,
-  LegionReviewSubmitRequest,
-  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
-  LegionTaskStopRequest,
+  LegionTaskTakeRequest,
+  LegionTaskTakeResponse,
   LegionTurnOutcomeRequest,
   LegionTurnOutcomeResponse,
   LegionWaitNewsRequest,
   LegionWaitNewsResponse,
   LegionWaitRequest,
   LegionWaitResponse,
-  LegionWaveReleaseRequest,
-  LegionWaveReleaseResponse,
 } from "@legion/contracts/legion-api";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -81,7 +72,7 @@ import type { z } from "zod";
 export interface RegisterInput {
   readonly bootToken: string;
   readonly sessionId: string;
-  readonly ompSessionFile: string;
+  readonly ompSessionFile?: string;
   readonly agentId: string;
   readonly pluginContract: number;
 }
@@ -160,18 +151,9 @@ export interface LegionDaemonClient {
   readonly handoffComplete: (
     input: z.input<typeof LegionHandoffCompleteRequest>
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
-  readonly reviewSubmit: (
-    input: z.input<typeof LegionReviewSubmitRequest>
-  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
-  readonly issueStatus: (
-    input: z.input<typeof LegionIssueStatusRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
-  readonly gateRegister: (
-    input: z.input<typeof LegionGateRegisterRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
@@ -187,9 +169,6 @@ export interface LegionDaemonClient {
   readonly controllerNotice: (
     input: z.input<typeof LegionControllerNoticeRequest>
   ) => Promise<z.output<typeof LegionControllerNoticeResponse>>;
-  readonly podReleaseConfirmation: (
-    input: z.input<typeof LegionPodReleaseConfirmationRequest>
-  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
   readonly projectPause: (
     input: z.input<typeof LegionProjectPauseRequest>
   ) => Promise<z.output<typeof LegionProjectPauseResponse>>;
@@ -208,9 +187,6 @@ export interface LegionDaemonClient {
   readonly intakeDiscard: (
     input: z.input<typeof LegionIntakeDiscardRequest>
   ) => Promise<z.output<typeof LegionIntakeDiscardResponse>>;
-  readonly waveRelease: (
-    input: z.input<typeof LegionWaveReleaseRequest>
-  ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -232,18 +208,12 @@ export interface LegionDaemonClient {
   readonly rootClose: (
     input: z.input<typeof LegionRootCloseRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly childRerun: (
-    input: z.input<typeof LegionChildRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly reviewAssign: (
-    input: z.input<typeof LegionReviewAssignRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
+  readonly taskTake: (
+    input: z.input<typeof LegionTaskTakeRequest>
+  ) => Promise<z.output<typeof LegionTaskTakeResponse>>;
 }
 
 export class LegionDaemonApiError extends Error {
@@ -753,7 +723,13 @@ export function createLegionDaemonClient(
       post(
         "/legion/v1/claims/task",
         LegionClaimTaskRequest,
-        LegionClaimTaskResponse,
+        LegionClaimTaskResponse.refine(
+          (answer) =>
+            "bootToken" in input
+              ? answer.task === "" && answer.deliveryId === input.deliveryId
+              : answer.task !== "" || answer.deliveryId === undefined,
+          "the task answer must match the worker or launcher request"
+        ),
         input,
         options?.signal
       ),
@@ -777,15 +753,6 @@ export function createLegionDaemonClient(
         LegionHandoffCompleteResponse,
         input
       ),
-    reviewSubmit: (input) =>
-      post(
-        "/legion/v1/reviews/submit",
-        LegionReviewSubmitRequest,
-        LegionReviewSubmitResponse,
-        input
-      ),
-    issueStatus: (input) =>
-      post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
     freshSession: (input) =>
       post(
         "/legion/v1/claims/fresh-session",
@@ -806,13 +773,6 @@ export function createLegionDaemonClient(
         "/legion/v1/controller/notice",
         LegionControllerNoticeRequest,
         LegionControllerNoticeResponse,
-        input
-      ),
-    podReleaseConfirmation: (input) =>
-      post(
-        "/legion/v1/issues/pod-release-confirmation",
-        LegionPodReleaseConfirmationRequest,
-        LegionPodReleaseRecordsResponse,
         input
       ),
     projectPause: (input) =>
@@ -857,10 +817,6 @@ export function createLegionDaemonClient(
         LegionIntakeDiscardResponse,
         input
       ),
-    gateRegister: (input) =>
-      post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
-    waveRelease: (input) =>
-      post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     escalate: (input) =>
@@ -885,10 +841,6 @@ export function createLegionDaemonClient(
       ),
     rootClose: (input) =>
       post("/legion/v1/roots/close", LegionRootCloseRequest, LegionEmptyResponse, input),
-    childRerun: (input) =>
-      post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
-    reviewAssign: (input) =>
-      post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
     planRegister: (input) =>
       post(
         "/legion/v1/plans/register",
@@ -896,7 +848,7 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
+    taskTake: (input) =>
+      post("/legion/v1/tasks/take", LegionTaskTakeRequest, LegionTaskTakeResponse, input),
   };
 }

@@ -48,39 +48,33 @@ func TestRigPlanCheck(t *testing.T) {
 		return
 	}
 
-	task := func(id, steps string) rigPlanBlock {
-		return rigPlanBlock{ID: id, Type: plan.TaskBlockType, Attributes: map[string]string{"steps": steps}, Text: "Build the rig's widget."}
+	task := func(id, role string) rigPlanBlock {
+		return rigPlanBlock{ID: id, Type: plan.TaskBlockType, Attributes: map[string]string{"role": role}, Text: "Build the rig's widget."}
 	}
+	withNeeds := func(block rigPlanBlock, needs string) rigPlanBlock {
+		block.Attributes["needs"] = needs
+		return block
+	}
+	review := withNeeds(task("rig-b", "reviewer"), "rig-a")
+	review.Attributes["attests"] = "rig-a"
+	positional := rigPlanBlock{ID: "rig-a", Type: plan.TaskBlockType, Attributes: map[string]string{"steps": "implementer reviewer"}, Text: "Build the rig's widget."}
 	for _, tc := range []struct {
 		name   string
 		blocks []rigPlanBlock
-		files  map[string]string
 		want   int
 		holds  string
 	}{
-		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		{"a file role of the type review is taken", []rigPlanBlock{task("rig-a", "implementer rig-critic")},
-			map[string]string{"rig-critic.md": "---\ntype: review\n---\n# Critic\n"}, http.StatusOK, `"id":"rig-a"`},
-		{"a file role of the type implementation after the implementer is refused", []rigPlanBlock{task("rig-a", "implementer rig-coder")},
-			map[string]string{"rig-coder.md": "---\ntype: implementation\n---\n# Coder\n"}, http.StatusConflict, "a step of the type implementation after the step implementer"},
-		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
-		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
-			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
-		{"a file that defines no role is refused naming it", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
-			map[string]string{"rig-prober.md": "# Prober with no type\n"}, http.StatusConflict, "rig-prober.md"},
+		{"a task of one role is taken", []rigPlanBlock{task("rig-a", "implementer")}, http.StatusOK, `"id":"rig-a"`},
+		{"a reviewer that needs and attests the task before it is taken", []rigPlanBlock{task("rig-a", "implementer"), review}, http.StatusOK, `"id":"rig-b"`},
+		{"a task that needs a task outside the plan is refused", []rigPlanBlock{withNeeds(task("rig-a", "implementer"), "rig-missing")},
+			http.StatusConflict, "a task names a prerequisite or parent outside its selected plan"},
+		{"a cycle of needs is refused as Dispatch refuses it", []rigPlanBlock{withNeeds(task("rig-a", "implementer"), "rig-b"), withNeeds(task("rig-b", "reviewer"), "rig-a")},
+			http.StatusConflict, "task rig-a is in a cycle of dependencies"},
+		{"a plan of positional steps is refused", []rigPlanBlock{positional}, http.StatusConflict,
+			"Give each runnable task one role and name its prerequisites in needs."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks}
-			if tc.files != nil {
-				req.RolesDir = t.TempDir()
-				for name, text := range tc.files {
-					if err := os.WriteFile(filepath.Join(req.RolesDir, name), []byte(text), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			got := rigPlanCheck(t, req)
+			got := rigPlanCheck(t, rigPlanRequest{ArtifactID: "5d1e0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80", Version: 2, LatestVersion: 2, Blocks: tc.blocks})
 			if got.Status != tc.want || !strings.Contains(got.Body, tc.holds) {
 				t.Fatalf("register_plan answered %d %s, want %d with a body holding %s", got.Status, got.Body, tc.want, tc.holds)
 			}
@@ -166,7 +160,7 @@ func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	h.handoffs.issues = map[string]dispatch.Issue{root: {Key: root, Status: "todo", LastSeq: 7}}
 	blocks := make([]dispatch.DocumentBlock, 0, len(req.Blocks))
 	for _, block := range req.Blocks {
-		blocks = append(blocks, dispatch.DocumentBlock{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text})
+		blocks = append(blocks, dispatch.DocumentBlock{ID: block.ID, BlockID: root + "/plan-md#" + block.ID + "@1", Type: block.Type, Attributes: block.Attributes, Text: block.Text})
 	}
 	h.handoffs.givePlan(req.ArtifactID, req.Version, blocks...)
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)

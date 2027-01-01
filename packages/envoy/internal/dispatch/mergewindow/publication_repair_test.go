@@ -11,7 +11,9 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -190,7 +192,7 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 		t.Fatalf("locally held replacement reached GitHub: %d -> %d", before, got)
 	}
 	requirePublicationAttempts(t, h, before)
-	publicationSQL(t, h, `delete from github_rate_limits`)
+	ratelimittest.ClearLimits(t, h.Store)
 	h.Settle(2, x.q)
 	h.Pass()
 	latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
@@ -208,7 +210,7 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			h := x.h
 			h.Approve(2, x.q)
 			old := h.Evaluator
-			old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+			old.GitHub = h.GitHubClient(githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			arrived, release := make(chan bool, 1), make(chan struct{})
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()

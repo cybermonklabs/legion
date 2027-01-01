@@ -43,6 +43,15 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	if got, _ := relaunch.message(reviewer, false); got != "the record"+reviewround.Contract(launched, false)+recorded {
 		t.Fatalf("the reviewer's relaunch record is sent %q, want the record, then the contract for the head it was started again at, then that head", got)
 	}
+	architect := Claim{Role: claim.RoleArchitect, Issue: "LEGION-208", ReviewLaunchHead: launched}
+	for _, notice := range []Delivery{
+		{ID: "outbox:owner", Task: "Inspect the plan's next task."},
+		{ID: relaunchTaskID(), Task: "Resume the issue owner."},
+	} {
+		if got, _ := notice.message(architect, false); got != notice.Task {
+			t.Fatalf("the issue owner received %q after a review, want %q", got, notice.Task)
+		}
+	}
 	for _, tc := range []struct {
 		name     string
 		role     claim.Role
@@ -61,6 +70,8 @@ func TestEachTaskOfTheReviewerIsSentEndingWithTheDaemonsSentence(t *testing.T) {
 	for _, d := range []Delivery{
 		{ID: "outbox:5", Task: "Continue. Phase: merging.", Phase: phase.Merging},
 		{ID: "outbox:6", Task: "A wake of no phase."},
+		{ID: "outbox:7", Task: "Merge the assigned pull request.", Phase: phase.Merging,
+			TaskLaunch: &claim.TaskLaunch{Issue: "LEGION-208", Task: "merge", Attempt: "attempt-1"}},
 	} {
 		if got, _ := d.message(Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}, false); !strings.HasPrefix(got, d.Task+"\n\n") ||
 			!strings.Contains(got, "`merged_pull_request`") {
@@ -110,7 +121,8 @@ func TestPreviouslyStoredTasksReceiveOnlyTheirCurrentStepInstructions(t *testing
 		{"implementation", phase.Implementing, claim.RoleImplementer, 0, []string{"plan task thread", "declare_wait", "Fetch the task branch", "job link and failure line"}, []string{"neutral cleanup", "sign_off"}},
 		{"custom step", phase.Step, "package-worker", 0, []string{"plan task thread", "declare_wait", "Fetch the task branch"}, []string{"neutral cleanup", "sign_off"}},
 		{"test", phase.Testing, claim.RoleTester, 0, []string{"plan task thread", "neutral cleanup", "negative control"}, []string{"submit_review", "sign_off"}},
-		{"review", phase.Reviewing, claim.RoleReviewer, 0, []string{"plan task thread", "neutral cleanup", "submit_review"}, []string{"sign_off"}},
+		// F6 contract: review ops removed (INFRA-3570 review-ops-Removed changelog)
+		{"review", phase.Reviewing, claim.RoleReviewer, 0, []string{"plan task thread", "neutral cleanup", "gh api repos/<o>/<r>/pulls/<n>/reviews"}, []string{"sign_off"}},
 		{"retro beside the merge", "", claim.RoleImplementer, 3, []string{"plan task thread", "1,000"}, []string{"declare_wait", "Fetch the task branch", "sign_off"}},
 		{"operator task", "", claim.RoleImplementer, 0, nil, []string{"plan task thread", "declare_wait", "Fetch the task branch"}},
 	} {

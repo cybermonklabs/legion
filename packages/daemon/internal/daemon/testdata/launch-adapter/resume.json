@@ -2,7 +2,7 @@
   "header": {
     "shape": "a Resume of the session the claim recorded, generation 2: the agent's argv carries --resume",
     "capture": "cd packages/daemon && LEGION_TEST_LAUNCH_ADAPTER_FRAMES=$PWD/internal/daemon/testdata/launch-adapter LEGION_TEST_LAUNCH_ADAPTER_HEAD=<commit> go test -count=1 -v ./internal/runtime/sandbox/ -run '^TestCaptureLaunchAdapterFrames$'",
-    "head": "912923ee77bc38eec0557f74ef23c3336e50a299",
+    "head": "cec8066e3934f7732f62cbfcbcc0adb734ea8f93",
     "redacted": "The value of each environment variable whose name holds TOKEN, SECRET, PASSWORD, CREDENTIAL or KEY, and the argument after each flag whose name holds one of them, is <redacted> where it is no absolute path; a path to a credential's file is kept. The credentials the start command's files carry are no part of a frame. The runtime is the package's test runtime (goldenOptions), so every value is a fixture's."
   },
   "argv": [
@@ -85,13 +85,15 @@
     "GOCACHE=/legion/go/build",
     "GOMODCACHE=/legion/go/mod",
     "BUN_INSTALL_CACHE_DIR=/legion/scratch/bun/install/cache",
-    "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=tester",
+    "CODEGRAPH_BUILD_LOCK=/legion/scratch/state/.codegraph/build.lock",
+    "OTEL_RESOURCE_ATTRIBUTES=legion.issue=LEGION-208,legion.role=tester,legion.repository=sjawhar%2Flegion-smoke",
     "JJ_EMAIL=1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER=legion-implement[bot]",
     "ENVOY_TOKEN_FILE=/var/run/legion/private/g2/ENVOY_TOKEN",
     "OMP_SESSION_STORAGE=sql",
     "OMP_SESSION_SQL_DSN_FILE=/var/run/legion/providers/OMP_SESSION_SQL_DSN",
     "OMP_SESSION_EXCLUSIVE=1",
-    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g2/LEGION_BOOT_TOKEN"
+    "LEGION_BOOT_TOKEN_FILE=/var/run/legion/private/g2/LEGION_BOOT_TOKEN",
+    "PI_CONFIG_FILES=/var/run/legion/private/g2/omp-worker-settings.yml"
   ]
 }

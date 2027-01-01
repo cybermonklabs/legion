@@ -1,0 +1,5 @@
+kind: Changed
+body: '`GET /api/v1/settings/new-issue` and `GET /api/v2/settings/new-issue` answer an empty `session` to a caller who may not see the configured session, and a `PUT` with an empty `session` from such a caller keeps the configured one. While every project is public and no member is restricted, the answers and the writes stay as they were.'
+time: 2026-12-28T20:30:00Z
+custom:
+  Issue: new-issue-session

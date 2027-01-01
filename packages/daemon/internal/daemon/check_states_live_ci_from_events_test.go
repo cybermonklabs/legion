@@ -14,8 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -60,8 +58,7 @@ var statesCIIntakes = []statesCIIntake{
 
 type ciEventsRows struct {
 	*statesProof
-	lane         *statesCILane
-	daemonClient *dispatch.HTTPClient
+	lane *statesCILane
 }
 
 func (r *statesProof) ciFromEvents() {
@@ -69,9 +66,8 @@ func (r *statesProof) ciFromEvents() {
 	fmt.Printf("== %s\n", statesCIFromEventsGroup)
 	statesRunIDs = max(statesRunIDs, int64(r.issues["failure-from-lane"][0].number)*100)
 	g := &ciEventsRows{
-		statesProof:  r,
-		lane:         watchCILane(r),
-		daemonClient: dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil)),
+		statesProof: r,
+		lane:        watchCILane(r),
 	}
 	failed := len(r.failed)
 	rows := map[string]func(){
@@ -129,7 +125,6 @@ func (g *ciEventsRows) failureFromLane() {
 		answer: "no", reason: "fail",
 	})
 	g.requireDerived(reads, head, run, "fail", "conclusion: failure\n"+statesFailedTitle+"\n"+runPage(head, run), "routes-read-fail")
-	g.daemonHoldsState(issue, no)
 	g.noSettlerRequests(from)
 }
 
@@ -216,7 +211,6 @@ func (g *ciEventsRows) lateSuite() {
 	g.listener.start()
 	listenerDown = false
 	g.note("started the listener again")
-	g.daemonHoldsState(issue, yes)
 	g.noSettlerRequests(from)
 }
 
@@ -230,7 +224,7 @@ func (g *ciEventsRows) noEvidence() {
 	pull := g.open(issue, head, opened)
 	g.note("opened #%d at %.12s; GitHub holds acme-unit's terminal success there (check run %d), its suite and its workflow run, and no webhook of them reaches the listener",
 		pull.number, head, success.id)
-	unread := g.requireState(issue, head, from, "the opened delivery", "unread-not-absent", "unknown", "read_failed", "read_failed")
+	g.requireState(issue, head, from, "the opened delivery", "unread-not-absent", "unknown", "read_failed", "read_failed")
 
 	witness := g.issues["no-evidence"][1]
 	witnessHead := witness.head("opened")
@@ -259,7 +253,6 @@ func (g *ciEventsRows) noEvidence() {
 	g.requireNeverYes(issue, head, from, "no-read-of-head")
 	g.note("read back: receipt recovery ran for %.12s; no read or copy of quiet head %.12s; k3 there: %s",
 		witnessHead, head, eventLines(g.bus.statesOf(issue.key, "k3", head, from)))
-	g.daemonHoldsState(issue, unread)
 	g.noSettlerRequests(from)
 }
 
@@ -322,8 +315,8 @@ func (g *ciEventsRows) statusFromAppHook() {
 	}
 
 	posted := time.Now()
-	g.listener.postAs("status", fmt.Sprintf("check-states-status-repository-%d", time.Now().UnixNano()), statusHook(pull, head, status), statesHookTarget{kind: "repository", id: statesRepositoryID})
-	g.note("posted a status %s of context %s at %.12s, sent by %s, as the webhook of repository %d sends it", status.state, status.context, head, status.sender, statesRepositoryID)
+	g.listener.postAs("status", fmt.Sprintf("check-states-status-repository-%d", time.Now().UnixNano()), statusHook(pull, head, status), statesHookTarget{kind: "repository", id: statesRepositoryIDs[liveRepo]})
+	g.note("posted a status %s of context %s at %.12s, sent by %s, as the webhook of repository %d sends it", status.state, status.context, head, status.sender, statesRepositoryIDs[liveRepo])
 	var ignored string
 	if testwait.Holds(statesHold, 100*time.Millisecond, func() bool {
 		switch {
@@ -373,7 +366,6 @@ func (g *ciEventsRows) statusFromAppHook() {
 		state: "unread", ciCase: "read_failed", detail: []string{"a commit status proves no check", fmt.Sprintf("%q", statesCIJob)},
 		answer: "unknown", reason: "read_failed",
 	})
-	g.daemonHoldsState(issue, first)
 	g.noSettlerRequests(from)
 }
 
@@ -421,7 +413,6 @@ func (g *ciEventsRows) repairedThroughLane() {
 		answer: "no", reason: "fail",
 	})
 	g.requireDerived(reads, head, done, "fail", "conclusion: failure\n"+runPage(head, done), "routes-read-fail")
-	g.daemonHoldsState(issue, no)
 	g.noSettlerRequests(from)
 }
 
@@ -430,7 +421,7 @@ func inWorkflow(hook map[string]any, path string) map[string]any {
 	return hook
 }
 
-func (g *ciEventsRows) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
+func (g *statesProof) listenerCheck(number int, head, name string) (id, conclusion string, found bool) {
 	g.t.Helper()
 	owner, repo, _ := strings.Cut(liveRepo, "/")
 	entry, err := g.ciRecords.Get(fmt.Sprintf("%s.%s.pr%d.%s", owner, repo, number, head))
@@ -492,6 +483,5 @@ func (g *ciEventsRows) twoWorkflows() {
 			pull.number, head, id, conclusion, found, inExtra.id)
 	}
 	g.note("read back: the listener's record of #%d at %.12s keeps acme-unit as check run %s, %s: the newer pass, which Dispatch's record does not take", pull.number, head, id, conclusion)
-	g.daemonHoldsState(issue, ambiguous)
 	g.noSettlerRequests(from)
 }

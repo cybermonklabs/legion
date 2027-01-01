@@ -1,0 +1,15 @@
+# nats-stores-repeated-fields-accepted: the shared object reader accepts the last occurrence of each repeated field.
+# package: ./internal/catchup/stores/
+# must fail: TestARecordWithARepeatedFieldOrASecondObjectIsRefused
+# package: ./internal/catchup/listentry/
+# must fail: TestStoredListObjectsRefuseRepeatedFieldsAndTrailingTokens
+--- a/packages/envoy/internal/catchup/jsonobject/object.go
++++ b/packages/envoy/internal/catchup/jsonobject/object.go
+@@ -29,7 +29,4 @@
+ 		name := token.(string)
+-		if _, exists := fields[name]; exists {
+-			return nil, fmt.Errorf("jsonobject: field %s occurs twice", name)
+-		}
+ 		var value json.RawMessage
+ 		if err := decoder.Decode(&value); err != nil {
+ 			return nil, err

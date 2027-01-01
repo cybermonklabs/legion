@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -27,8 +26,8 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			return err
 		}
 		if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs,
-			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
-			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', 0, 0, '{}')`,
+			merges, steps_by_default, state, stopped_reason, running_kind, progress, pass, backward_moves)
+			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', row(0, '{}'::integer[], 0), 0, '{}')`,
 			key, int64(generation), task, version, text, stepsByDefault); err != nil {
 			return err
 		}
@@ -38,8 +37,8 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 				Type: record.BuiltinDeployment.Roles[step.Role].Type, AgentKey: step.Key}
 		}
 		for _, step := range record.NameAgents(nil, nil, nil, named) {
-			if _, err := tx.Exec(t.Context(), `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
-				values ($1, $2, $3, $4, $5, $6, $7, $8)`, key, int64(generation), task, step.Position, step.Role, step.Type, step.AgentKey, step.Agent); err != nil {
+			if _, err := tx.Exec(t.Context(), `insert into retained_task_roles (issue, generation, task, member, role, type, agent_key, agent)
+				values ($1, $2, $3, row($4::integer, false), $5, $6, $7, $8)`, key, int64(generation), task, step.Position, step.Role, step.Type, step.AgentKey, step.Agent); err != nil {
 				return err
 			}
 		}
@@ -49,7 +48,7 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 
 func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 	t.Parallel()
-	t.Run("an owner's task takes a text alone and refuses a parent", func(t *testing.T) {
+	t.Run("an owner's task takes a text alone", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		apply := applyFacts(t, pool, engine)
@@ -70,13 +69,6 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 			!sameReturnCounts(task.Counts, was.Counts) || task.BlockText != retexted.Text || !reflect.DeepEqual(kept.plan.Steps, before.plan.Steps) {
 			t.Fatalf("task a after version 2 = %+v, want it running at %+v on its steps with version 2's text and its counts", task, was.Place)
 		}
-
-		moved := givenTask(t, retexted.Text, "implementer", "tester", "reviewer")
-		moved.ParentRef = requirementOne
-		id := planID(key, gen, 3)
-		reason := plan.RunningTaskChanged("a").Reason
-		assertPlanRefusal(t, pool, engine, key, gen, id, apply(id, ownersPlan(t, key, gen, 3, moved)), &intake.Refusal{Status: 409, Code: "PLAN_REFUSED",
-			Message: "Legion refused this plan and recorded nothing: " + reason, Reasons: []plan.Refusal{{Task: "a", Reason: reason}}}, kept)
 	})
 
 	t.Run("the default task takes a version that holds the planner's blocks under it", func(t *testing.T) {

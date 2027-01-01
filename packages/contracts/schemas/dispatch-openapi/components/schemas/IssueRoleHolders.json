@@ -12,13 +12,16 @@
     "issue": {
       "type": "string"
     },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
+    "revision": {
+      "format": "int64",
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [
     "issue",
-    "holders"
+    "holders",
+    "revision"
   ],
   "type": "object"
 }

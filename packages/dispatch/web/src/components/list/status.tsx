@@ -1,96 +1,60 @@
+import { issueRing } from "@legion/design/forms";
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { type IssueStatus, statusLabel, statusText } from "../../features/project/board-model";
 import {
   badgeLow,
+  dsStrokePaper,
   hasFocusVisibleRing,
   statusPill,
-  statusPillDot,
   textPrimaryOnSurface,
 } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { Pill } from "../Pill";
-import { type PageWords, usePageWords } from "../tooltips";
+import { type PageWords, useTooltips } from "../tooltips";
 import {
-  eachMark,
   GLYPH_BOX,
   GLYPH_VIEW_BOX,
-  type GlyphShape,
-  type StatusGlyphText,
-  statusGlyph,
   statusGlyphClassName,
+  statusIconTestId,
   statusTone,
 } from "./status-glyph";
 
-function reactShapes(shapes: readonly GlyphShape[]): readonly GlyphShape[] {
-  return shapes.map(({ attributes, tag }) => ({
-    attributes: Object.fromEntries(
-      Object.entries(attributes).map(([name, value]) => [
-        name.replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
-        value,
-      ])
-    ),
-    tag,
-  }));
-}
-
-const REACT_SHAPES = eachMark(reactShapes);
-
-export function StatusGlyph(
-  props: { readonly status: string } | { readonly glyph: StatusGlyphText }
-): ReactNode {
-  const glyph = "glyph" in props ? props.glyph : statusGlyph(props.status);
-  const shapes = REACT_SHAPES[glyph].map(({ attributes, tag: Shape }, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: a mark's shapes never move, and two of them may share a tag.
-    <Shape key={index} {...attributes} />
-  ));
-  return "glyph" in props ? (
-    <svg
-      aria-hidden="true"
-      className={GLYPH_BOX}
-      data-status-glyph={glyph}
-      data-list-part="status"
-      data-list-form="glyph"
-      viewBox={GLYPH_VIEW_BOX}
-    >
-      {shapes}
-    </svg>
-  ) : (
-    <svg
-      aria-label={statusText(props.status)}
-      className={statusGlyphClassName(props.status)}
-      data-status-glyph={glyph}
-      data-list-part="status"
-      data-list-form="glyph"
-      role="img"
-      viewBox={GLYPH_VIEW_BOX}
-    >
-      {shapes}
-    </svg>
-  );
-}
-
-export function StatusPill({ children }: { children: ReactNode }): ReactNode {
-  const page = usePageWords();
+export function StatusGlyph({
+  decorative = false,
+  status,
+  testId = true,
+}: {
+  readonly decorative?: boolean;
+  readonly status: string;
+  readonly testId?: boolean;
+}): ReactNode {
   return (
-    <Pill
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className="gap-1.5 font-semibold tracking-wide uppercase"
+    <svg
+      aria-hidden={decorative || undefined}
+      aria-label={decorative ? undefined : statusText(status)}
+      className={decorative ? GLYPH_BOX : statusGlyphClassName(status)}
+      data-status-glyph={status}
       data-list-part="status"
-      data-list-form="pill"
-      tone="status"
+      data-list-form="glyph"
+      data-testid={testId ? statusIconTestId(status) : undefined}
+      role={decorative ? undefined : "img"}
+      viewBox={GLYPH_VIEW_BOX}
     >
-      {}
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${page === null ? statusPillDot : "bg-page-quiet"}`}
-      />
-      {children}
-    </Pill>
+      {issueRing(status, dsStrokePaper)}
+    </svg>
   );
 }
 
-export function StatusOutline({
+function TonedGlyph({ status }: { readonly status: string }): ReactNode {
+  return (
+    <span aria-hidden="true" className={`inline-flex shrink-0 ${statusTone(status)}`}>
+      <StatusGlyph decorative status={status} />
+    </span>
+  );
+}
+
+export function StatusPill({
   children,
   status,
 }: {
@@ -98,18 +62,15 @@ export function StatusOutline({
   status: string;
 }): ReactNode {
   return (
-    // biome-ignore lint/a11y/noLabelWithoutControl: the caller supplies the status select as this label's child.
-    <label
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
+    <Pill
+      className="gap-2 font-semibold"
       data-list-part="status"
-      data-list-form="outline"
+      data-list-form="pill"
+      tone="status"
     >
-      <span className="self-center">
-        <StatusGlyph glyph={statusGlyph(status)} />
-      </span>
+      <TonedGlyph status={status} />
       {children}
-    </label>
+    </Pill>
   );
 }
 
@@ -122,17 +83,13 @@ export function StatusSelectPill({
 }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
       data-list-part="status"
       data-list-form="select-pill"
     >
       {children(
         <span className="flex items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={`hidden h-2 w-2 rounded-full sm:block ${statusPillDot}`}
-          />
+          <TonedGlyph status={status} />
           {statusText(status)}
         </span>
       )}
@@ -149,13 +106,12 @@ export function StatusDetails({
 }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
+      className={`inline-flex min-h-5 items-center gap-1 rounded-full border border-current px-2 text-xs font-semibold ${statusTone(status)}`}
       data-list-part="status"
       data-list-form="details"
       {...words.pageChrome}
     >
-      <StatusGlyph glyph={statusGlyph(status)} />
+      <StatusGlyph decorative status={status} />
       {words.issueStatusWord(status)}
     </span>
   );
@@ -186,13 +142,14 @@ export function StatusRail({
 }): ReactNode {
   return (
     <span
-      className={`text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
+      className={`flex flex-col items-center gap-1 text-sm font-semibold tracking-wide ${textPrimaryOnSurface}`}
       data-list-part="status"
       data-list-form="rail"
-      style={{ writingMode: "vertical-rl" }}
-      {...{ elementtiming: elementTiming }}
     >
-      {statusLabel(status)}
+      <TonedGlyph status={status} />
+      <span style={{ writingMode: "vertical-rl" }} {...{ elementtiming: elementTiming }}>
+        {statusLabel(status)}
+      </span>
     </span>
   );
 }
@@ -200,8 +157,7 @@ export function StatusRail({
 export function StatusBadge({ status }: { status: string }): ReactNode {
   return (
     <span
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+      className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
       data-list-part="status"
       data-list-form="badge"
     >
@@ -210,20 +166,29 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-export function StatusDot({ status, testId }: { status: string; testId?: string }): ReactNode {
+export function StatusMark({
+  labelled = false,
+  status,
+  testId,
+}: {
+  labelled?: boolean;
+  status: string;
+  testId?: string;
+}): ReactNode {
   const words = statusText(status);
+  const tooltips = useTooltips();
   return (
     <>
       <span
         aria-hidden="true"
-        className={`size-2 shrink-0 rounded-full bg-current ${statusTone(status)}`}
-        data-list-form="dot"
-        data-list-part="status"
+        className={`inline-flex shrink-0 ${statusTone(status)}`}
         data-status={status}
         data-testid={testId}
-        title={words}
-      />
-      <span className="sr-only">{words}</span>
+        title={tooltips ? words : undefined}
+      >
+        <StatusGlyph decorative status={status} testId={false} />
+      </span>
+      <span className="sr-only">{labelled ? `Status: ${words}` : words}</span>
     </>
   );
 }

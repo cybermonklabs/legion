@@ -5,15 +5,12 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_follow = dispatchToolEntry{
-	next: &tool_dispatch_unfollow,
-	tool: DispatchTool{
-		Name:        "dispatch_follow",
-		Description: "Follow an ask or comment thread from this session. Name exactly one of ask and comment: ask for an ask, comment for a comment thread. Opening or replying to an ask also follows it. You get answers, replies, and edits or resolutions that notify followers. Silent edits include later version changes while approval already waits on an agent. Posting in a comment thread also follows it. You receive a person's replies and their edits and deletions. Comment followers get no resolution or reopening notice just for following. When a person resolves or reopens the thread, Dispatch notifies the session that wrote the first comment unless it left. The issue's claim holder and routed session also get the notice. On ASK_THREAD, pass the ask ID to --ask instead. Subscribe to the issue with envoy_subscribe notifications.dispatch.issue.<KEY>.>",
-		Arguments: []ToolField{
-			{Name: "ask", Kind: ToolFieldString, Description: "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."},
-			{Name: "comment", Kind: ToolFieldString, Description: "Any comment of the thread, its first or a reply. Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner. A bare 8+ hex prefix of its id works too, and the result names the comment's full id."},
-		},
-		Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\"}"),
+var _ = declareTool(1200, DispatchTool{
+	Name:        "dispatch_follow",
+	Description: "Follow an ask or comment thread from this session. Name exactly one of ask and comment: ask for an ask, comment for a comment thread. Opening or replying to an ask also follows it. You get answers, replies, and edits or resolutions that notify followers. Silent edits include later version changes while approval already waits on an agent. Posting in a comment thread also follows it. You receive a person's replies and their edits and deletions. Comment followers get no resolution or reopening notice just for following. When a person resolves or reopens the thread, Dispatch notifies the session that wrote the first comment unless it left. The issue's claim holder and routed session also get the notice. On ASK_THREAD, pass the ask ID to --ask instead. Subscribe to the issue with envoy_subscribe notifications.dispatch.issue.<KEY>.>",
+	Arguments: []ToolField{
+		{Name: "ask", Kind: ToolFieldString, Description: "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."},
+		{Name: "comment", Kind: ToolFieldString, Description: "Any comment of the thread, its first or a reply. Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner. A bare 8+ hex prefix of its id works too, and the result names the comment's full id."},
 	},
-}
+	Example: json.RawMessage("{\"ask\":\"01234567-0000-4000-8000-000000000001\"}"),
+})

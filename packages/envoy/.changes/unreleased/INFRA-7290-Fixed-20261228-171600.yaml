@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The read of an issue that a Legion daemon makes at boot
+  (`GET /api/v2/issues/{key}?exclude=artifacts`) no longer slows down as the issue gets documents.
+  Each `/api/v1` and `/api/v2` read of one issue found its Verification document, its plan and its
+  decisions document by reading every document and file of the issue, once for each. It now reads at
+  most two for each, by an index, and so do the issue's coverage, check results and decisions. A
+  read at a past time looks them up as before.
+time: 2026-12-28T17:16:00Z
+custom:
+  Issue: INFRA-7290

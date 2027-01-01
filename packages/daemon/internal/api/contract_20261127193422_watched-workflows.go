@@ -22,12 +22,9 @@ package api
 // new list. `packages/contracts/src/legion-api.ts` mirrors the key as optional on the
 // registration and as required on the secret's answer.
 //
-// A plugin before this entry is served the controller's registration without the key (the
-// controller's row of shaping.go's shapeAnswer, at `entryNumber(watchedWorkflowsContract)`): its
-// reader did not ask for the list, and a strict reader refuses a key it does not know. placedByPod
-// places the caller of a registration that carries the key by its pod, as one that carries
-// `replaces`. The entry removes no key, adds no value to an enumeration, changes no request and
-// adds no row to a table.
+// A caller that states a contract below this entry gets the controller's registration without
+// the key, which the older reader would refuse. The entry removes no key, adds no value to an
+// enumeration, changes no request and adds no row to a table.
 const watchedWorkflowsContract = 20261127193422
 
 func init() {

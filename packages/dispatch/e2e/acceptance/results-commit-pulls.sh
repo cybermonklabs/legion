@@ -7,9 +7,11 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=postgres://user@127.0.0.1:5433/results_commit_pulls?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] [DEV_SIGNIN_LOGIN=alice] \
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/dispatchd-test] [DEV_SIGNIN_LOGIN=alice] \
          [RESULTS_COMMIT_PULLS_EVIDENCE_DIR=$TMPDIR/results-commit-pulls] results-commit-pulls.sh
        (DATABASE_URL names an empty database on this machine, which the server migrates)
+       RESULTS_COMMIT_PULLS_IDLE_ONLY=1 runs the idle recovery row by itself.
+       RESULTS_COMMIT_PULLS_IDLE_SECONDS sets that row's observation time (default 620).
 USAGE
 }
 
@@ -31,17 +33,16 @@ readonly stamp
 readonly session="results-commit-pulls-$stamp"
 readonly repo=acme/widgets fork_repo=acme/forked
 readonly fixture="$e2e_dir/../../envoy/scripts/fixtures/github/recorded/pull_request-opened.json"
-readonly held_least=$((11 * 3600 + 50 * 60)) held_most=$((24 * 3600))
+readonly held_least=$((35 * 3600 + 50 * 60)) held_most=$((72 * 3600))
 
 declare -A sha
-for name in X1 X2 X3 X4 X5 N1 G1 P1 Y Y6 F1 F2 F9 D1 D2; do
+for name in X1 X2 X3 X4 X5 N1 G1 P1 I1 Y Y6 F1 F2 F9 D1 D2; do
   sha[$name]="$(printf '%s %s' "$stamp" "$name" | sha1sum | cut -c1-40)"
 done
 readonly -A sha
 readonly key_commits=(X1 X2 X3 X4 X5 N1 G1 P1) fork_commits=(F1 F2)
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 [[ -z "$evidence" ]] || mkdir -p "$evidence"
 baseline_signin_key="$(openssl rand -hex 32)"
 
@@ -105,17 +106,25 @@ wait_value() {
 
 uuid() { python3 -c 'import uuid; print(uuid.uuid4())'; }
 
+pull_request_id() {
+  bun -e '
+    const { pullRequestIdOf } = await import(process.argv[1]);
+    console.log(pullRequestIdOf(Number(process.argv[2]), Number(process.argv[3])));
+  ' "$e2e_dir/fake-github-ids.ts" "$widgets_id" "$1"
+}
+
 pull_request_event() {
   jq -c --arg action "$1" --argjson number "$2" --arg sha "$3" --arg state "$4" --arg body "$5" \
-    --arg repo "$repo" --argjson id "$widgets_id" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    def here: .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
-    .action = $action | .number = $number | .installation.id = 1 | .repository |= (here | .id = $id)
-    | .pull_request |= (.number = $number | .state = $state | .merged = false | .merged_at = null
+    --arg repo "$repo" --argjson id "$widgets_id" --argjson pull_id "$(pull_request_id "$2")" \
+    --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+    def here: .id = $id | .full_name = $repo | .name = ($repo | split("/") | .[1]) | .owner.login = ($repo | split("/") | .[0]);
+    .action = $action | .number = $number | .installation.id = 1 | .repository |= here
+    | .pull_request |= (.id = $pull_id | .number = $number | .state = $state | .merged = false | .merged_at = null
         | .merge_commit_sha = null | .closed_at = (if $state == "closed" then $at else null end)
         | .title = "the held commits driver, pull request \($number)" | .body = $body
         | .updated_at = $at | .html_url = "https://github.com/\($repo)/pull/\($number)"
         | .head.sha = $sha | .head.ref = "topic-\($number)" | .head.repo |= here
-        | .base.ref = "main" | .base.repo |= (here | .id = $id))' "$fixture"
+        | .base.ref = "main" | .base.repo |= here)' "$fixture"
 }
 
 deliver() {
@@ -264,11 +273,11 @@ widgets_pulls() {
 }
 jq -n --arg repo "$repo" --arg fork "$fork_repo" --argjson pulls "$(widgets_pulls "")" \
   --arg x1 "${sha[X1]}" --arg x2 "${sha[X2]}" --arg x3 "${sha[X3]}" --arg x4 "${sha[X4]}" --arg x5 "${sha[X5]}" \
-  --arg n1 "${sha[N1]}" --arg p1 "${sha[P1]}" --arg g1 "${sha[G1]}" \
+  --arg i1 "${sha[I1]}" --arg n1 "${sha[N1]}" --arg p1 "${sha[P1]}" --arg g1 "${sha[G1]}" \
   --arg d1 "${sha[D1]}" --arg d2 "${sha[D2]}" \
   --arg f1 "${sha[F1]}" --arg f2 "${sha[F2]}" --arg f9 "${sha[F9]}" '
   {($repo): {installation_id: 1, contents: "read", pull_requests: "read", pulls: $pulls,
-     commit_pulls: {($x1): [97], ($x2): [97], ($x3): [97], ($x4): [97], ($x5): [97], ($n1): [], ($p1): [96]},
+     commit_pulls: {($x1): [97], ($x2): [97], ($x3): [97], ($x4): [97], ($x5): [97], ($n1): [], ($p1): [96], ($i1): []},
      commits: [$g1, $d1, $d2]},
    ($fork): {installation_id: 1, contents: "read", pull_requests: "read", fork: true,
      pulls: {"95": {head_sha: $f9, state: "open", title: "the held commits driver, pull request 95", head_ref: "topic-95"}},
@@ -292,12 +301,12 @@ for pair in "RCP $repo" "RCF $fork_repo"; do
   on a POST /api/v1/projects "$(jq -cn --arg k "$project" --arg l "$login" --argjson a "$(actor)" \
     '{key: $k, name: "The held commits driver, \($k)", default_assignee: $l, actor: $a}')"
   want_status 201 setup "create the project $project"
-  person_send PUT "/api/v1/projects/$project/default-repository" "$(jq -cn --arg r "$project_repo" '{repo: $r}')"
+  person_send PATCH "/api/v2/projects/$project" "$(jq -cn --arg r "$project_repo" '{default_repository: $r}')"
   want_status 200 setup "set $project_repo as $project's default repository"
   pass setup "created the project $project, whose default repository is $project_repo"
 done
 checked() {
-  on a POST /api/v1/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
+  on a POST /api/v2/issues "$(jq -cn --arg p "$1" --argjson a "$(actor)" \
     '{project: $p, title: "The held commits driver", spec: "Results whose commits GitHub is asked about.", force: true, actor: $a}')"
   want_status 201 setup "create an issue in $1"
   checked="$(jq -er '.key' "$work/body")" || fail setup "create an issue in $1" "no key: $(body)"
@@ -323,8 +332,8 @@ for name in "${key_commits[@]}"; do record "$key" "$name"; done
 for name in "${fork_commits[@]}"; do record "$fork_key" "$name"; done
 pass setup "recorded a pass of k1 on $key at ${key_commits[*]} and on $fork_key at ${fork_commits[*]}"
 
-await_line setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
-  'msg="dispatch delivery: NATS consumer bound".* name=delivery-events( |$)'
+await_entry setup "process A's intake binds its durable" "${pid_of[a]}" "$work/process-a.log" \
+  '.message == "dispatch delivery: NATS consumer bound" and .name == "delivery-events"'
 deliver opened 97 "${sha[Y]}" open "Dispatch: $key"
 wait_value 30 "select ($(head_of 97)) || ' ' || (select (count(*) >= 1)::text from applied_deliveries where effect = 'pull_request_head')" \
   "open|${sha[Y]}|$key true" ||
@@ -336,6 +345,54 @@ fake_github "make G1 a commit GitHub no longer holds" PATCH "repos/$repo" \
   "$(jq -cn --arg g1 "${sha[G1]}" '{gone_commits: [$g1]}')"
 fake_github "clear the fake GitHub's counts" PUT requests
 pass setup "G1 is gone from $repo, and the fake's counts are cleared"
+
+if [[ "${RESULTS_COMMIT_PULLS_IDLE_ONLY:-}" == 1 ]]; then
+  begin idle-api-repairs-only-on-a-results-read
+  checked RCP
+  readonly idle_key="$checked"
+  record "$idle_key" I1
+  fake_github 'clear the receiver counts after recording the result' PUT requests
+  results a "$idle_key"
+  read_requests
+  want_asks receiver-control 1 I1
+  [[ "$(standing I1)" == other_commit ]] || miss initial-answer 'the first result must stand at another commit'
+  results a "$idle_key"
+  read_requests
+  want_asks still-held 1 I1
+  stop a
+
+  idled="$(sql_value "update commit_pull_reads set not_before = now() - interval '1 second'
+    where lower(repo) = '$repo' and sha = '${sha[I1]}' and answered
+    returning 'seeded'")"
+  [[ "$idled" == seeded ]] || fail "$row" 'expire the stored answer' "wanted one expired answer, got $idled"
+  fake_github "open #100 without delivering its webhook" PATCH "repos/$repo" \
+    "$(jq -cn --arg repo "$repo" --arg sha "${sha[I1]}" --arg issue "$idle_key" --argjson pulls "$(widgets_pulls "$key")" \
+      --slurpfile seed "$work/seed.json" '
+      {pulls: ($pulls + {"100": {head_sha:$sha, state:"open", title:"Missed webhook", head_ref:"topic-100", body:("Dispatch: " + $issue)}}),
+       commit_pulls: ($seed[0][$repo].commit_pulls + {($sha):[100]})}')"
+  DISPATCH_E2E_SERVER_ROLES=api boot b
+  await_entry "$row" 'process B starts with the API role alone' "${pid_of[b]}" "$work/process-b.log" \
+    '.message == "dispatch: roles" and .roles == "api"'
+  sleep "${RESULTS_COMMIT_PULLS_IDLE_SECONDS:-620}"
+  kill -0 "${pid_of[b]}" 2>/dev/null || fail "$row" 'observe an idle API process' 'the API process stopped during the observation'
+  read_requests
+  want_asks no-idle-receive 1 I1
+  [[ "$(sql_value "$(head_of 100)")" == absent ]] || miss no-idle-write 'the idle process already stored the missed head'
+  if [[ -n "$evidence" ]]; then cp "$work/requests.json" "$evidence/requests-idle-before-results.json"; fi
+
+  results b "$idle_key"
+  read_requests
+  want_asks requested-repair 2 I1
+  [[ "$(standing I1)" == at_basis ]] || miss repaired-answer 'the result must stand at the head of the missed pull request'
+  [[ "$(sql_value "$(head_of 100)")" == "open|${sha[I1]}|$idle_key" ]] ||
+    miss repaired-head 'the Results read did not store the missed head'
+  results b "$idle_key"
+  read_requests
+  want_asks stored-head 2 I1
+  finish
+  [[ ${#failed_rows[@]} -eq 0 ]]
+  exit
+fi
 
 boot b
 
@@ -440,9 +497,9 @@ deploy() {
   local deployed first
   deployed="$(jq -cn --arg r "$repo" --arg c "${sha[$2]}" --arg g "${3:-}" \
     '{repo: $r, program: "e2e-held", commit: $c} + (if $g == "" then {} else {generation: ($g | tonumber)} end)')"
-  on c POST /api/v1/deploys "$deployed"
+  on c POST /api/v2/deploys "$deployed"
   first="$status"
-  on c POST /api/v1/deploys "$deployed"
+  on c POST /api/v2/deploys "$deployed"
   [[ "$first" == 201 && "$status" == 200 ]] ||
     miss "$1" "the deploy at $2 answered $first, then $status: $(body); want 201, then 200"
   read_requests

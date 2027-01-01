@@ -821,3 +821,52 @@ func TestAServicePodsGrantIsOnNoPersonsList(t *testing.T) {
 		t.Errorf("service pod's live grants = %v, %v; want only %s", ids, err, *granted.GrantID)
 	}
 }
+
+// TestAMemberWhoBecameLimitedReachesNoServicesMachineLogin is two copies of the broker on one database.
+// One has Dispatch's answers about both people in its memory when the other one is told that bob became
+// limited.
+func TestAMemberWhoBecameLimitedReachesNoServicesMachineLogin(t *testing.T) {
+	t.Parallel()
+	const bob = "bob@example.com"
+	ts, _, stand := restrictedStand(t)
+	client, now := projectaccess.New(stand.URL, stand.Account, nil), time.Now()
+	client.UseClock(func() time.Time { return now })
+	client.Keep(ts.Store, nil, nil)
+	ts.deps.Enroll.Projects = client
+	service, _ := ts.mintServiceLauncherCredential(t)
+	pending := ts.insertLegacyServiceLogin(t, "WXYZ-ABCD", time.Now().Add(15*time.Minute))
+	for _, person := range []string{bob, hiddenInsider} {
+		if got := ts.machineLoginIDs(t, person); !slices.Contains(got, service) {
+			t.Fatalf("%s's list before the loss = %v; want the service login %s", person, got, service)
+		}
+	}
+
+	stand.SetMemberKind(bob, projectaccess.MemberRestricted)
+	loss := newLoss(bob, "")
+	loss.Limited = true
+	ts.loses(t, loss)
+	denies := func(person string) (int, []byte) {
+		return ts.ui(t, http.MethodPost, "/v1/credential-requests/"+pending+"/deny", map[string]any{"approver": person, "code": "WXYZ-ABCD"})
+	}
+	t.Run("the list", func(t *testing.T) {
+		if got := ts.machineLoginIDs(t, bob); slices.Contains(got, service) {
+			t.Errorf("bob's list after the loss = %v; want no service login", got)
+		}
+	})
+	t.Run("the denial", func(t *testing.T) {
+		status, body := denies(bob)
+		requireAnswered(t, "bob's denial after the loss", answerOf(t, status, body), http.StatusForbidden, "NOT_APPROVER")
+	})
+	t.Run("the revoke", func(t *testing.T) {
+		requireAnswered(t, "bob's revoke after the loss", ts.revokeMachineLoginAs(t, bob, service), http.StatusNotFound, "NOT_FOUND")
+	})
+	if got := ts.machineLoginIDs(t, hiddenInsider); !slices.Contains(got, service) {
+		t.Errorf("%s's list after bob's loss = %v; want the service login %s", hiddenInsider, got, service)
+	}
+	if status, body := denies(hiddenInsider); status != http.StatusOK {
+		t.Errorf("%s's denial after bob's loss = %d %s; want 200", hiddenInsider, status, body)
+	}
+	if got := ts.revokeMachineLoginAs(t, hiddenInsider, service); got.status != http.StatusOK {
+		t.Errorf("%s's revoke after bob's loss = %d %s; want 200", hiddenInsider, got.status, got.body)
+	}
+}

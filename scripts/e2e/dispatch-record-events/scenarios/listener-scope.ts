@@ -17,7 +17,7 @@ export async function scopeWrite(): Promise<void> {
   for (const key of projects) {
     const answer = await req(
       "POST",
-      "/api/v1/projects",
+      "/api/v2/projects",
       { cookie: sessions.alice },
       { key, name: `Scope ${key}` }
     );
@@ -27,7 +27,7 @@ export async function scopeWrite(): Promise<void> {
       (
         await must(
           "POST",
-          "/api/v1/issues",
+          "/api/v2/issues",
           { cookie: sessions.alice },
           { project: key, spec: "Scoped.\n", title: `Records of ${key}` }
         )

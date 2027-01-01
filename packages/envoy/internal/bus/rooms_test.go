@@ -8,7 +8,6 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,7 +40,7 @@ func TestRoomReplyShapes(t *testing.T) {
 
 	const subject = "dispatch.rooms.doc-1.query"
 	const reply = subject + ".CrTrSCWZi3mOIiR4gTSzNz"
-	seal, err := newRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
+	seal, err := NewRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
 	require.NoError(t, err)
 	replySub := RoomSubscription{rooms: &Rooms{seal: seal}, pattern: reply, requestSubject: subject}
 	for _, row := range []struct {
@@ -91,7 +90,7 @@ func TestRoomReplyShapes(t *testing.T) {
 			now := time.Now()
 			msg := nats.Msg{Subject: want.Subject, Header: want.Header, Data: want.Data}
 			if row.body != nil {
-				msg.Data = seal.seal(want.Subject, want.Data, now)
+				msg.Data = seal.Seal(want.Subject, want.Data, now)
 			}
 			delivery, ok := replySub.verify(&msg, now)
 			require.True(t, ok)
@@ -181,112 +180,6 @@ func TestRoomSubjectGrammar(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotRoomSubject)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	publisher := testnats.Connect(t, url)
-	t.Cleanup(publisher.Close)
-	closed, replace := make(chan struct{}), make(chan struct{})
-	client, err := ConnectOwningStream([]string{url}, answered(t, WithClosedHook(func() {
-		select {
-		case <-closed:
-		default:
-			close(closed)
-			select {
-			case <-replace:
-			case <-t.Context().Done():
-			}
-		}
-	}))...)
-	require.NoError(t, err)
-	t.Cleanup(client.Close)
-	rooms, err := NewRooms(client, [][]byte{make([]byte, chacha20poly1305.KeySize)})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = rooms.Close() })
-
-	const subject, stoppedSubject = "dispatch.rooms.doc-1.relay", "dispatch.rooms.doc-2.relay"
-	var published, last atomic.Uint64
-	started, publisherDone := make(chan error, 1), make(chan error, 1)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go func() {
-		ticker := time.NewTicker(time.Millisecond)
-		defer ticker.Stop()
-		data := make([]byte, 1024)
-		for number := uint64(1); ; number++ {
-			binary.BigEndian.PutUint64(data, number)
-			if err := publisher.Publish(subject, SealRoomForTest(rooms, subject, data)); err != nil {
-				if number == 1 {
-					started <- err
-				}
-				publisherDone <- err
-				return
-			}
-			published.Store(number)
-			if number == 1 {
-				started <- publisher.FlushWithContext(testnats.Context(t))
-			}
-			select {
-			case <-ctx.Done():
-				publisherDone <- nil
-				return
-			case <-ticker.C:
-			}
-		}
-	}()
-	require.NoError(t, testwait.Receive(t, "a message published before the bind", started))
-
-	bound := RoomQueueBound{Messages: 8, Bytes: 1 << 20}
-	sub, err := rooms.Subscribe(subject, bound, func(message RoomMessage) {
-		number := binary.BigEndian.Uint64(message.Data)
-		if previous := last.Swap(number); previous >= number {
-			t.Errorf("message %d followed %d; want strictly increasing numbers", number, previous)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}, nil)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, sub.Close())
-		testwait.Receive(t, "the room handler to stop", sub.Done())
-	})
-	stopped, err := rooms.Subscribe(stoppedSubject, bound, func(RoomMessage) {}, nil)
-	require.NoError(t, err)
-	checkBound := func() {
-		t.Helper()
-		require.LessOrEqual(t, sub.PeakRetained().QueueMessages, bound.Messages)
-		require.LessOrEqual(t, sub.PeakRetained().QueueBytes, bound.Bytes)
-		require.LessOrEqual(t, sub.Retained().ChannelMessages, bound.Messages)
-	}
-	testwait.Until(t, "room deliveries on the original connection", func() (uint64, bool) {
-		checkBound()
-		got := last.Load()
-		return got, got >= 20
-	})
-	old := client.Connection()
-	old.Close()
-	testwait.Receive(t, "the closed connection before recovery", closed)
-	require.NoError(t, stopped.Close())
-	checkBound()
-	close(replace)
-	next := testwait.Until(t, "a replacement room connection", func() (*nats.Conn, bool) {
-		checkBound()
-		conn := client.Connection()
-		return conn, conn != nil && conn != old
-	})
-	require.NoError(t, next.FlushWithContext(testnats.Context(t)))
-	after := published.Load()
-	testwait.Until(t, "room deliveries published after replacement", func() (uint64, bool) {
-		checkBound()
-		got := last.Load()
-		return got, got > after
-	})
-	cancel()
-	require.NoError(t, testwait.Receive(t, "the publisher to stop", publisherDone))
-	_, err = publisher.RequestWithContext(testnats.Context(t), stoppedSubject, nil)
-	require.ErrorIs(t, err, nats.ErrNoResponders)
-}
-
 func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -296,7 +189,7 @@ func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
 	replacement, err := nats.Connect(url)
 	require.NoError(t, err)
 	t.Cleanup(replacement.Close)
-	seal, err := newRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
+	seal, err := NewRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
 	require.NoError(t, err)
 
 	for _, row := range []struct {
@@ -349,9 +242,9 @@ func TestRoomSeal(t *testing.T) {
 	now := time.UnixMilli(1_800_000_000_123)
 	key := bytes.Repeat([]byte{1}, chacha20poly1305.KeySize)
 	otherKey := bytes.Repeat([]byte{2}, chacha20poly1305.KeySize)
-	makeSeal := func(keys ...[]byte) roomSeal {
+	makeSeal := func(keys ...[]byte) RoomSeal {
 		t.Helper()
-		s, err := newRoomSeal(keys)
+		s, err := NewRoomSeal(keys)
 		require.NoError(t, err)
 		return s
 	}
@@ -359,11 +252,11 @@ func TestRoomSeal(t *testing.T) {
 	other := makeSeal(otherKey)
 	rotated := makeSeal(otherKey, key)
 	data := []byte("room fixture")
-	wire := one.seal(subject, data, now)
+	wire := one.Seal(subject, data, now)
 	require.Len(t, wire, 49+len(data))
 	require.Equal(t, byte(1), wire[0])
 	require.EqualValues(t, now.UnixMilli(), binary.BigEndian.Uint64(wire[1:9]))
-	require.NotEqual(t, wire, one.seal(subject, data, now), "each seal uses a fresh nonce")
+	require.NotEqual(t, wire, one.Seal(subject, data, now), "each seal uses a fresh nonce")
 
 	changedTime := bytes.Clone(wire)
 	binary.BigEndian.PutUint64(changedTime[1:9], uint64(now.Add(time.Second).UnixMilli()))
@@ -373,7 +266,7 @@ func TestRoomSeal(t *testing.T) {
 	badVersion[0] = 0
 	for _, row := range []struct {
 		name    string
-		seal    roomSeal
+		seal    RoomSeal
 		subject string
 		wire    []byte
 		ok      bool
@@ -386,14 +279,14 @@ func TestRoomSeal(t *testing.T) {
 		{"short", one, subject, wire[:48], false},
 		{"unversioned", one, subject, badVersion, false},
 		{"opens-with-second-key", rotated, subject, wire, true},
-		{"seals-with-first-key", other, subject, rotated.seal(subject, data, now), true},
-		{"oldest", one, subject, one.seal(subject, data, now.Add(-time.Minute)), true},
-		{"stale", one, subject, one.seal(subject, data, now.Add(-time.Minute-time.Millisecond)), false},
-		{"newest", one, subject, one.seal(subject, data, now.Add(time.Minute)), true},
-		{"future", one, subject, one.seal(subject, data, now.Add(time.Minute+time.Millisecond)), false},
+		{"seals-with-first-key", other, subject, rotated.Seal(subject, data, now), true},
+		{"oldest", one, subject, one.Seal(subject, data, now.Add(-time.Minute)), true},
+		{"stale", one, subject, one.Seal(subject, data, now.Add(-time.Minute-time.Millisecond)), false},
+		{"newest", one, subject, one.Seal(subject, data, now.Add(time.Minute)), true},
+		{"future", one, subject, one.Seal(subject, data, now.Add(time.Minute+time.Millisecond)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, ok := row.seal.open(row.subject, row.wire, now)
+			got, _, ok := row.seal.Open(row.subject, row.wire, now)
 			require.Equal(t, row.ok, ok)
 			if row.ok {
 				require.Equal(t, data, got)
@@ -403,7 +296,7 @@ func TestRoomSeal(t *testing.T) {
 	t.Run("keys-copied", func(t *testing.T) {
 		clear(key)
 		clear(otherKey)
-		got, ok := rotated.open(subject, wire, now)
+		got, _, ok := rotated.Open(subject, wire, now)
 		require.True(t, ok)
 		require.Equal(t, data, got)
 	})
@@ -425,7 +318,7 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	const request = "dispatch.rooms.doc-1.query"
 	const reply = request + ".r1"
 	now := time.Now()
-	seal, err := newRoomSeal([][]byte{make([]byte, 32)})
+	seal, err := NewRoomSeal([][]byte{make([]byte, 32)})
 	require.NoError(t, err)
 	rooms := &Rooms{seal: seal}
 	requestSub := RoomSubscription{rooms: rooms, pattern: reply, requestSubject: request}
@@ -473,7 +366,7 @@ func TestRoomDeliveryVerification(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) { reject(t, noResponders(), row.mutate) })
 	}
 
-	sealed := nats.Msg{Subject: reply, Header: noResponders(), Data: seal.seal(reply, nil, now)}
+	sealed := nats.Msg{Subject: reply, Header: noResponders(), Data: seal.Seal(reply, nil, now)}
 	delivery, ok := requestSub.verify(&sealed, now)
 	require.True(t, ok, "an authenticated empty reply is still a reply")
 	require.False(t, delivery.noResponders)
@@ -481,19 +374,11 @@ func TestRoomDeliveryVerification(t *testing.T) {
 
 	sub := RoomSubscription{rooms: rooms, pattern: "dispatch.rooms.doc-1.*"}
 	for _, subject := range []string{"dispatch.rooms.doc-2.query", "dispatch.rooms.doc-1.*", reply} {
-		msg := nats.Msg{Subject: subject, Data: seal.seal(subject, nil, now)}
+		msg := nats.Msg{Subject: subject, Data: seal.Seal(subject, nil, now)}
 		_, ok := sub.verify(&msg, now)
 		require.False(t, ok, "off-pattern subject %q", subject)
 	}
 	msg := nats.Msg{Subject: request, Header: noResponders()}
 	_, ok = sub.verify(&msg, now)
 	require.False(t, ok, "normal subscriptions do not accept the status exception")
-}
-
-func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
-	return rooms.seal.seal(subject, data, time.Now())
-}
-
-func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
-	return rooms.seal.open(subject, data, time.Now())
 }

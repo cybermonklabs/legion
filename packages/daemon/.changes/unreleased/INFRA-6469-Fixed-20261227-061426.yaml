@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    The daemon upgrade tests seed issues and task branches using the schema from Legion v34.1.0 before starting the daemon. This changes test setup only; the daemon and its migrations are unchanged.
-time: 2026-12-27T06:14:26Z
-custom:
-    Issue: INFRA-6469

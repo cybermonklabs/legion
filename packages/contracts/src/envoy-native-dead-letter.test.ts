@@ -41,7 +41,40 @@ test("inherited identities distinguish predecessor mailboxes and retain repeat i
   expect(deadLetterIdentity(first)).toBe(deadLetterIdentity(repeat));
 });
 
-const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"];
+test("a refusal without a sender is a record in each of the three forms", () => {
+  const rows = vectors.records.filter((row) => !("sender_routing" in row.record));
+  expect(new Set(rows.map((row) => row.record.form))).toEqual(
+    new Set(["session", "role", "inherited"])
+  );
+  for (const row of rows) {
+    const got = decodeDeadLetter(row.json);
+    expect("sender_routing" in got).toBe(false);
+    expect(encodeDeadLetter(got)).toBe(row.json);
+  }
+});
+
+for (const form of ["session", "role", "inherited"]) {
+  const base = vectors.records.find((row) => row.record.form === form)?.record;
+  for (const row of vectors.reasons as {
+    name: string;
+    reason: DeadLetter["reason"];
+    refused?: string;
+  }[]) {
+    test(`the ${form} form ${row.refused === undefined ? "keeps" : "refuses"} ${row.name}`, () => {
+      const letter = { ...base, reason: row.reason } as DeadLetter;
+      const body = JSON.stringify(letter);
+      if (row.refused === undefined) {
+        expect(decodeDeadLetter(body).reason).toEqual(row.reason);
+        expect(decodeDeadLetter(encodeDeadLetter(letter)).reason).toEqual(row.reason);
+        return;
+      }
+      expect(refusalOf(() => decodeDeadLetter(body))).toEndWith(row.refused);
+      expect(refusalOf(() => encodeDeadLetter(letter))).toEndWith(row.refused);
+    });
+  }
+}
+
+const HOLDER_KEYS = ["holder", "holder_epoch"];
 
 function vectorNamed(name: string): { record: Record<string, unknown>; identity: string } {
   const row = vectors.records.find((candidate) => candidate.name === name);
@@ -61,17 +94,17 @@ describe("TestRoleDeadLetterVectors", () => {
     recipients: { name: string; json: string; reason: string }[];
   };
 
-  test("each role-form record carries its holder pair, which its identity leaves out", () => {
+  test("each role-form record carries its holder and the holder's epoch, which its identity leaves out", () => {
     const roles = vectors.records.filter((row) => row.record.form === "role");
     expect(roles.length).toBeGreaterThanOrEqual(3);
     for (const row of roles) {
       const got = decodeDeadLetter(row.json);
       if (got.form !== "role") throw new Error(`${row.name} decodes as the ${got.form} form`);
       const record: Record<string, unknown> = row.record;
-      expect<unknown>({
+      expect<unknown>({ name: row.name, holder: [got.holder, got.holder_epoch] }).toEqual({
         name: row.name,
-        holder: [got.holder, got.holder_generation, got.holder_epoch],
-      }).toEqual({ name: row.name, holder: HOLDER_KEYS.map((key) => record[key]) });
+        holder: HOLDER_KEYS.map((key) => record[key]),
+      });
       expect(HOLDER_KEYS.every((key) => record[key] !== undefined)).toBe(true);
       expect(Object.keys(JSON.parse(deadLetterIdentity(got)))).toEqual([
         "mailbox_stream_id",
@@ -81,7 +114,7 @@ describe("TestRoleDeadLetterVectors", () => {
     }
   });
 
-  test("two records of one copy that differ only in the holder pair have one identity", () => {
+  test("two records of one copy that differ only in the holder and its epoch have one identity", () => {
     const [first, second] = role.one_copy.map(vectorNamed);
     expect(without(first?.record, HOLDER_KEYS)).toEqual(without(second?.record, HOLDER_KEYS));
     expect(HOLDER_KEYS.map((key) => first?.record[key])).not.toEqual(

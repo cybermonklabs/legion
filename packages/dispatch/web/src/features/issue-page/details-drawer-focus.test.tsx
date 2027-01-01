@@ -1,10 +1,15 @@
 import { expect, test } from "bun:test";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, type RenderResult, render, screen } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
+import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressInputMethodKey } from "../../__tests__/input-method-keys";
+import { openChoices } from "../../__tests__/issue-picks";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
@@ -16,7 +21,15 @@ function Controls(): ReactNode {
   const details = useMarginDrawer();
   return (
     <>
-      <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+      <IssueIdentityRow
+        actions={[]}
+        ancestors={[]}
+        issueKey={issue.key}
+        note={null}
+        project={issue.project}
+        title={issue.title}
+        titleGone={false}
+      />
       <button
         onClick={() => details?.setOpen(!details.open, "reader")}
         onMouseDown={(event) => event.preventDefault()}
@@ -36,6 +49,15 @@ function renderBesideDetails(): RenderResult {
           <Controls />
           <textarea aria-label="Your answer" />
           <button type="button">Elsewhere</button>
+          <Select defaultValue="Todo">
+            <SelectTrigger aria-label="Step">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup aria-label="Step">
+              <SelectItem value="Todo">Todo</SelectItem>
+              <SelectItem value="Testing">Testing</SelectItem>
+            </SelectPopup>
+          </Select>
         </DetailsDrawerShell>
       </QueryClientProvider>
     </MemoryRouter>
@@ -93,6 +115,56 @@ test("opening Details on the new page without the control's request puts the foc
     restoreMatchMedia();
   }
 });
+
+test("an Escape in a list beside Details closes the list alone, and one on its button leaves Details open", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = renderBesideDetails();
+  try {
+    const details = await screen.findByTestId("desktop-margin-shell");
+    await user.click(screen.getByTestId("issue-details-control"));
+    expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+    const step = screen.getByRole("combobox", { name: "Step" });
+    await openChoices(user, step);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(step).toHaveAttribute("aria-expanded", "false"));
+    expect(details.hasAttribute("hidden"), "Escape in the open list closed Details").toBe(false);
+    expect(step).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(details.hasAttribute("hidden"), "Escape on the list's button closed Details").toBe(
+      false
+    );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test.each(COMPOSITION_MARKS)(
+  "an Escape that an input method takes on a row of an open list, marked by %s, leaves the list and Details open",
+  async (_mark, marked) => {
+    const user = userEvent.setup();
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const view = renderBesideDetails();
+    try {
+      const details = await screen.findByTestId("desktop-margin-shell");
+      await user.click(screen.getByTestId("issue-details-control"));
+      expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);
+      const step = screen.getByRole("combobox", { name: "Step" });
+      const row = within(await openChoices(user, step)).getByRole("option", { name: "Todo" });
+      await waitFor(() => expect(row).toHaveFocus());
+      const leftToInputMethod = pressInputMethodKey(row, "Escape", marked);
+      await afterFrameAndTasks();
+      expect(details.hasAttribute("hidden"), "that Escape closed Details").toBe(false);
+      expect(step).toHaveAttribute("aria-expanded", "true");
+      expect(row).toHaveFocus();
+      expect(leftToInputMethod).toBe(true);
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);
 
 test("the shell keeps only this following's reader close, through owner invalidation and automatic continuation", () => {
   const held: { drawer?: MarginDrawer; following?: string; navigate?: NavigateFunction } = {};

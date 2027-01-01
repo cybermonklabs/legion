@@ -15,7 +15,6 @@ const GUIDES = [
   "AGENTS.md",
   "CONTRIBUTING.md",
   "scripts/e2e/README.md",
-  "docs/kubernetes.md",
   "docs/testing.md",
 ];
 const TESTING = "docs/testing";
@@ -59,13 +58,30 @@ function guideFiles() {
 
 const ROLLBACKS = "docs/rollbacks";
 
-function architectureFiles() {
-  const packages = readdirSync(resolve(REPO_ROOT, "packages"), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `packages/${entry.name}/ARCHITECTURE.md`)
-    .filter((file) => existsSync(resolve(REPO_ROOT, file)))
+const UNWALKED = new Set([".git", ".jj", ".lake", ".worktrees", "node_modules"]);
+
+function walkArchitectureFiles(directory = "."): string[] {
+  return readdirSync(resolve(REPO_ROOT, directory), { withFileTypes: true })
+    .flatMap((entry) => {
+      const path = directory === "." ? entry.name : `${directory}/${entry.name}`;
+      if (entry.isDirectory()) return UNWALKED.has(entry.name) ? [] : walkArchitectureFiles(path);
+      return entry.name === "ARCHITECTURE.md" ? [path] : [];
+    })
     .sort();
-  return ["ARCHITECTURE.md", ...packages];
+}
+
+function architectureFiles() {
+  const manifest = resolve(import.meta.dir, "architecture-guides.json");
+  if (existsSync(manifest)) return JSON.parse(readFileSync(manifest, "utf8")) as string[];
+  if (!existsSync(resolve(REPO_ROOT, ".git"))) return walkArchitectureFiles();
+
+  const result = Bun.spawnSync(["git", "ls-files", "-z", "--", ":(glob)**/ARCHITECTURE.md"], {
+    cwd: REPO_ROOT,
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(`Cannot list tracked architecture files: ${result.stderr.toString()}`);
+  }
+  return result.stdout.toString().split("\0").filter(Boolean);
 }
 
 function run(args: string[]) {
@@ -106,6 +122,7 @@ test("the rollback files keep the layout", () => {
 test("the architecture files keep the layout", () => {
   const files = architectureFiles();
   expect(files.length).toBeGreaterThan(1);
+  expect(files).toContain("ARCHITECTURE.md");
   const { exitCode, stdout, stderr } = run(files);
   expect(stdout).toBe("");
   expect(stderr).toBe("");
@@ -114,7 +131,6 @@ test("the architecture files keep the layout", () => {
 
 test("runbook links to Kubernetes and rollback procedures resolve", () => {
   const sources = [
-    "docs/kubernetes.md",
     ...kubernetesGuideFiles(),
     ...markdownFiles(REPO_ROOT, ROLLBACKS),
   ];

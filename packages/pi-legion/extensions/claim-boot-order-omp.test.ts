@@ -12,6 +12,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   ompRoot,
   type Request,
   sendRelayFrame,
@@ -24,7 +25,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { connect, headers, StringCodec } from "nats";
+import { headers } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 
 const omp = process.env.LEGION_TEST_OMP;
@@ -54,6 +56,18 @@ const BOOT_TOKEN = fixtureSecret("boot");
 const TASK = "Legion task: implement INFRA-1573 and report.";
 
 const COLD_PANE_GUARD_MS = 300_000;
+
+// The Envoy outage a worker starts into has three stages: Envoy refuses, then does not
+// answer, then answers 503. The worker's own registration retries ask Envoy too, so a count of
+// requests does not say which stage the claim met. The outage goes on to its next stage only
+// when the claim reports that it met the present one.
+const OUTAGE_STAGES = [
+  { stage: "refused", met: "ECONNREFUSED" },
+  { stage: "unanswered", met: "TimeoutError" },
+  { stage: "starting", met: "service starting" },
+] as const;
+const OUTAGE_STAGE_HEADER = "x-claim-boot-order-outage-stage";
+const UNANSWERED_MS = 500;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -128,6 +142,7 @@ async function startWorker(options: {
   readonly resetBeforeWrite?: boolean;
   readonly conditional503?: boolean;
   readonly firstRegistrationRefusedAt?: string;
+  readonly envoyOutageAt?: string;
   readonly daemonURL?: string;
   readonly onDeregister?: (session: string) => void;
   readonly onFirstReady?: () => Promise<void>;
@@ -150,10 +165,10 @@ async function startWorker(options: {
   );
 
   const kept = `KEPT-${randomUUID().slice(0, 8)}`;
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the relay frames");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
-  const codec = StringCodec();
+  const encoder = new TextEncoder();
   let receipt: Promise<unknown> | undefined;
   let relayedSeq = 0;
   const handOver = (sid: string): void => {
@@ -166,7 +181,7 @@ async function startWorker(options: {
       sessionID: sid,
       subject: `notifications.agent.${sid}`,
       seq: relayedSeq,
-      payload: codec.encode(
+      payload: encoder.encode(
         JSON.stringify({
           event_id: `evt-${key}`,
           source: "envoy",
@@ -250,6 +265,18 @@ async function startWorker(options: {
       return new Response(null, { status: 204 });
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
+    if (url.pathname === "/v1/interests/subscribe" && options.envoyOutageAt !== undefined) {
+      if (options.takeover) roleHolder = "ses_other";
+      const stage = request.headers.get(OUTAGE_STAGE_HEADER);
+      if (stage === "unanswered") {
+        const gaveUp = Promise.withResolvers<void>();
+        request.signal.addEventListener("abort", () => gaveUp.resolve(), { once: true });
+        await gaveUp.promise;
+      }
+      if (stage === "unanswered" || stage === "starting") {
+        return Response.json({ error: "service starting" }, { status: 503 });
+      }
+    }
     if (url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder") {
       claimCount++;
       claimPaths.push(url.pathname);
@@ -328,6 +355,40 @@ globalThis.fetch = async (input, init) => {
     await Bun.write(${JSON.stringify(refusalFile)}, String(error.code));
     throw error;
   }
+};
+`
+    );
+  }
+
+  if (options.envoyOutageAt !== undefined) {
+    preload = bunOptionsPath(path.join(root, "envoy-outage.js"));
+    await writeFile(
+      preload,
+      `const fetchOnWire = globalThis.fetch;
+const logOnConsole = console.error;
+const stages = ${JSON.stringify(OUTAGE_STAGES)};
+let now = 0;
+console.error = (...args) => {
+  logOnConsole(...args);
+  const line = args.map(String).join(" ");
+  if (
+    now < stages.length &&
+    line.includes(${JSON.stringify(`claim of Envoy role ${CLAIM_TOKEN}`)}) &&
+    line.includes(stages[now].met)
+  )
+    now += 1;
+};
+globalThis.fetch = (input, init) => {
+  if (String(input) !== ${JSON.stringify(`${base}/v1/interests/subscribe`)})
+    return fetchOnWire(input, init);
+  const stage = stages[now]?.stage;
+  if (stage === undefined) return fetchOnWire(input, init);
+  if (stage === "refused") return fetchOnWire(${JSON.stringify(options.envoyOutageAt)}, init);
+  const headers = new Headers(init?.headers);
+  headers.set(${JSON.stringify(OUTAGE_STAGE_HEADER)}, stage);
+  if (stage !== "unanswered") return fetchOnWire(input, { ...init, headers });
+  const signals = [AbortSignal.timeout(${UNANSWERED_MS}), init?.signal].filter(Boolean);
+  return fetchOnWire(input, { ...init, headers, signal: AbortSignal.any(signals) });
 };
 `
     );
@@ -707,4 +768,36 @@ test.skipIf(skip)(
     );
   },
   300_000
+);
+
+test.skipIf(skip)(
+  "a worker that starts while Envoy refuses, then does not answer, then answers 503 stays alive and claims its role once, unless another session took it meanwhile",
+  async () => {
+    useRowGuard(60_000);
+    const outage = {
+      boundMs: 0,
+      retryFirstDelayMs: RETRY_FIRST_DELAY_MS,
+      envoyOutageAt: refusingOrigin(),
+    };
+    const [worker, contested] = await Promise.all([
+      startWorker(outage),
+      startWorker({ ...outage, takeover: true }),
+    ]);
+    await worker.roleClaimedAt();
+    expect(worker.claimCount()).toBe(1);
+    expect(worker.holder()).not.toBe("");
+    process.kill(worker.pid, 0);
+
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimPaths()).toEqual(["/v1/roles/set-if-holder"]);
+    expect(contested.holder()).toBe("ses_other");
+
+    const failedTries = (await worker.stderrAtExit())
+      .split("\n")
+      .filter((line) => line.includes(`claim of Envoy role ${CLAIM_TOKEN}`));
+    for (const { met } of OUTAGE_STAGES) {
+      expect(failedTries).toContainEqual(expect.stringContaining(met));
+    }
+  },
+  60_000
 );

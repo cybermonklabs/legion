@@ -266,6 +266,26 @@ func stopDuringBootCall(t *testing.T, calls *bootCallRecorder, call string, boun
 
 const outboxLock = "lock table outbox in access exclusive mode"
 
+func awaitHeldCatchUpRead(t *testing.T, pool *store.Pool, done <-chan error, logs *syncBuffer, lock *testLock) lockWaiter {
+	t.Helper()
+	ctx := testwait.Context(t)
+	return testwait.Until(t, "the boot's read of the held catch-ups to wait on the outbox lock", func() (lockWaiter, bool) {
+		if logLine(logs.String(), "legion daemon started") != "" {
+			t.Fatalf("the daemon started while the outbox was locked, before reading its held catch-ups; log:\n%s", logs)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run returned %v before the held catch-up read waited on the outbox lock; log:\n%s", err, logs)
+		default:
+		}
+		read, waiting, err := waiterOn(ctx, pool, heldCatchUpsRead, lock)
+		if err != nil {
+			t.Fatalf("read whether the daemon's held catch-up read is waiting: %v", err)
+		}
+		return read, waiting
+	})
+}
+
 func heldCatchUpsRestoreBound(write time.Duration) time.Duration {
 	return replayAcquire + write + pg.CommitSettleBound
 }
@@ -278,7 +298,7 @@ func TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBou
 	b := bootRow(t, cfg, heldCatchUpOverrides(rt), heldCatchUpsRestoreCall, bound)
 
 	lock := rt.lock.hold(t, st.Pool().Config(), b.done, b.logs, "the table outbox", outboxLock)
-	read := awaitWaiter(t, st.Pool(), b.done, b.logs, "the boot's read of the held catch-ups", heldCatchUpsRead, lock)
+	read := awaitHeldCatchUpRead(t, st.Pool(), b.done, b.logs, lock)
 	t.Logf("the boot's read of the held catch-ups waits on the lock on %s from %s: %s", lock.what, read.began.UTC().Format(time.RFC3339Nano), read.query)
 	deadline := read.began.Add(bound)
 	ended, cut := read.awaitWaitEnd(t, st.Pool(), deadline.Add(2*time.Second))
@@ -302,7 +322,7 @@ func TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce(t *testing
 	cancel, done, logs := runLogging(t, cfg, o)
 
 	lock := rt.lock.hold(t, st.Pool().Config(), done, logs, "the table outbox", outboxLock)
-	read := awaitWaiter(t, st.Pool(), done, logs, "the boot's read of the held catch-ups", heldCatchUpsRead, lock)
+	read := awaitHeldCatchUpRead(t, st.Pool(), done, logs, lock)
 	stopDuringBootCall(t, calls, heldCatchUpsRestoreCall, heldCatchUpsRestoreBound(bootTimeout), cancel, done, logs)
 	if waits, err := read.stillWaits(testwait.Context(t), st.Pool()); err != nil {
 		t.Fatalf("read whether the boot's read of the held catch-ups still waits on the outbox's lock: %v", err)
@@ -833,16 +853,6 @@ func TestBootBudgetEachClaimStepCallEndsAtItsOwnBound(t *testing.T) {
 			b := bootRow(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}), restoreWriteCall(token), bound)
 			ended := b.statementEnd(t, st.Pool(), "the restore's write of "+string(token), "%", lock)
 			b.requireFailedAtBound(t, ended, lock, "put claim "+string(token)+": ")
-		}},
-		{"4", "ask live pause stops", func(t *testing.T) {
-			cfg := workflowConfig(t, workflowNATS(t))
-			project, issue := claimProjectOf(t, cfg), cfg.Project+"-901"
-			putClaim(t, cfg, earlierBootClaim(project, projectTokens(t, project)(issue, claim.RoleImplementer), issue, "ses_live", supervise.StateIdle, 1))
-			st := openTestStore(t, cfg)
-			pause := openPause(t, st, cfg)
-			b, lock := workflowRowBoot(t, cfg, st, askLivePauseStopsCall, bound, "the table project_pause_stops", "lock table project_pause_stops in access exclusive mode")
-			ended := b.statementEnd(t, st.Pool(), "the boot's ask of the live claims' stops", "%from project_pause_stops where pause_id = $1 and claim = $2%", lock)
-			b.requireFailedAtBound(t, ended, lock, fmt.Sprintf("ask the stops of pause %d: ", pause))
 		}},
 		{"5", "expedite pause stops", func(t *testing.T) {
 			cfg := workflowConfig(t, workflowNATS(t))

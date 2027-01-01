@@ -1,0 +1,20 @@
+# nats-proof-writes-again-after-a-refused-write: a run whose write was refused writes its proof once more over the ConfigMap of then, though another run began after it had looked at its mark.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreNotProvedWhereAnotherRunBeginsAfterTheLook
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -233,7 +233,13 @@
+ 	}
+ 	data := maps.Clone(object.Data)
+ 	data[LayoutKey] = digest
+-	if _, err := proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data}); err != nil {
++	_, err = proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})
++	if err != nil {
++		if object, err = proofs.Get(ctx); err == nil {
++			_, err = proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})
++		}
++	}
++	if err != nil {
+ 		return fmt.Errorf("natsproof: write the proof to %s: %w", ProofsConfigMap, err)
+ 	}
+ 	return nil

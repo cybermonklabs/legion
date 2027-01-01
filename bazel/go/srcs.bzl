@@ -9,7 +9,8 @@ them), which the test's copy of its declared files must hold for the host go to 
 compiles nothing: only the source files are its outputs. The test also holds //:go_work, the
 workspace and module files the host go reads.
 
-A wrapped go_test is named by its public label, whose data directly holds the inner Go test.
+A wrapped go_test is named by its public label, one with shards by that of its first shard, whose
+data directly holds the inner Go test.
 bazel/go/inner_archive.bzl's aspect takes that test's GoArchive, as for a direct Go test
 dependency.
 
@@ -41,14 +42,7 @@ def _go_srcs_impl(ctx):
     if missing:
         fail("go_srcs: the deps of %s build with no package of another module %s" % (ctx.label, ", ".join(missing)))
     files = depset(files)
-    return [
-        DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files)),
-        OutputGroupInfo(go_validation = depset(transitive = [
-            dep[OutputGroupInfo]._validation
-            for dep in ctx.attr.deps
-            if OutputGroupInfo in dep and hasattr(dep[OutputGroupInfo], "_validation")
-        ])),
-    ]
+    return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
 
 go_srcs = rule(
     implementation = _go_srcs_impl,

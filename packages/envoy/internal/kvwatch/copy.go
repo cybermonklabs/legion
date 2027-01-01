@@ -6,20 +6,21 @@ import (
 )
 
 type Copy[V any] struct {
-	rows      Rows[V]
-	entries   map[string]V
-	revisions map[string]uint64
-	marks     marks
-	readEpoch uint64
-	taken     map[string]uint64
-	begun     uint64
+	rows           Rows[V]
+	entries        map[string]V
+	revisions      map[string]uint64
+	decodedCreated map[string]int64
+	marks          marks
+	readEpoch      uint64
+	unread         *unreadKeys
 }
 
 type Rows[V any] struct {
-	Decode  func(entry Entry) (value V, keep bool, err error)
-	Stored  func(key string, value, previous V, replaced bool)
-	Removed func(key string, value V)
-	Swept   func(key string, value V)
+	Decode            func(entry Entry) (value V, keep bool, err error)
+	DecodesEntryAlone bool
+	Stored            func(key string, value, previous V, replaced bool)
+	Removed           func(key string, value V)
+	Swept             func(key string, value V)
 }
 
 type Outcome uint8
@@ -54,6 +55,7 @@ func (c *Copy[V]) Remove(key string) {
 func (c *Copy[V]) Forget(key string) {
 	delete(c.entries, key)
 	delete(c.revisions, key)
+	delete(c.decodedCreated, key)
 }
 
 func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
@@ -61,32 +63,35 @@ func (c *Copy[V]) FenceLen() int { return len(c.revisions) }
 func (c *Copy[V]) BeginRead(read Read) {
 	c.marks.begin()
 	c.readEpoch = read.Epoch
+	c.unread = read.unread
 	if read.Recreated {
 		clear(c.revisions)
+		clear(c.decodedCreated)
 	}
-	for key, at := range c.taken {
-		if at >= read.StreamRead && c.revisions[key] > read.LastSeq {
-			c.marks.mark(key)
-		}
-	}
-	c.begun = max(c.begun, read.StreamRead)
-	maps.DeleteFunc(c.taken, func(_ string, at uint64) bool { return at <= c.begun })
 }
 
 func (c *Copy[V]) Delivered(entry Entry) error {
 	c.marks.mark(entry.Key)
+	if c.holdsDecoded(entry) {
+		return nil
+	}
 	_, err := c.apply(entry)
 	return err
 }
 
 func (c *Copy[V]) CompleteRead() {
+	for _, key := range c.unread.list() {
+		c.marks.mark(key)
+	}
 	removed := c.rows.Swept
 	if removed == nil {
 		removed = c.rows.Removed
 	}
 	sweep(&c.marks, c.entries, removed)
 	sweep(&c.marks, c.revisions, nil)
+	sweep(&c.marks, c.decodedCreated, nil)
 	c.marks.end()
+	c.unread = nil
 }
 
 func (c *Copy[V]) Put(w *Watcher, epoch uint64, key string, value V, revision uint64) Outcome {
@@ -97,7 +102,6 @@ func (c *Copy[V]) Put(w *Watcher, epoch uint64, key string, value V, revision ui
 		return Fenced
 	}
 	c.store(key, value, revision)
-	c.stamp(w, key)
 	return Applied
 }
 
@@ -105,11 +109,7 @@ func (c *Copy[V]) Apply(w *Watcher, epoch uint64, entry Entry) (Outcome, error) 
 	if !c.current(w, epoch, entry.Key) {
 		return Dropped, nil
 	}
-	outcome, err := c.apply(entry)
-	if outcome == Applied {
-		c.stamp(w, entry.Key)
-	}
-	return outcome, err
+	return c.apply(entry)
 }
 
 func (c *Copy[V]) Evict(w *Watcher, epoch uint64, key string, revision uint64) Outcome {
@@ -120,7 +120,6 @@ func (c *Copy[V]) Evict(w *Watcher, epoch uint64, key string, revision uint64) O
 		return Fenced
 	}
 	c.evict(key, revision)
-	c.stamp(w, key)
 	return Applied
 }
 
@@ -139,17 +138,17 @@ func (c *Copy[V]) current(w *Watcher, epoch uint64, key string) bool {
 	return true
 }
 
-func (c *Copy[V]) stamp(w *Watcher, key string) {
-	if at := w.StreamReads(); at > c.begun {
-		if c.taken == nil {
-			c.taken = map[string]uint64{}
-		}
-		c.taken[key] = at
-	}
-}
-
 func (c *Copy[V]) fenced(key string, revision uint64) bool {
 	return revision < c.revisions[key]
+}
+
+func (c *Copy[V]) holdsDecoded(entry Entry) bool {
+	created, decoded := c.decodedCreated[entry.Key]
+	if entry.Op != OpPut || !decoded || created != entry.Created.UnixNano() || c.revisions[entry.Key] != entry.Revision {
+		return false
+	}
+	_, held := c.entries[entry.Key]
+	return held
 }
 
 func (c *Copy[V]) apply(entry Entry) (Outcome, error) {
@@ -166,6 +165,12 @@ func (c *Copy[V]) apply(entry Entry) (Outcome, error) {
 		return Applied, err
 	}
 	c.store(entry.Key, value, entry.Revision)
+	if c.rows.DecodesEntryAlone {
+		if c.decodedCreated == nil {
+			c.decodedCreated = map[string]int64{}
+		}
+		c.decodedCreated[entry.Key] = entry.Created.UnixNano()
+	}
 	return Applied, nil
 }
 
@@ -199,4 +204,5 @@ func (c *Copy[V]) setRevision(key string, revision uint64) {
 		c.revisions = map[string]uint64{}
 	}
 	c.revisions[key] = revision
+	delete(c.decodedCreated, key)
 }

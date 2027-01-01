@@ -121,10 +121,17 @@ type Body struct {
 	Fields  string
 }
 
+// Found is what the search for a question answers. Incomplete says that Dispatch can hold items
+// the search missed.
+type Found struct {
+	Hits       []Hit
+	Incomplete bool
+}
+
 type Request struct {
 	Words     string
 	Page      string
-	Search    func(ctx context.Context, q string) ([]Hit, error)
+	Search    func(ctx context.Context, q string) (Found, error)
 	Bodies    func(ctx context.Context, hits []Hit) (map[string]Body, error)
 	Named     func(ctx context.Context, keys []string) ([]Hit, error)
 	OnOutcome func(Outcome) error
@@ -155,7 +162,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		run.tellUsage()
 	}()
 	deadline := started.Add(contracts.GoingRunWindow)
-	items, err := run.search(ctx, request.Words)
+	items, incomplete, err := run.search(ctx, request.Words)
 	run.steps.seedingSearch(started, time.Now())
 	if err != nil {
 		return run.send(Fault(run.readFault(ctx, err)))
@@ -165,7 +172,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	answering, stopCalls := context.WithCancel(ctx)
 	defer stopCalls()
 	run.stop = stopCalls
-	run.input = run.ask(items)
+	run.input = run.ask(items, incomplete)
 	call := agentloop.Request{
 		Model:       a.paced(run),
 		System:      answerRules,
@@ -549,7 +556,7 @@ func readFaultCode(ctx context.Context, err error) string {
 	if isDeadline(ctx, err) {
 		return contracts.GoingErrorServerBusy
 	}
-	return contracts.GoingErrorAnswerFailed
+	return contracts.GoingErrorSearchFailed
 }
 
 func isDeadline(ctx context.Context, err error) bool {

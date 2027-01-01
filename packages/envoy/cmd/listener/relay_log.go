@@ -16,6 +16,7 @@ const (
 	relayEventStart             = "relay_start"
 	relayEventRunReplaced       = "run_replaced"
 	relayEventConsumerRecreated = "consumer_recreated"
+	relayEventBoundaryRaised    = "boundary_raised"
 	relayEventForget            = "forget"
 	relayEventEnd               = "relay_end"
 )
@@ -140,10 +141,12 @@ func relayEndCause(reason relayCancelReason) string {
 		return "not_ours"
 	case relayCancelSessionGone:
 		return "session_gone"
-	case relayCancelBindingLost:
+	case relayCancelTermEnded:
 		return "binding_lost"
 	case relayCancelListenerStopping:
 		return "listener_stopping"
+	case relayCancelPathElsewhere:
+		return "path_elsewhere"
 	}
 	return relayCauseOther
 }
@@ -179,8 +182,10 @@ func (l *relayLog) bind(e *bindEvidence) {
 	if read := e.read; read != nil && read.found {
 		attrs = append(attrs,
 			slog.Bool("holder_push_bound", read.pushBound),
-			slog.String("holder_deliver_subject", read.deliverSubject),
-			slog.Time("holder_created", read.created))
+			slog.String("holder_deliver_subject", read.deliverSubject))
+		if !read.created.IsZero() {
+			attrs = append(attrs, slog.Time("holder_created", read.created))
+		}
 	}
 	attrs = append(attrs,
 		slog.String("deliver_subject", e.deliverSubject),
@@ -232,11 +237,24 @@ func (l *relayLog) runReplaced(sessionID, relayID, runID string, cause runReplac
 	l.write(relayEventRunReplaced, append(relayIDs(sessionID, relayID, runID), slog.String("cause", listedCause(string(cause), runReplacedCauses)))...)
 }
 
-func (l *relayLog) consumerRecreated(sessionID, relayID, runID string, lastSeq, boundary uint64) {
+func (l *relayLog) consumersRecreated(recreations []relayRecreation) {
 	if l == nil {
 		return
 	}
-	l.write(relayEventConsumerRecreated, append(relayIDs(sessionID, relayID, runID),
+	for _, r := range recreations {
+		l.boundaryRead(relayEventConsumerRecreated, r.sessionID, r.relayID, r.runID, r.lastSeq, r.boundary)
+	}
+}
+
+func (l *relayLog) boundaryRaised(r relayStartRecord, boundary uint64) {
+	if l == nil {
+		return
+	}
+	l.boundaryRead(relayEventBoundaryRaised, r.sessionID, r.relayID, r.runID, r.lastSeq, boundary)
+}
+
+func (l *relayLog) boundaryRead(event, sessionID, relayID, runID string, lastSeq, boundary uint64) {
+	l.write(event, append(relayIDs(sessionID, relayID, runID),
 		slog.Uint64("last_seq", lastSeq), slog.Uint64("boundary", boundary))...)
 }
 

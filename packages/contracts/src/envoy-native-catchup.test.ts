@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { utf8Bytes } from "./dispatch-text-rules";
 import {
   acceptFrameMailbox,
   buildInheritedReadAnswer,
@@ -9,55 +8,29 @@ import {
   decodeInheritedReadRequest,
   decodePredecessorMail,
   decodeProgressReport,
-  decodeRoleCatchupAnswer,
-  decodeRoleCatchupRequest,
   encodeInheritedReadAnswer,
   encodeInheritedReadRequest,
   encodePredecessorMail,
   encodeProgressReport,
-  encodeRoleCatchupAnswer,
-  encodeRoleCatchupRequest,
   type FrameAcceptanceContext,
   type InheritedReadAnswer,
   type InheritedReadRequest,
   inheritedReadPageTake,
   type PredecessorSeq,
   progressReportWithin,
-  type RoleCatchupRequest,
 } from "./envoy-native-catchup";
-import { gapRangeDigest, SEQUENCE_MAX } from "./envoy-native-digest";
 import {
-  buildRoleCopyHeader,
   buildServiceFrame,
   decodeFrame,
   decodeRestoredThrough,
-  encodeHeaderBlock,
   encodeRestoredThrough,
   type FrameRefusal,
-  headerBlockBytes,
-  JSON_SEQUENCE_MAX,
   type NativeHeaders,
-  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
-  PROJECT_KEY_MAX_BYTES,
-  ROLE_COPY_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_MAX_BYTES,
-  SESSION_CONTEXTS_HEADER,
-  SESSION_CONTEXTS_MAX_IDS,
-  STORED_READ_PAGE_MAX_ITEMS,
-  STREAM_ID_MAX_BYTES,
-  serviceFrameMaxBytes,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
-import {
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_ROLE_MAILBOX_PREFIX,
-  roleCatchupSubject,
-  roleMailboxSubject,
-} from "./envoy-native-subjects";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
-import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 function read<T>(name: string): T {
   return JSON.parse(
@@ -101,14 +74,6 @@ interface FrameVector {
   headers: NativeHeaders;
   frame: unknown;
 }
-interface RoleRequestVector {
-  request: string;
-  project: string;
-  role: string;
-  position: string;
-  max_frames: number;
-  max_bytes: number;
-}
 
 const inherited = read<{
   progress_reports: { name: string; report: EntryVector[]; encoded: string }[];
@@ -149,7 +114,6 @@ const inherited = read<{
     name: string;
     context: {
       session: string;
-      role_mailboxes: string[];
       pending: FrameAcceptanceContext["pending"] | null;
     };
     headers: NativeHeaders;
@@ -157,25 +121,6 @@ const inherited = read<{
     accepted?: boolean;
   }[];
 }>("inherited-read");
-const role = read<{
-  requests: {
-    name: string;
-    session: string;
-    context: string;
-    subject: string;
-    request: RoleRequestVector;
-    encoded: string;
-  }[];
-  request_refusals: RefusalVector[];
-  frames: FrameVector[];
-  answers: { name: string; encoded: string; answer: unknown }[];
-  answer_refusals: RefusalVector[];
-  page_bounds: {
-    requests: { name: string; request: RoleRequestVector; encoded: string }[];
-    request_refusals: RefusalVector[];
-    answers: { name: string; request: RoleRequestVector; encoded: string; answer: unknown }[];
-  };
-}>("role-catchup");
 const restored = read<{
   restored_through: {
     name: string;
@@ -196,9 +141,6 @@ function request(value: RequestVector): InheritedReadRequest {
 function answer(value: AnswerVector): InheritedReadAnswer {
   return { ...value, covered: entries(value.covered) };
 }
-function roleRequest(value: RoleRequestVector): RoleCatchupRequest {
-  return { ...value, position: BigInt(value.position) };
-}
 function asVector(value: unknown): unknown {
   return JSON.parse(
     JSON.stringify(value, (_key, item) => (typeof item === "bigint" ? item.toString() : item))
@@ -208,7 +150,6 @@ function asVector(value: unknown): unknown {
 function checkFrame(vector: FrameVector) {
   const input = vector.input;
   const built = buildServiceFrame({
-    kind: "catchup",
     stored: {
       subject: input.stored.subject,
       sequence: BigInt(input.stored.sequence),
@@ -401,7 +342,7 @@ describe("TestInheritedReadVectors", () => {
 
 describe("TestInheritedReadFrameAcceptanceVectors", () => {
   test("each accepted or refused mailbox matches its committed outcome", () => {
-    expect(inherited.acceptance.length).toBeGreaterThanOrEqual(13);
+    expect(inherited.acceptance.length).toBeGreaterThanOrEqual(10);
     for (const vector of inherited.acceptance) {
       const decoded = decodeFrame(vector.headers, new Uint8Array(0));
       if (vector.refused !== undefined) {
@@ -412,16 +353,11 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
       if (vector.accepted === undefined) throw new Error("an acceptance vector has no verdict");
       const context: FrameAcceptanceContext = {
         session: vector.context.session,
-        roleMailboxes: vector.context.role_mailboxes,
         ...(vector.context.pending === null ? {} : { pending: vector.context.pending }),
       };
       expect(acceptFrameMailbox(decoded.value, context), vector.name).toBe(vector.accepted);
-      if (
-        vector.accepted &&
-        decoded.value.mailbox_session !== undefined &&
-        decoded.value.mailbox_session !== context.session
-      ) {
-        expect(acceptFrameMailbox({ ...decoded.value, kind: "role" }, context)).toBe(false);
+      if (vector.accepted && decoded.value.mailbox_session !== context.session) {
+        expect(acceptFrameMailbox({ ...decoded.value, kind: "republished" }, context)).toBe(false);
       }
     }
     const accepted = inherited.acceptance[0];
@@ -432,191 +368,6 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
     const withoutSubject = (headers: NativeHeaders) =>
       headers.filter(([name]) => name !== "Nats-Subject");
     expect(withoutSubject(uncovered.headers)).toEqual(withoutSubject(accepted.headers));
-  });
-});
-
-describe("TestRoleCatchupVectors", () => {
-  for (const vector of role.requests) {
-    test(vector.name, () => {
-      expect(roleCatchupSubject(vector.session, vector.context)).toBe(vector.subject);
-      expect(encodeRoleCatchupRequest(roleRequest(vector.request))).toBe(vector.encoded);
-      expect(asVector(decodeRoleCatchupRequest(vector.encoded))).toEqual(vector.request);
-      expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
-    });
-  }
-  test("the frames of the request keep one catch-up chain and the answer names its last frame", () => {
-    const first = role.requests[0];
-    if (first === undefined) throw new Error("no role request");
-    let previous = BigInt(first.request.position);
-    expect(role.frames.length).toBeGreaterThanOrEqual(3);
-    for (const vector of role.frames) {
-      const frame = checkFrame(vector);
-      expect(frame.kind).toBe("catchup");
-      expect(frame.catchup_request_id).toBe(first.request.request);
-      expect(frame.last_sequence).toBe(previous);
-      previous = frame.sequence;
-    }
-    const last = role.answers[0];
-    if (last === undefined) throw new Error("no role answer");
-    expect(decodeRoleCatchupAnswer(last.encoded, roleRequest(first.request)).last_seq).toBe(
-      previous
-    );
-  });
-  for (const vector of role.answers) {
-    test(vector.name, () => {
-      const first = role.requests[0];
-      if (first === undefined) throw new Error("no role request");
-      const req = roleRequest(first.request);
-      const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
-      expect(asVector(decoded)).toEqual(vector.answer);
-      expect(asVector(decodeRoleCatchupAnswer(textBytes(vector.encoded), req))).toEqual(
-        vector.answer
-      );
-      expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
-      for (const gap of decoded.gaps) {
-        expect(gap).not.toHaveProperty("copy");
-        expect(gap).not.toHaveProperty("publication_digest");
-        expect(gap).not.toHaveProperty("handled_message");
-        if (gap.form === "range") {
-          expect(gap.digest).toBe(
-            gapRangeDigest(
-              roleMailboxSubject(req.project, req.role),
-              decoded.mailbox_stream_id,
-              gap.from as bigint,
-              gap.through as bigint
-            )
-          );
-          expect(gap).not.toHaveProperty("covered_seq");
-        }
-      }
-    });
-  }
-  for (const vector of role.request_refusals) {
-    test(`refuses ${vector.name}`, () => {
-      const body = vectorBody(vector.encoded, vector.splice);
-      expect(refusalOf(() => decodeRoleCatchupRequest(body))).toEndWith(vector.reason ?? "");
-    });
-  }
-  for (const vector of role.answer_refusals) {
-    test(`refuses ${vector.name}`, () => {
-      const first = role.requests[0];
-      if (first === undefined) throw new Error("no role request");
-      const body = vectorBody(vector.encoded, vector.splice);
-      expect(refusalOf(() => decodeRoleCatchupAnswer(body, roleRequest(first.request)))).toEndWith(
-        vector.reason ?? ""
-      );
-    });
-  }
-});
-
-describe("TestRoleCatchupPageBoundVectors", () => {
-  const bounds = role.page_bounds;
-  test("the requests hold each end of both bounds' ranges", () => {
-    expect({
-      frames: bounds.requests.map((vector) => vector.request.max_frames).sort((a, b) => a - b),
-      bytes: bounds.requests.map((vector) => vector.request.max_bytes).sort((a, b) => a - b),
-      refusals: bounds.request_refusals.length,
-      answers: bounds.answers.length,
-    }).toEqual({
-      frames: [1, STORED_READ_PAGE_MAX_ITEMS],
-      bytes: [ROLE_SERVICE_FRAME_MAX_BYTES, JSON_SEQUENCE_MAX],
-      refusals: 6,
-      answers: 1,
-    });
-  });
-  for (const vector of bounds.requests) {
-    test(vector.name, () => {
-      expect(encodeRoleCatchupRequest(roleRequest(vector.request))).toBe(vector.encoded);
-      expect(asVector(decodeRoleCatchupRequest(vector.encoded))).toEqual(vector.request);
-      expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
-    });
-  }
-  for (const vector of bounds.request_refusals) {
-    test(`refuses ${vector.name}`, () => {
-      const body = vectorBody(vector.encoded, vector.splice);
-      expect(refusalOf(() => decodeRoleCatchupRequest(body))).toEndWith(vector.reason ?? "");
-      const fields = JSON.parse(vector.encoded);
-      if ("max_frames" in fields && "max_bytes" in fields) {
-        expect(() =>
-          encodeRoleCatchupRequest({ ...fields, position: BigInt(fields.position) })
-        ).toThrow();
-      }
-    });
-  }
-  for (const vector of bounds.answers) {
-    test(vector.name, () => {
-      const req = roleRequest(vector.request);
-      const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
-      expect(asVector(decoded)).toEqual(vector.answer);
-      expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
-      const page = role.frames.slice(0, req.max_frames);
-      const tail = role.frames[role.frames.length - 1];
-      if (tail === undefined) throw new Error("no role frame");
-      expect({
-        framesOfTheRequest: page.every((frame) => frame.input.request_id === req.request),
-        lastFrame: page[page.length - 1]?.input.stored.sequence,
-        belowTheTail: decoded.last_seq < BigInt(tail.input.stored.sequence),
-        gapsAboveIt: decoded.gaps
-          .map((gap) => gap.through ?? gap.covered_seq)
-          .filter((seq) => seq === undefined || seq > decoded.last_seq),
-      }).toEqual({
-        framesOfTheRequest: true,
-        lastFrame: decoded.last_seq.toString(),
-        belowTheTail: true,
-        gapsAboveIt: [],
-      });
-    });
-  }
-});
-
-describe("TestTheLargestRoleServiceFrame", () => {
-  test("the exported largest role service frame is the largest role frame with its wire overhead", () => {
-    const mailboxSubject = roleMailboxSubject(
-      "INFRA",
-      "r".repeat(SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}INFRA.`.length)
-    );
-    const origin = "notifications.agent.INFRA.";
-    const stored = buildRoleCopyHeader({
-      originSubject: origin + "a".repeat(SUBJECT_MAX_BYTES - origin.length),
-      sender: "ses_b",
-      publicationId: { kind: "msg_id", text: "pub-78" },
-      originProject: `A${"B".repeat(PROJECT_KEY_MAX_BYTES - 1)}`,
-      mailboxSubject,
-      mailboxStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
-      predecessor: SEQUENCE_MAX - 1n,
-    });
-    const frame = buildServiceFrame({
-      kind: "role",
-      stored: {
-        subject: mailboxSubject,
-        sequence: SEQUENCE_MAX,
-        storedAtNs: 2n ** 63n - 1n,
-        headers: stored,
-      },
-      readStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
-      holder: "h".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
-      holderGeneration: SEQUENCE_MAX,
-      holderEpoch: SEQUENCE_MAX,
-    });
-    if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
-    const body = new Uint8Array(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
-    const frameBytes = utf8Bytes(encodeHeaderBlock(frame.value)) + body.byteLength;
-    const wireOverhead = NATS_MAX_CONTROL_LINE_BYTES + "\r\n".length;
-    expect({
-      copyHeaderBytes: headerBlockBytes(stored),
-      frameHeaderBytes: headerBlockBytes(frame.value),
-      carriesContexts: frame.value.some(([name]) => name === SESSION_CONTEXTS_HEADER),
-      withinTheLargestCap:
-        frameBytes <=
-        serviceFrameMaxBytes(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES, SESSION_CONTEXTS_MAX_IDS),
-      withItsWireOverhead: frameBytes + wireOverhead,
-    }).toEqual({
-      copyHeaderBytes: ROLE_COPY_HEADER_MAX_BYTES,
-      frameHeaderBytes: ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-      carriesContexts: false,
-      withinTheLargestCap: true,
-      withItsWireOverhead: ROLE_SERVICE_FRAME_MAX_BYTES,
-    });
   });
 });
 
