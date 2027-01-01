@@ -109,7 +109,7 @@ func TestADirectEditByOpsHoldsEachBlockItReadToTheTokenItRead(t *testing.T) {
 	source.scores = map[string]float64{"edit:direct": 0.95}
 	source.odds = map[string]map[string]float64{"edit:direct": {"direct": 0.96, none: 0.03, "suggest": 0.01}}
 	_, got := plannedListed(t, source, Request{Words: "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",
-		Issue: "DEMO-7", Project: "DEMO"})
+		Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	guard := `"precondition":{"blocks":[` + strings.Join(want, ",") + `]}`
 	if len(got) != 1 || !strings.HasPrefix(got[0], "POST artifacts/a-spec/edits ") || !strings.Contains(got[0], guard) {
 		t.Fatalf("plan = %s, want one edit by ops that holds %s", got, guard)
@@ -343,7 +343,7 @@ func TestAQuoteCountsItsPlacesInTheTextAsTheServerFindsIt(t *testing.T) {
 			source.titles = tc.titles
 			want := `POST DEMO-7/comments {"anchor":{"artifact":"a-spec",` + tc.occurrence + `"quote":` + quotedJSON(tc.last) + `},"body":"Says the board is also fast to scan.",` +
 				`"suggestion":{"replace_with":` + quotedJSON(tc.with) + `}}`
-			if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, []string{want}) {
+			if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}}); !slices.Equal(got, []string{want}) {
 				t.Fatalf("plan = %s, want %s", got, want)
 			}
 		})
