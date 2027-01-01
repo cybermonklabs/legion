@@ -60,7 +60,7 @@ func readState(handler http.Handler, path string, header http.Header) *httptest.
 func readerHeader(token string, claim claim.Token) http.Header {
 	header := http.Header{"Authorization": {"Bearer " + token}}
 	if claim != "" {
-		header.Set(StateClaimHeader, string(claim))
+		header.Set("Legion-Claim", string(claim))
 	}
 	return header
 }

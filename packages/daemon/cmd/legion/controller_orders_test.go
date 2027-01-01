@@ -188,6 +188,9 @@ func TestTheControllerReadsTheStateAndEndsItsOwnPause(t *testing.T) {
 	if code, out, errb := runController(t, "resume"); code != 0 || !strings.HasPrefix(out, "project resumed: pause 1 ") {
 		t.Errorf("legion controller resume = %d, stdout %q, stderr %q; want 0 and the pause that ended", code, out, errb)
 	}
+	if code, out, errb := runController(t, "state"); code != 0 || out == "" || len(stateLines(out, "paused: ")) != 0 {
+		t.Errorf("the state after the resume = %d, stdout %q, stderr %q; want 0 and no pause", code, out, errb)
+	}
 	d.startController()
 	if code, out, errb := runController(t, "state"); code != 1 || out != "" || !strings.Contains(errb, "403") {
 		t.Errorf("the state for a controller that a later start replaced = %d, stdout %q, stderr %q; want 1 and the daemon's 403", code, out, errb)
@@ -221,8 +224,8 @@ func TestACompactionIsAwaitedLongerThanTheOtherOrders(t *testing.T) {
 	})
 
 	code, _, errb := runController(t, "cancel-turn", "--claim", string(architectClaim), "--turn", "turn-7")
-	if code != 1 || !strings.Contains(errb, "not answered within the --wait bound of 1s") {
-		t.Errorf("a cancel that got no answer = %d, stderr %q; want 1 after the wait", code, errb)
+	if code != 1 || !strings.Contains(errb, "not answered within the --wait bound of 1s") || !strings.Contains(errb, "Read `legion controller state --json`") {
+		t.Errorf("a cancel that got no answer = %d, stderr %q; want 1 after the wait, and the controller's own command for the state", code, errb)
 	}
 	time.AfterFunc(2*time.Second, func() { close(ended) })
 	if code, out, errb := runController(t, "compact", "--claim", string(architectClaim)); code != 0 || out != "compacted the conversation\n" {

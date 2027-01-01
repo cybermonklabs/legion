@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -34,6 +35,7 @@ type operatorCall struct {
 	until               time.Time
 	clock               callClock
 	configuredTokenFile string
+	stateRead           string
 }
 
 type callClock interface {
@@ -126,8 +128,8 @@ func (c *operatorCall) send(ctx context.Context, op clicmd.Operator, method, pat
 func (c *operatorCall) request(ctx context.Context, op clicmd.Operator, method, path string, body any) (int, []byte, bool) {
 	status, answer, cut, ok := c.requestCut(ctx, op, method, path, body)
 	if cut {
-		fmt.Fprintf(c.stderr, "%s: %s %s was not answered within the --wait bound of %s; the daemon goes on with it under its own deadlines. Read `read_state` (`legion claims list`) to see where the claim stands, and ask again\n",
-			c.name(), method, redact.URL(op.Base+path), c.waited)
+		fmt.Fprintf(c.stderr, "%s: %s %s was not answered within the --wait bound of %s; the daemon goes on with it under its own deadlines. Read %s to see where the claim stands, and ask again\n",
+			c.name(), method, redact.URL(op.Base+path), c.waited, cmp.Or(c.stateRead, "`read_state` (`legion claims list`)"))
 	}
 	return status, answer, ok
 }

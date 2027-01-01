@@ -10,7 +10,7 @@ import (
 const StateClaimHeader = "Legion-Claim"
 
 const invalidStateReader = "Invalid state read credential: present the operator's bearer, the daemon's read-only bearer " +
-	"(state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim"
+	"(state_token_file), or a registered session's secret, or the one that the project's present controller was started with, as the bearer with its claim token in Legion-Claim"
 
 func (s *server) stateReader(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
