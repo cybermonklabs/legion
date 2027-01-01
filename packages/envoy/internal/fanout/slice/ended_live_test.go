@@ -304,6 +304,13 @@ func TestEndedMailIsToldFromTheStartOfTheLook(t *testing.T) {
 			second.begin()
 			testwait.Receive(t, "the read of the other session's newest copy", held)
 			rig.untilGaps(told, since)
+			unread := int64(0)
+			if c.above {
+				unread = 1
+			}
+			if got := second.Counts().Ended; got != unread {
+				t.Errorf("%d messages count as ended before they were read, want %d", got, unread)
+			}
 			second.looksOn()
 			if place := rig.place(); !reflect.DeepEqual(place, stood) {
 				t.Errorf("the place went on to %+v while %s waited for its gap, want %+v", place, other, stood)

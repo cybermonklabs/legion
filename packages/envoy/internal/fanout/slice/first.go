@@ -127,6 +127,9 @@ func (c *core) judge(s *session, newest storedEntry, err error) {
 }
 
 func (c *core) judged(s *session, newest storedEntry) {
+	if s.named == nil {
+		c.wakes.oweReadyAgain(s)
+	}
 	c.r.count.rowReads.Add(1)
 	s.judging, s.judged = false, true
 	c.prove(s, newest)
@@ -272,6 +275,8 @@ func (c *core) tellStoodStill(unread look.Range) {
 	slog.ErrorContext(c.ctx, "fanout: mail ended by its age before the slice read it", "slice", c.cfg.Slice, "first", unread.First, "last", unread.Last)
 	work := c.front.add(unread.Last, c.now().Add(-look.Kept).UnixNano(), 1)
 	c.read, c.applied = unread.Last, unread.Last
+	c.r.count.endedByAge(max(unread.First, c.placed.LogSeq+1), unread.Last)
+	c.route.Begin(unread.Last)
 	c.stretch.endedThrough = unread.Last
 	c.stretch.passed(unread.Last)
 	c.askEach(c.endedAsks(), max(c.applied, c.stretch.found.LogSeq), unread.Last, func() func() {

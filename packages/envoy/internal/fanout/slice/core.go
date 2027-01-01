@@ -98,13 +98,18 @@ type core struct {
 	endMail  context.CancelFunc
 	holdEnds bool
 	holdLast uint64
+
+	wakes     *wakes
+	answering answering
 }
 
 func newCore(r *Runner) *core {
-	return &core{
+	c := &core{
 		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow, room: make(chan uint64, 1),
 		quiet: readLane{limit: r.cfg.QuietReads}, reading: readLane{limit: r.cfg.RowWrites}, mailRoom: make(chan struct{}, r.cfg.Window),
 	}
+	c.wakes = newWakes(c, r.d.Wakes)
+	return c
 }
 
 func (c *core) run(parent context.Context, start Start) error {
@@ -117,6 +122,7 @@ func (c *core) run(parent context.Context, start Start) error {
 	}
 	c.r.count.missing.Add(int64(c.entries.goOnFrom(start.entries, func() { c.r.count.missing.Add(1) })))
 	c.load(start)
+	c.wakes.begin(start.Place)
 	c.hold(c.taken)
 	c.workers.Add(1)
 	go c.readLog(c.read+1, c.owner.Process)
@@ -182,6 +188,8 @@ func (c *core) load(start Start) {
 		}
 	}
 	c.route.Load(entries)
+	c.route.Begin(from.Seq)
+	c.listsStand(start)
 	for name, list := range passed {
 		if !c.owns(name) {
 			continue

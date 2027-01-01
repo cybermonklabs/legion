@@ -58,7 +58,9 @@ type Entries interface {
 // Takeover is what Take reads from. Claim gives the slice's claim once its write has been answered. Look
 // gives the look at the log under the identity that Take found. History is asked for a session whose row
 // names only lists above the place; its error can name unread sessions as that of Entries does. Lists reads the
-// entry that a row names and Entries lacks.
+// entry that a row names and Entries lacks. Waits, which can be nil, hears what the slice owes as far as it is known
+// before a Runner can answer, each time that Take comes further or tries again: with the cause in Stopped while
+// Take waits for one.
 type Takeover struct {
 	Claim          func(ctx context.Context, slice int) (state.Owner, error)
 	Kept           Kept
@@ -68,6 +70,7 @@ type Takeover struct {
 	Entries        Entries
 	Lists          ListDecoder
 	Log, Mailboxes jetstream.JetStream
+	Waits          func(Owing)
 }
 
 // Take claims a slice and reads what Run starts from. It reads nothing before the claim is answered: what a
@@ -91,10 +94,12 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.readPlace(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
+	start.tell(d, "")
 	log, err := start.awaitSettings(ctx, cfg, d)
 	if err != nil {
 		return Start{}, err
 	}
+	start.tell(d, "")
 	start.LogTime = log.at.Add(-time.Since(start.Taken))
 	if start.Stores, err = settleLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
@@ -105,6 +110,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.awaitLook(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
+	start.tell(d, "")
 	start.dropEarlierStays()
 	if err := start.readAges(ctx, cfg, d); err != nil {
 		return Start{}, err

@@ -33,8 +33,8 @@ type Reading struct {
 	Unresolved bool
 }
 
-// Follower is a session, the topics of its list in force that match the asked one
-// (route.MatchingTopics), and the projects of that list.
+// Follower is a session, the topics of its list in force that match the asked one, as route.Followers gives
+// them, and the projects of that list.
 type Follower struct {
 	Session  string
 	Topics   []string
