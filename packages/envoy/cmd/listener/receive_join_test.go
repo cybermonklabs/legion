@@ -15,6 +15,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -83,11 +84,12 @@ const joinOutlived = 400 * time.Millisecond
 // completed after the stop took the record and renewed it until the exit, and the standby waited it
 // out as an expired one, a hard take-over after a graceful stop.
 func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
 	uri := testnats.URL(t)
 
 	t.Run("a join the stop ended takes no lease", func(t *testing.T) {
-		rig := startJoiningReceiverRig(t, uri, "box-join-ended", nil)
+		rig := startJoiningReceiverRigVia(t, uri, uri, "box-join-ended", patientLeaseTiming(), nil)
+		requireOneLeaseTerm(t, rig)
 		rig.awaitState(t, receiveActive, 10*time.Second)
 		granted, ended := make(chan struct{}), make(chan struct{})
 		rig.receiver.startJoin(func(ctx context.Context) *lease {
@@ -111,7 +113,8 @@ func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
 	})
 
 	t.Run("a lease the join took as the stop came is released by the stop", func(t *testing.T) {
-		rig := startJoiningReceiverRig(t, uri, "box-join-landed", nil)
+		rig := startJoiningReceiverRigVia(t, uri, uri, "box-join-landed", patientLeaseTiming(), nil)
+		requireOneLeaseTerm(t, rig)
 		rig.awaitState(t, receiveActive, 10*time.Second)
 		took := make(chan leaseStatus, 1)
 		rig.receiver.startJoin(func(ctx context.Context) *lease {
@@ -293,19 +296,20 @@ const joinShutdownRounds = 16
 // lease's term, so nothing drained or NAKed and the stop released the lease with the pod's
 // subscription still open. A round the wait sends to the join logs leaseJoinedHolderLine.
 func TestAShutdownThatComesAsTheLeaseJoinsEndsTheTermItReceivedOn(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
 	uri := testnats.URL(t)
 	for round := range joinShutdownRounds {
 		if !t.Run(fmt.Sprintf("round %d", round), func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var once sync.Once
-			rig := startJoiningReceiverRig(t, uri, fmt.Sprintf("box-join-shutdown-%d", round), func(_ *receiverRig, options *joiningOptions) {
+			rig := startJoiningReceiverRigVia(t, uri, uri, fmt.Sprintf("box-join-shutdown-%d", round), patientLeaseTiming(), func(_ *receiverRig, options *joiningOptions) {
 				options.loops = func(context.Context) []<-chan struct{} {
 					once.Do(func() { close(entered) })
 					<-release
 					return nil
 				}
 			})
+			requireOneLeaseTerm(t, rig)
 			select {
 			case <-entered:
 			case <-time.After(10 * time.Second):
@@ -379,13 +383,14 @@ func (h *heldLogLine) Write(p []byte) (int, error) {
 // was never ended: its subscription stayed open, nothing was handed back, and the stop released the
 // lease under it.
 func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
 	uri := testnats.URL(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
-	rig := startJoiningReceiverRig(t, uri, "box-join-taken", func(rig *receiverRig, options *joiningOptions) {
+	rig := startJoiningReceiverRigVia(t, uri, uri, "box-join-taken", patientLeaseTiming(), func(rig *receiverRig, options *joiningOptions) {
 		held.w = rig.logs
 		options.logger = logging.NewWithWriter("box-join-taken", held)
 	})
+	requireOneLeaseTerm(t, rig)
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	joinRigLease(rig)
 	select {
@@ -429,18 +434,19 @@ func TestAShutdownRightAfterTheLeaseTookTheTermOverHandsTheTermBack(t *testing.T
 // answers 0 for a term the lease does not hold, so a bound read from any other term fails the row
 // as an unbounded one does.
 func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
 	uri := testnats.URL(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
 	relays := &sessionRelays{
 		delivery: &sessionDelivery{},
 		logger:   logging.NewWithWriter("box-join-bound-relays", io.Discard),
 	}
-	rig := startJoiningReceiverRig(t, uri, "box-join-bound", func(rig *receiverRig, options *joiningOptions) {
+	rig := startJoiningReceiverRigVia(t, uri, uri, "box-join-bound", patientLeaseTiming(), func(rig *receiverRig, options *joiningOptions) {
 		held.w = rig.logs
 		options.logger = logging.NewWithWriter("box-join-bound", held)
 		options.relays = relays
 	})
+	requireOneLeaseTerm(t, rig)
 	rig.awaitState(t, receiveActive, 10*time.Second)
 	testwait.Eventually(t, "the relays to follow the term the receive loop began without a lease", func() bool {
 		term, _ := relays.currentTerm()
@@ -458,11 +464,15 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 		t.Fatal("the joined lease never took the term over")
 	}
 	term, left := relays.currentTerm()
+	status := rig.lease.Status()
 	close(held.release)
 	if term == nil {
 		t.Fatal("the relays had no current term once the join took the lease")
 	}
 	if term.untilLoss == nil || left <= 0 {
+		if !status.Holding {
+			t.Fatalf("UNARRANGED: the joined lease no longer held its term when the row read the relays' bound (%+v): a renewal came later than its validity, so a bound of 0 says nothing of the relays", status)
+		}
 		t.Fatalf("once the join took the lease the relays' term is unbounded or bounded by no term the joined lease holds (left %v), want it bounded by the joined lease's loss deadline before the adopt", left)
 	}
 }
@@ -641,7 +651,7 @@ func dropAtTheBucketsAge(t *testing.T, rig *receiverRig) {
 // the term it received on, and a ttl later its own loop took the record as expired, so what the
 // ended term held came back at its ack wait, after newer messages.
 func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: its test lease lapses if one renewal is 1.5 s late.
 	for _, row := range []struct {
 		name      string
 		machineID string
@@ -654,9 +664,10 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			uri := testnats.URL(t)
 			handle, received := recordingHandler()
-			rig := startJoiningReceiverRig(t, uri, row.machineID, func(_ *receiverRig, options *joiningOptions) {
+			rig := startJoiningReceiverRigVia(t, uri, uri, row.machineID, patientLeaseTiming(), func(_ *receiverRig, options *joiningOptions) {
 				options.handle = handle
 			})
+			requireOneLeaseTerm(t, rig)
 			rig.awaitState(t, receiveActive, 10*time.Second)
 			publishDurable(t, rig.client, "before")
 			got := []receivedMessage{awaitReceived(t, received, 5*time.Second, "the message published before the join")}
@@ -732,16 +743,19 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 		if err != nil {
 			t.Fatalf("open the listener state bucket for pod-b: %v", err)
 		}
-		holder := newLease(kv, machineID, "pod-b", testLeaseTiming(), time.Now, logging.NewWithWriter(machineID, io.Discard), nil)
+		holderLogs := &logtest.Buffer{}
+		holder := newLease(kv, machineID, "pod-b", patientLeaseTiming(), time.Now, logging.NewWithWriter(machineID, holderLogs), nil)
 		holder.Start(context.Background(), nil)
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			_ = holder.Release(ctx)
 		})
+		requireOneTermOf(t, "pod-b", holderLogs)
 		waitFor(t, "pod-b to take the absent lease record", holder.Holding)
 
-		rig := startJoiningReceiverRig(t, uri, machineID, nil)
+		rig := startJoiningReceiverRigVia(t, uri, uri, machineID, patientLeaseTiming(), nil)
+		requireOneLeaseTerm(t, rig)
 		rig.awaitState(t, receiveActive, 10*time.Second)
 		joinRigLease(rig)
 		if standby := rig.logRecord(t, leaseJoinedStandbyLine, 5*time.Second); standby["active_instance"] != "pod-b" {
@@ -769,7 +783,7 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 // Before, the hold counted only what it had in hand against the durable's NumAckPending, so a pod
 // that held any copy for a session's consumer in the 9 s before the take held to its 7 s cap.
 func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late.
+	// Not parallel: a settled hold must end within a second of the take, and a capped one before consumerCopyHold's NAK delay.
 	for _, row := range []struct {
 		name        string
 		machineID   string
@@ -784,7 +798,9 @@ func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *test
 			deferred := newUnplaceableDeferrals(0)
 			naked := make(chan struct{})
 			var nakOnce sync.Once
-			rig := startJoiningReceiverRig(t, uri, row.machineID, func(_ *receiverRig, options *joiningOptions) {
+			leaseClock := clocktest.New(time.Now())
+			rig := startJoiningReceiverRig(t, uri, row.machineID, func(rig *receiverRig, options *joiningOptions) {
+				rig.lease.now = leaseClock.Now
 				options.handle = func(_ context.Context, msg *natsgo.Msg) {
 					if meta, err := msg.Metadata(); err == nil && string(msg.Data) == "held" && meta.NumDelivered == 1 {
 						if row.forConsumer {
@@ -800,12 +816,14 @@ func TestALateLeaseJoinSettlesBesideTheCopiesItHoldsForSessionsConsumers(t *test
 					return deferred.consumerHoldsWaiting(since, consumerCopyHold)
 				}
 			})
+			requireOneLeaseTerm(t, rig)
 			rig.awaitState(t, receiveActive, 10*time.Second)
 			publishDurable(t, rig.client, "held")
 			testwait.Receive(t, "the handler's NAK of the held message", naked)
 
 			putLeaseRecord(t, uri, row.machineID, deadHolderRecord)
 			joinRigLease(rig)
+			rig.takeExpiredRecord(t, leaseClock, "the join to take the dead holder's record")
 			if joined := rig.logRecord(t, leaseJoinedHolderLine, 5*time.Second); joined["lease"] != leaseTakenExpired.String() {
 				t.Fatalf("the join took the lease from a record it reads %v, want the dead holder's expired one: %v", joined["lease"], joined)
 			}
