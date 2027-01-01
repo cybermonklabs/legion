@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { signOutItem } from "./__tests__/account-menu";
 import { onRealTurns } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
 import { pressEachControlAtItsOwnPlace } from "./__tests__/press-places";
@@ -79,7 +80,7 @@ test.each(["unknown then same", "signed out", "different login"] as const)(
           )
         );
 
-        await user.click(screen.getByRole("button", { name: "Sign out" }));
+        await user.click(await signOutItem(user));
         await waitFor(() =>
           expect(http.requests.filter(({ path }) => path === "/auth/logout")).toHaveLength(1)
         );

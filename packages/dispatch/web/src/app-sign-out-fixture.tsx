@@ -7,6 +7,7 @@ import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { requestPath } from "./__tests__/request-path";
 import { answerIssuePatches } from "./__tests__/send-answers";
+import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { whoAmIQuery } from "./api/queries";
@@ -267,7 +268,7 @@ export async function expectBobOnFreshLoad(bob: SavedDeleteFixture) {
   for (const [name, bytes] of kept) window.sessionStorage.setItem(name, bytes);
   const app = renderApp();
   try {
-    await screen.findByRole("link", { name: /^bob$/u });
+    await screen.findByText(wholeText("Signed in as bob"));
     await expectSavedDeleteVisible(app.queryClient, bob);
     expect(
       writesOf(app.queryClient)

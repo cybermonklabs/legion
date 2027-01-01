@@ -8571,7 +8571,10 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/references" && target.searchParams.get("from") === ref) {
           return from();
         }
-        if (target.pathname + target.search === "/api/v1/issues/CORE-1?referenced_by_count=none") {
+        if (
+          target.pathname + target.search ===
+          "/api/v1/issues/CORE-1?referenced_by_count=none&versions=latest"
+        ) {
           return response({
             key: "CORE-1",
             primary_artifact_id: "artifact-1",
@@ -8684,7 +8687,7 @@ describe("executeDispatchTool", () => {
         ].join("\n"),
         details: { issue: "CORE-1", block: "décision:1" },
       });
-      expect(requests[0]).toBe("/api/v1/issues/CORE-1?referenced_by_count=none");
+      expect(requests[0]).toBe("/api/v1/issues/CORE-1?referenced_by_count=none&versions=latest");
       expect(requests.slice(1).sort()).toEqual([
         "/api/v1/artifacts/artifact-1/blocks",
         `/api/v1/references?from=${encodeURIComponent(blockRef)}`,
@@ -10376,7 +10379,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(requests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       issueDocumentInventory,
       "/api/v1/artifacts/artifact-42/text",
       "/api/v1/issues/DSP-42/comments",
@@ -14791,7 +14794,7 @@ describe("executeDispatchTool", () => {
       '"diagram" names 2 documents on issue DSP-42: Issue diagram (issue-doc), diagram (issue-image).'
     );
     expect(issueRequests.splice(0)).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       issueDocumentInventory,
     ]);
     expect((await readDocument({ ref: "dispatch://DSP-42/artifact/diagram" }, issue)).text).toBe(
@@ -15084,7 +15087,7 @@ describe("executeDispatchTool", () => {
       '"spec-v2" names 2 documents on issue DSP-42: spec v2 (artifact-v2), spec-v2 (artifact-v2-2).'
     );
     expect(issueRequests).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       issueDocumentInventory,
     ]);
   });
@@ -15645,7 +15648,10 @@ describe("executeDispatchTool", () => {
       if (path === "/api/v1/issues/DSP-1234") {
         return response({ key: "DSP-1234", primary_artifact_id: "artifact-42", artifacts });
       }
-      if (path + search === "/api/v1/issues/DSP-1234/artifacts?include_deleted=true") {
+      if (
+        path + search ===
+        "/api/v1/issues/DSP-1234/artifacts?include_deleted=true&versions=latest"
+      ) {
         return response(artifacts);
       }
       if (path === "/api/v1/issues/DSP-1234/artifacts/prediction-P1-md") {
@@ -15730,7 +15736,7 @@ describe("executeDispatchTool", () => {
           artifacts,
         });
       }
-      if (path + search === "/api/v1/issues/DSP-7/artifacts?include_deleted=true") {
+      if (path + search === "/api/v1/issues/DSP-7/artifacts?include_deleted=true&versions=latest") {
         return response(artifacts);
       }
       if (path.startsWith("/api/v1/issues/DSP-7/artifacts/")) {
@@ -26636,7 +26642,7 @@ test("an issue document reference resolves to the document's id as the Dispatch 
   ] as const) {
     expect<string>(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(expected);
     expect(requests.splice(0)).toEqual([
-      "/api/v1/issues/DSP-42?referenced_by_count=none",
+      "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
       ...(inventory ? [issueDocumentInventory] : []),
     ]);
   }
@@ -26644,7 +26650,7 @@ test("an issue document reference resolves to the document's id as the Dispatch 
     'document "plan.md" not found by slug; this issue\'s documents: spec-md (spec.md), notes-md (notes.md)'
   );
   expect(requests).toEqual([
-    "/api/v1/issues/DSP-42?referenced_by_count=none",
+    "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
     issueDocumentInventory,
   ]);
 });
@@ -26678,13 +26684,15 @@ test("the issue document helper distinguishes a bare collision from an exact can
     `"spec-v2" names 2 documents on issue DSP-42: spec v2 (artifact-v2), spec-v2 (${id}). Use a full document ID or a dispatch:// document reference.`
   );
   expect(requests.splice(0)).toEqual([
-    "/api/v1/issues/DSP-42?referenced_by_count=none",
+    "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
     issueDocumentInventory,
   ]);
   const canonical = parseDispatchRef("dispatch://DSP-42/artifact/spec-v2");
   if (canonical === null) throw new Error("the fixture's canonical document reference is invalid");
   expect<string>(await resolveIssueDocumentId(client, "DSP-42", canonical)).toBe("artifact-v2");
-  expect(requests.splice(0)).toEqual(["/api/v1/issues/DSP-42?referenced_by_count=none"]);
+  expect(requests.splice(0)).toEqual([
+    "/api/v1/issues/DSP-42?referenced_by_count=none&versions=latest",
+  ]);
   for (const [reference, expected] of [
     ["spec v2", "artifact-v2"],
     ["spec-v2-2", id],
