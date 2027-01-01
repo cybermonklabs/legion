@@ -70,9 +70,12 @@ A copy changed this way, or any artifact made off staging, is a control of the d
 A change that moves or reshapes one of those declarations changes the driver's path or pattern with it.
 
 `e2e/acceptance/requirement-inventory.sh` is the inventory of plan step S3.9 of INFRA-1098.
-For each issue that is not `done` and has no parent issue, it lists each `requirement` and `check` block of the issue's documents and what the conversion does with it: `converted`, `redrawn` or `already`.
+For each issue that is not `done` and has no parent issue, it lists each `requirement` and `check` block of the issue's documents and what the conversion does with it: `converted`, `redrawn`, `already` or `passed_over`.
+It takes a block's links to asks, comments and messages from the server's reference graph, which resolves short ids and dashboard addresses, and checks them against the `dispatch://` addresses in the block's words.
 Its header comment gives its records and its exit codes.
 It reads the paged issue list, and the unpaged list before and after it as the control of that read.
+`--passed-over <file>` takes the issues that the conversion passed over, one a line: the key, a tab and the reason.
+`--progress <file>` writes each issue's records as the issue is read, so a run that stops keeps what it read.
 From `packages/dispatch`, with the session's own credential:
 
 ```bash

@@ -6,10 +6,13 @@ set +x
 usage() {
   cat >&2 <<'USAGE'
 Usage: requirement-inventory.sh --base <Dispatch address> (--project <KEY>... | --all-projects) [--jobs 1|2]
+         [--passed-over <file>] [--progress <file>]
        The credential is DISPATCH_TOKEN=<bearer> or DISPATCH_TOKEN_FILE=<file holding the bearer>, or the
        session's own through `dispatch proxy`, which sets DISPATCH_PROXY_SOCKET:
          DISPATCH_URL=<the same address> DISPATCH_TOKEN_BROKER=1 dispatch proxy --socket "$(mktemp -d)/d.sock" -- \
            bash requirement-inventory.sh --base <the same address> --all-projects
+       --passed-over names the issues the conversion passed over, one a line: the key, a tab, the reason.
+       --progress names a file that it empties, then writes each issue's records to as the issue is read.
 USAGE
 }
 
@@ -17,19 +20,26 @@ USAGE
 # each issue that is not done and has no parent issue, and what the conversion does with it. Standard
 # output is tab-separated records, each named by its first field:
 #   block    project issue document block type links approved approved_version plan basis
+#   link     project issue document block kind node node_issue found_by
 #   issue    project issue status documents typed_blocks
 #   unknown  project issue why
-#   project  project open_parents with_blocks blocks converted redrawn already unknown_issues
-# links is yes where the block's words hold the address of an ask, a comment or a message of its issue.
+#   project  project open_parents with_blocks blocks converted redrawn already unknown_issues passed_over
+# A block links the asks, comments and messages that the reference graph holds as the other end of an
+# edge from a block inside it, in any form Dispatch resolves (a short id, a dashboard address, a part
+# of an ask), and those whose full or short dispatch:// address its words hold. found_by is graph,
+# words, both, or unresolved for an address of the issue that names none of its items. links is yes
+# where the block links an ask, a comment or a message of its issue.
 # approved is yes, changed or no for a block that the document's newest approved version holds with the
 # same words, with other words, or not at all, and none for a document that no review approved. plan is
 # already where a requirement or check node of the issue holds the block's words or names its address;
-# converted where its words cite a conversation node of the issue (an answered ask, a person's comment
+# converted where it links a conversation node of the issue (an answered ask, a person's comment
 # or message, or an agent's one that a person answered), or, for a check, where a requirement it serves
-# converts or is a node; and redrawn otherwise: the block goes back to the issue's owner. basis says why.
-# It exits 0 when every block is a node already or is redrawn, 1 while a block waits for the conversion
-# (each named on standard error), and 2 (UNKNOWN) when a page of the list or an issue could not be read,
-# or when it counted no issue or no block.
+# converts or is a node; passed_over where it would convert and the passed-over list names its issue
+# with a reason; and redrawn otherwise: the block goes back to the issue's owner. basis says why.
+# It exits 0 when every block is a node already, is redrawn or is passed over; 1 while a block waits for
+# the conversion, or while the passed-over list names an issue with no reason or with no block that
+# waits (each named on standard error); and 2 (UNKNOWN) when a page of the list, an issue or the
+# passed-over list could not be read, or when it counted no issue or no block.
 
 # shellcheck source-path=SCRIPTDIR source=lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -190,7 +200,7 @@ read_approved() {
   local id state version kind
   : >"$dir/approved.jsonl"
   jq -r '[.id, (.approval.state // ""), (.approval.version // "" | tostring), (.approval.kind // "")] | @tsv' \
-    "$dir/typed.jsonl" >"$dir/approvals.tsv" 2>"$dir/jq" || {
+    "$dir/typed.jsonl" >"$dir/approvals" 2>"$dir/jq" || {
     why="the approvals of the documents of $key could not be read: $(head -c 300 "$dir/jq")"
     return 1
   }
@@ -217,7 +227,7 @@ read_approved() {
       why="version $version of document $id of $key is no version: $(head -c 300 "$dir/page" | tr '\t\n' '  ')"
       return 1
     }
-  done <"$dir/approvals.tsv"
+  done <"$dir/approvals"
 }
 
 # read_nodes writes the requirement and check nodes of the issue's conversation tree that stand
@@ -266,6 +276,34 @@ read_conversation() {
     "$dir/messages.jsonl"
 }
 
+# read_links writes, for each document that holds a typed block, the edges of the reference graph from
+# its blocks to an ask, a comment or a message, or to a part of one: the block the edge is at, the node
+# and the node's issue. A block index the server still owes answers 409, and the issue reads UNKNOWN.
+read_links() {
+  local slug primary ref
+  : >"$dir/links.jsonl"
+  jq -r '[.slug, (.primary | tostring)] | @tsv' "$dir/typed.jsonl" >"$dir/slugs" 2>"$dir/jq" || {
+    why="the documents of $key name no slug: $(head -c 300 "$dir/jq")"
+    return 1
+  }
+  while IFS=$'\t' read -r slug primary; do
+    ref="dispatch://$key/artifact/$slug"
+    [[ "$primary" != true ]] || ref="dispatch://$key/spec"
+    # shellcheck disable=SC2016 # the filter names jq variables, not shell ones
+    each_page "/api/v2/references?from=$(q "$ref")" \
+      'select(.direction == "out")
+      | (if .node.kind == "block" and ((.node.parent.kind // "") | test("^(ask|comment|message)$"))
+          then .node.parent + {issue_key: .node.issue_key} else .node end) as $n
+      | select($n.kind == "ask" or $n.kind == "comment" or $n.kind == "message")
+      | {block: (.block.block_id // ""), kind: $n.kind, id: $n.id, issue: ($n.issue_key // "")}' \
+      "$dir/edges.jsonl" || return 1
+    jq -c --arg document "$slug" '. + {document: $document}' "$dir/edges.jsonl" >>"$dir/links.jsonl" 2>"$dir/jq" || {
+      why="the links of $ref could not be read: $(head -c 300 "$dir/jq")"
+      return 1
+    }
+  done <"$dir/slugs"
+}
+
 # shellcheck disable=SC2016 # the filter names jq variables, not shell ones
 readonly classify='
 def norm: gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" ");
@@ -288,9 +326,9 @@ def body:
   | if length > 0 and (.[0] | test("^:{3,}")) then .[1:] else . end
   | if length > 0 and (.[-1] | test("^:{3,}\\s*$")) then .[:-1] else . end
   | join("\n") | norm;
-def links:
+def written:
   [match("dispatch://" + $key + "/(ask|comment|message)/([0-9A-Za-z-]+)"; "g")
-    | "dispatch://\($key)/\(.captures[0].string)/\(.captures[1].string)"];
+    | {kind: .captures[0].string, written: .captures[1].string}];
 def addresses($doc; $id):
   ["dispatch://\($key)/artifact/\($doc.slug)#b-\($id)"]
   + (if $doc.primary then ["dispatch://\($key)/spec#b-\($id)"] else [] end);
@@ -302,11 +340,23 @@ def cited: [range(0; .links | length) as $i | "\(.links[$i]) (\(.why[$i]))"] | j
 | ($messages | map({key: .id, value: .}) | from_entries) as $message
 | ([$messages[] | select(.person and (.deleted | not)) | .in_reply_to | select(type == "string")]
     | map({key: ., value: true}) | from_entries) as $answered_message
+| {ask: $ask, comment: $comment, message: $message} as $conversation
 | ($approved | map({key: .document, value: .}) | from_entries) as $approval
 | ($nodes | map({key: "\(.kind)/\(.id)", value: .}) | from_entries) as $node
-| def source:
-    split("/") as $part
-    | $part[3] as $kind | $part[4] as $id
+| ($documents | map({key: .slug, value: .spans}) | from_entries) as $spans
+| def resolve($kind; $written):
+    ($written | ascii_downcase) as $w
+    | if $conversation[$kind][$w] != null then $w
+      elif ($w | length) >= 8 and ($w | test("^[0-9a-f]")) then
+        [$conversation[$kind] | keys[] | select(startswith($w))] | if length == 1 then .[0] else null end
+      else null end;
+  def ours: .issue == $key or $conversation[.kind][.id] != null;
+  def address:
+    if ours then "dispatch://\($key)/\(.kind)/\(.id)"
+    elif .issue != "" then "dispatch://\(.issue)/\(.kind)/\(.id)"
+    else "\(.kind) \(.id) of an issue the reader may not see" end;
+  def source:
+    .kind as $kind | .id as $id
     | if $kind == "ask" then
         $ask[$id] as $a
         | if $a == null then "names no ask of the issue"
@@ -335,11 +385,28 @@ def cited: [range(0; .links | length) as $i | "\(.links[$i]) (\(.why[$i]))"] | j
         elif test("^dispatch://requirement/") then
           {address: ., node: ("requirement/" + sub("^dispatch://requirement/"; ""))}
         else {address: ., other: true} end);
-  [ $documents[] | worded | . as $doc | .blocks[]
+  [$edges[] | select(ours and $spans[.document][.block] == null)
+    | "\(.document)#\(if .block == "" then "(no block)" else .block end) links \(address)"] as $unplaced
+  | if ($unplaced | length) > 0 then
+      error("the reference graph puts a link at a block its document does not list: " + ($unplaced[:3] | join(", ")))
+    else . end
+  | [ $documents[] | worded | . as $doc | .blocks[]
     | .document = $doc.slug
     | .body = (.words | body)
-    | .links = (.words | links)
-    | .why = [.links[] | source]
+    | . as $b
+    | .graph = [$edges[] | select(.document == $doc.slug)
+        | ($doc.spans[.block] // null) as $s
+        | select($s != null and $s[0] >= $b.from and $s[1] <= $b.to) | {kind, id, issue}]
+    | .written = [.words | written[] | .kind as $k | .written as $w | . + {id: resolve($k; $w)}]
+    | .own = ([(.graph[] | select(ours) | {kind, id, by: "graph"}),
+          (.written[] | select(.id != null) | {kind, id, by: "words"})]
+        | group_by("\(.kind)/\(.id)")
+        | map(.[0] + {by: (if (map(.by) | unique | length) > 1 then "both" else .[0].by end)}))
+    | .unresolved = [.written[] | select(.id == null)]
+    | .others = ([.graph[] | select(ours | not)] | unique_by("\(.kind)/\(.id)"))
+    | .links = ([.own[] | "dispatch://\($key)/\(.kind)/\(.id)"]
+        + [.unresolved[] | "dispatch://\($key)/\(.kind)/\(.written)"])
+    | .why = ([.own[] | source] + [.unresolved[] | "names no \(.kind) of the issue"])
     | .source = ([range(0; .links | length) as $i | select(.why[$i] == true) | .links[$i]] | first)
     | . as $b
     | $approval[$doc.id] as $v
@@ -355,7 +422,7 @@ def cited: [range(0; .links | length) as $i | "\(.links[$i]) (\(.why[$i]))"] | j
     | if .node != null then .plan = "already" | .basis = "node \(.node)"
       elif .source != null then .plan = "converted" | .basis = "under \(.source)"
       elif .type == "requirement" then .plan = "redrawn"
-        | .basis = (if (.links | length) == 0 then "its words cite no ask, comment or message of the issue"
+        | .basis = (if (.links | length) == 0 then "it links no ask, comment or message of the issue"
             else "cites " + cited end)
       else . end ] as $blocks
   | ([$blocks[] | select(.type == "requirement") | {key: "\(.document)#\(.id)", value: .plan}]
@@ -379,14 +446,25 @@ def cited: [range(0; .links | length) as $i | "\(.links[$i]) (\(.why[$i]))"] | j
             + (if (.links | length) > 0 then "; cites " + cited else "" end)
         end
     else . end
-  | ["block", $project, $key, .document, .id, .type, (if (.links | length) > 0 then "yes" else "no" end),
+  | if .plan == "redrawn" and (.others | length) > 0 then
+      .basis += "; links conversation nodes of other issues: " + ([.others[:3][] | address] | join(", "))
+        + (if (.others | length) > 3 then " and \((.others | length) - 3) more" else "" end)
+    else . end
+  | . as $row
+  | (["block", $project, $key, .document, .id, .type, (if (.links | length) > 0 then "yes" else "no" end),
       .approved, .approved_version, .plan, .basis]
-  | map(tostring | gsub("[\\t\\n\\r]"; " ")) | @tsv'
+      | map(tostring | gsub("[\\t\\n\\r]"; " ")) | @tsv),
+    (($row.own[] | ["link", $project, $key, $row.document, $row.id, .kind, .id, $key, .by]),
+      ($row.unresolved[] | ["link", $project, $key, $row.document, $row.id, .kind, .written, $key, "unresolved"]),
+      ($row.others[] | ["link", $project, $key, $row.document, $row.id, .kind, .id,
+        (if .issue == "" then "withheld" else .issue end), "graph"])
+      | @tsv)'
 
 read_issue() {
-  local documents typed cites primary
+  local documents typed cites primary classified
   read_documents || return 1
   jq -c 'select(.kind == "doc") | {id, slug, primary, approval, markdown,
+    spans: ([.blocks[]? | {key: .id, value: [.from, .to]}] | from_entries),
     blocks: [.blocks[]? | select(.type == "requirement" or .type == "check")]} | select(.blocks | length > 0)' \
     "$dir/documents.jsonl" >"$dir/typed.jsonl" 2>"$dir/jq" || {
     why="the documents of $key hold no blocks to read: $(head -c 300 "$dir/jq")"
@@ -404,11 +482,15 @@ read_issue() {
   primary="$(jq -rn 'first(inputs | select(.primary) | .slug) // "spec"' "$dir/documents.jsonl")" || return 1
   read_approved || return 1
   read_nodes || return 1
+  read_links || return 1
   : >"$dir/asks.jsonl"
   : >"$dir/comments.jsonl"
   : >"$dir/messages.jsonl"
   cites="$(jq -rn --arg key "$key" 'any(inputs; .markdown | test("dispatch://" + $key + "/(ask|comment|message)/"))' \
     "$dir/typed.jsonl")" || cites=''
+  if [[ -s "$dir/links.jsonl" ]]; then
+    cites=true
+  fi
   case "$cites" in
     true) read_conversation || return 1 ;;
     false) ;;
@@ -421,12 +503,14 @@ read_issue() {
     --slurpfile documents "$dir/typed.jsonl" --slurpfile approved "$dir/approved.jsonl" \
     --slurpfile nodes "$dir/nodes.jsonl" --slurpfile asks "$dir/asks.jsonl" \
     --slurpfile comments "$dir/comments.jsonl" --slurpfile messages "$dir/messages.jsonl" \
+    --slurpfile edges "$dir/links.jsonl" \
     "$classify" >"$dir/rows.tsv" 2>"$dir/jq" || {
     why="the blocks of $key could not be classified: $(head -c 300 "$dir/jq" | tr '\t\n' '  ')"
     return 1
   }
-  [[ "$(wc -l <"$dir/rows.tsv")" == "$typed" ]] || {
-    why="$key holds $typed typed blocks, and $(wc -l <"$dir/rows.tsv") were classified"
+  classified="$(awk -F'\t' '$1 == "block"' "$dir/rows.tsv" | wc -l)" || return 1
+  [[ "$classified" == "$typed" ]] || {
+    why="$key holds $typed typed blocks, and $classified were classified"
     return 1
   }
 }
@@ -442,17 +526,27 @@ issue_worker() {
     printf 'unknown\t%s\t%s\t%s\n' "$project" "$key" "${why:-its read stopped}" >"$dir/unknown.tsv"
   fi
   find "$dir" -type f ! -name '*.tsv' ! -name state -delete
+  if [[ -n "$progress" ]]; then
+    local tries=0
+    until mkdir "$work/progress.lock" 2>/dev/null || ((++tries > 600)); do sleep 0.05; done
+    if [[ -f "$dir/state" ]]; then
+      cat "$dir/rows.tsv" "$dir/issue.tsv" >>"$progress"
+    else
+      cat "$dir/unknown.tsv" >>"$progress"
+    fi || printf 'the records of %s could not be added to %s\n' "$key" "$progress" >&2
+    rmdir "$work/progress.lock" 2>/dev/null || true
+  fi
   ((index % 250)) || printf 'read %d of %d open parent issues\n' "$index" "$count" >&2
 }
 
 if [[ "${1:-}" == --issue-worker ]]; then
-  readonly work="$INVENTORY_WORK" base="$INVENTORY_BASE" socket="$INVENTORY_SOCKET"
+  readonly work="$INVENTORY_WORK" base="$INVENTORY_BASE" socket="$INVENTORY_SOCKET" progress="$INVENTORY_PROGRESS"
   shift
   issue_worker "$@"
   exit 0
 fi
 
-base='' jobs=1 all_projects=0
+base='' jobs=1 all_projects=0 passed_over='' progress=''
 projects=()
 while (($#)); do
   case "$1" in
@@ -460,6 +554,8 @@ while (($#)); do
     --project) projects+=("${2:-}") && shift 2 ;;
     --all-projects) all_projects=1 && shift ;;
     --jobs) jobs="${2:-}" && shift 2 ;;
+    --passed-over) passed_over="${2:-}" && shift 2 ;;
+    --progress) progress="${2:-}" && shift 2 ;;
     -h | --help) usage && exit 0 ;;
     *) usage && cannot_measure "unknown argument: $1" ;;
   esac
@@ -483,6 +579,22 @@ require_commands awk comm curl find jq sed sort tr uniq wc xargs
 
 work_dir
 trap 'rm -rf "$work"' EXIT
+# The passed-over list: each line a key, a tab and the reason; a blank line or one that starts with #
+# says nothing. A key it names twice, or a line that names no key, means the list cannot be read.
+: >"$work/passed.tsv"
+if [[ -n "$passed_over" ]]; then
+  [[ -r "$passed_over" ]] || cannot_measure "UNKNOWN: --passed-over names $passed_over, which cannot be read"
+  awk -F'\t' -v OFS='\t' '
+    /^[[:space:]]*(#|$)/ { next }
+    $1 !~ /^[A-Z][A-Z0-9]*-[0-9]+$/ { print "line " NR " names no issue key" > "/dev/stderr"; bad = 1; next }
+    seen[$1]++ { print "line " NR " names " $1 " again" > "/dev/stderr"; bad = 1; next }
+    { reason = $0; sub(/^[^\t]*\t?/, "", reason); gsub(/[\t\r]/, " ", reason); print $1, reason }
+    END { exit bad }' "$passed_over" >"$work/passed.tsv" 2>"$work/passed.err" ||
+    cannot_measure "UNKNOWN: the passed-over list $passed_over cannot be read: $(tr '\n' ';' <"$work/passed.err")"
+fi
+if [[ -n "$progress" ]]; then
+  : >"$progress" || cannot_measure "UNKNOWN: --progress names $progress, which cannot be written"
+fi
 socket="${DISPATCH_PROXY_SOCKET:-}"
 if [[ -n "$socket" ]]; then
   [[ -S "$socket" ]] || cannot_measure "DISPATCH_PROXY_SOCKET names $socket, which is no socket"
@@ -528,7 +640,7 @@ fi
 ((count > 0)) || cannot_measure "UNKNOWN: the list holds no open issue with no parent in the projects named"
 
 mkdir "$work/issues"
-export INVENTORY_WORK="$work" INVENTORY_BASE="$base" INVENTORY_SOCKET="$socket"
+export INVENTORY_WORK="$work" INVENTORY_BASE="$base" INVENTORY_SOCKET="$socket" INVENTORY_PROGRESS="$progress"
 awk -F'\t' 'NR == FNR { open[$1] = 1; next } ($1 in open) && !seen[$1]++ { print $1 "\t" $2 }' \
   "$work/keys" "$work/paged.tsv" | LC_ALL=C sort -t- -k1,1 -k2,2n |
   awk -v count="$count" '{ print NR, count, $1, $2 }' |
@@ -547,6 +659,18 @@ while read -r key; do
   fi
 done < <(LC_ALL=C sort -t- -k1,1 -k2,2n "$work/keys")
 
+# A block that waits for the conversion is passed over where the passed-over list names its issue with
+# a reason. An entry whose issue holds no such block is stale, and an entry with no reason passes
+# nothing over.
+awk -F'\t' 'FILENAME == ARGV[1] { if ($1 == "block" && $10 == "converted") waiting[$3] = 1; next }
+  !($1 in waiting) { print "FAIL: " $1 " stands in the passed-over list, and no block of it waits for the conversion" }
+  ($1 in waiting) && $2 == "" { print "FAIL: " $1 " stands in the passed-over list with no reason" }' \
+  "$work/out.tsv" "$work/passed.tsv" >"$work/entries"
+awk -F'\t' -v OFS='\t' 'FILENAME == ARGV[1] { reason[$1] = $2; next }
+  $1 == "block" && $10 == "converted" && reason[$3] != "" { $10 = "passed_over"; $11 = "passed over: " reason[$3] "; " $11 }
+  { print }' "$work/passed.tsv" "$work/out.tsv" >"$work/planned.tsv"
+mv "$work/planned.tsv" "$work/out.tsv"
+
 cat "$work/out.tsv"
 awk -F'\t' -v OFS='\t' '
   $1 == "issue" { open[$2]++; if ($6 > 0) held[$2]++ }
@@ -554,27 +678,42 @@ awk -F'\t' -v OFS='\t' '
   $1 == "block" { blocks[$2]++; plan[$2, $10]++ }
   END {
     for (p in open) print "project", p, open[p], held[p] + 0, blocks[p] + 0, plan[p, "converted"] + 0,
-      plan[p, "redrawn"] + 0, plan[p, "already"] + 0, unknown[p] + 0
+      plan[p, "redrawn"] + 0, plan[p, "already"] + 0, unknown[p] + 0, plan[p, "passed_over"] + 0
   }' "$work/out.tsv" | LC_ALL=C sort
 
-read -r issues held blocks converted redrawn already unknown < <(awk -F'\t' '
+read -r issues held blocks converted redrawn already unknown passed < <(awk -F'\t' '
   $1 == "issue" { issues++; if ($6 > 0) held++ }
   $1 == "unknown" { issues++; unknown++ }
   $1 == "block" { blocks++; plan[$10]++ }
-  END { print issues + 0, held + 0, blocks + 0, plan["converted"] + 0, plan["redrawn"] + 0, plan["already"] + 0, unknown + 0 }' \
-  "$work/out.tsv")
+  END {
+    print issues + 0, held + 0, blocks + 0, plan["converted"] + 0, plan["redrawn"] + 0, plan["already"] + 0,
+      unknown + 0, plan["passed_over"] + 0
+  }' "$work/out.tsv")
 printf 'open parent issues: %d, of which %d hold requirement or check blocks and %d could not be read\n' \
   "$issues" "$held" "$unknown" >&2
-printf 'blocks: %d; converted %d, redrawn %d, already %d\n' "$blocks" "$converted" "$redrawn" "$already" >&2
+printf 'blocks: %d; converted %d, redrawn %d, already %d, passed over %d\n' \
+  "$blocks" "$converted" "$redrawn" "$already" "$passed" >&2
+# The words are the control of the reference graph: a link whose address the words hold and the graph
+# lacks shows where the graph is blind, and each one is named.
+awk -F'\t' '
+  $1 == "link" { if ($8 == $3) { own++; by[$9]++ } else others++ }
+  END {
+    printf "links from blocks to asks, comments and messages of the same issue: %d; ", own
+    printf "the reference graph and the words both hold %d, the graph alone %d, the words alone %d, ", by["both"], by["graph"], by["words"]
+    printf "and %d addresses name no item of the issue; links to those of other issues: %d\n", by["unresolved"], others
+  }' "$work/out.tsv" >&2
+awk -F'\t' '$1 == "link" && $9 == "words" {
+  printf "the words of %s %s#%s link %s/%s, and the reference graph lacks it\n", $3, $4, $5, $6, $7 }' "$work/out.tsv" >&2
 ((issues == count)) || cannot_measure "UNKNOWN: the inventory answered $issues issues of the $count it listed"
 if ((unknown > 0)); then
   awk -F'\t' '$1 == "unknown" { printf "UNKNOWN: %s: %s\n", $3, $4 }' "$work/out.tsv" >&2
   exit 2
 fi
 ((blocks > 0)) || cannot_measure "UNKNOWN: the $issues open parent issues hold no requirement or check block"
-if ((converted > 0)); then
+if ((converted > 0)) || [[ -s "$work/entries" ]]; then
   awk -F'\t' '$1 == "block" && $10 == "converted" {
     printf "FAIL: %s %s#%s, a %s, is no node yet: %s\n", $3, $4, $5, $6, $11 }' "$work/out.tsv" >&2
+  cat "$work/entries" >&2
   exit 1
 fi
-printf "PASS: each of the %d blocks is a node already or goes back to its issue's owner\n" "$blocks" >&2
+printf "PASS: each of the %d blocks is a node already, goes back to its issue's owner, or is passed over with a reason\n" "$blocks" >&2
