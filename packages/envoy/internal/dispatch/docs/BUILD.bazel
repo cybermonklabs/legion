@@ -147,6 +147,7 @@ go_library(
         "socket_admission.go",
         "socket_caller.go",
         "socket_end.go",
+        "state_content.go",
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
@@ -278,7 +279,13 @@ _LIMIT_HEAP = [
 ]
 
 # keep
-_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+_LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
+
+# keep
+_FOLD_HEAP = [
+    "TestTheChargeCoversDeletionsThatSplitALoadedText",
+    "TestTheChargeOfAFoldedDocumentCoversItsHeap",
+]
 
 # keep
 _EDIT_REBUILD = [
@@ -822,6 +829,8 @@ go_test(
         "room_keeps_marks_test.go",
         "room_limit_heap_test.go",
         "room_limit_hooks_test.go",
+        "room_limit_load_test.go",
+        "room_limit_peak_test.go",
         "room_limit_release_hooks_test.go",
         "room_limit_release_test.go",
         "room_limit_test.go",
@@ -858,6 +867,7 @@ go_test(
         "room_signals_test.go",
         "room_state_joined_test.go",
         "room_state_locks_test.go",
+        "room_state_request_pool_test.go",
         "room_sync_hooks_test.go",
         "room_sync_lane_test.go",
         "room_sync_lanes_test.go",
@@ -930,6 +940,7 @@ go_test(
         "spec_issue_test.go",
         "splice_schema_hooks_test.go",
         "stale_write_page_test.go",
+        "state_content_test.go",
         "statement_bounds_test.go",
         "status_frame_page_test.go",
         "store_before_delivery_hooks_test.go",
@@ -1407,6 +1418,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_LIMIT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_limit_peak_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LIMIT_PEAK),
         "-test.v",
     ],
     deadline = 60,
