@@ -28,6 +28,9 @@ Many of today's routes do not follow these rules, so take none of them as a patt
 - What only a program of ours calls, such as the daemon or the secrets broker, is no public route: it goes under `/api/internal`, and its row names that program.
   Until `/api/internal` is there, ask a person where the call goes.
 
+- A new field needs no new route.
+  Where its loss would change what a write does, follow `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once".
+
 - Before you add a new kind of thing, say in the pull request which existing kind comes nearest, and why it does not fit.
 
 ## Before you remove a route

@@ -254,18 +254,21 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Request bodies.**
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
-  A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
+  A new member needs no new route.
+  But an older build ignores a member that it doesn't know, and then the write does something else than its caller asked for.
+  So the server takes the member first, and a client sends it only after every replica of production takes it.
+  From then on, production can't go back behind that build.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
-- An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
-  The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
+- A client may send such a member before that when it requests no other change and a server that ignores the member changes nothing.
+  The client must then require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
-  The `expected_revision` of an issue's role-holder set is another: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
-  A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
-  extending either Rewrite request therefore needs a new route.
+  The `expected_revision` of an issue's role-holder set follows the rule on a new member: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
+  A Rewrite must refuse undeclared instructions rather than apply the person's request without them.
+  An older build therefore refuses a new instruction, so a client sends one only after every replica of production takes it.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
