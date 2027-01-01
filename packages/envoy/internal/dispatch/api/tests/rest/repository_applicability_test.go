@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -252,7 +253,7 @@ func TestRepositoryScopedLiveChecksUseTheirOwnDeploy(t *testing.T) {
 
 func TestRepositoryScopedOwnBranchPreservesReadFailures(t *testing.T) {
 	t.Parallel()
-	for _, when := range []string{core.CheckWhenAfterMergeForTest, core.CheckWhenDefaultBranchForTest} {
+	for _, when := range []string{checkkit.CheckWhenAfterMergeForTest, checkkit.CheckWhenDefaultBranchForTest} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			github := &apitest.LinkedGitHub{
