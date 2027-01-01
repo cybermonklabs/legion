@@ -107,6 +107,10 @@ func TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives(t *testing.T) {
 			query := schemapage.Query()
 			if test.readOnly {
 				query = "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+				current := joinPageOf(t, server.URL, artifactID, query, crdt.New())
+				if scope, err := current.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil || scope != "readonly" {
+					t.Fatalf("the server admits a page of the rebuilt document as %q (%v), want it to read only", scope, err)
+				}
 			}
 			peer := joinPageOf(t, server.URL, artifactID, query, page)
 			answered := testwait.Until(t, "the room to answer the page or to close it", func() (bool, bool) {
@@ -119,11 +123,6 @@ func TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives(t *testing.T) {
 					return false, false
 				}
 			})
-			if answered && test.readOnly {
-				if scope, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err == nil && scope != "readonly" {
-					t.Fatalf("the server admitted the page %q, want it to read only", scope)
-				}
-			}
 			if answered && !test.readOnly {
 				admitPage(t, peer)
 				if err := peer.Write(ygsync.EncodeUpdate(crdt.EncodeStateAsUpdateV1(page, nil))); err != nil {

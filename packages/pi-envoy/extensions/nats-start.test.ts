@@ -11,7 +11,6 @@ import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, nkeys } from "@nats-io/nats-core";
 import type { connect as realConnect } from "@nats-io/transport-node";
 import { version as packageVersion } from "../package.json" with { type: "json" };
-import { RecordLoopSlice } from "../src/host-records";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
@@ -29,6 +28,7 @@ import {
   topLevelSession,
   useExtensionHarness,
   withEnvoyTimings,
+  withPacedReads,
 } from "../test/extension-harness";
 import {
   inRow,
@@ -64,27 +64,6 @@ const olderPluginEntries = (session: string) => {
     },
   ];
 };
-
-async function withPacedReads(
-  next: (() => Promise<void>) | undefined,
-  run: () => Promise<void>
-): Promise<void> {
-  const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
-  if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
-    configurable: true,
-    get: () => true,
-  });
-  if (next !== undefined) {
-    Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
-  }
-  try {
-    await run();
-  } finally {
-    Object.defineProperty(RecordLoopSlice.prototype, "spent", spent);
-    Reflect.deleteProperty(RecordLoopSlice.prototype, "next");
-  }
-}
 
 describe("envoy OMP extension", () => {
   // If this test fails because it is brittle, delete it.
@@ -1284,7 +1263,7 @@ describe("envoy OMP extension", () => {
           await until(
             "the outage notice",
             rowProbe(() => {
-              intervals.at(-1)?.();
+              for (const tick of [...intervals, ...plainIntervals()]) tick();
               return notifications.some((m) => m.includes("inbound messages are unavailable"));
             })
           );
