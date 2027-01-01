@@ -84,9 +84,6 @@ const continuations: Readonly<Record<string, readonly Allowance[]>> = {
     ["readCommand", "client.getArtifactAsks", "await documentIdOf(ref)"],
     ["readCommand", "client.getArtifactComments", "await documentIdOf(ref)"],
   ],
-  [command("reasoning")]: [
-    ["premortemConvertCommand", "client.convertPremortem", "issueKey", "document.artifact.slug"],
-  ],
   [command("render-graph")]: [["typedBlockOf", "client.artifactBlocks", "artifact"]],
   [command("render-item")]: [
     ["openAnchoredThreads", "client.getArtifactAsks", "resolved.artifact.id"],
@@ -293,8 +290,8 @@ function callScope(node: ts.Node): string {
   return names.reverse().join(".");
 }
 
-function usesVerifiedRegistration(node: ts.Node, method: "gateRegister" | "planRegister"): boolean {
-  const operation = method === "gateRegister" ? "register_gate" : "register_plan";
+function usesVerifiedRegistration(node: ts.Node): boolean {
+  const operation = "register_plan";
   const call = node.parent;
   if (
     !ts.isPropertyAccessExpression(node) ||
@@ -512,8 +509,8 @@ function selectorBypasses(
 
     const route = isArtifactRoute(node);
     let name = route ? "artifact route" : memberName(node);
-    if (path.startsWith("pi-legion/") && (name === "gateRegister" || name === "planRegister")) {
-      if (path !== piTools || !usesVerifiedRegistration(node, name)) {
+    if (path.startsWith("pi-legion/") && name === "planRegister") {
+      if (path !== piTools || !usesVerifiedRegistration(node)) {
         const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
         bad.push(`${path}:${line + 1}: ${name}: use the verified registration client`);
       }
@@ -825,19 +822,16 @@ async function bypass(client: DispatchClient, projectOwner: { project: string },
   ]);
 });
 
-test.each(["gateRegister", "planRegister"])(
-  "Pi cannot send %s through the untyped daemon client",
-  (method) => {
-    const original = contents(piTools);
-    const bypass = original.replace(`registrations.${method}({`, `client.${method}({`);
-    expect(bypass).not.toBe(original);
-    expect(selectorBypasses(piTools, bypass)).toEqual([
-      expect.stringMatching(
-        new RegExp(`tools\\.ts:\\d+: ${method}: use the verified registration client$`)
-      ),
-    ]);
-  }
-);
+test.each(["planRegister"])("Pi cannot send %s through the untyped daemon client", (method) => {
+  const original = contents(piTools);
+  const bypass = original.replace(`registrations.${method}({`, `client.${method}({`);
+  expect(bypass).not.toBe(original);
+  expect(selectorBypasses(piTools, bypass)).toEqual([
+    expect.stringMatching(
+      new RegExp(`tools\\.ts:\\d+: ${method}: use the verified registration client$`)
+    ),
+  ]);
+});
 
 test("Pi's registration calls require the explicit verified client type", () => {
   const original = contents(piTools);
@@ -847,7 +841,6 @@ test("Pi's registration calls require the explicit verified client type", () => 
   );
   expect(bypass).not.toBe(original);
   expect(selectorBypasses(piTools, bypass)).toEqual([
-    expect.stringContaining(": gateRegister: use the verified registration client"),
     expect.stringContaining(": planRegister: use the verified registration client"),
   ]);
 });

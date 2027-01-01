@@ -10,7 +10,7 @@ import { resetRouteAnswers } from "./__tests__/send-answers";
 import { ApiError, api, issuePatchRequest, priorityPatchRequest } from "./api/client";
 import type { Priority } from "./api/types";
 import { renderApp, whoAmIReadWhenAsked } from "./app-sign-out-fixture";
-import { priorityTextWrite } from "./features/priorities/priority-writes";
+import { priorityTextWrite } from "./features/priorities/priority-write-kinds";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { SignInChannel } from "./features/shell/sign-in-channel";
 import {

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useInfiniteQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -17,7 +17,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { projectDocumentsQuery } from "../../api/queries";
+import { documentsIn, projectDocumentsQuery } from "../../api/project-documents";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactV2, GraphEdge, Subscriber, Version } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
@@ -389,7 +389,7 @@ test("a project's delete keeps its dialog when the address read returns 410 befo
     return new Response(null, { status: 204 });
   });
   function ProjectListRead() {
-    useQuery(projectDocumentsQuery("CORE"));
+    useInfiniteQuery(projectDocumentsQuery("CORE"));
     return null;
   }
   const { queryClient, runtime, view } = renderDocumentPage(<ProjectListRead />);
@@ -397,7 +397,11 @@ test("a project's delete keeps its dialog when the address read returns 410 befo
   const listKey = ["project", "CORE", "artifacts"];
 
   try {
-    await waitFor(() => expect(queryClient.getQueryData<ArtifactV2[]>(listKey)).toEqual([liveRow]));
+    await waitFor(() =>
+      expect(
+        documentsIn(queryClient.getQueryData(projectDocumentsQuery("CORE").queryKey)?.pages ?? [])
+      ).toEqual([liveRow])
+    );
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     expect(await screen.findByRole("textbox", { name: "Document editor" })).toBeInTheDocument();
