@@ -14,48 +14,38 @@ import { authorText, pageChrome } from "./page-structure";
 import { PROPERTY_LABELS } from "./property-labels";
 import { useWaitingPress, WaitingPressHold } from "./waiting";
 
-export type HeaderStatePart = "all" | "pull" | "state";
-
 export function HeaderStateLine({
   isClosed,
   issue,
   onPickStatus,
-  part,
   priorityWrite,
   status,
 }: {
   readonly isClosed: boolean;
   readonly issue: IssueDetails;
   readonly onPickStatus: (status: string) => void;
-  readonly part: HeaderStatePart;
   readonly priorityWrite: IssuePriorityWrite;
   readonly status: string;
 }): ReactNode {
-  const drawsState = part !== "pull";
-  const drawsPull = part !== "state";
   return (
     <>
-      {drawsState ? (
-        <>
-          <WaitingPressHold />
-          <span className="inline-flex shrink-0" data-header-status={status}>
-            <StatusSelect
-              isClosed={isClosed}
-              label={PROPERTY_LABELS.status}
-              onPick={onPickStatus}
-              status={status}
-            />
-          </span>
-          <PriorityEditor
-            disabled={isClosed}
-            issueKey={issue.key}
-            variant="design"
-            write={priorityWrite}
-          />
-        </>
-      ) : null}
-      {drawsPull ? <PullRequestLink pullRequest={issue.pull_request} /> : null}
-      {drawsState ? <WhoseTurn issue={issue} /> : null}
+      <WaitingPressHold />
+      <span className="inline-flex shrink-0" data-header-status={status}>
+        <StatusSelect
+          isClosed={isClosed}
+          label={PROPERTY_LABELS.status}
+          onPick={onPickStatus}
+          status={status}
+        />
+      </span>
+      <PriorityEditor
+        disabled={isClosed}
+        issueKey={issue.key}
+        variant="design"
+        write={priorityWrite}
+      />
+      <PullRequestLink pullRequest={issue.pull_request} />
+      <WhoseTurn issue={issue} />
     </>
   );
 }

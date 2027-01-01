@@ -23,7 +23,7 @@ import {
 import { sql } from "./psql";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { settledValue } from "./settled";
-import { test as dispatchTest, expect, type Page } from "./test";
+import { test as dispatchTest, expect, type Locator, type Page } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertWhole } from "./unclipped";
 
@@ -116,19 +116,23 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
     const widths = desktopProject ? [DESKTOP.width, IPHONE_13.width] : [IPHONE_13.width];
     const openUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/101`;
     const mergedUrl = `https://github.com/${PULL_REQUEST_REPOSITORY}/pull/102`;
-    const link = () => propertiesLine(page).getByRole("link");
+    const link = () => issueHeader(page).getByTestId("issue-pull-request");
     const traffic = watchApiRequests(page);
     const loadAt = async (width: number) => {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${seeded.key}`);
       await expectQueriesSettled(page, traffic, () => expectHeaderDrawn(page));
     };
-    const lineParts = () =>
-      lineOrder(page, [
-        { name: "priority", selector: '[data-list-part="priority"]' },
-        { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
-        { name: "count", selector: '[data-testid="issue-whose-turn"]' },
-      ]);
+    const lineParts = (line: Locator) =>
+      lineOrder(
+        page,
+        [
+          { name: "priority", selector: '[data-list-part="priority"]' },
+          { name: "pull request", selector: '[data-testid="issue-pull-request"]' },
+          { name: "count", selector: '[data-testid="issue-whose-turn"]' },
+        ],
+        line
+      );
     const expectOpenLinked = async (
       where: string,
       judge: (reading: HeaderSize, width: number) => void
@@ -144,17 +148,18 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
           `#101 ${PULL_REQUEST_STATE_WORDS.open}`
         );
         const stateAbove = width <= 760;
+        const stateRow = issueHeader(page).getByTestId("issue-head-state");
         expect(
-          await lineParts(),
+          await lineParts(stateAbove ? stateRow : propertiesLine(page)),
           stateAbove
-            ? "the link is not the only part of the properties row"
+            ? "the link is not between the priority and the count in the state row above the title"
             : "the link is not between the priority and the count"
-        ).toEqual(stateAbove ? ["pull request"] : ["priority", "pull request", "count"]);
+        ).toEqual(["priority", "pull request", "count"]);
         if (stateAbove) {
-          await expect(
-            issueHeader(page).getByTestId("issue-head-state").getByTestId("issue-whose-turn"),
-            "the count is not in the state row above the title"
-          ).toHaveCount(1);
+          expect(
+            await lineParts(propertiesLine(page)),
+            "the properties row under the title holds a part of the state row"
+          ).toEqual([]);
         }
         judge(await readHeader(page, width, where), width);
       }

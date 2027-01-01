@@ -172,8 +172,12 @@ export interface LinePart {
   readonly words?: string;
 }
 
-export function lineOrder(page: Page, parts: readonly LinePart[]): Promise<string[]> {
-  return propertiesLine(page).evaluate((line, parts) => {
+export function lineOrder(
+  page: Page,
+  parts: readonly LinePart[],
+  line: Locator = propertiesLine(page)
+): Promise<string[]> {
+  return line.evaluate((line, parts) => {
     const drawn = parts.flatMap(({ name, selector, words }) =>
       [...line.querySelectorAll(selector)]
         .filter((element) => words === undefined || (element.textContent ?? "").trim() === words)

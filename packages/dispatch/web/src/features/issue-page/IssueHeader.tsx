@@ -158,12 +158,11 @@ export function IssueHeader({
     "Could not save pin status."
   );
 
-  const stateLine = (part: "all" | "pull" | "state") => (
+  const stateLine = () => (
     <HeaderStateLine
       isClosed={isClosed}
       issue={issue}
       onPickStatus={writes.requestStatus}
-      part={part}
       priorityWrite={priorityWrite}
       status={status}
     />
@@ -255,7 +254,7 @@ export function IssueHeader({
             className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pt-1 pb-2 text-sm"
             data-testid="issue-head-state"
           >
-            {stateLine("state")}
+            {stateLine()}
           </div>
         ) : null}
         <div className="min-w-0" ref={titleBox}>
@@ -271,7 +270,7 @@ export function IssueHeader({
         className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
         data-testid="issue-state-actions"
       >
-        {stateLine(narrow ? "pull" : "all")}
+        {narrow ? null : stateLine()}
       </div>
       <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (

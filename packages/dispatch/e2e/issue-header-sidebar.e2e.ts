@@ -443,10 +443,15 @@ async function expectUnderTheLine(page: Page, width: number): Promise<void> {
     for (const [name, part] of [
       ["the status", stateRow(page).locator('[role="combobox"][data-list-part="status"]')],
       ["the priority", stateRow(page).locator('[data-list-part="priority"]').first()],
+      ["the pull request", stateRow(page).getByTestId("issue-pull-request")],
       ["the count", stateRow(page).getByTestId("issue-whose-turn")],
     ] as const) {
       await expect(part, `${name} is not in the state row ${at}`).toBeVisible();
     }
+    expect(
+      await lineOrder(page, LINE_PARTS, stateRow(page)),
+      `the state row's parts are out of order ${at}`
+    ).toEqual(["status", "priority", "pull request", "count"]);
     const state = await boxOf(stateRow(page), `the state row ${at}`);
     expect(state.top, `the state row is not under the first line ${at}`).toBeGreaterThanOrEqual(
       line.bottom - 0.5
@@ -456,8 +461,8 @@ async function expectUnderTheLine(page: Page, width: number): Promise<void> {
     );
     expect(
       await lineOrder(page, LINE_PARTS),
-      `the properties row holds more than the pull request ${at}`
-    ).toEqual(["pull request"]);
+      `the properties row under the title holds a part of the state row ${at}`
+    ).toEqual([]);
   } else {
     await expect(stateRow(page), `a state row above the title ${at}`).toHaveCount(0);
     expect(title.top, `the title is not under the first line ${at}`).toBeGreaterThanOrEqual(
