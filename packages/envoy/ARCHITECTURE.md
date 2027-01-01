@@ -880,9 +880,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
+  The file of a route that goes moves to `testdata/v1-ended/`.
   `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not, and a new one there needs a person's yes.
-  `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, `for programs:` and a route below `/api/internal`, or `none`.
-  A test refuses a served `/api/v2` route that is in neither folder, or that has a file in `ended/` beside them, where a route that answers `410` has its file.
+  `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
+  The file of a route that goes moves to `ended/` beside them, and the route then answers `410`.
+  A test refuses a served `/api/v2` route that is in neither folder, a served route of either version that has ended, and an allowed one that is not served and has no such file, so a deleted route does not come back unseen.
   `internal/dispatch/routes/v2/going-allowed.txt` names the routes that may be in `going/`, the `/api/v1` routes that may still be served, and the addresses below `/api/` of neither version, such as `/api/csp-reports`.
   Tests refuse any other, also one that `cmd/dispatch` mounts itself, so a new route has to be in `final/`, or below `/api/internal`.
   A route that goes leaves its line in that list, so only a new name changes the list.

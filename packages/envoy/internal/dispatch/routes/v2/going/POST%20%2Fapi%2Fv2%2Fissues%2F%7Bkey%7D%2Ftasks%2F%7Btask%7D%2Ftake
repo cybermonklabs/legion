@@ -1,1 +1,1 @@
-for programs: POST /issues/{key}/tasks/{task}/take
+for programs: POST /api/internal/issues/{key}/tasks/{task}/take

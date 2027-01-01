@@ -1,1 +1,1 @@
-for programs: GET /server-processes
+for programs: GET /api/internal/server-processes

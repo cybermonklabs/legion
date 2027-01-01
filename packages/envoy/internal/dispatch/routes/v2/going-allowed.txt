@@ -448,7 +448,6 @@ POST /api/v2/issues/{key}/results
 POST /api/v2/issues/{key}/results/dry-run
 POST /api/v2/issues/{key}/risks
 POST /api/v2/issues/{key}/role-failures
-POST /api/v2/issues/{key}/runs/{run}/launches/{number}/notices
 POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text
 POST /api/v2/issues/{key}/status-writes
 POST /api/v2/issues/{key}/tasks/{task}/release/close

@@ -1,1 +1,1 @@
-for programs: PUT /issues/{key}/plan
+for programs: PUT /api/internal/issues/{key}/plan

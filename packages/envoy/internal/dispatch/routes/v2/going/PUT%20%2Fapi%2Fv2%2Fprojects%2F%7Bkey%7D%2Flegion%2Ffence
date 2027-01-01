@@ -1,1 +1,1 @@
-for programs: PUT /projects/{key}/fence
+for programs: PUT /api/internal/projects/{key}/fence

@@ -1,1 +1,1 @@
-for programs: GET /merges
+for programs: GET /api/internal/merges

@@ -1,1 +1,1 @@
-for programs: GET /access
+for programs: GET /api/internal/access

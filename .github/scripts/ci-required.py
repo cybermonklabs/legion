@@ -111,6 +111,7 @@ BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
+MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
@@ -390,7 +391,7 @@ def related_targets(changed, definitions, script_tests):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
-    if any(within(name, tree) for name in changed for tree in (API, DISPATCH + '/routes', ENVOY + '/cmd/dispatch')):
+    if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]

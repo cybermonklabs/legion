@@ -1,1 +1,1 @@
-for programs: PATCH /search-records/{id}
+for programs: PATCH /api/internal/search-records/{id}

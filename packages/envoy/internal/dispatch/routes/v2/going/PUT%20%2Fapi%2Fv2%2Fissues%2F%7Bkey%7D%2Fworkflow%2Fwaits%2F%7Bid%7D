@@ -1,1 +1,1 @@
-for programs: PUT /issues/{key}/waits/{id}
+for programs: PUT /api/internal/issues/{key}/waits/{id}

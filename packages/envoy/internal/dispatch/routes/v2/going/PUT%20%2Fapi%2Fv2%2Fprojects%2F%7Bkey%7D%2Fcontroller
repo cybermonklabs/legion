@@ -1,1 +1,1 @@
-for programs: PUT /projects/{key}/controller
+for programs: PUT /api/internal/projects/{key}/controller

@@ -483,6 +483,8 @@ class RequiredTest(RequiredFixture):
             (api, True), (api + '/core', True), (api + '/issues', True), (api + '/legion', True), (routes, True),
             ('packages/envoy/internal/dispatch/routes', True), (api + 'refusal', False),
             ('packages/envoy/internal/dispatch', False), ('packages/envoy/cmd/dispatch', True),
+            ('packages/envoy/internal/dispatch/app', True), ('packages/envoy/internal/dispatch/platform/routing', True),
+            ('packages/envoy/internal/dispatch/platform', False),
             ('packages/envoy/cmd/dispatch-seed', False),
         ):
             with self.subTest(package=package):

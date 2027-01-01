@@ -1,1 +1,1 @@
-for programs: GET /repositories/{owner}/{repo}
+for programs: GET /api/internal/repositories/{owner}/{repo}

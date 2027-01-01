@@ -1,1 +1,1 @@
-for programs: GET /projects/{key}/privacy
+for programs: GET /api/internal/projects/{key}/privacy

@@ -1,1 +1,1 @@
-for programs: POST /projects/{key}/outages
+for programs: POST /api/internal/projects/{key}/outages

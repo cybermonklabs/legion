@@ -1,1 +1,1 @@
-for programs: PUT /issues/{key}/role-holders
+for programs: PUT /api/internal/issues/{key}/role-holders

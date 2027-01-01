@@ -1,1 +1,1 @@
-for programs: GET /issues/{key}/runs/{run}/reports/{receipt}
+for programs: GET /api/internal/issues/{key}/runs/{run}/reports/{receipt}

@@ -1,1 +1,1 @@
-for programs: POST /rum/forward
+for programs: POST /api/internal/rum/forward
