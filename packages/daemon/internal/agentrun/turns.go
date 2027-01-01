@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -81,7 +83,11 @@ func (r *runner) prompt(t *turn) {
 	if !t.sent {
 		return
 	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: append(note, t.blocks...)})
+	response, err := session.Prompt(r.life, acp.PromptRequest{
+		Meta:      acp.Meta{legionacp.KeyMessageID: json.RawMessage(strconv.Quote(t.id))},
+		SessionId: session.ID(),
+		Prompt:    append(note, t.blocks...),
+	})
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
@@ -156,31 +162,26 @@ func (r *runner) triesAgain() bool {
 
 func (r *runner) another(last journal.End, failed *turn) (message string, blocks []acp.ContentBlock) {
 	here := failed != nil && failed.id == last.Turn
-	if here && failed.message != "" && r.unsent(failed) {
+	if here && failed.message != "" && r.absent(failed.message) {
 		return failed.message, failed.blocks
 	}
 	return "", failedPrompt(last.Error, !here && r.hasTask())
-}
-
-func (r *runner) unsent(t *turn) bool {
-	q := launcherwire.TurnRequest{Message: t.message, Blocks: t.blocks}
-	return r.absent(q, r.journal.Message(t.message))
 }
 
 func (r *runner) take(ctx context.Context, q launcherwire.TurnRequest) (launcherwire.TurnAnswer, bool) {
 	ctx, done := context.WithTimeout(ctx, launcherwire.RepeatAfter)
 	defer done()
 	var blocks []acp.ContentBlock
-	var looked journal.Window
-	for had, absent := false, true; ; {
+	looked := -1
+	for had, absent := false, false; ; {
 		r.mu.Lock()
-		changed := r.changed
+		changed, steps := r.changed, r.steps
 		r.mu.Unlock()
-		if message := r.journal.Message(q.Message); !absent || message.Window != looked {
-			looked, absent = message.Window, r.absent(q, message)
+		if !absent || steps != looked {
+			looked, absent = steps, r.absent(q.Message)
 		}
 		r.mu.Lock()
-		known := absent && r.journal.Message(q.Message).Window == looked
+		known := absent && r.steps == looked
 		answer, mine := r.answer(q, known)
 		had = had || mine
 		if answer == nil && !had && known && r.free() && !r.owes() {
@@ -248,28 +249,24 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 	return launcherwire.TurnBusy{ID: q.ID, Turn: open}, false
 }
 
-func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) bool {
-	window := message.Window
-	if message.State == journal.MessageStarted || window.Conversation == "" {
+func (r *runner) absent(id string) bool {
+	message := r.journal.Message(id)
+	if message.State == journal.MessageStarted || len(message.Sent) == 0 {
 		return message.State != journal.MessageStarted
 	}
 	r.mu.Lock()
-	t := r.unshown[q.Message]
+	t := r.unshown[id]
 	runs := r.turn != nil && r.turn.id == message.Turn
-	took := t != nil && len(t.took) > 0
 	r.mu.Unlock()
-	if runs || took {
+	if runs || t != nil && len(t.took) > 0 {
 		return false
 	}
+	var shown, read bool
 	if t != nil {
-		if shown, _ := r.lookForPrompt(t); shown {
-			return false
-		}
+		shown, read = r.lookForPrompt(t)
+	} else {
+		shown, read = r.find(id, nil)
 	}
-	shown, read := r.find(&sent{id: q.Message, turn: message.Turn, conversation: window.Conversation, went: message.Went, unsure: message.Unsure, sought: []Sought{
-		{Blocks: r.taken(q.Blocks), Since: window.Since, Until: window.Until},
-		{Blocks: pointer(q.Message), More: true, Since: window.Since, Until: window.Until},
-	}})
 	return read && !shown
 }
 
@@ -294,21 +291,6 @@ func (r *runner) place(sought Sought) Place {
 		r.log.Error("look for a message in the conversation", "error", err)
 	}
 	return place
-}
-
-func (r *runner) shows(conversation string, sought Sought) ([]Place, error) {
-	past, before := r.compacts()
-	places, err := r.program.Shows(conversation, sought)
-	if now, after := r.compacts(); sought.Seen && (before || after || now != past) {
-		return nil, err
-	}
-	return places, err
-}
-
-func (r *runner) compacts() (past int, compacts bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.past, r.turn != nil && r.turn.kind == journal.KindCompact
 }
 
 func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
@@ -378,18 +360,17 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 
 func (r *runner) lookForPrompt(t *turn) (shown, read bool) {
 	r.mu.Lock()
-	if t.message == "" || t.shown || t.stopped && !t.sent {
+	if t.message == "" || t.shown {
 		r.mu.Unlock()
 		return t.shown, true
 	}
-	s := r.promptOf(t)
 	if r.hadPrompt(t, false) {
 		defer r.mu.Unlock()
-		shown = r.prove(s, Place{}, true)
+		shown = r.prove(t.message, t, written{})
 		return shown, shown
 	}
 	r.mu.Unlock()
-	return r.find(s)
+	return r.find(t.message, t)
 }
 
 func (r *runner) hadPrompt(t *turn, late bool) bool {

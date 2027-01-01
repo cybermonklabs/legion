@@ -28,6 +28,7 @@ type jobs struct {
 
 type script struct {
 	slow   chan struct{}
+	looks  func()
 	took   []agentrun.Job
 	failed atomic.Bool
 	untold atomic.Value
@@ -121,21 +122,24 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 	}
 }
 
-func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+func (p jobs) Shows(conversation string, sent []string) (agentrun.Shown, error) {
+	if p.looks != nil {
+		p.looks()
+	}
 	if p.unread.Load() {
-		return nil, errors.New("the disk is away")
+		return agentrun.Shown{}, errors.New("the disk is away")
 	}
-	if sought.Seen && p.unseen.Load() {
-		return nil, nil
+	shown, err := p.Program.Shows(conversation, sent)
+	if p.unseen.Load() {
+		shown.Read = false
+		if p.slow != nil && shown.ID != "" {
+			<-p.slow
+		}
 	}
-	if p.slow != nil && !sought.Seen && len(sought.Blocks) == 1 && sought.Blocks[0].Text.Text == result {
-		<-p.slow
-	}
-	places, err := p.Program.Shows(conversation, sought)
-	if sought.Seen && p.looked != nil {
+	if p.looked != nil {
 		p.looked()
 	}
-	return places, err
+	return shown, err
 }
 
 func (s *script) compacts(turn *agentruntest.Turn, takes time.Duration) agentruntest.Outcome {
@@ -281,7 +285,7 @@ func TestAQuietJobThatTheConversationDoesNotShowIsSavedOnceATurnHadIt(t *testing
 		r.agent.Unshown = true
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Say("Done.")
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		r.turn("m-2", "Go on.")
 		pass(time.Minute)
@@ -746,6 +750,7 @@ func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
 					turn.Show()
 					time.Sleep(2 * time.Minute)
 					if tc.fails && turn.Text() == "Do it." {
+						turn.Lose(result)
 						return agentruntest.Overloaded()
 					}
 					if !tc.again {
@@ -781,11 +786,16 @@ func TestAResultGoesIntoATurnThatTheProgramBeginsLate(t *testing.T) {
 func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		ends agentruntest.Outcome
-		next string
+		ends     agentruntest.Outcome
+		stops    string
+		compacts bool
+		later    []string
 	}{
-		"the turn ends well":                      {agentruntest.Outcome{}, "What came in before this message, at the very end of your turn"},
-		"the turn fails, and the new try sees it": {agentruntest.Overloaded(), "This is a new try."},
+		"the turn ends well":                      {later: []string{"What came in before this message, at the very end of your turn"}},
+		"the turn fails, and the new try sees it": {ends: agentruntest.Overloaded(), later: []string{"This is a new try."}},
+		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, stops: "Do it."},
+		"a person stops the next turn":            {stops: "And now?", later: []string{"And now?"}},
+		"a compaction comes first":                {compacts: true, later: []string{"/compact", "What came in before this message, at the very end of your turn"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -796,7 +806,13 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				r.launch()
 				finish := make(chan struct{})
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-					if turn.Text() != "Do it." {
+					switch {
+					case turn.Text() == "Do it.":
+					case turn.Text() == "And now?":
+						return turn.Hold()
+					case strings.HasPrefix(turn.Text(), "/compact"):
+						return s.compacts(turn, time.Minute)
+					default:
 						s.unseen.Store(false)
 						return turn.Reply("BGW7A3F")
 					}
@@ -810,9 +826,26 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				pass(time.Minute)
 				wantShown(t, r, result, 1)
 				wantHeld(t, r)
+				var stopped *stream[launcherwire.StopAnswer]
+				if tc.stops == "Do it." {
+					stopped = r.stopTurn(r.running())
+					pass(time.Second)
+				}
 				close(finish)
+				pass(time.Second)
+				if tc.stops == "And now?" {
+					r.turn("m-2", tc.stops)
+					pass(time.Second)
+					stopped = r.stopTurn(r.running())
+				}
+				if tc.compacts {
+					r.compact()
+				}
+				if stopped != nil {
+					wantStop(t, stopped.next(), launcherwire.StopOutcomeStopped)
+				}
 				pass(time.Hour)
-				wantPrompts(t, r, "Do it.", tc.next)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
 				wantShown(t, r, result, 1)
 				wantHeld(t, r)
 			})
@@ -898,35 +931,56 @@ func TestAResultThatMeetsACompactionGetsOneTurn(t *testing.T) {
 // While the runner looks, a whole turn can begin and end. The first request of that turn has the result.
 func TestASteeredResultThatATurnReadDuringTheLookGetsNoTurn(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r, s := scripted(t)
-		s.slow = make(chan struct{})
-		s.unseen.Store(true)
-		r.agent.Steering = true
-		r.launch()
-		finish := make(chan struct{})
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turn.Text() != "Do it." {
-				s.unseen.Store(false)
-				return turn.Reply("BGW7A3F")
-			}
-			turn.Show()
-			<-turn.Steers()
-			turn.Until(finish)
-			return agentruntest.Outcome{}
-		}
-		r.turn("m-1", "Do it.").next()
-		r.jobEnds("job:call_1", result)
-		close(finish)
-		pass(time.Minute)
-		r.turn("m-2", "And now?").next()
-		pass(time.Minute)
-		wantHeld(t, r, "job:call_1")
-		close(s.slow)
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.", "And now?")
-		wantHeld(t, r)
-	})
+	for name, runs := range map[string]bool{"a whole turn": false, "the end of a turn": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, s := scripted(t)
+				r.agent.Steering = true
+				r.launch()
+				finish, next, slow := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if turn.Text() != "Do it." {
+						turn.Until(next)
+						s.unseen.Store(false)
+						return turn.Reply("BGW7A3F")
+					}
+					turn.Show()
+					<-turn.Steers()
+					turn.Until(finish)
+					return agentruntest.Outcome{}
+				}
+				r.turn("m-1", "Do it.").next()
+				pass(time.Second)
+				s.unseen.Store(true)
+				s.unread.Store(true)
+				r.jobEnds("job:call_1", result)
+				pass(time.Minute)
+				s.slow = slow
+				close(finish)
+				pass(time.Minute)
+				looks := func() {
+					s.unread.Store(false)
+					pass(time.Minute)
+				}
+				if !runs {
+					looks()
+				}
+				r.turn("m-2", "And now?")
+				pass(time.Minute)
+				if runs {
+					looks()
+				}
+				close(next)
+				pass(time.Minute)
+				wantHeld(t, r, "job:call_1")
+				close(slow)
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "And now?")
+				wantHeld(t, r)
+			})
+		})
+	}
 }
 
 // A program can start a turn of its own for a steered message, also when it was asked not to. The end of the

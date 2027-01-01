@@ -22,12 +22,11 @@ type item struct {
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
-	unread bool
 	told   bool
 	asked  string
 	sought bool
 	soon   bool
-	absent journal.Window
+	absent int
 	tried  *turn
 	idle   int
 	passed *turn
@@ -53,13 +52,7 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	for _, it := range lostItem(lost, r.hasTask()) {
-		if it.unread = slices.ContainsFunc(lost, func(job journal.Held) bool { return r.journal.Message(job.ID).Into }); it.unread {
-			it.blocks = []acp.ContentBlock{acp.TextBlock(unreadNote + "\n\n" + it.blocks[0].Text.Text)}
-		}
-		items = append(items, it)
-	}
-	return items
+	return append(items, lostItem(lost, r.hasTask())...)
 }
 
 func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
@@ -194,7 +187,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
 	for _, it := range quiet {
-		r.given(it, t, Sought{Blocks: note, More: true, Since: time.Now().Add(-time.Millisecond)}, true)
+		r.given(it, t, t.id, true)
 	}
 	return note
 }
@@ -237,10 +230,10 @@ func (r *runner) nextItem() func() {
 				return func() { r.startFor(it) }
 			}
 		case it.sought, t != nil && t.message == it.id:
-		case message.Window != it.absent:
+		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
-		case r.startsFor(it):
+		case r.starts():
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
@@ -250,12 +243,9 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-func (r *runner) startsFor(it *item) bool {
-	if r.session == nil || r.closing || !r.free() || r.owes() || it.unread && r.journal.Halted() {
-		return false
-	}
+func (r *runner) starts() bool {
 	retry, _ := r.journal.Retry()
-	return retry.Failures == 0 || it.unread && !r.triesAgain() && r.journal.Message(it.id).Window == journal.Window{}
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0
 }
 
 func (r *runner) startFor(it *item) {
@@ -269,13 +259,9 @@ func (r *runner) startFor(it *item) {
 	case len(blocks) == 0:
 		r.went(it)
 	case it.told:
-	case r.startsFor(it):
+	case r.starts():
 		it.blocks = blocks
-		kind := journal.KindWork
-		if it.unread {
-			kind = journal.KindPointing
-		}
-		err = r.begin(kind, it.id, blocks)
+		err = r.begin(journal.KindWork, it.id, blocks)
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -285,7 +271,8 @@ func (r *runner) startFor(it *item) {
 }
 
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
-	switch err := r.failure(r.journal.Into(t.id, it.id)); {
+	sent, err := r.journal.Into(t.id, it.id, legionacp.ActorLegion, r.program.Size(it.blocks))
+	switch err := r.failure(err); {
 	case errors.Is(err, journal.ErrNotOpen):
 		return
 	case err != nil:
@@ -293,8 +280,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 		_ = backoff.Sleep(r.life, retryDelay)
 		return
 	}
-	since := time.Now().Add(-time.Millisecond)
-	err := session.Steer(r.life, it.blocks, nil)
+	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	inside := !errors.Is(err, acpclient.ErrSteerStartedTurn)
@@ -315,30 +301,39 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	case err != nil && inside:
 		r.log.Warn("the program did not say whether it took the end of a job", "job", it.id, "error", err)
 	}
-	r.given(it, t, Sought{Blocks: it.blocks, Since: since}, inside)
+	r.given(it, t, sent, inside)
 }
 
-func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
+func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
-	turn := t.id
-	if it.quiet {
-		turn = ""
-	}
 	it.soon = inside
+	went := time.Now()
 	r.seek(it, func() bool {
 		over := !t.runs()
-		shown, read := r.find(&sent{id: it.id, turn: turn, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
-		if !shown && !(over && it.quiet && t.answered()) {
+		shown, there, read := r.shows(it.id, t.conversation, []string{sent})
+		if !there && !(over && it.quiet && t.answered()) {
 			return over && read && inside && r.notIn(it)
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
+		if there && !r.prove(it.id, nil, r.lineOf(it, t, shown, went)) {
+			return false
+		}
 		r.went(it)
-		if !shown {
+		if !there {
 			r.hub.MessageState(it.id, legionacp.MessageSaved)
 		}
 		return true
 	})
+}
+
+func (r *runner) lineOf(it *item, t *turn, shown Shown, went time.Time) written {
+	line := r.partOf(shown, t.blocks)
+	if it.quiet && line.Message != "" {
+		line.Block, line.Blocks = line.Block-1, 1
+	}
+	line.At = went
+	return line
 }
 
 func (r *runner) notIn(it *item) bool {
@@ -352,16 +347,18 @@ func (r *runner) notIn(it *item) bool {
 func (t *turn) answered() bool { return t.ending.Reason == launcherwire.EndReasonCompleted }
 
 func (r *runner) settled(it *item) bool {
-	message := r.journal.Message(it.id)
-	if message.State == journal.MessageStarted {
+	if r.journal.Message(it.id).State == journal.MessageStarted {
 		return true
 	}
-	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message) {
+	r.mu.Lock()
+	steps := r.steps
+	r.mu.Unlock()
+	if !r.absent(it.id) {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	it.absent = message.Window
+	it.absent = steps
 	if t := r.unshown[it.id]; t != nil && t.answered() {
 		r.log.Error("the model answered the end of a job, and the conversation does not show it", "job", it.id, "turn", t.id)
 		r.told(it)

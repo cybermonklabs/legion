@@ -764,6 +764,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	go func() {
 		m.takeReports(active)
 		err := m.agentRunner()(life, settings, program, host, daemon)
+		if err != nil {
+			m.logf("launcher: generation %d of role %s: the run of the agent ended: %v", command.Generation, m.role, err)
+		}
 		endRun()
 		active.login.Close()
 		m.mu.Lock()
