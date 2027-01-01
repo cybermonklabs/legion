@@ -1,24 +1,10 @@
 import { Field, Input } from "@legion/design/ui";
 import type { Column } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-import { surfaceMutedHoverBg, tableFilterActive, textMutedOnCanvas } from "../theme/classes";
-import { FUNNEL_PATH } from "./bar-look";
-import { CONTROL, type ControlSize, glyphTarget } from "./control-names";
+import { CONTROL, type ControlSize } from "./control-names";
 import type { RowNoun } from "./DataTable";
 import { MultiSelect } from "./MultiSelect";
 import { PanelTrigger } from "./PanelTrigger";
-
-function FunnelIcon(): ReactNode {
-  return (
-    <svg aria-hidden="true" className="size-3.5" fill="currentColor" viewBox="0 0 16 16">
-      <title>Filter</title>
-      <path d={FUNNEL_PATH} />
-    </svg>
-  );
-}
-
-const filterTrigger = (active: boolean, size: ControlSize) =>
-  `${glyphTarget[size]} rounded p-1 ${active ? tableFilterActive : `${textMutedOnCanvas} ${surfaceMutedHoverBg}`}`;
 
 export interface ColumnFilterProps<TData> {
   readonly column: Column<TData, unknown>;
@@ -51,12 +37,13 @@ export function ColumnFilter<TData>({
     return (
       <PanelTrigger
         align="right"
-        appearance={{ className: filterTrigger(value !== "", size), kind: "class" }}
+        childrenAtOnce
+        appearance={{ kind: "bar", look: { icon: "funnel", tinted: value !== "" } }}
         control={CONTROL.columnFilter}
-        label={<FunnelIcon />}
+        label={named}
         onOpenChange={onOpenChange}
         open={open}
-        title={named}
+        size={size}
       >
         {() => (
           <div className="p-1">
@@ -103,7 +90,6 @@ export function ColumnFilter<TData>({
               : `${countOf(value)} ${countOf(value) === 1 ? noun.one : noun.many}`;
   return (
     <MultiSelect
-      chevron={false}
       control={CONTROL.columnFilter}
       emptyMessage="No matching value."
       label={name}
@@ -116,10 +102,9 @@ export function ColumnFilter<TData>({
       options={options}
       searchLabel={`Search ${name}`}
       selected={picks}
+      size={size}
       triggerAriaLabel={picks.length === 0 ? named : `${named}: ${picks.length} picked`}
-      triggerClassName={filterTrigger(picks.length > 0, size)}
-    >
-      <FunnelIcon />
-    </MultiSelect>
+      triggerGlyph={{ icon: "funnel", tinted: picks.length > 0 }}
+    />
   );
 }

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -71,6 +72,7 @@ type tasksRig struct {
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
 	done            bool
+	tune            func(*overrides)
 }
 
 type toldCopy struct {
@@ -131,6 +133,9 @@ func (r *tasksRig) boot() {
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
 	logger := slog.New(slog.NewMultiHandler(r.log().Handler(), slog.NewJSONHandler(r.logs, nil)))
+	if r.tune != nil {
+		r.tune(&o)
+	}
 	r.d = startDaemonLogging(r.t, r.cfg, o, logger)
 }
 
@@ -173,7 +178,7 @@ func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveR
 
 func (r *tasksRig) issueDir() string {
 	r.t.Helper()
-	dir, err := sandbox.WorkspaceDir(r.issueRepo(), r.key)
+	dir, err := rolestart.WorkspaceDir(r.issueRepo(), r.key)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -203,6 +208,7 @@ type tasksPod struct {
 	copies         map[string]podCopy
 	runs           []string
 	refusedResumes []string
+	hold           func(ctx context.Context, method string, token claim.Token) error
 }
 
 type tasksPodLaunch struct {
@@ -216,13 +222,42 @@ type podCopy struct {
 }
 
 func (p *tasksPod) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.held(ctx, "Spawn", spec.Claim); err != nil {
+		return runtime.Locator{}, err
+	}
 	if _, err := p.Runtime.Spawn(ctx, spec); err != nil {
 		return runtime.Locator{}, err
 	}
 	return p.launch("Spawn", spec)
 }
 
+func (p *tasksPod) Stop(ctx context.Context, loc runtime.Locator) error {
+	if err := p.held(ctx, "Stop", loc.Claim); err != nil {
+		return err
+	}
+	return p.Runtime.Stop(ctx, loc)
+}
+
+func (p *tasksPod) holdEffects(hold func(ctx context.Context, method string, token claim.Token) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hold = hold
+}
+
+func (p *tasksPod) held(ctx context.Context, method string, token claim.Token) error {
+	p.mu.Lock()
+	hold := p.hold
+	p.mu.Unlock()
+	if hold == nil {
+		return nil
+	}
+	return hold(ctx, method, token)
+}
+
 func (p *tasksPod) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := p.held(ctx, "Resume", spec.Claim); err != nil {
+		return runtime.Locator{}, err
+	}
 	if file := spec.ResumeSessionFile; file != "" {
 		if _, err := os.Stat(p.rig.local(spec.Issue, file)); errors.Is(err, fs.ErrNotExist) {
 			p.mu.Lock()
@@ -299,7 +334,7 @@ func (p *tasksPod) copyDir(token claim.Token, branch string) (string, error) {
 	if spec.Claim == "" {
 		return "", fmt.Errorf("no launch of %s", token)
 	}
-	issueDir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
+	issueDir, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		return "", err
 	}
@@ -636,13 +671,18 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
+	return r.nextPromptWithin(what, r.stepWait())
+}
+
+func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
+	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
 		r.queue = r.queue[1:]
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !testwait.Holds(bound, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
 		tokens := make([]claim.Token, 0, len(r.claims))
@@ -660,7 +700,7 @@ func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 		}
 		return false
 	}) {
-		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, stepRecordsWait)
+		r.t.Fatalf("no agent of %s was given %s within %s", r.key, what, bound)
 	}
 	first, _, _ := strings.Cut(got.prompt.Message, "\n")
 	step, _ := taskStepOf(got.prompt)
@@ -812,28 +852,6 @@ func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	}
 	c.waitState(supervise.StateWorking)
 	c.endTurn()
-}
-
-func (r *tasksRig) takeStarts(tasks ...string) map[string]takenPrompt {
-	r.t.Helper()
-	taken := map[string]takenPrompt{}
-	var held []takenPrompt
-	for len(taken) < len(tasks) {
-		c, prompt := r.nextPrompt("the first steps of tasks " + strings.Join(tasks, ", "))
-		step, ok := taskStepOf(prompt)
-		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-			continue
-		}
-		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
-	}
-	r.queue = append(held, r.queue...)
-	for _, task := range tasks {
-		step, _ := taskStepOf(taken[task].prompt)
-		r.take(taken[task].agent, taken[task].prompt, step)
-	}
-	r.together = r.taskStates()
-	return taken
 }
 
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
@@ -1055,8 +1073,6 @@ func (r *tasksRig) diagnose() string {
 	return out.String()
 }
 
-// newTasksRig boots the tasks rig over scratch Dispatch with its architect walking steps.
-// The GitHub stand-in serves the repository alone.
 func newTasksRig(t *testing.T, conflicting bool) *tasksRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))

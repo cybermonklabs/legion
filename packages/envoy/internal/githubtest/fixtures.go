@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"testing"
@@ -39,6 +40,23 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 		t.Fatalf("read GitHub fixture %q body: %v", name, err)
 	}
 	return answer.StatusCode, answer.Header, body
+}
+
+// ServeHTTPFixture answers each request with the captured answer name, in whose body planted stands
+// in place of words.
+func ServeHTTPFixture(t testing.TB, name, words, planted string) http.HandlerFunc {
+	t.Helper()
+	status, header, body := ReadHTTPFixture(t, name)
+	if !bytes.Contains(body, []byte(words)) {
+		t.Fatalf("GitHub fixture %q does not hold %q: %s", name, words, body)
+	}
+	body = bytes.Replace(body, []byte(words), []byte(planted), 1)
+	header.Del("Content-Length")
+	return func(w http.ResponseWriter, _ *http.Request) {
+		maps.Copy(w.Header(), header)
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
 }
 
 type NameCase struct {

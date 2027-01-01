@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -56,8 +55,8 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
 			case replaced:
 				r.log.Info("outbox parked decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
-			case outcome == record.RelaySent:
-				r.log.Info("outbox parked decision sent to the controller", args...)
+			case outcome == record.RelayKeptParked:
+				r.log.Info("outbox parked decision kept for its tree's next start", args...)
 			case outcome == record.RelayKept:
 				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
 			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
@@ -97,10 +96,10 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
 				Artifact: notice.Artifact, Version: notice.Version},
-			notice, r.gatedSteps)
+			r.gatedSteps)
 		return err
 	}); err != nil {
-		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
+		return fmt.Errorf("keep the decision %s carried on %s: %w", key, issue, err)
 	}
 	return nil
 }
@@ -151,15 +150,6 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 	return nil
 }
 
-func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return write(ctx, tx)
-	}); err != nil {
-		return err
-	}
-	return nil
-}
-
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.MarkKeptTold(ctx, tx, r.records, key)
@@ -170,7 +160,7 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 }
 
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
+	if !payload.NamesKept() {
 		return nil
 	}
 	root := row.Issue

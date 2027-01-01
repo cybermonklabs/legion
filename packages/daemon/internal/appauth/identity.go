@@ -60,7 +60,8 @@ func LeaseRoleFor(role claim.Role, planned Planned) (string, error) {
 }
 
 type RoleApps struct {
-	Plan func(ctx context.Context, issue string, role claim.Role) (Planned, error)
+	Plan        func(ctx context.Context, issue string, role claim.Role) (Planned, error)
+	OutsideTask OutsideTaskLeaseReader
 }
 
 func (a RoleApps) Of(ctx context.Context, issue string, role claim.Role) (AppRole, error) {
@@ -76,6 +77,10 @@ func (a RoleApps) lease(ctx context.Context, issue string, role claim.Role, name
 	if err != nil {
 		return "", "", err
 	}
+	return leaseForRole(role, planned, named)
+}
+
+func leaseForRole(role claim.Role, planned Planned, named func(AppRole) bool) (AppRole, string, error) {
 	app, err := AppRoleFor(role, planned)
 	if err != nil || named == nil || !named(app) {
 		return app, "", err

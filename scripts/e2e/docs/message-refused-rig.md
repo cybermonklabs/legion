@@ -2,7 +2,7 @@
 
 - `message-refused-rig.sh`
 
-  the daemon ends each of eight kinds of outbox message after the Envoy listener refuses its contents, and logs one error for each;
+  the daemon ends each of seven kinds of outbox message after the Envoy listener refuses its contents, and logs one error for each;
   the three sessions hold their roles at the listener;
   one row of each kind, each larger than the max payload of the rig's NATS and each set up to reach its publish, goes on the outbox;
   the listener answers each row's publish 413 with NATS's refusal, once;
@@ -55,10 +55,12 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig `startRig` ([`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)) starts.
 It seeds one root in `merging`, its merger's claim mid-launch with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, and its architect's claim mid-launch with no task, as an architect's start leaves it.
+The six other rows go out while the root is in `merging`.
+Then the driver records an open child of the root and puts the root in `awaiting_children`, and queues the phase-ended row, since the daemon ends that message before a send where the issue waits on no children.
 It sets `controller: daemon`, so the daemon launches the project's controller through the rig's runtime itself.
 Every row addressed to a worker goes to the merger, the notice to the architect and the controller notice to the controller.
 
-Each large row carries one field padded past the max payload the rig's `nats-server` answers its clients: a notice's and a controller notice's reason, a hook prompt's words, a phase-ended message's reason, a cap prompt's body and an update ask's text, and, for the three rows whose executor publishes a message it builds from the pull request's record, that pull request's head.
+Each large row carries one field padded past the max payload the rig's `nats-server` answers its clients: a notice's and a controller notice's reason, a hook prompt's words, a phase-ended message's reason, a cap prompt's body and an update ask's text, and, for the conflict notice, whose executor builds the message from the pull request's record, that pull request's head.
 The listener's forward of such a message to its holder is refused whole, and the listener answers the publish 413 with NATS's refusal (`too large to publish whole: an envelope of <n> bytes against the server's max payload of <m> bytes`).
 Every request stays under the listener's own bound on a request's body, 4 MiB, past which it would answer 413 with a text of its own, and the third step holds each answer to NATS's text.
 The front every pane and the daemon reach the listener through records every publish and the real listener's answer to it, and the steps count those, so a run whose publishes never reach the listener cannot pass.
@@ -66,18 +68,18 @@ The front every pane and the daemon reach the listener through records every pub
 | step | read back as |
 | :--- | :--- |
 | `the-merger-the-architect-and-the-controller-hold-their-roles` | within 3 minutes each of the three claims' sessions has a row of the listener's own session list, `live` and seen since the daemon's boot, and `GET /v1/roles/<token>` names it the role's live holder; the merger and the architect are `ready` or `idle` |
-| `each-kind-is-set-up-to-reach-its-publish-past-the-max-payload` | each payload is over the rig's NATS limit but under 4 MiB; pull request 86 supplies the merge-queue removal and pull request 87 supplies the conflict notice; the outbox holds one due row for each of the eight kinds |
+| `each-kind-is-set-up-to-reach-its-publish-past-the-max-payload` | each payload is over the rig's NATS limit but under 4 MiB; pull request 87 supplies the conflict notice; the outbox gets one due row for each of the seven kinds, the phase-ended row last |
 | `the-listener-answers-each-large-publish-413-once` | within 5 minutes each row has a publish the front carried under its own key, to the topic of the role it is for, a request under 4 MiB, which the listener answered 413 with NATS's refusal; the note quotes each answer, and the evidence keeps every publish of the rows with its answer as `refused-publishes.json`; 70 s after the last of those answers, each row was published once |
-| `each-large-row-leaves-the-outbox` | none of the eight rows is on the outbox, each read by its id |
+| `each-large-row-leaves-the-outbox` | none of the seven rows is on the outbox, each read by its id |
 | `the-daemon-logs-each-refusal-once-at-error-and-no-failure` | the daemon's log, read as JSON, holds the refusal's line at ERROR once for each row, naming the row, its kind, the issue, its attempts and an error that carries NATS's refusal, and no `outbox row failed` line naming any of them |
-| `a-small-role-message-reaches-the-mergers-session` | after those eight, exactly one card in the merger's session transcript holds the marker of an ordinary role message, and the claim still names that session |
+| `a-small-role-message-reaches-the-mergers-session` | after those seven, exactly one card in the merger's session transcript holds the marker of an ordinary role message, and the claim still names that session |
 
 For the negative control, run the script on a copy of the head in which `permanentRefusal` does not call `messageRefused`.
 Each large row is then retried on its backoff, and the run fails at the third step, printing `FAIL the-listener-answers-each-large-publish-413-once at 413-once`, at the fourth, printing `FAIL each-large-row-leaves-the-outbox at row-left`, and at the fifth, printing `FAIL the-daemon-logs-each-refusal-once-at-error-and-no-failure at refusal-line`.
 Its last line is `message refused rig e2e: FAIL at proof after <n>s (evidence: <dir>)`.
 
 What the proof stands in for lies outside the rig:
-GitHub is the REST stand-in the whole-daemon drivers share, so the two pull requests are records the driver writes rather than GitHub's; the daemon's own Dispatch is their board (`liveDispatch`); the update round is one the driver posts, since the rig's runtime reads no drift of any pod; and each pane's model is the stand-in.
+GitHub is the REST stand-in the whole-daemon drivers share, so the pull request is a record the driver writes rather than GitHub's; the daemon's own Dispatch is their board (`liveDispatch`); the update round is one the driver posts, since the rig's runtime reads no drift of any pod; and each pane's model is the stand-in.
 The daemon, its store and its outbox, the shims, the Oh My Pi sessions with their plugins, the listener and the nats-server with its grants are the real ones.
 `MESSAGE_REFUSED_RIG_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh) lists, with the third step's `refused-publishes.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too.

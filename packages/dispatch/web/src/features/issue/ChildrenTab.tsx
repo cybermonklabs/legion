@@ -6,7 +6,13 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
-import { card, linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
+import {
+  card,
+  linkHoverText,
+  linkText,
+  pressClearanceMore,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -46,12 +52,12 @@ export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
             </span>
           </div>
           <div
-            className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${textSecondaryOnSurface}`}
+            className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm xl:any-pointer-coarse:has-[[data-layout-more]]:mt-3 ${textSecondaryOnSurface}`}
           >
             <Timestamp at={child.active_at} />
             {(child.external_links ?? []).length === 0 ? null : (
               <CappedGroup
-                className="flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1"
+                className={`flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 ${pressClearanceMore}`}
                 label="links"
                 name="child-links"
               >

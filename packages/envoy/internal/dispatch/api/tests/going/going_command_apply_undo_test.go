@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -271,7 +272,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		w.Unchanged(t, before)
 		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
-		told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan
+		told := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan
 		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
 			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
 			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
@@ -396,6 +397,14 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 	return 0
 }
 
+func awaitConnections(t *testing.T, database *store.Store, what string, want int32) {
+	t.Helper()
+	testwait.Until(t, what, func() (int32, bool) {
+		acquired := database.Pool.Stat().AcquiredConns()
+		return acquired, acquired == want
+	})
+}
+
 // A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
 // stays approved, tries again without a connection of its own in between, and is carried out once
 // when the issue is free.
@@ -484,8 +493,8 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 // every row waits for its next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
-	const rows, runsPerPerson = api.GoingCallSlotsForTest + 4, 3
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * api.GoingCallSlotsForTest })
+	const rows, runsPerPerson = apiMoveGoing.GoingCallSlotsForTest + 4, 3
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * apiMoveGoing.GoingCallSlotsForTest })
 	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
@@ -524,18 +533,15 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	}
 	testwait.Until(t, "each row that runs to wait with the one connection that guards its run, and one of them in Postgres with a second", func() (waitingRows, bool) {
 		now := waitingRows{w.Db.Pool.WritersInMemoryForTest(), w.Db.Pool.Stat().AcquiredConns()}
-		return now, now == waitingRows{api.GoingCallSlotsForTest - 1, api.GoingCallSlotsForTest + 1}
+		return now, now == waitingRows{apiMoveGoing.GoingCallSlotsForTest - 1, apiMoveGoing.GoingCallSlotsForTest + 1}
 	})
 	limits.Wait = 50 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	testwait.Until(t, "the busy issue to refuse each row that runs", func() (int, bool) {
 		refused := refusedTurns(t, registry, "expired")
-		return refused, refused >= api.GoingCallSlotsForTest
+		return refused, refused >= apiMoveGoing.GoingCallSlotsForTest
 	})
-	testwait.Until(t, "no row to hold a connection between two tries", func() (int32, bool) {
-		acquired := w.Db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
+	awaitConnections(t, w.Db, "no row to hold a connection between two tries", 0)
 	hold.Release()
 	for range rows {
 		testwait.Receive(t, "an approved row to end", ended).requireCarriedOut(t)
@@ -635,21 +641,18 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 		defer close(ended)
 		f.Alice.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, f.run+"/reversal", nil).WithContext(caller))
 	}()
-	testwait.Until(t, "the undo to pause after the busy issue refused a try", func() (int, bool) {
+	testwait.Until(t, "the undo to pause after the busy issue refused a try (the tries refused, and the clock's timers)", func() (string, bool) {
 		select {
 		case <-ended:
 			t.Fatal("the undo ended while its issue was busy and its caller waited")
 		default:
 		}
 		refused := refusedTurns(t, f.registry, "expired")
-		return refused, refused >= 1 && len(f.pausing()) > 0
+		return fmt.Sprintf("%d refused, timers %v", refused, f.pauses.Armed()), refused >= 1 && len(f.pausing()) > 0
 	})
 	leave()
 	testwait.Receive(t, "the undo to end once its caller left", ended)
-	testwait.Until(t, "the undo whose caller left to hold no connection", func() (int32, bool) {
-		acquired := f.Db.Pool.Stat().AcquiredConns()
-		return acquired, acquired == 0
-	})
+	awaitConnections(t, f.Db, "the undo whose caller left to hold no connection", 0)
 	if left := f.pausing(); len(left) > 0 {
 		t.Errorf("the undo whose caller left tries again at %v", left)
 	}
@@ -681,15 +684,11 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 			refused := refusedTurns(t, registry, "expired")
 			return refused, refused >= try
 		})
-		testwait.Until(t, "the undo to pause before its next try", func() ([]time.Time, bool) {
+		testwait.Until(t, "the undo to pause before its next try (the clock's timers)", func() ([]time.Time, bool) {
 			still()
-			pausing := f.pausing()
-			return pausing, len(pausing) > 0
+			return f.pauses.Armed(), len(f.pausing()) > 0
 		})
-		testwait.Until(t, "the undo to hold no connection between two tries", func() (int32, bool) {
-			acquired := f.Db.Pool.Stat().AcquiredConns()
-			return acquired, acquired == 0
-		})
+		awaitConnections(t, f.Db, "the undo to hold no connection between two tries", 0)
 		if try == 3 {
 			f.hold.Release()
 		}

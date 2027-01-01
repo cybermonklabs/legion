@@ -1,10 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { pageDecisionText, pageFailedText } from "../../theme/classes";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -170,7 +171,7 @@ test("a press on a view control's count leaves the focus where it is, and moves 
   try {
     const row = screen.getByRole("button", { name: "a row of the outline" });
     row.focus();
-    const count = view.container.querySelector<HTMLElement>('[data-preset-count="spec"]');
+    const count = view.container.querySelector<HTMLElement>('[data-signal-count="spec"]');
     if (count === null) throw new Error("Spec draws no count");
     await user.pointer({ keys: "[MouseLeft>]", target: count });
     expect(document.activeElement, "the press's mousedown on the count took the focus").toBe(row);
@@ -179,6 +180,52 @@ test("a press on a view control's count leaves the focus where it is, and moves 
     expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
       presetPath("CORE-1", "spec")
     );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("a press on a view control's word, on its count and beside them each move to the view once, and so does an Enter held down on it", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const visits: string[] = [];
+  function Visits(): ReactNode {
+    const { key, pathname } = useLocation();
+    useEffect(() => {
+      visits.push(`${pathname} ${key}`);
+    }, [key, pathname]);
+    return null;
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
+      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <Visits />
+    </MemoryRouter>
+  );
+  try {
+    const spec = screen.getByRole("button", { name: "Spec" });
+    const places = {
+      "beside the word": spec.closest("label") ?? spec,
+      "the count": view.container.querySelector('[data-signal-count="spec"]'),
+      "the word": view.container.querySelector(
+        `#${CSS.escape(spec.getAttribute("aria-labelledby") ?? "")}`
+      ),
+    };
+    for (const [name, place] of Object.entries(places)) {
+      if (place === null) throw new Error(`the control draws no place for ${name}`);
+      visits.length = 0;
+      await user.click(place);
+      expect(visits, name).toHaveLength(1);
+      expect(visits[0], name).toStartWith(`${presetPath("CORE-1", "spec")} `);
+    }
+
+    const presses = (init: KeyboardEventInit) =>
+      spec.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+      );
+    expect(presses({}), "the first Enter").toBe(true);
+    expect(presses({ repeat: true }), "an Enter that repeats while the key is down").toBe(false);
   } finally {
     view.unmount();
     restoreMatchMedia();
@@ -353,7 +400,7 @@ test("with no signals the row of six draws every view's control with its name al
       ).toBeInTheDocument();
     }
     expect(
-      view.container.querySelector("[data-preset-count]"),
+      view.container.querySelector("[data-signal-count]"),
       "a control drew a count with no signals"
     ).toBeNull();
     expect(
@@ -387,7 +434,7 @@ test("with no signals the one control and its menu draw every view named alone, 
       ).toBeInTheDocument();
     }
     expect(
-      view.baseElement.querySelector("[data-preset-count]"),
+      view.baseElement.querySelector("[data-signal-count]"),
       "the one control or its menu drew a count with no signals"
     ).toBeNull();
     expect(
@@ -400,10 +447,37 @@ test("with no signals the one control and its menu draw every view named alone, 
   }
 });
 
+test("a failing check draws its flag as failed, and a decision to review draws its flag as a decision", () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+      <IssuePresets
+        active="spec"
+        issueKey="CORE-1"
+        signals={{
+          ...SIGNALS,
+          decisions: { count: 3, flag: { count: 1, word: "to_review" } },
+          verification: { count: 4, flag: { count: 2, word: "failing" } },
+        }}
+      />
+    </MemoryRouter>
+  );
+  try {
+    const flags = [...view.container.querySelectorAll("[data-signal-flag]")];
+    expect(flags.map((flag) => [flag.textContent, flag.className])).toEqual([
+      [" · 2 failing", pageFailedText],
+      [" · 1 to review", pageDecisionText],
+    ]);
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
 function signalRoom(
   control: Element
 ): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
-  const room = control.querySelector("[data-preset-signal]");
+  const room = control.querySelector("[data-signal]");
   return room === null
     ? null
     : {
@@ -483,7 +557,7 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ).toBe(classes.get(what));
         expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
         expect(
-          control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
+          control.querySelector(`[data-signal-count="${preset}"]`)?.textContent,
           `${what}'s room does not draw its count once the counts arrive`
         ).toBe(String(SIGNALS[preset].count));
       }
@@ -514,11 +588,11 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
         ).toBeInTheDocument();
       }
       expect(
-        view.baseElement.querySelector('[data-preset-count="spec"]')?.textContent,
+        view.baseElement.querySelector('[data-signal-count="spec"]')?.textContent,
         "Spec did not draw its count"
       ).toBe(String(SIGNALS.spec.count));
       expect(
-        view.baseElement.querySelector('[data-preset-count="conversation"]'),
+        view.baseElement.querySelector('[data-signal-count="conversation"]'),
         "Conversation drew a count"
       ).toBeNull();
       expect(missingReferences(view.baseElement), "a control names a missing element").toEqual([]);
@@ -548,7 +622,7 @@ test("Dashboard is the first control, draws no count, and a press of it while it
       null
     );
     expect(
-      view.container.querySelector('[data-preset-count="dashboard"]'),
+      view.container.querySelector('[data-signal-count="dashboard"]'),
       "Dashboard drew a count"
     ).toBeNull();
     await user.click(dashboard);

@@ -1,0 +1,12 @@
+# nats-mailrules-page-drops-whole-mailbox: a mailbox whose record gaps do not all fit contributes no gaps, discarding its fitting prefix.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPageKeepsTheFirstThirtyTwoRecordGapsBeforeCopies
+--- a/packages/envoy/internal/catchup/mailrules/page.go
++++ b/packages/envoy/internal/catchup/mailrules/page.go
+@@ -114,3 +114,6 @@
+ 		}
++		if len(f.MailboxGaps[stretch.session]) > 32-len(out.Gaps) {
++			return cut()
++		}
+ 		for _, gap := range f.MailboxGaps[stretch.session] {
+ 			if gap.AnswerBytes < 0 {

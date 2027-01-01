@@ -57,6 +57,12 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
 		{"charged table inserted", &Node{Type: "doc", Children: []*Node{paragraph("intro"), paragraph("last")}}, func(doc *Node) blockChange {
 			return newBlockChanger(doc, "inserted", "table inserted").keep(1).insert(spliceSpanTable()).done()
 		}},
+		{"a table's row changes beside a definition's text", &Node{Type: "doc", Children: []*Node{paragraph("intro"), spliceRowsTable("old"), definition, paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "row and definition changed").keep(1).replace(spliceRowsTable("new")).replace(footnoteDefinition("n", paragraph("longer note"))).done()
+		}},
+		{"a table's row changes beside a changed charged table", &Node{Type: "doc", Children: []*Node{paragraph("intro"), spliceRowsTable("old"), spliceSpanTable(), paragraph("last")}}, func(doc *Node) blockChange {
+			return newBlockChanger(doc, "changed", "row and charged table changed").keep(1).replace(spliceRowsTable("new")).replace(edited(doc.Children[2])).done()
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			markdown, offsets, layout, err := RenderWithLayout(row.doc)
@@ -64,7 +70,7 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			change := row.change(row.doc)
-			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, row.doc, change.next, change.runs) {
 				t.Fatal("allowed change declined")
 			}
 		})
@@ -101,7 +107,7 @@ func TestSpliceTakesClosedFirstFrontMatterInsertionAndDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			change := row.change(doc)
-			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, doc, change.next, change.runs) {
 				t.Fatal("closed first front-matter change declined")
 			}
 		})
@@ -133,7 +139,7 @@ func TestSpliceDeclineKeepsTheCallersWholeRender(t *testing.T) {
 				return row.change.next.Children[index], nil
 			}
 			before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
-			if _, _, _, ok := layout.Splice(markdown, offsets, row.change.runs, read); ok {
+			if _, _, _, ok := layout.Splice(markdown, offsets, row.change.runs, read, nil); ok {
 				t.Error("browser splice accepted an unreadable block or unusable layout")
 			}
 			if !reflect.DeepEqual(layout, before) || !reflect.DeepEqual(offsets, offsetsBefore) {
@@ -191,7 +197,7 @@ func TestSpliceOfGeneratedNestedLiteralsEqualsTheWholeRender(t *testing.T) {
 				continue
 			}
 			name := fmt.Sprintf("generated %d block %d", generated, index)
-			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, map[int]*Node{index: changed}), changedRuns(len(doc.Children), []int{index}))
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, map[int]*Node{index: changed}), changedRuns(len(doc.Children), []int{index}))
 			tally.count("changed", false, ok)
 			if !ok {
 				t.Errorf("%s: Splice declined", name)
@@ -250,6 +256,14 @@ func spliceSpanTable() *Node {
 		{Type: "table_header_row", Children: []*Node{spliceCell("table_header", "a", 1, 1), spliceCell("table_header", "b", 1, 1)}},
 		{Type: "table_row", Children: []*Node{spliceCell("table_cell", "c", 2, 1)}},
 	}}
+}
+
+func spliceRowsTable(last string) *Node {
+	table := &Node{Type: "table", Children: []*Node{{Type: "table_header_row", Children: []*Node{spliceCell("table_header", "a", 1, 1)}}}}
+	for _, cell := range []string{"kept", "calls [^n] and [^other]", last} {
+		table.Children = append(table.Children, &Node{Type: "table_row", Children: []*Node{spliceCell("table_cell", cell, 1, 1)}})
+	}
+	return table
 }
 
 func spliceTableOverHalfTheSpanBudget() *Node {

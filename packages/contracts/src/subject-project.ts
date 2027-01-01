@@ -27,6 +27,7 @@ import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   DISPATCH_RECORD_TOPIC_PREFIX,
+  ENVOY_KEPT_TOPIC_PREFIX,
   NO_PROJECT,
   PRIVATE_PREFIX,
   ROLE_TOPIC_PREFIX,
@@ -35,7 +36,6 @@ import {
 
 const NOTIFICATIONS = "notifications.";
 const EXCEPTION_PREFIX = "notifications.envoy.exceptions.";
-const KEPT_PREFIX = "notifications.envoy.kept.";
 
 function cutExceptions(topic: string): { lead: string; wrapped: string } {
   let end = 0;
@@ -136,7 +136,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: "notifications.team.>", read: none },
   { family: "notifications.envoy.exceptions.>", read: none },
   {
-    family: "notifications.envoy.kept.>",
+    family: `${ENVOY_KEPT_TOPIC_PREFIX}>`,
     read: (rest) => {
       if (rest[0] === "daemon" && rest.length >= 3) {
         return { project: projectOfToken(rest[1]) };
@@ -338,8 +338,8 @@ export function underPerSessionFormPrefix(subject: string): boolean {
 }
 
 function keptLane(topic: string): { kind: string; rest: string[] } | undefined {
-  if (!topic.startsWith(KEPT_PREFIX)) return undefined;
-  const [kind, ...rest] = topic.slice(KEPT_PREFIX.length).split(".");
+  if (!topic.startsWith(ENVOY_KEPT_TOPIC_PREFIX)) return undefined;
+  const [kind, ...rest] = topic.slice(ENVOY_KEPT_TOPIC_PREFIX.length).split(".");
   return kind === "role" || kind === "cursor" ? { kind, rest } : undefined;
 }
 
@@ -372,7 +372,10 @@ export function canonicalTopic(topic: string): { canonical: string; legacy: bool
   const kept = keptLane(topic);
   if (kept !== undefined && kept.rest.length === 1 && isLiteral(kept.rest[0])) {
     const role = kept.rest[0];
-    return { canonical: `${KEPT_PREFIX}${kept.kind}.${roleProject(role)}.${role}`, legacy: true };
+    return {
+      canonical: `${ENVOY_KEPT_TOPIC_PREFIX}${kept.kind}.${roleProject(role)}.${role}`,
+      legacy: true,
+    };
   }
   return unchanged;
 }
@@ -408,7 +411,7 @@ export function legacyTwin(canonical: string): string | undefined {
   const kept = keptLane(canonical);
   if (kept !== undefined && kept.rest.length === 2 && isProjectPosition(kept.rest[0])) {
     const role = kept.rest[1];
-    return isLiteral(role) ? `${KEPT_PREFIX}${kept.kind}.${role}` : undefined;
+    return isLiteral(role) ? `${ENVOY_KEPT_TOPIC_PREFIX}${kept.kind}.${role}` : undefined;
   }
   return undefined;
 }

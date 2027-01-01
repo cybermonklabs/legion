@@ -40,12 +40,19 @@ type UnfencedWrite struct {
 	CurrentByteLen  int64  `json:"currentByteLen"`
 }
 
+func (w *UnfencedWrite) moved() bool {
+	return w != nil && w.PreviousByteLen != w.CurrentByteLen
+}
+
+// KeeperState is what the last opening of a session stored. A launcher whose plugin keeps no host records stores it without KeepsRecords.
+// The next opening then reports an unfenced write, of no bytes where that launcher kept the fence, because the records miss what the session did under it.
 type KeeperState struct {
 	Fence           KeeperFence    `json:"fence"`
 	Files           KeeperFiles    `json:"files"`
 	TranscriptBytes int64          `json:"transcriptBytes"`
 	Unfenced        *UnfencedWrite `json:"unfencedWrite,omitempty"`
 	SourcesPending  bool           `json:"sourcesPending,omitempty"`
+	KeepsRecords    bool           `json:"keepsRecords,omitempty"`
 }
 
 type KeeperRange struct {
@@ -67,7 +74,7 @@ type KeeperOpening struct {
 const KeeperEmptyPhase = "{}"
 
 // KeeperUnsaved gives the bytes that a claim adds to the row of the file at path, and when the file was written, also where it adds none.
-// The time is zero where the row keeps its own: there is no such file, it holds exactly the bytes of the row, or each holds a line that the other lacks.
+// The time is zero where the row keeps its own: there is no such file, it begins with exactly the bytes of the row and adds nothing to it, or each holds a line that the other lacks.
 // It can run more than once.
 type KeeperUnsaved func(path string, row []byte) (added []byte, written time.Time)
 
@@ -227,7 +234,7 @@ func claimSources(ctx context.Context, p pinned, fence KeeperFence, files Keeper
 	}
 	known, _ := KeeperSourceLines(row.Content)
 	owned, spoken := held.Fence.Owner != "", len(bytes.Trim(transcript.Content, "\n")) > 0
-	local.Unlisted = held.Unfenced != nil || owned && transcriptBytes != held.TranscriptBytes ||
+	local.Unlisted = held.Unfenced.moved() || owned && transcriptBytes != held.TranscriptBytes ||
 		owned && spoken && held.Files.Sources == ""
 	content, pending := ReconcileKeeperSources(fence.Session, row.Content,
 		held.SourcesPending || !exists && !spoken && held.Files.Sources == "", local)
@@ -273,7 +280,10 @@ func appendParts(ctx context.Context, p pinned, path string, row []byte) ([]byte
 
 // AcquireKeeper gives the session to fence. In the same transaction each row gets an empty line, so that a launcher that compares only its length
 // finds that it moved, and then what unsaved gives for it. The opening holds each row as the claim left it, and when its file was written.
-func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved, sources KeeperSources) (KeeperOpening, error) {
+// check gets the files that the opening keeps, also those that the held row names, before any row is changed; its error ends the opening, and
+// nothing is written.
+func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved, sources KeeperSources,
+	check func(KeeperFiles) error) (KeeperOpening, error) {
 	if !fence.valid() {
 		return KeeperOpening{}, errors.New("own a session as its keeper: the fence names no claim, session, generation or owner")
 	}
@@ -304,13 +314,16 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 		if bound.Sources == "" && bound.Transcript != "" && sources != nil {
 			bound.Sources = KeeperSourcesPath(bound.Transcript)
 		}
+		if err := check(bound); err != nil {
+			return err
+		}
 		if owned && (bound.Phase != held.Files.Phase || bound.Records != held.Files.Records ||
 			held.Files.Transcript != "" && bound.Transcript != held.Files.Transcript ||
 			held.Files.Sources != "" && bound.Sources != held.Files.Sources) {
 			return ErrKeeperFiles
 		}
 		opening = KeeperOpening{Rows: make(map[string]KeeperRow),
-			KeeperState: KeeperState{Fence: fence, Files: bound, TranscriptBytes: Absent, Unfenced: held.Unfenced}}
+			KeeperState: KeeperState{Fence: fence, Files: bound, TranscriptBytes: Absent, Unfenced: held.Unfenced, KeepsRecords: true}}
 		if bound.Sources != "" {
 			row, pending, err := claimSources(ctx, p, fence, bound, held, opens, sources)
 			if err != nil {
@@ -331,7 +344,7 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 				continue
 			}
 			opening.TranscriptBytes = int64(len(row.Content))
-			if owned && opens && before != held.TranscriptBytes {
+			if owned && opens && (before != held.TranscriptBytes || !held.KeepsRecords) {
 				previous := max(held.TranscriptBytes, 0)
 				if held.Unfenced != nil {
 					previous = held.Unfenced.PreviousByteLen
