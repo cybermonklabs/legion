@@ -946,7 +946,7 @@ func (a *AgentListener) autoReview(ctx context.Context, request agentwire.CallRe
 		return nil, err
 	}
 	named := *plan
-	if err := reader.NamePeople(ctx, &named); err != nil {
+	if err := reader.NameRows(ctx, &named); err != nil {
 		return nil, err
 	}
 	questions := goingAutoReviewQuestions(named, candidates, lease.Login)
