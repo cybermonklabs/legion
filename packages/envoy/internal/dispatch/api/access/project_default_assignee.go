@@ -66,7 +66,7 @@ func (s *Server) putProjectDefaultAssignee(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	tx, err := s.BeginProjectWrite(r.Context(), key)
+	tx, err := s.BeginInTurn(r.Context(), func(context.Context, pgx.Tx) error { return nil })
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
