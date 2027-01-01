@@ -1,5 +1,13 @@
 import { elsewhereUntil, noListUntil } from "./elsewhere";
-import { hasReceiptLeft, heldUntil, isAskedAgain, owesReceipt, unsettled } from "./ending-owed";
+import {
+  hasReceiptLeft,
+  heldUntil,
+  isAskedAgain,
+  isShownLive,
+  LAST_CALLS_MS,
+  owesReceipt,
+  unsettled,
+} from "./ending-owed";
 import { type Facts, UNREAD } from "./facts";
 import type { Host } from "./host";
 import { isUnread } from "./mailbox";
@@ -8,8 +16,6 @@ import { startOwed } from "./restoration";
 import type { SessionAnswer, SessionRequest } from "./types";
 import { waitsFor, waitUntil } from "./waits";
 import type { Outcome } from "./ways";
-
-const LAST_CALLS_MS = 2_000;
 
 /** @internal The host has ended the session for good, or only stopped the program: when it said so, and by when its bound is over. `isOut` is true once the
  * end of the list has gone out, or the end of the presence where no list can be named. */
@@ -40,7 +46,7 @@ const isEarly = ({ at, isOut, until }: Ending, now: number): boolean =>
   !isOut && now < (at + until) / 2 && until - now > LAST_CALLS_MS;
 
 function isUnsaid(facts: Facts, host: Host, now: number): boolean {
-  const { confirmedPlace, open, pageThrough, refusing, settled, store, taken } = facts;
+  const { confirmedPlace, had, open, pageThrough, refusing, settled, store, taken } = facts;
   if (facts.isCut || pageThrough === undefined || facts.droppedThrough > 0 || startOwed(facts))
     return false;
   const sentSeqs = new Set(
@@ -54,6 +60,7 @@ function isUnsaid(facts: Facts, host: Host, now: number): boolean {
     ([id, one]) =>
       one.store === store &&
       one.link === facts.link &&
+      ((one.seq <= pageThrough.seq && one.seq <= had.seq) || isShownLive(facts, id, one.seq)) &&
       host.refused.has(id) &&
       !settled.has(id) &&
       !sentSeqs.has(one.seq) &&
@@ -73,7 +80,7 @@ function isUnsaid(facts: Facts, host: Host, now: number): boolean {
 function leftFaults(facts: Facts, ending: Ending, host: Host, now: number): readonly string[] {
   if (ending.isOut) return [];
   if (isEarly(ending, now))
-    return hasReceiptLeft(facts, ending.until - LAST_CALLS_MS)
+    return hasReceiptLeft(facts, host, ending.until - LAST_CALLS_MS)
       ? ["end: the end goes out before a receipt or a refusal that can still go"]
       : [];
   return isUnsaid(facts, host, now)

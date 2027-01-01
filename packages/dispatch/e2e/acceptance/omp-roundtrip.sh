@@ -182,7 +182,7 @@ else
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
     --data "{\"route\":\"role:$role\"}" \
-    "$DISPATCH_URL/api/v1/issues/$ISSUE_KEY" >/dev/null
+    "$DISPATCH_URL/api/v2/issues/$ISSUE_KEY" >/dev/null
   prompt="Call envoy_role_set with role $role, then wait."
 fi
 readonly previous_ask_ids

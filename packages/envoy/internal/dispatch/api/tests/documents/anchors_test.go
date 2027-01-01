@@ -59,7 +59,7 @@ func TestQuoteAnchorWritesServerMark(t *testing.T) {
 	if anchored, err := documentService.VerifyMark(context.Background(), issue.PrimaryArtifactID, docs.MarkAsk, ask.ID); err != nil || anchored.Quote != "brown" {
 		t.Fatalf("server-written ask mark = %q, %v", anchored.Quote, err)
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || strings.Contains(text.Body.String(), "<span") {
 		t.Fatalf("marked document text: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -458,7 +458,7 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 			apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-accept")
 			text := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
-			}](t, apitest.TextRead(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", true))
+			}](t, apitest.TextRead(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", true))
 			if text.Markdown != test.want {
 				t.Fatalf("document after the accept = %q, want %q", text.Markdown, test.want)
 			}
@@ -489,8 +489,9 @@ func TestSuggestionAcceptRewritesATypedBlockInPlaceBesideOtherBlocks(t *testing.
 
 func TestSuggestionAcceptRefusals(t *testing.T) {
 	t.Parallel()
+	documentService, handler, _ := testserver.BrowserDocumentService(t)
 	codeQuestion := "Which?\n\n```\ncode\n```\n"
-	for _, test := range []struct {
+	for index, test := range []struct {
 		name, spec, browser, quote, replaceWith, code, reason string
 		sameThroughEdits                                      bool
 	}{
@@ -548,8 +549,7 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			replaceWith: "```\ncode\n```\n", code: "INVALID_OP", reason: `field \"replace_with\"`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			documentService, handler, _ := testserver.BrowserDocumentService(t)
-			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A refused accept", test.spec)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST"+string(rune('A'+index)), "A refused accept", test.spec)
 			if test.browser != "" {
 				apitest.WriteBrowserDocument(t, documentService, issue.PrimaryArtifactID, test.browser)
 			}
@@ -587,7 +587,7 @@ func TestSuggestionAcceptRefusals(t *testing.T) {
 			if !test.sameThroughEdits {
 				return
 			}
-			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": test.quote, "with": test.replaceWith}},
 			}, "alice")
 			if edited.Code != http.StatusBadRequest || !strings.Contains(edited.Body.String(), `"code":"`+test.code+`"`) ||
@@ -787,16 +787,16 @@ func TestAnUploadMovingAnOpenAsksQuoteIntoACodeBlockIs400(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())
 	}
-	artifact := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+	artifact := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
 	if artifact.Code != http.StatusOK {
 		t.Fatalf("read the spec: status=%d body=%s", artifact.Code, artifact.Body.String())
 	}
 	name := apitest.DecodeBody[struct {
 		Name string `json:"name"`
 	}](t, artifact).Name
-	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice").Body.String()
+	before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice").Body.String()
 
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": name, "content": "Intro.\n\n```\nrun the tests\n```\n", "summary": "Fence the command",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
@@ -804,7 +804,7 @@ func TestAnUploadMovingAnOpenAsksQuoteIntoACodeBlockIs400(t *testing.T) {
 		!strings.Contains(upload.Body.String(), `the open ask anchored on \"run the tests\"`) {
 		t.Fatalf("upload moving the ask's quote into a code block: status=%d body=%s, want 400 INVALID_MARKDOWN naming the ask", upload.Code, upload.Body.String())
 	}
-	if after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice").Body.String(); after != before {
+	if after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice").Body.String(); after != before {
 		t.Fatalf("the spec after the refused upload = %s, want %s", after, before)
 	}
 }

@@ -55,7 +55,6 @@ readonly issue_counts='{referenced_by_count, last_seq, artifacts: (.artifacts | 
   children: (.children | length)}'
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 issues=()
 cleanup() {
@@ -84,7 +83,7 @@ lens_body() {
 
 seed() {
   local section="setup:$1" document trigger="" read
-  request agent POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
+  request agent POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$spec_text" --argjson a "$(actor)" \
     '{project: $p, title: "Node visibility check", force: true, actor: $a, spec: $s}')"
   want_status 201 "$section" "create the issue"
   key="$(jq -er '.key' "$work/body")" || fail "$section" "create the issue" "no key: $(body)"

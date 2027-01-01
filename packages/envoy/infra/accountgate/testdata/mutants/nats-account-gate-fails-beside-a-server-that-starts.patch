@@ -1,0 +1,14 @@
+# nats-account-gate-fails-beside-a-server-that-starts: a deploy fails where the StatefulSet still gives its pod template to a server that nothing holds.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
+--- a/packages/envoy/infra/accountgate/roll.go
++++ b/packages/envoy/infra/accountgate/roll.go
+@@ -167,7 +167,7 @@
+ 			g.say(fmt.Sprintf("The deploy waits, ten minutes at most, for %s: %s.", g.name(), problem))
+ 		}
+ 		last = now
+-		return !now.waits(), nil
++		return true, nil
+ 	})
+ 	if errors.Is(err, errRollBound) {
+ 		if refused != nil {

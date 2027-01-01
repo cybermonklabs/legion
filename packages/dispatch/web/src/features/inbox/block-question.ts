@@ -30,10 +30,16 @@ interface BlockQuestionAsk {
   readonly block_artifact?: { readonly id: string } | null;
 }
 
+export function blockQuestionKey(
+  artifactId: string | undefined
+): readonly [string, string | undefined, string] {
+  return ["artifact", artifactId, "text-with-blocks"];
+}
+
 interface BlockQuestionRead {
   enabled: boolean;
   queryFn: () => Promise<ArtifactText>;
-  queryKey: readonly [string, string | undefined, string];
+  queryKey: ReturnType<typeof blockQuestionKey>;
 }
 
 function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
@@ -41,7 +47,7 @@ function blockQuestionRead(ask: BlockQuestionAsk): BlockQuestionRead {
   return {
     enabled: artifactId !== undefined && ask.block_id != null,
     queryFn: () => api.getArtifactTextWithBlocks(artifactId ?? ""),
-    queryKey: ["artifact", artifactId, "text-with-blocks"],
+    queryKey: blockQuestionKey(artifactId),
   };
 }
 

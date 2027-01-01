@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
@@ -814,6 +815,93 @@ func TestCreateActorResolvesTemplateFirst(t *testing.T) {
 	_, err := c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "other"}})
 	if st := status.Convert(err); st.Code() != codes.NotFound || st.Message() != "Actor test/other not found" {
 		t.Fatalf("GetActor of a missing actor = %v, want the fork's NotFound \"Actor test/other not found\"", err)
+	}
+}
+
+const externalVolumeRefusal = "actor.actor_template: Forbidden: ActorTemplates with external volumes require the ExternalVolumes preview gate to be enabled on the server and the client to opt in to preview features (kubectl ate --preview, or the Ate-Preview-Allowed header)"
+
+func externalFixture(t *testing.T) ateapi.ControlClient {
+	t.Helper()
+	_, c := fixture(t, Config{Templates: map[string]Template{
+		"test":  {Command: []string{"sleep", "60"}},
+		"issue": {Command: []string{"sleep", "60"}, ExternalVolume: true},
+	}})
+	return c
+}
+
+func optIn(ctx context.Context) context.Context {
+	return metadata.AppendToOutgoingContext(ctx, "Ate-Preview-Allowed", "true")
+}
+
+func createFrom(ctx context.Context, c ateapi.ControlClient, name, template string) (*ateapi.Actor, error) {
+	return c.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: name},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: template},
+	}})
+}
+
+func TestAnExternalVolumeTemplateNeedsThePreviewHeader(t *testing.T) {
+	c := externalFixture(t)
+	for _, value := range []string{"", "false"} {
+		ctx := t.Context()
+		if value != "" {
+			ctx = metadata.AppendToOutgoingContext(ctx, "Ate-Preview-Allowed", value)
+		}
+		_, err := createFrom(ctx, c, "worker", "issue")
+		statusMessage(t, err, codes.InvalidArgument, externalVolumeRefusal)
+	}
+	_, err := c.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: "test", Name: "worker"}})
+	code(t, err, codes.NotFound)
+	a, err := createFrom(optIn(t.Context()), c, "worker", "issue")
+	must(t, err)
+	if got := a.GetStatus().GetExternalVolumes(); len(got) != 1 || got[0].GetName() != "volume" || got[0].GetExternalVolume() != nil {
+		t.Fatalf("a create from a template with an external volume gave external_volumes %v, want one named \"volume\" with no ExternalVolume until the first resume", got)
+	}
+	ref := &ateapi.ObjectRef{Atespace: "test", Name: "worker"}
+	resumed, err := resume(t.Context(), c, ref, a.GetMetadata().GetUid())
+	must(t, err)
+	got := resumed.GetActor().GetStatus().GetExternalVolumes()
+	if len(got) != 1 || got[0].GetName() != "volume" || got[0].GetExternalVolume().GetAtespace() != "test" || got[0].GetExternalVolume().GetName() == "" {
+		t.Fatalf("the first resume gave external_volumes %v, want the volume \"volume\" with an ExternalVolume in atespace test", got)
+	}
+}
+
+func TestATemplateWithNoExternalVolumeNeedsNoHeaderAndGetsNoVolume(t *testing.T) {
+	c := externalFixture(t)
+	a, err := createFrom(t.Context(), c, "plain", "test")
+	must(t, err)
+	resumed, err := resume(t.Context(), c, &ateapi.ObjectRef{Atespace: "test", Name: "plain"}, a.GetMetadata().GetUid())
+	must(t, err)
+	if got := resumed.GetActor().GetStatus().GetExternalVolumes(); len(got) != 0 {
+		t.Fatalf("an actor from a template with no external volume has external_volumes %v after resume, want none", got)
+	}
+}
+
+func TestATagCannotCloneAnExternalVolumeTemplate(t *testing.T) {
+	c := externalFixture(t)
+	_, err := c.CreateActor(optIn(t.Context()), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "test", Name: "clone"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "test", Name: "issue"},
+		SourceTag:     &ateapi.ObjectRef{Atespace: "test", Name: "golden"},
+	}})
+	statusMessage(t, err, codes.FailedPrecondition, "Tag cloning does not support ActorTemplates with external volumes")
+}
+
+func TestATemplateChangeMustKeepTheVolumes(t *testing.T) {
+	c := externalFixture(t)
+	_, err := createFrom(optIn(t.Context()), c, "worker", "issue")
+	must(t, err)
+	_, err = createFrom(t.Context(), c, "plain", "test")
+	must(t, err)
+	const differ = "volumes differ between the current and the new actor template; volumes must be identical to repoint an actor"
+	for name, to := range map[string]string{"worker": "test", "plain": "issue"} {
+		before, after, err := updateActor(t, c, &ateapi.ObjectRef{Atespace: "test", Name: name}, func(a *ateapi.Actor) {
+			a.ActorTemplate.Name = to
+		})
+		statusMessage(t, err, codes.FailedPrecondition, differ)
+		if !proto.Equal(before, after) {
+			t.Fatalf("a refused template change of %s changed the actor from %v to %v", name, before, after)
+		}
 	}
 }
 

@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  Once a project is private, the command bar on the page of a project that doesn't exist says "project not found" in
+  place of an answer, as it does on the page of a private project that the asker doesn't see.
+  `POST /api/v2/going-requests` answers `404 PROJECT_NOT_FOUND` for both, and so does `POST /api/v2/going-runs`, which
+  also answers `404 ISSUE_NOT_FOUND` for such an issue. Neither records anything then. Before, a question or a run about
+  a hidden project was recorded and then not found, and one about a project that doesn't exist was answered, so the two
+  could be told apart. While every project is public, both start as before.
+time: 2026-12-31T15:20:00Z
