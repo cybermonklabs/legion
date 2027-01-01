@@ -130,6 +130,16 @@ function answerAbove(tree: AssembledTree, row: TreeRow): string | null {
   return null;
 }
 
+export function decisionBehind(tree: AssembledTree, row: TreeRow): string | undefined {
+  if (row.kind !== "check") return answerAbove(tree, row) ?? furtherSources(tree, row)[0];
+  for (const address of row.node.serves ?? []) {
+    const served = tree.byAddress.get(address);
+    if (served !== undefined && served !== row.id) return served;
+  }
+  const parent = row.parent === null ? undefined : tree.rows.get(row.parent);
+  return parent?.kind === "requirement" ? parent.id : undefined;
+}
+
 export function decisionEntries(tree: AssembledTree): readonly DecisionEntry[] {
   const requirements = rowsOf(tree, "requirement");
   const ledTo = new Map<string, string[]>();

@@ -66,6 +66,7 @@ import type {
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
+import type { FocusedNode } from "../conversation-tree/focused-row";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -92,7 +93,7 @@ import {
 import { DetailsHistory } from "./details-more";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
-import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
+import { FocusedNodeProvider, useFocusedNode } from "./focused-node";
 import { IssueTree, landOnRow, ZOOMED_TREE_QUERY } from "./IssueTree";
 import {
   CLEARANCE,
@@ -250,7 +251,9 @@ function FocusedNodeProbe({ seen }: { seen: { node?: FocusedNode } }): ReactNode
 }
 
 function panelWords(focused: FocusedNode | undefined): string {
-  return focused === undefined ? "" : lineOrKindWord(nodeLineOf(focused), focused.type);
+  if (focused === undefined) return "";
+  const type = focused.type as NodeType;
+  return lineOrKindWord(nodeLineOf({ ...focused, type }), type);
 }
 
 type StandInEditor = ReactNode | ((handlers: RowEditorHandlers) => ReactNode);

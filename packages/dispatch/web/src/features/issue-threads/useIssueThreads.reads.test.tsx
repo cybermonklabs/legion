@@ -32,6 +32,7 @@ import { ApiError, api } from "../../api/client";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
   askThreadQuery,
+  dashboardRepliesQuery,
   handoffQuery,
   handoffsQuery,
   inboxQuery,
@@ -53,7 +54,6 @@ import type {
   MyReplyThreadRow,
   UserIssueState,
 } from "../../api/types";
-import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";

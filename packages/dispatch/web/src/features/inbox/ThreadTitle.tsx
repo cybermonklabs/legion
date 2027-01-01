@@ -1,6 +1,6 @@
 import type { MouseEvent, ReactNode } from "react";
 import type { MyReplyRow } from "../../api/types";
-import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
@@ -11,6 +11,7 @@ import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
+import { UnreadDot } from "./UnreadDot";
 
 export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined {
   return textSourceOf(
@@ -43,16 +44,6 @@ export function ThreadLine({
     </PlainText>
   ) : (
     children(deletedLineText(deleted, text))
-  );
-}
-
-export function UnreadDot(): ReactNode {
-  return (
-    <span
-      aria-label="Unread"
-      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-      role="img"
-    />
   );
 }
 

@@ -13,6 +13,7 @@ import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-
 import { useAgentText } from "../../refs/AgentName";
 import { EditedMark } from "../../refs/PostMarks";
 import { postDeletion } from "../../refs/post-marks";
+import { type ThreadMark, ThreadReadMark } from "../../threads/ThreadReadMark";
 import { DecisionActions, rowActionSelector } from "../DecisionActions";
 import type { ParentLine } from "../issue-tree";
 import { NodeGlyph } from "../NodeGlyph";
@@ -31,7 +32,6 @@ import {
 } from "../NodeRow";
 import { DeletedLine, lineOrKindWord, NodeParentLine, useNodeLine } from "../node-line";
 import { shortDay } from "../node-time";
-import { type ThreadMark, ThreadReadMark } from "../outline-thread-read";
 import { useOutlineWriter } from "../outline-writer";
 import { authorText, pageChrome } from "../page-structure";
 import {

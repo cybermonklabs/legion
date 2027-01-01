@@ -11,7 +11,6 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
-
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
@@ -20,10 +19,10 @@ import { stubWindowScroll } from "../../../__tests__/window-scroll";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
 import { eventRefreshTargets } from "../../../api/event-refresh";
+import { dashboardRepliesQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import type { Actor, DispatchEvent, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   ANSWER_LINES,

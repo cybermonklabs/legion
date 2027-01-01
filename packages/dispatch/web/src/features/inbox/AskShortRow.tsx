@@ -29,7 +29,7 @@ import {
   shortRowMark,
   shortRowMarks,
 } from "./ThreadShortRow";
-import { UnreadDot } from "./ThreadTitle";
+import { UnreadDot } from "./UnreadDot";
 import { AskHandOnWritesContext } from "./useAskHandOn";
 import { AskSnoozeContext, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";

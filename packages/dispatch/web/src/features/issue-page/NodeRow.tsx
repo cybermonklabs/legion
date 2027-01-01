@@ -42,6 +42,7 @@ import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { type ThreadMark, ThreadReadMark } from "../threads/ThreadReadMark";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
 import type { PointMark } from "./current-point";
@@ -58,7 +59,6 @@ import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { shortDay } from "./node-time";
-import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
 import { authorText, freeze, pageChrome } from "./page-structure";
 import {

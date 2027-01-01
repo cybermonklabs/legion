@@ -15,16 +15,12 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
+import type { FocusedNode } from "../conversation-tree/focused-row";
 import { KEY } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
 import { producingMessages } from "./contents-entries";
-import {
-  type FocusedNode,
-  FocusedNodeProvider,
-  useFocusedNode,
-  useSetFocusedNode,
-} from "./focused-node";
+import { FocusedNodeProvider, useFocusedNode, useSetFocusedNode } from "./focused-node";
 import { type ContentsEntry, ContentsList, contentsOf } from "./IssueContents";
 import type { TreeNode } from "./issue-tree";
 import { NoTooltips } from "./NoTooltips";

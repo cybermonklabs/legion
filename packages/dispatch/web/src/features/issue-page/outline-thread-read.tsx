@@ -1,16 +1,7 @@
-import type { ReactNode } from "react";
-
 import { compareTimestamps } from "../../lib/timestamps";
-import { EVENT_FRESH } from "../refs/reference-target";
-import { useMarkThreadRead } from "../threads/useMarkThreadRead";
+import type { ThreadMark } from "../threads/ThreadReadMark";
 import type { TreeNode } from "./issue-tree";
 import { conversationItem } from "./outline-writer";
-
-export interface ThreadMark {
-  readonly at: string;
-  readonly issueKey: string;
-  readonly threadId: string;
-}
 
 export function threadMarks(root: TreeNode): ReadonlyMap<string, ThreadMark> {
   const marks = new Map<string, ThreadMark>();
@@ -45,22 +36,4 @@ export function threadMarks(root: TreeNode): ReadonlyMap<string, ThreadMark> {
   };
   visit(root);
   return marks;
-}
-
-export function ThreadReadMark({ mark }: { mark: ThreadMark }): ReactNode {
-  const { ref } = useMarkThreadRead({
-    enabled: true,
-    freshness: EVENT_FRESH,
-    newestShownAt: mark.at,
-    owner: { issue: mark.issueKey },
-    threadId: mark.threadId,
-  });
-  return (
-    <span
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-px"
-      data-thread-read={mark.threadId}
-      ref={ref}
-    />
-  );
 }

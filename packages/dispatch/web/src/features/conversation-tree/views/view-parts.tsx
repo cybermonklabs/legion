@@ -168,6 +168,8 @@ const BULLET_LINK = "grid h-[22px] w-5 place-items-center rounded-full hover:bg-
 
 const LINE = "grid min-w-0 grid-cols-[20px_minmax(0,1fr)] gap-x-1";
 
+export const VIEW_ROW = "data-view-row";
+
 export function Item({
   row,
   children,
@@ -178,7 +180,7 @@ export function Item({
 } & DataPart): ReactNode {
   const { tree } = useView();
   return (
-    <div className={LINE} {...part}>
+    <div className={LINE} {...part} {...{ [VIEW_ROW]: row.id }}>
       <OpenLink
         className={BULLET_LINK}
         id={row.id}

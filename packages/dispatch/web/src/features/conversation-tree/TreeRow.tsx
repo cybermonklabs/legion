@@ -18,11 +18,13 @@ import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
+import { UnreadDot } from "../inbox/UnreadDot";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
+import { type ThreadMark, ThreadReadMark } from "../threads/ThreadReadMark";
 import {
   closedOf,
   isAskedBack,
@@ -107,6 +109,10 @@ export interface TreeRowProps {
   readonly asked: boolean;
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
+  readonly hidden?: number;
+  readonly unread?: boolean;
+  readonly readMark?: ThreadMark | undefined;
+  readonly reference?: string | undefined;
 }
 
 export const ROW_ATTRIBUTE = "data-tree-row";
@@ -776,6 +782,10 @@ function TreeRowView({
   parentNode,
   answering,
   asked,
+  hidden = 0,
+  unread = false,
+  readMark,
+  reference,
 }: TreeRowProps): ReactNode {
   const isNear = useCardNear(near, row.id, selected || editing);
   const words = useRef<HTMLDivElement>(null);
@@ -852,9 +862,16 @@ function TreeRowView({
             items={menuItems}
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
+            reference={reference}
             row={row.id}
           />
         ) : null}
+        {unread ? (
+          <span className="pointer-events-none absolute top-0 right-0" data-tree-unread="">
+            <UnreadDot />
+          </span>
+        ) : null}
+        {readMark === undefined ? null : <ThreadReadMark mark={readMark} />}
       </span>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css); a row's words are drawn at that size there too, so nothing moves when a line saves itself and the row takes its place
@@ -902,6 +919,11 @@ function TreeRowView({
           ) : (
             <TreeOptions answer={row.node.answer} askId={row.node.id} issueKey={issueKey} />
           )
+        ) : null}
+        {folded && hidden > 0 ? (
+          <span className="block text-xs text-page-quiet" data-tree-hidden={hidden}>
+            {`${hidden.toLocaleString()} ${hidden === 1 ? TREE_WORDS.hiddenRow : TREE_WORDS.hiddenRows}`}
+          </span>
         ) : null}
       </div>
       <span

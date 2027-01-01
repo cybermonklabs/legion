@@ -1,3 +1,5 @@
+import { TREE_WORDS } from "../conversation-tree/tree-words";
+
 export function freeze<T>(value: T): T {
   for (const held of Object.values(value as Record<string, unknown>)) {
     if (typeof held === "object" && held !== null) {
@@ -40,15 +42,15 @@ export const HELP_LINES = freeze({
 } as const);
 
 export const KEY_REPORTS = freeze({
-  no_next_question: "No further open question.",
-  no_decision: "No decision is recorded behind this row.",
+  no_next_question: TREE_WORDS.reports.noQuestion,
+  no_decision: TREE_WORDS.reports.noDecision,
   no_text: "This row has no text to put the caret in.",
-  first_row: "This is the first row.",
-  last_row: "This is the last row.",
-  nothing_under: "Nothing is under this row.",
+  first_row: TREE_WORDS.reports.firstRow,
+  last_row: TREE_WORDS.reports.lastRow,
+  nothing_under: TREE_WORDS.reports.nothingUnder,
   parent_zoomed: "The tree is already zoomed to this row's parent.",
-  already_zoomed: "The tree is already zoomed to this row.",
+  already_zoomed: TREE_WORDS.reports.alreadyZoomed,
   editor_closed: "This row's editor could not open.",
-  whole_tree: "The tree is already showing the whole issue.",
+  whole_tree: TREE_WORDS.reports.wholeTree,
   agents_thread: "This thread is in the history, in Details.",
 } as const);

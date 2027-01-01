@@ -3,6 +3,7 @@ import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispat
 
 import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+import { TREE_WORDS } from "../conversation-tree/tree-words";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
@@ -461,7 +462,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   copy: "Copy",
   copy_command: "Copy the command",
   copy_link: "Copy link",
-  copy_reference: "Copy reference",
+  copy_reference: TREE_WORDS.menu.copy,
   diff_vs_current: "Diff vs current",
   details: "Details",
   deeper_row: "more row below",
@@ -476,8 +477,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   filter: "Filter",
   filter_files: "Filter files and documents",
   fold: "Fold",
-  folded_row: "row hidden inside",
-  folded_rows: "rows hidden inside",
+  folded_row: TREE_WORDS.hiddenRow,
+  folded_rows: TREE_WORDS.hiddenRows,
   focus_branch: "Focus branch",
   github_checks: "checks",
   in_short_what: "What it is:",

@@ -1,20 +1,8 @@
-import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useRef, useState } from "react";
 
-import type { Actor, DisplayTree } from "../../api/types";
-import type { TextSource } from "../refs/text-references";
-import type { NodeType } from "./page-words";
-
-export interface FocusedNode {
-  readonly author?: Actor;
-  readonly id: string;
-  readonly item?: { readonly id: string; readonly kind: "ask" | "comment" | "message" };
-  readonly reference?: string;
-  readonly source?: TextSource;
-  readonly state?: string;
-  readonly text: string;
-  readonly tree?: DisplayTree;
-  readonly type: NodeType;
-}
+import type { FocusedNode, OnRowFocus } from "../conversation-tree/focused-row";
+import { FOOT_BOX } from "./identity-block";
+import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 const FocusedNodeContext = createContext<FocusedNode | undefined>(undefined);
 
@@ -48,6 +36,38 @@ export function useLastFocusedNodeId(): string | undefined {
 
 export function useSetFocusedNode(): (node: FocusedNode | undefined) => void {
   return useContext(SetFocusedNodeContext);
+}
+
+export function useOnRowFocus(): OnRowFocus {
+  const setFocusedNode = useSetFocusedNode();
+  const inBox = useRef<AbortController | undefined>(undefined);
+  return useCallback(
+    function keep(row: FocusedNode | undefined, to?: EventTarget | null) {
+      inBox.current?.abort();
+      if (row !== undefined) {
+        setFocusedNode(row);
+        return;
+      }
+      if (isBlurringKeptSlot()) return;
+      if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      if (box === null) {
+        setFocusedNode(undefined);
+        return;
+      }
+      const watch = new AbortController();
+      inBox.current = watch;
+      box.addEventListener(
+        "focusout",
+        (event) => {
+          const next = event.relatedTarget;
+          if (!(next instanceof Node && box.contains(next))) keep(undefined, next);
+        },
+        { signal: watch.signal }
+      );
+    },
+    [setFocusedNode]
+  );
 }
 
 let keptSlotBlurCount = 0;

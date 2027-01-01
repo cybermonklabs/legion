@@ -64,6 +64,7 @@ import {
   queuedWait,
   safeRetryGuidance,
 } from "../conversation/delivery";
+import type { FocusedNode } from "../conversation-tree/focused-row";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
@@ -94,7 +95,7 @@ import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-mor
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
 import { useDrawerPage } from "./drawer-page";
-import { type FocusedNode, FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
+import { FocusedNodeProvider, useSetFocusedNode } from "./focused-node";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { presetPath } from "./issue-address";

@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { api, isMissingOrForbidden } from "../../api/client";
 import {
+  dashboardRepliesQuery,
   handoffQuery,
   handoffsQuery,
   inboxQuery,
@@ -31,7 +32,7 @@ import type {
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
-import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
+import { isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
 import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";

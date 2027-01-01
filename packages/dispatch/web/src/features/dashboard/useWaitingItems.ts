@@ -2,7 +2,13 @@ import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueOpenAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
+import {
+  dashboardRepliesQuery,
+  issueCoverageQuery,
+  issueOpenAsksQuery,
+  issueQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -27,7 +33,7 @@ import {
 } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { dashboardRepliesQuery, isDaemon } from "./unread-replies";
+import { isDaemon } from "./unread-replies";
 
 export type WaitingIssue = Pick<
   IssueDetails,

@@ -15,19 +15,28 @@ import {
 } from "react";
 
 import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
-import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  dashboardRepliesQuery,
+  issueAsksQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
 import { useNearCards } from "../../lib/near-cards";
+import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
+import { EVENT_FRESH } from "../refs/reference-target";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
 import { takesText } from "../shell/keymap";
 import { quoteBlocks } from "../threads/quote-reply";
+import type { ThreadMark } from "../threads/ThreadReadMark";
 import {
+  type AssembledTree,
   answerRowId,
   askedBy,
   assembleTree,
@@ -43,6 +52,7 @@ import {
   wroteBy,
 } from "./assemble";
 import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
+import { focusedRowOf, type OnRowFocus } from "./focused-row";
 import { useKeepTreePlace } from "./keep-tree-place";
 import { rowLineKey } from "./kept-lines";
 import { useNodesWithSentAnswers } from "./sent-answers";
@@ -124,6 +134,7 @@ interface TreeTabProps {
   readonly visible?: boolean;
   readonly target?: string | null;
   readonly brief?: ReactNode;
+  readonly onRowFocus?: OnRowFocus;
 }
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
@@ -138,6 +149,7 @@ function ReadersTree({
   visible = true,
   target = null,
   reader,
+  onRowFocus,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const titles = useTreeTitles(issueKey, read.nodes);
@@ -260,6 +272,16 @@ function ReadersTree({
     return line !== undefined && unsavedRows.has(row) ? wordsOf(line) : undefined;
   };
   const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
+  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
+  const unreadThreads = useMemo(
+    () =>
+      new Set((replies?.rows ?? []).flatMap((reply) => (reply.unread ? [reply.thread_id] : []))),
+    [replies]
+  );
+  const readMarks = useMemo(
+    () => threadReadMarks(issueKey, tree, unreadThreads),
+    [issueKey, tree, unreadThreads]
+  );
   const entries = useMemo(
     () => treeMap(tree, maySettle, reader, askedBack),
     [askedBack, maySettle, reader, tree]
@@ -398,11 +420,11 @@ function ReadersTree({
     if (active !== null && active !== document.body) return;
     const at = before.indexOf(lost.id);
     let next = lost.stands !== undefined && itemOf.has(lost.stands) ? lost.stands : undefined;
-    for (let index = at - 1; next === undefined && index >= 0; index -= 1) {
+    for (let index = at + 1; next === undefined && at >= 0 && index < before.length; index += 1) {
       const id = before[index];
       if (id !== undefined && itemOf.has(id)) next = id;
     }
-    for (let index = at + 1; next === undefined && at >= 0 && index < before.length; index += 1) {
+    for (let index = at - 1; next === undefined && index >= 0; index -= 1) {
       const id = before[index];
       if (id !== undefined && itemOf.has(id)) next = id;
     }
@@ -1182,6 +1204,13 @@ function ReadersTree({
     tree,
   });
 
+  const told = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const id = told.current;
+    const row = id === undefined ? undefined : tree.rows.get(id);
+    if (row !== undefined) onRowFocus?.(focusedRowOf(issueKey, tree, row));
+  }, [issueKey, onRowFocus, tree]);
+
   const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
   const pressedRow = useRef<string | null>(null);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -1245,6 +1274,11 @@ function ReadersTree({
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     const id = event.target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
     if (id != null) lastFocus.current = { id };
+    if (id != null && id !== told.current) {
+      told.current = id;
+      const row = tree.rows.get(id);
+      onRowFocus?.(row === undefined ? undefined : focusedRowOf(issueKey, tree, row), event.target);
+    }
     if (id != null && id !== selected) setSelected(id);
     if (id != null && event.target.closest("[data-tree-answering]") !== null) setAnswering(id);
   };
@@ -1252,6 +1286,9 @@ function ReadersTree({
   const onBlur = (event: FocusEvent<HTMLDivElement>) => {
     const next = event.relatedTarget;
     if (next instanceof Node && !event.currentTarget.contains(next)) lastFocus.current = undefined;
+    if (next instanceof Node && event.currentTarget.contains(next)) return;
+    told.current = undefined;
+    onRowFocus?.(undefined, next);
   };
 
   const pick = (id: string) => showRow(id, true);
@@ -1319,6 +1356,17 @@ function ReadersTree({
     }
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
     return items;
+  };
+  const hiddenUnder = (id: string): number => {
+    let count = 0;
+    const walk = (ids: readonly string[]) => {
+      for (const child of ids) {
+        count += 1;
+        walk(tree.rows.get(child)?.children ?? NO_SIBLINGS);
+      }
+    };
+    walk(tree.rows.get(id)?.children ?? NO_SIBLINGS);
+    return count;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
   return (
@@ -1431,6 +1479,7 @@ function ReadersTree({
                             editing={editing}
                             folded={folded.has(item.id)}
                             hands={hands}
+                            hidden={folded.has(item.id) ? hiddenUnder(item.id) : 0}
                             here={here === item.id}
                             issueKey={issueKey}
                             key={item.id}
@@ -1444,6 +1493,10 @@ function ReadersTree({
                               (edit !== undefined && lines.sending.has(edit.key))
                             }
                             position={position}
+                            readMark={readMarks.get(row.id)}
+                            reference={
+                              menuRow === item.id ? underAddress(issueKey, row.id, tree) : undefined
+                            }
                             row={
                               kept && !editing ? { ...row, text: edit.text, tree: undefined } : row
                             }
@@ -1451,6 +1504,7 @@ function ReadersTree({
                             serves={row.kind === "check" ? servesOf(row) : NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
+                            unread={row.kind !== "answer" && unreadThreads.has(row.node.id)}
                             unsaved={unsavedRows.has(row.id)}
                           />
                         );
@@ -1472,3 +1526,40 @@ const NO_SERVES: readonly never[] = [];
 const NO_SIBLINGS: readonly string[] = [];
 
 const NO_MENU: readonly never[] = [];
+
+function threadReadMarks(
+  issueKey: string,
+  tree: AssembledTree,
+  unread: ReadonlySet<string>
+): ReadonlyMap<string, ThreadMark> {
+  const marks = new Map<string, ThreadMark>();
+  if (unread.size === 0) return marks;
+  for (const id of tree.order) {
+    const root = tree.rows.get(id);
+    if (root === undefined || root.kind === "answer" || !unread.has(root.node.id)) continue;
+    let newest: { readonly at: string; readonly id: string } | undefined;
+    const walk = (rowId: string) => {
+      const row = tree.rows.get(rowId);
+      if (row === undefined) return;
+      if (row.at !== null && isTimestamp(row.at)) {
+        if (newest === undefined || compareTimestamps(row.at, newest.at) > 0) {
+          newest = { at: row.at, id: rowId };
+        }
+      }
+      for (const child of row.children) {
+        const reply = tree.rows.get(child);
+        if (
+          reply?.kind === "answer" ||
+          reply?.node.kind === "comment" ||
+          reply?.node.kind === "message"
+        ) {
+          walk(child);
+        }
+      }
+    };
+    walk(id);
+    if (newest !== undefined)
+      marks.set(newest.id, { at: newest.at, issueKey, threadId: root.node.id });
+  }
+  return marks;
+}

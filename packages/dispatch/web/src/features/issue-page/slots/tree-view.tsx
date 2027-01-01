@@ -9,6 +9,7 @@ import {
 } from "../../conversation-tree/conversation-switch";
 import type { TreeViewName } from "../../conversation-tree/views/TreeView";
 import { treeRowPath } from "../../refs/page-routes";
+import { useOnRowFocus } from "../focused-node";
 
 const TreeViewTab = lazy(() => import("../../conversation-tree/TreeViewTab"));
 
@@ -30,6 +31,7 @@ export function TreeViewPart({
   readonly view: TreeViewName;
 }): ReactNode {
   const navigate = useNavigate();
+  const onRowFocus = useOnRowFocus();
   const hrefOf = useCallback((rowId: string) => treeRowPath(issue.key, rowId), [issue.key]);
   const onOpen = useCallback(
     (rowId: string) => navigate(treeRowPath(issue.key, rowId)),
@@ -42,6 +44,7 @@ export function TreeViewPart({
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
         onOpen={onOpen}
+        onRowFocus={onRowFocus}
         view={view}
         visible
       />
