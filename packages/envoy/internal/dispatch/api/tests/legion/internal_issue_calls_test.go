@@ -69,11 +69,7 @@ func (callers issueCallers) requireSame(t *testing.T, targets ...issueTarget) {
 
 func (callers issueCallers) requireRepeated(t *testing.T, what string, first *httptest.ResponseRecorder, repeat *http.Request) {
 	t.Helper()
-	answer := callers.tour.Serve(repeat)
-	if answer.Code != first.Code || !apitest.Replayed(answer) || answer.Body.String() != first.Body.String() {
-		t.Errorf("%s answered %d %s (replayed: %t), want the first answer again: %d %s",
-			what, answer.Code, answer.Body.String(), apitest.Replayed(answer), first.Code, first.Body.String())
-	}
+	apitest.RequireAnswerAgain(t, what, first, callers.tour.Serve(repeat))
 }
 
 func (callers issueCallers) requireWrittenOnce(t *testing.T, what, first, other string, at func(string) *http.Request) {

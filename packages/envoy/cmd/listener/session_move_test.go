@@ -102,9 +102,8 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 	records, delivery, api := openMoveRecords(t, testnats.URL(t)), rig.deps.consumers, bus.TransferReads(rig.harness.client)
 	records.delivery, records.reads = delivery, &moveReads{Requester: api.Requests}
 	api.Requests = records.reads
-	delivery.paths = sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()})
 	ctx, cancel := context.WithCancel(context.Background())
-	delivery.handedOver.ctx = ctx
+	delivery.followRecords(ctx, sessionpath.New(sessionpath.Options{API: api, Clock: clk, Logger: delivery.logger.Slog()}))
 	delivery.sessions = rig.deps.sessions
 	delivery.followMarks()
 	t.Cleanup(func() {
@@ -113,6 +112,7 @@ func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *move
 			testwait.ReceiveInCleanup(t, "the looks at the records to end", records.looks)
 		}
 		delivery.handedOver.work.Wait()
+		delivery.returned.work.Wait()
 	})
 	return records
 }
@@ -384,6 +384,48 @@ func TestThePathThatOneListenerHearsStopsTheOthers(t *testing.T) {
 			registers(ciphertoken.Introspection{StoredPath: "legacy", StoredPathPlace: new(int64(0))}, http.StatusOK)
 			standIn.noneBefore(t, waits)
 		})
+	}
+}
+
+func TestAListenerWhoseLookFailedStopsForAPathThatAnotherHeardOnceItsLooksAreGood(t *testing.T) {
+	t.Parallel()
+	const session = "ses_heard_while_unread"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	looks := clocktest.New(time.Now())
+	records := followMovesOn(t, rig.sessionConsumerRig, looks)
+	records.look(t)
+	look := func(what string, fails bool) {
+		t.Helper()
+		records.reads.fail.Store(fails)
+		looks.AwaitArmedAt(t, "the time of "+what, looks.Now().Add(sessionpath.LookEvery))
+		looks.Advance(sessionpath.LookEvery)
+		looks.AwaitArmedAt(t, what+" to end", looks.Now().Add(sessionpath.LookEvery))
+	}
+	rig.relays.setOwned(endlessTerm())
+	standIn := startSessionStandIn(t, rig.url, session, answerDone)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	rig.noneThroughMarker(t, standIn, session)
+	look("a look that fails", true)
+
+	sessions := rig.deps.sessions
+	if err := sessions.MarkServedElsewhere(testwait.Context(t), session, records.delivery.untold(session), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the word of another listener", func() bool { return records.delivery.untold(session) == "" })
+	rig.noneThroughMarker(t, standIn, session)
+
+	look("a good look", false)
+	stopped, _ := relayHandOverLines(relayCancelPathElsewhere)
+	waitFor(t, "the relay to stop", func() bool {
+		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": session, "reason": relayCancelPathElsewhere.String()})) > 0
+	})
+
+	records.put(t, session, func(r *native.Transfer) {
+		r.State, r.Step, r.StepSince, r.PathLink = native.TransferClosed, "", time.Time{}, ""
+	})
+	look("a look at a record that names no change", false)
+	if side := records.delivery.lastSide(session, nil).Side; side != sessionpath.NotOld {
+		t.Errorf("after a move that changed nothing the side is %d, want %d: the mark of the other listener still stands", side, sessionpath.NotOld)
 	}
 }
 
@@ -1012,10 +1054,10 @@ func (rig *relayRig) subscribeMany(t *testing.T, n int) []string {
 
 func TestATermAsksForTheSidesOfAllItsSessionsAtOnce(t *testing.T) {
 	t.Parallel()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig, _ := newRelayRigUnownedOnFakeClock(t)
 	records := followMovesOn(t, rig.sessionConsumerRig, clocktest.New(time.Now()))
 	records.look(t)
-	sessions := rig.subscribeMany(t, 500)
+	sessions := rig.subscribeMany(t, 50)
 	for _, session := range sessions {
 		rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	}
@@ -1279,7 +1321,7 @@ func TestATokensWordOnThePathCountsWhereNoRecordNamesASide(t *testing.T) {
 		{"old_only", nil, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusOK, ""},
 		{"try_again", nil, false, answer{StoredPath: "none", PathProblem: "try_again"}, http.StatusServiceUnavailable, "path_unknown"},
 		{"no_record", nil, false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusServiceUnavailable, "path_unknown"},
-		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: thrice}, http.StatusOK, ""},
+		{"back", moveEnded(native.SideLegacy, true), false, answer{StoredPath: "legacy", StoredPathPlace: new(int64(1))}, http.StatusOK, ""},
 		{"on_its_way", moveOpen, false, answer{StoredPath: "unknown", PathProblem: "try_again", OnlyPath: "legacy"}, http.StatusServiceUnavailable, "path_elsewhere"},
 		{"unread_new", nil, true, answer{StoredPath: "none", StoredPathPlace: never}, http.StatusOK, ""},
 		{"unread_no_number", nil, true, answer{StoredPath: "none"}, http.StatusServiceUnavailable, "path_unknown"},

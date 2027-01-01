@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/search-coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.SearchMeasure, core.CoverageProbe}},
 		Sight:    routing.SightFiltered,
-		Read:     s.DeclaredRead("GET /api/v1/search/coverage"),
+		Read:     core.ReadNoHistory,
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +
 			"with none configured; then, in total and for each kind (issue, document_block, comment_block, " +

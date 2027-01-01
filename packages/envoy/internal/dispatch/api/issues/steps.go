@@ -424,7 +424,7 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 			}
 		}
 	}
-	visible, err := s.AgentRosterVisibility(ctx, w, listed, false)
+	visible, err := s.AgentRosterVisibility(ctx, w, listed, nil)
 	if err != nil {
 		return nil, err
 	}

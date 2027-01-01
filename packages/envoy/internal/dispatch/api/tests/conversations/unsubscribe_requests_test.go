@@ -702,7 +702,7 @@ func TestAnUnsubscribeReportCountsOnceAtBothItsAddresses(t *testing.T) {
 			report := func(version, request string) *httptest.ResponseRecorder {
 				return rig.Serve(caller.Presenting(t, http.MethodPut, version+"/agents/"+apitest.BrokerTestSession+"/unsubscribe-requests/"+request+"/report", token, nil))
 			}
-			reports := func() int {
+			reports := func() int64 {
 				return apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and payload -> 'reported' = 'true'::jsonb`, fixture.Issue)
 			}
 			for _, version := range addresses {

@@ -156,7 +156,7 @@ Set `owner` to the login or team responsible for the run.
 (
   set -e
   shard_count=30
-  part_count=10
+  part_count=20
   set --
   shard=1
   while [ "$shard" -le "$shard_count" ]; do
