@@ -530,6 +530,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
 
+- A role's settings list (`PI_CONFIG_FILES`) is never empty, and neither is that of a check that reads the settings of the roles.
+  Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
+  A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
+  The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
+  The answer engine runs no role: it names its one file with `--config`.
+
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
   The daemon learns that a launch ended from the runtime before it starts a replacement.
