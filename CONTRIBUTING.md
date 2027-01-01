@@ -318,6 +318,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The subtest also runs when its name is an untouched subtest's name followed by `#` and more, since `go test` names later subtests of one name `<name>#01`, `<name>#02` and so on, so a new column's subtest can move an untouched subtest to such a name.
   When two new columns have one such name, `go test` names the later subtest `<name>#01`, which runs with no untouched result, and the check refuses.
   `go test` also leaves out every subtest below one it leaves out, also one that `t.Run` names `<table>.<column>/<more>`, so the subtest still runs when, on the untouched schema, a subtest ran below one of that name.
+  `go tool test2json` reads a line of 4096 bytes or more as output of the test that runs it, so a subtest whose name makes such a line has no result of its own, and the subtest also runs when such a line of the untouched run holds its name.
   A name that holds `/` makes no skip of its own, since the skip pattern matches one element of a subtest name.
   The check prints each such name as left out, with its columns, and says that the subtests below it are left out too, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
 

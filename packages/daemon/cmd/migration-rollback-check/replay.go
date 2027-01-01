@@ -286,28 +286,40 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 // A name stays in the run, so the comparison judges its subtest, when the first element below a test of
 // an untouched subtest's name is that name, or is the part of the name before one of its # characters.
 // go test leaves out every subtest below a left-out one, also one that t.Run names <name>/<more>, so
-// the first element of a subtest below one counts too. go test gives a later subtest of one name that
-// name followed by #01, #02 and so on (unique in match.go), so a new column's subtest can move an
-// untouched subtest to such a name. When a new column's subtest takes an untouched name, as go test
-// names subtests for "launch failures" and launch_failures both launch_failures, the comparison
-// refuses. A name that holds / makes no skip of its own, since the skip pattern matches one element of
-// a subtest name.
+// the first element of a subtest below one counts too. go tool test2json reads a line of 4096 bytes or
+// more, with its framing marker and newline, as output of the test that runs it (inBuffer in
+// go/src/cmd/internal/test2json/test2json.go), so a subtest whose name makes such a line has no result
+// of its own; a name, or its part before one of its # characters, that such an untouched line holds
+// stays in the run too. go test gives a later subtest of one name that name followed by #01, #02 and
+// so on (unique in match.go), so a new column's subtest can move an untouched subtest to such a name.
+// When a new column's subtest takes an untouched name, as go test names subtests for "launch failures"
+// and launch_failures both launch_failures, the comparison refuses. A name that holds / makes no skip
+// of its own, since the skip pattern matches one element of a subtest name.
 func newColumnSubtests(baseline replaySuite, added []string) []string {
 	untouched := map[string]bool{}
+	var long []string
 	for _, test := range baseline.cases {
+		long = append(long, test.long...)
 		if _, below, ok := strings.Cut(test.name, "/"); ok {
 			subtest, _, _ := strings.Cut(below, "/")
 			untouched[subtest] = true
 		}
 	}
+	for _, pkg := range baseline.packages {
+		long = append(long, pkg.long...)
+	}
 	var names []string
 	for _, column := range added {
 		name := rewriteSubtestName(column)
-		kept := untouched[name] || strings.Contains(name, "/")
+		prefixes := []string{name}
 		for i, r := range name {
-			if r == '#' && untouched[name[:i]] {
-				kept = true
+			if r == '#' {
+				prefixes = append(prefixes, name[:i])
 			}
+		}
+		kept := strings.Contains(name, "/")
+		for _, prefix := range prefixes {
+			kept = kept || untouched[prefix] || slices.ContainsFunc(long, func(line string) bool { return strings.Contains(line, prefix) })
 		}
 		if !kept {
 			names = append(names, name)
@@ -714,6 +726,7 @@ type replayCase struct {
 	result    string
 	elapsed   string
 	lines     []string
+	long      []string
 	reports   []replayReport
 	records   []string
 	unplaced  []string
@@ -807,6 +820,8 @@ func replayQuoted(texts []string) []string {
 
 const replayNameDelimiters = " \t'(),.;:=/?[]"
 
+const replaySplitLine = 4096 - len("\x16\n")
+
 func (test *replayCase) read(output, kind string) {
 	for {
 		piece, rest, found := strings.Cut(output, "\n")
@@ -836,6 +851,9 @@ func (test *replayCase) finish() {
 }
 
 func (test *replayCase) classify(line, kind string) {
+	if len(line) >= replaySplitLine {
+		test.long = append(test.long, line)
+	}
 	if test.name != "" && (test.crashed || kind != "frame" && (strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: "))) {
 		test.crashed = true
 		test.lines = append(test.lines, line)
