@@ -325,9 +325,6 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			return
 		}
 		key, v2 := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
-		if !v2 {
-			key = strings.TrimPrefix(r.URL.Path, "/api/v1/issues/")
-		}
 		if r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") {
 			b.workflowReads.Add(1)
 			select {
@@ -350,7 +347,7 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
 			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
-		case r.Method == http.MethodPatch && !v2 && issue != nil:
+		case r.Method == http.MethodPatch && v2 && issue != nil:
 			var write struct {
 				Status string `json:"status"`
 			}

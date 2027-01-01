@@ -171,6 +171,7 @@ func newestPlanTaskOf(slot string) string {
 }
 
 func blockerBasisMovedOf(slot, receipt string) string {
+	// Keep the read correlated with the selected report so the index can seek by receipt.
 	return `exists (
 		select from events unchanged_accepted
 		 cross join lateral (
@@ -187,7 +188,8 @@ func blockerBasisMovedOf(slot, receipt string) string {
 		     or exists (select from jsonb_array_elements_text(unchanged_basis.blockers) unchanged_blocker(key)
 		          join events unchanged_closed on unchanged_closed.issue_key = unchanged_blocker.key
 		          where unchanged_closed.id > unchanged_accepted.id and unchanged_closed.type = 'issue.updated'
-		            and unchanged_closed.payload->'changed' ? 'closed_at')))`
+		            and unchanged_closed.payload->'changed' ? 'closed_at'))
+		 offset 0)`
 }
 
 func joinedTaskDeliveryOf(slot string) string {

@@ -2,10 +2,20 @@
  *  conversation tree where the tree holds a requirement, above the spec document when the issue
  *  has one, or where the tree is drawn and the issue has no spec document, and the spec document
  *  otherwise; a node's link opens its row in the outline, selected, Back returns to the same place
- *  in the view by the page's own restore, with the browser's restore off, and a view or tab press
- *  keeps the switch to the tree */
+ *  in the view by the page's own restore, with the browser's restore off, a view or tab press
+ *  keeps the switch to the tree, words selected in a view stay selected when a session moves a row
+ *  above them, and Spec draws a source beside or below the requirements it caused */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import {
+  answerAsk,
+  baseUrl,
+  createAsk,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  userHeaders,
+} from "./api";
+import { selectWords } from "./ask-card";
 import { openView, viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -27,20 +37,21 @@ async function personPost(key: string, body: string): Promise<string> {
   return written.id;
 }
 
-async function propose(key: string, under: string, text: string): Promise<string> {
+async function operate(key: string, op: object): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
-    body: JSON.stringify({
-      actor: SESSION,
-      ops: [{ kind: "requirement", op: "create", text, under }],
-    }),
+    body: JSON.stringify({ actor: SESSION, ops: [op] }),
     headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
     method: "POST",
   });
-  expect(response.status, `the session's proposal: ${await response.clone().text()}`).toBe(200);
+  expect(response.status, `the session's operation: ${await response.clone().text()}`).toBe(200);
   const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
   const [written] = answer.nodes;
-  if (written === undefined) throw new Error("the proposal wrote no node");
+  if (written === undefined) throw new Error("the operation wrote no node");
   return written.address.replace(/^dispatch:\/\//, "");
+}
+
+function propose(key: string, under: string, text: string): Promise<string> {
+  return operate(key, { kind: "requirement", op: "create", text, under });
 }
 
 async function topOf(element: Locator): Promise<number> {
@@ -170,4 +181,104 @@ test("tree-views-switch: with the switch on, a child issue with no spec document
   await specTab(page, key);
   await expect(viewPanel(page, "Spec").locator('article[aria-label="Document"]')).toHaveCount(1);
   await expect(page.locator('[data-tree-view="spec"]')).toHaveCount(0);
+});
+
+for (const tab of ["spec", "verification", "decisions"] as const) {
+  // SLOW(>=2s): one issue with two answered questions and four proposals, a page load and two moves.
+  test(`words selected in a requirement under ${tab} stay selected when a session moves another one above it @webkit`, async ({
+    page,
+  }) => {
+    await createProject({ key: "VWSE", name: "Words selected in a view" });
+    const { key } = await createIssue({ project: "VWSE", title: "Read while a session writes" });
+    const { id } = await createAsk(key, {
+      options: [{ label: "The log" }, { label: "The store" }],
+      question: "Where does a write go first?",
+    });
+    await answerAsk(id, { expected_edited_at: null, selected: ["The log"] });
+    const under = `dispatch://${key}/ask/${id}`;
+    const further = await createAsk(key, {
+      options: [{ label: "A day" }, { label: "A week" }],
+      question: "How long does the log keep it?",
+      under,
+    });
+    await answerAsk(further.id, { expected_edited_at: null, selected: ["A week"] });
+    const between = await propose(
+      key,
+      `dispatch://${key}/ask/${further.id}`,
+      "The log keeps each write for a week."
+    );
+    const read = await propose(key, under, "Each write goes to the log before the store.");
+    const next = await propose(key, under, "A write that fails stays in the log.");
+    const last = await propose(key, under, "The store never holds what the log does not.");
+
+    await page.setViewportSize({ height: 800, width: 1280 });
+    await page.goto(`/issues/${key}/${tab}?conversation=tree`);
+    const view = page.locator(`[data-tree-view="${tab}"]`);
+    const drawn = () =>
+      view
+        .locator("[data-view-requirement]")
+        .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-view-requirement")));
+    const inTab = (order: readonly string[]) =>
+      tab === "decisions" ? [...order.filter((id) => id !== between), between] : order;
+    await expect.poll(drawn).toEqual(inTab([between, read, next, last]));
+    await selectWords(view.locator(`[data-view-requirement="${read}"]`), "to the log");
+
+    for (const [moved, after, order] of [
+      [last, under, [last, between, read, next]],
+      [next, `dispatch://${last}`, [last, next, between, read]],
+    ] as const) {
+      await operate(key, { after, node: `dispatch://${moved}`, op: "move", under });
+      await expect
+        .poll(drawn, "the view draws the requirement at its new place")
+        .toEqual(inTab(order));
+      expect
+        .soft(
+          await page.evaluate(() => document.getSelection()?.toString()),
+          "the words are still selected"
+        )
+        .toBe("to the log");
+    }
+  });
+}
+
+// SLOW(>=2s): one issue with two posts and three proposals, and a page load.
+test("under Spec a source stands beside its requirements on a wide page and below them on a phone, and a long one parts no requirements @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "VWSF", name: "A source beside its group" });
+  const { key } = await createIssue({ project: "VWSF", title: "Read what caused each rule" });
+  const long = await personPost(key, "A write that fails must stay in the log. ".repeat(30));
+  const brief = await personPost(key, "Keep it for a week.");
+  await propose(key, `dispatch://${key}/comment/${long}`, "A failed write stays in the log.");
+  await propose(key, `dispatch://${key}/comment/${long}`, "A reader sees the failed write.");
+  await propose(key, `dispatch://${key}/comment/${brief}`, "The log keeps a write for a week.");
+
+  await page.setViewportSize({ height: 900, width: 1920 });
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
+  const parts = page.locator(
+    '[data-tree-view="spec"] :is([data-view-requirement], [data-view-source])'
+  );
+  await expect(parts).toHaveCount(5);
+  const gaps = () =>
+    parts.evaluateAll((drawn) => {
+      const [first, second, long, third, brief] = drawn.map((each) => each.getBoundingClientRect());
+      if (!first || !second || !long || !third || !brief) throw new Error("a part is missing");
+      return {
+        briefBelowThird: Math.round(brief.top - third.top),
+        longBelowFirst: Math.round(long.top - first.top),
+        longBelowSecond: Math.round(long.top - second.bottom),
+        secondBelowFirst: Math.round(second.top - first.bottom),
+        thirdBelowLong: Math.round(third.top - long.bottom),
+      };
+    });
+  await expect.poll(gaps).toMatchObject({
+    briefBelowThird: 0,
+    longBelowFirst: 0,
+    secondBelowFirst: 12,
+    thirdBelowLong: 33,
+  });
+  await page.setViewportSize({ height: 844, width: 390 });
+  await expect
+    .poll(gaps)
+    .toMatchObject({ longBelowSecond: 8, secondBelowFirst: 12, thirdBelowLong: 33 });
 });
