@@ -51,6 +51,11 @@ const orders = [
     order:
       "a message gets a second number → the host ends the session → the mailboxes are restored → all is healed",
   },
+  ...["the program stops", "the host ends the session"].map((end) => ({
+    name: `a place that an answer has shown lower is named once the next mailbox has a page: ${end}`,
+    start: "reads without an answer beside a place that is answered lower" as const,
+    order: `mail is answered by another copy of the service → ${end}`,
+  })),
   {
     name: "the end waits for a receipt that names a second number of a handled message",
     start: "a removal on its way to the host",
