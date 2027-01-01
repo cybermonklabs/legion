@@ -242,31 +242,34 @@ Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search t
 The table `text_editions` holds each wording of a comment or a question in one row, and no answer reads it in this release.
 Triggers on `comment_block_state`, `ask_block_state`, `post_body_history` and `comment_block_texts` copy each new write at its commit.
 The job `text editions copy` of a process with the `worker` role brings over the texts from before the triggers, and then compares both places, once a day again.
-It fills under the lock that a save of the same text takes, so a save waits for at most one batch.
-`DISPATCH_TABLE_COPIES=off` starts neither this job nor another copy of a table, and the triggers go on.
+It fills under the lock that a save of the same text takes, and ends each step after half a second and the text that it is at.
+The triggers hold that lock too, so neither copies a text that takes long: they leave it to the job, in the table `table_copy_open`.
+The job builds a comment before it takes the lock, and holds the saves of an issue for less than 3 seconds to write one text.
+`DISPATCH_TABLE_COPIES=off` starts neither this job nor another copy of a table.
+The triggers go on, and what they leave to the job then waits there.
 
 To read where it stands:
 
 - `select copied_at, compared_at, counts from table_copies where copy = 'text_editions'`: when the fill ended, when the last comparison ended if it found both places equal, and what the last comparison counted, equal or not.
   `compared_at` is also set where that comparison left texts out as `behind`, and it stays empty where it left out any other.
 
-- `select place -> 'fill' -> 'counts' from table_copies where copy = 'text_editions'`: what the fill could not find in the old tables.
+- The log line `dispatch: the old tables do not say every edition of a comment`, which the job writes with the id of the comment:
   `gave_up` counts wordings whose parts it could not place within its limit of steps.
-  `inexact` counts comments made from a message of which the old tables do not say which wording was the first edition, and comments with a wording that no index has read, so that the number of an edition can stand at the wording beside it.
-  The counts leave out each comment that the job built later from `table_copy_open`.
-  For those too, the job logs `dispatch: the old tables do not say every edition of a comment` with the id of each comment that has one of the two.
+  `inexact` is true for a comment made from a message of which the old tables do not say which wording was the first edition, and for a comment with a wording that no index has read, so that the number of an edition can stand at the wording beside it.
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_editions' group by why, detail`: the texts that the table does not have right yet.
-  `failed` is a text whose trigger met an error, with its code in `detail`, and `to_build` one that the triggers left to the job.
-  A comment with more than 2,000 parts is always left to the job (`parts`), and the fill leaves it one with more than 1 MiB of replaced wordings too, because either would hold up the saves of its issue.
-  The job does both again each 30 seconds.
+  `failed` is a text whose trigger met an error, with its code in `detail`, and `to_build` one that the triggers or the fill left to the job.
+  Its `detail` is mostly one of these:
+  `revision` is a comment that had more than one edition before the triggers or got two in one save, or a question that lacks more than 20 editions.
+  `parts` is a comment with more than 2,000 parts or a question with more than 100, those that are gone among them, and `part_made` a comment with a part that went and came back.
+  `correction_id` is a comment with more than 20 wordings since its last edition here, and `words_event` a question with more than 300 events.
+  The job does `failed` and `to_build` again each 30 seconds.
   A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
-  It holds the saves of an issue for less than 3 seconds to write one text.
-  One that takes longer stays `to_build`, and the job logs `dispatch: a table copy could not do texts again` with a count per cause and the id of the last one.
+  A text that takes longer to write than the job may hold its issue stays `to_build`, and the job logs `dispatch: a table copy could not do texts again` with a count per cause and the id of the last one.
   The cause then reads `57014`, or that the rows took longer than a save may wait.
   `differs` is a text that the comparison found different, with the columns in `detail`, and the job repairs none of these, because a repair would hide the cause.
   Correct the cause first, in a migration that sets those rows to `to_build` and empties `compared_at`.
-  After each comparison the job compares each of these texts once more, under the lock that a save of it takes, and deletes the mark of one that is equal by then.
+  After each comparison the job compares each of these texts once more, and deletes the mark of one that is equal by then and that no save changes meanwhile.
 
 The counts of the comparison name what is no difference and still worth a look:
 

@@ -51,8 +51,8 @@ type textEditionRow struct {
 }
 
 type textEditionsMatch struct {
-	rows                   []textEditionRow
-	lost, unplaced, gaveUp int
+	rows   []textEditionRow
+	gaveUp int
 }
 
 func matchTextEditions(wordings []*wordingCut, editions [][]editionPart, created *wordingCut, deleted bool, awake func() error) (textEditionsMatch, error) {
@@ -167,13 +167,6 @@ func (m *editionMatcher) build(numbers []int, created *wordingCut) {
 		}
 	}
 	slices.Reverse(rows)
-	for _, row := range rows {
-		if row.wordsIn == wordsLost {
-			m.match.lost++
-		} else if row.number > 0 && slices.ContainsFunc(row.parts, m.editions[row.number-1].unseen) {
-			m.match.unplaced++
-		}
-	}
 	m.match.rows = rows
 }
 
@@ -396,12 +389,6 @@ func (e editionTexts) unplaced() []placedPart {
 		parts[index] = placedPart{id: part.id, nodeType: part.nodeType, from: -1, to: -1}
 	}
 	return parts
-}
-
-func (e editionTexts) unseen(placed placedPart) bool {
-	return placed.from < 0 && slices.ContainsFunc(e.parts, func(part editionPart) bool {
-		return part.id == placed.id && part.text != nil
-	})
 }
 
 type partSearch struct {

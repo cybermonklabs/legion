@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -111,6 +110,9 @@ func TestTextEditionsFill(t *testing.T) {
 		created("A")
 		w.save(func(s *editionsSave) { s.reword(id, "B") })
 		expect("a comment whose index is behind", "comment", id, "to_build revision")
+		w.save(func(s *editionsSave) { id = s.direct("A") })
+		w.save(func(s *editionsSave) { s.reword(id, "B") })
+		expect("a direct comment whose index is behind", "comment", id, "to_build revision")
 
 		var ask *model.Ask
 		w.save(func(s *editionsSave) { ask = s.open("Q", "a", "b") })
@@ -123,21 +125,22 @@ func TestTextEditionsFill(t *testing.T) {
 			at(`1 e1 event ask.opened b1:0/1 b2:1/1 b3:1/1`, first), at(`2 e2 here b1:0/2="Q2" b3:1/1="b"`, first+1), at(`3 e3 item b1:0/2 b3:1/1 b4:3/3`, first+2))
 	})
 
-	counts, err := w.fill()
-	if err != nil {
+	if err := w.fill(); err != nil {
 		t.Fatal(err)
 	}
+	left := w.read(`select id from table_copy_open where kind = 'comment' and why = 'to_build' and detail = 'revision' order by id`)
+	if earlier := w.read(`select s.comment_id::text from comment_block_state s join comments c on c.id = s.comment_id
+		where s.revision > 1 or s.body_sha256 <> text_edition_sum(c.body) order by 1`); !slices.Equal(left, earlier) {
+		t.Errorf("the fill leaves the comments %q to the job, want those with a second edition or an index that is behind, %q", left, earlier)
+	}
+	w.again()
 	for _, filled := range cases {
 		if got := w.editions(filled.kind, filled.id); !slices.Equal(got, filled.want) {
 			t.Errorf("%s: the editions are\n\t%s\nwant\n\t%s", filled.what, strings.Join(got, "\n\t"), strings.Join(filled.want, "\n\t"))
 		}
 	}
-	maps.DeleteFunc(counts, func(_ string, count int) bool { return count == 0 })
-	if want := map[string]int{countLost: 1, countInexact: 1}; !maps.Equal(counts, want) {
-		t.Errorf("the fill counted %v, want %v", counts, want)
-	}
 	before := w.read(`select t::text from (select e.*, e.ctid from text_editions e) t order by 1`)
-	if _, err := w.fill(); err != nil {
+	if err := w.fill(); err != nil {
 		t.Fatal(err)
 	}
 	if after := w.read(`select t::text from (select e.*, e.ctid from text_editions e) t order by 1`); !slices.Equal(before, after) {
@@ -146,7 +149,7 @@ func TestTextEditionsFill(t *testing.T) {
 }
 
 // TestTextEditionsOfACutEvent: a part that changed twice no longer has the time of its first change,
-// and the event that had it is cut. The follow wrote the time and the fill finds none, and neither is a
+// and the event that had it is cut. The follow wrote the time and the job finds none, and neither is a
 // difference.
 func TestTextEditionsOfACutEvent(t *testing.T) {
 	t.Parallel()
@@ -163,20 +166,21 @@ func TestTextEditionsOfACutEvent(t *testing.T) {
 		t.Errorf("the comparison counted %v, want one edition whose time the old tables do not have", counts)
 	}
 	w.exec(`delete from text_editions`)
-	if _, err := w.fill(); err != nil {
+	if err := w.fill(); err != nil {
 		t.Fatal(err)
 	}
-	w.expect("the fill", "comment", id, first, `2 e2 here b1:1/2="B and more words" until bob`, last)
-	w.requireEqual("after the fill")
+	w.again()
+	w.expect("the job", "comment", id, first, `2 e2 here b1:1/2="B and more words" until bob`, last)
+	w.requireEqual("after the job")
 }
 
-// TestTextEditionsOfALongComment: the fill, which holds the owner, leaves a comment with very many words
-// to Again. Again builds it before it asks for the owner. Where the owner is busy it does not build it a
+// TestTextEditionsOfALongComment: the fill, which holds the owner, leaves a comment with two editions to
+// Again. Again builds it before it asks for the owner. Where the owner is busy it does not build it a
 // second time with the owner held, and where the comment changed meanwhile it leaves it for later.
 func TestTextEditionsOfALongComment(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
-	words := textEditionsMostHeld/len(longWord) + 1
+	words := 1<<20/len(longWord) + 1
 	long, short := strings.Repeat(longWord+" ", words)+"end", strings.Repeat("é… ", words)+"end"
 	var id, other string
 	w.before(func() {
@@ -184,7 +188,7 @@ func TestTextEditionsOfALongComment(t *testing.T) {
 		w.save(func(s *editionsSave) { s.reword(id, "B"); s.index(id) })
 		w.save(func(s *editionsSave) { other = s.post("other"); s.index(other) })
 	})
-	if _, err := w.fill(); err != nil {
+	if err := w.fill(); err != nil {
 		t.Fatal(err)
 	}
 	w.expect("after the fill", "comment", id, "to_build revision")

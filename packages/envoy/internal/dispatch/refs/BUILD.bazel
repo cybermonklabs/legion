@@ -264,6 +264,7 @@ go_test(
         "text_editions_compare_test.go",
         "text_editions_fill_test.go",
         "text_editions_follow_test.go",
+        "text_editions_limits_test.go",
         "text_editions_marks_test.go",
         "text_editions_match_test.go",
         "text_editions_moved_test.go",

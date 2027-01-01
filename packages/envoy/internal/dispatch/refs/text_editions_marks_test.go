@@ -123,7 +123,7 @@ func TestWhoMayChangeAMarkOfTextEditions(t *testing.T) {
 				w.beside(func(s *editionsSave) {
 					s.exec(`update comment_block_state set owed_at = now() where comment_id = $1`, of.id)
 				}, func() {
-					if _, err := w.fill(); err != nil {
+					if err := w.fill(); err != nil {
 						t.Error(err)
 					}
 				})
@@ -263,7 +263,7 @@ func TestTextEditionsOfATextWithoutAnOwner(t *testing.T) {
 	var begun, free string
 	w.before(func() { w.save(func(s *editionsSave) { begun, free = s.direct("A"), s.direct("A\n\nB") }) })
 	w.beside(func(s *editionsSave) { s.correct(begun) }, func() {
-		if _, err := w.fill(); err != nil {
+		if err := w.fill(); err != nil {
 			t.Error(err)
 		}
 		if got := w.marks(begun); got != "to_build locked" {
@@ -275,7 +275,7 @@ func TestTextEditionsOfATextWithoutAnOwner(t *testing.T) {
 
 	for what, run := range map[string]func(copied *TextEditions, tx pgx.Tx) error{
 		"the fill": func(copied *TextEditions, tx pgx.Tx) error {
-			_, _, _, err := copied.Fill(t.Context(), tx, []byte(`{"walk": "texts", "kind": "comment", "counts": {}}`))
+			_, _, _, err := copied.Fill(t.Context(), tx, []byte(`{"walk": "texts", "kind": "comment"}`))
 			return err
 		},
 		"a second build": func(copied *TextEditions, tx pgx.Tx) error {
@@ -321,8 +321,7 @@ func TestTextEditionsFillStopsNoSaveOfTwoTextsWithoutAnOwner(t *testing.T) {
 		s.index(ids[1])
 		s.exec(`set constraints all immediate`)
 		go func() {
-			_, err := w.fill()
-			filled <- err
+			filled <- w.fill()
 		}()
 		storetest.WaitForLockWaiters(t, s.tx, 1)
 		s.reword(ids[0], "A!")
@@ -347,7 +346,7 @@ func TestTextEditionsFillReadsTheIndexInSlices(t *testing.T) {
 	})
 	ids := w.read(`select id::text from comments order by id`)
 	w.exec(`delete from text_editions where comment_id = any($1)`, []string{ids[1], ids[6]})
-	place, steps := []byte(`{"walk": "texts", "kind": "comment", "counts": {}}`), []int{}
+	place, steps := []byte(`{"walk": "texts", "kind": "comment"}`), []int{}
 	for done := false; !done; {
 		if err := w.step(func(tx pgx.Tx) (err error) {
 			next, texts, ended, err := (&TextEditions{slice: 2}).Fill(t.Context(), tx, place)
@@ -476,7 +475,7 @@ func TestAStepOfTextEditionsWaitsForOneOwnerAtATime(t *testing.T) {
 		if at.owner.Kind == store.OwnerArtifact {
 			walk = walkDocuments
 		}
-		place, err := json.Marshal(textEditionsFillPlace{Walk: walk, Owner: at.owner.Key, Counts: map[string]int{}})
+		place, err := json.Marshal(textEditionsFillPlace{Walk: walk, Owner: at.owner.Key})
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -510,7 +509,7 @@ func TestAStepOfTextEditionsWaitsForOneOwnerAtATime(t *testing.T) {
 				return at
 			}
 			first, second := made(store.ArtifactOwner(w.document)), made(store.IssueOwner("EDN-1"))
-			if _, err := w.fill(); err != nil {
+			if err := w.fill(); err != nil {
 				t.Fatal(err)
 			}
 			copied := newTriedEditions()

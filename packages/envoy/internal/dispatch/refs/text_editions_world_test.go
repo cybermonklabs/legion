@@ -102,6 +102,44 @@ func (w *editionsWorld) before(write func()) {
 	}
 }
 
+var editionTables = []string{
+	"comments", "asks", "messages", "events", "comment_block_state", "ask_block_state", "comment_blocks", "ask_blocks",
+	"comment_block_texts", "ask_block_texts", "post_body_history", "text_editions",
+}
+
+func (w *editionsWorld) multiply(copies int) {
+	w.t.Helper()
+	newID := func(column string) string {
+		return `'` + column + `', md5(n::text || t.` + column + `::text)::uuid`
+	}
+	nodeID := func(kind string) string {
+		return `, 'node_id', '` + kind + `/' || md5(n::text || t.` + kind + `_id::text)::uuid || '#' || t.block_id`
+	}
+	changes := map[string]string{
+		"comments": newID("id"), "asks": newID("id"), "messages": newID("id"),
+		"events":              `'id', t.id + n * 1000000, 'seq', t.seq + n * 1000000, 'payload', t.payload || jsonb_build_object('id', md5(n::text || (t.payload ->> 'id'))::uuid)`,
+		"comment_block_state": newID("comment_id"), "ask_block_state": newID("ask_id"),
+		"comment_blocks": newID("comment_id") + nodeID("comment"), "ask_blocks": newID("ask_id") + nodeID("ask"),
+		"comment_block_texts": newID("comment_id"), "ask_block_texts": newID("ask_id"),
+		"post_body_history": newID("comment_id") + `, 'id', t.id + n * 1000000`,
+		"text_editions":     newID("comment_id") + `, ` + newID("ask_id") + `, 'words_event', t.words_event + n * 1000000, 'correction_id', t.correction_id + n * 1000000`,
+	}
+	if err := pgx.BeginFunc(w.t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(w.t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		for _, table := range editionTables {
+			if _, err := tx.Exec(w.t.Context(), `insert into `+table+` overriding system value
+				select (jsonb_populate_record(t, jsonb_build_object(`+changes[table]+`))).* from `+table+` t cross join generate_series(1, $1::integer) n`, copies); err != nil {
+				return fmt.Errorf("copy %s: %w", table, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func (s *editionsSave) exec(statement string, args ...any) {
 	s.w.t.Helper()
 	if _, err := s.tx.Exec(s.w.t.Context(), statement, args...); err != nil {
@@ -343,20 +381,20 @@ func (withoutAgain) Again(context.Context, pgx.Tx, store.OpenTableCopyItem) (boo
 	return false, nil
 }
 
-func (w *editionsWorld) fill() (counts map[string]int, err error) {
+func (w *editionsWorld) fill() error {
 	if _, err := w.database.Pool.Exec(w.t.Context(), `update table_copies set place = '{}', copied_at = null where copy = $1`, TextEditionsCopy); err != nil {
-		return nil, err
+		return err
 	}
 	w.copied = withoutAgain{&TextEditions{}}
 	for copied := false; !copied; {
 		if _, err := w.steps.Take(w.t.Context()); err != nil {
-			return nil, err
+			return err
 		}
-		if err := w.database.Pool.QueryRow(w.t.Context(), `select copied_at is not null, place -> 'fill' -> 'counts' from table_copies where copy = $1`, TextEditionsCopy).Scan(&copied, &counts); err != nil {
-			return nil, err
+		if err := w.database.Pool.QueryRow(w.t.Context(), `select copied_at is not null from table_copies where copy = $1`, TextEditionsCopy).Scan(&copied); err != nil {
+			return err
 		}
 	}
-	return counts, nil
+	return nil
 }
 
 func (w *editionsWorld) again() {

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -19,52 +21,55 @@ const (
 	// TextEditionsCopy is the name of the copy of the editions of comments and questions into text_editions.
 	TextEditionsCopy = "text_editions"
 
-	textEditionsMostTexts   = 500
-	textEditionsBatchTarget = 200 * time.Millisecond
-	textEditionsMostHeld    = 1 << 20
-	textEditionsHold        = 2500 * time.Millisecond
-	textEditionsSlice       = 20_000
+	textEditionsMostTexts = 500
+	textEditionsFillTime  = 500 * time.Millisecond
+	textEditionsHold      = 2500 * time.Millisecond
+	textEditionsSlice     = 20_000
+
+	textEditionsMostRemembered = 10_000
 
 	everyIDUpTo = "ffffffff-ffff-ffff-ffff-ffffffffffff"
 )
 
 // TextEditions copies the editions of comments and questions that stood in comment_blocks,
 // comment_block_texts, post_body_history, ask_blocks and ask_block_texts before the triggers of
-// text_editions, and compares both places. All wordings of a long comment with many editions take
-// hundreds of megabytes, so each side reads and checks them one after another. To build such a comment,
-// or one of very many parts, takes seconds, for which no save may wait: Fill leaves it to Again, and Again
-// builds it before it asks for the lock of its owner. The server ends a session that is silent within a
-// transaction for store.IdleTransactionTimeout, so a build sends a statement now and then. A TextEditions
-// is for one caller at a time.
+// text_editions, and compares both places. Everything that it does while a save may wait for it is small or
+// has a limit of time. All wordings of a long comment with many editions take hundreds of megabytes, and to
+// build such a comment takes many seconds. So Fill, which holds the owner of its texts, builds no comment
+// and leaves each one with more than one edition to Again. Again builds it before it asks for the lock of
+// its owner, and Equal compares a text before it asks for that lock. Both read one wording after another.
+// The server ends a session that is silent within a transaction for store.IdleTransactionTimeout, so a build
+// sends a statement now and then. A TextEditions is for one caller at a time.
 type TextEditions struct {
-	ahead *builtComment
-	hold  time.Duration
-	slice int
+	ahead       *builtComment
+	compared    *comparedAhead
+	compareSize int
+
+	fillTime, hold time.Duration
+	slice          int
 }
 
 type editedText struct{ Kind, ID string }
 
 type textEditionsFillPlace struct {
-	Walk   string         `json:"walk"`
-	Owner  string         `json:"owner,omitempty"`
-	Kind   string         `json:"kind,omitempty"`
-	ID     string         `json:"id,omitempty"`
-	Size   int            `json:"size,omitempty"`
-	Counts map[string]int `json:"counts"`
-
-	Left *store.OpenTableCopyItem `json:"left,omitempty"`
+	Walk  string                   `json:"walk"`
+	Owner string                   `json:"owner,omitempty"`
+	Kind  string                   `json:"kind,omitempty"`
+	ID    string                   `json:"id,omitempty"`
+	Left  *store.OpenTableCopyItem `json:"left,omitempty"`
 }
 
 // Fill copies the next batch of texts after place. It walks the issues, then the documents of no issue,
-// each under the lock that a save of their texts takes. Last it walks the texts that have no row yet.
+// each under the lock that a save of their texts takes. It copies one text after another and ends its
+// step once that has taken textEditionsFillTime. Last it walks the texts that have no row yet.
 // There it copies those that have no owner, and leaves to Again each one that moved meanwhile from an
 // owner still to come to one already done. Few texts are left by then, so it looks for them in slices of
 // the index. No lock of an owner orders the writes of a text that has none. So it locks the text itself,
 // for which each new row of a part, a wording or an index has to wait, and the row of its index. A step
-// ends before a text that it does not copy, and the next one marks that text and nothing else, as
-// store.MarkTableCopyOpen asks. Fill counts what the old tables do not say in place.
+// ends before a text that it cannot hold, and the next one marks that text and nothing else, as
+// store.MarkTableCopyOpen asks.
 func (c *TextEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (next json.RawMessage, texts int, done bool, err error) {
-	at := textEditionsFillPlace{Walk: walkIssues, Counts: map[string]int{}}
+	at := textEditionsFillPlace{Walk: walkIssues}
 	if len(place) > 0 {
 		if err := json.Unmarshal(place, &at); err != nil {
 			return nil, 0, false, fmt.Errorf("read the place of the fill of text_editions: %w", err)
@@ -102,13 +107,12 @@ func (c *TextEditions) fillOwner(ctx context.Context, tx pgx.Tx, at *textEdition
 		return 0, fmt.Errorf("hold %s for the fill of text_editions: %w", owner.LockKey(), err)
 	}
 	started := clock.Real().Now()
-	at.Size = max(at.Size, 1)
 	rows, err := tx.Query(ctx, `
 		select kind, id::text from (
 			(select 'ask' as kind, a.id from asks a where a.`+of+` and ('ask', a.id) > ($2, $3::uuid) order by a.id limit $4)
 			union all
 			(select 'comment', c.id from comments c where c.`+of+` and ('comment', c.id) > ($2, $3::uuid) order by c.id limit $4)
-		) text order by kind, id limit $4`, at.Owner, at.Kind, max(at.ID, beforeEveryID), at.Size+1)
+		) text order by kind, id limit $4`, at.Owner, at.Kind, max(at.ID, beforeEveryID), textEditionsMostTexts)
 	if err != nil {
 		return 0, fmt.Errorf("read the texts of %s: %w", owner.LockKey(), err)
 	}
@@ -116,14 +120,20 @@ func (c *TextEditions) fillOwner(ctx context.Context, tx pgx.Tx, at *textEdition
 	if err != nil {
 		return 0, fmt.Errorf("read the texts of %s: %w", owner.LockKey(), err)
 	}
-	batch := found[:min(len(found), at.Size)]
-	if err := copyEditions(ctx, tx, batch, at.Counts); err != nil {
+	if err := holdEditedTexts(ctx, tx, found...); err != nil {
 		return 0, err
 	}
-	at.Size = store.NextTimedBatch(at.Size, textEditionsMostTexts, clock.Real().Now().Sub(started), textEditionsBatchTarget, false)
-	if len(batch) < len(found) {
-		at.Kind, at.ID = batch[len(batch)-1].Kind, batch[len(batch)-1].ID
-		return len(batch), nil
+	for index, text := range found {
+		if err := followText(ctx, tx, text); err != nil {
+			return 0, err
+		}
+		at.Kind, at.ID = text.Kind, text.ID
+		if c.filledLongEnough(started) {
+			return index + 1, nil
+		}
+	}
+	if len(found) == textEditionsMostTexts {
+		return len(found), nil
 	}
 	at.Kind, at.ID = "", ""
 	if at.Owner, err = nextTextOwner(ctx, tx, at.Walk, at.Owner); err != nil {
@@ -132,7 +142,11 @@ func (c *TextEditions) fillOwner(ctx context.Context, tx pgx.Tx, at *textEdition
 	if at.Owner == "" {
 		at.Walk = afterWalk(at.Walk)
 	}
-	return len(batch), nil
+	return len(found), nil
+}
+
+func (c *TextEditions) filledLongEnough(started time.Time) bool {
+	return clock.Real().Now().Sub(started) >= cmp.Or(c.fillTime, textEditionsFillTime)
 }
 
 func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditionsFillPlace) (int, bool, error) {
@@ -147,17 +161,13 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 		at.ID, at.Left = left.ID, nil
 		return 0, false, store.MarkTableCopyOpen(ctx, tx, TextEditionsCopy, []store.OpenTableCopyItem{*left})
 	}
-	current := `true`
-	if at.Kind == string(ItemComment) {
-		current = `coalesce((select public.text_edition_sum(c.body) = s.body_sha256 from comments c where c.id = s.comment_id), false)`
-	}
 	from, end := max(at.ID, beforeEveryID), everyIDUpTo
 	if err := tx.QueryRow(ctx, `select s.`+tables.item+`::text from `+tables.state+` s where s.`+tables.item+` > $1::uuid order by s.`+tables.item+` offset $2 limit 1`,
 		from, cmp.Or(c.slice, textEditionsSlice)-1).Scan(&end); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, fmt.Errorf("read the next slice of the %ss: %w", at.Kind, err)
 	}
 	rows, err := tx.Query(ctx, `
-		select s.`+tables.item+`::text, `+current+` from `+tables.state+` s
+		select s.`+tables.item+`::text from `+tables.state+` s
 		where s.`+tables.item+` > $1::uuid and s.`+tables.item+` <= $5::uuid and s.revision > 0
 			and not exists (select from text_editions e where e.`+tables.item+` = s.`+tables.item+` and e.words_in = 'item')
 			and not exists (select from table_copy_open o where o.copy = $2 and o.kind = $3 and o.id = s.`+tables.item+`::text)
@@ -165,35 +175,29 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	if err != nil {
 		return 0, false, fmt.Errorf("read the %ss without editions: %w", at.Kind, err)
 	}
-	type indexedText struct {
-		ID      string
-		Current bool
-	}
-	missing, err := pgx.CollectRows(rows, pgx.RowToStructByPos[indexedText])
+	missing, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return 0, false, fmt.Errorf("read the %ss without editions: %w", at.Kind, err)
 	}
 	if len(missing) == textEditionsMostTexts {
-		end = missing[len(missing)-1].ID
+		end = missing[len(missing)-1]
 	}
-	started, texts := clock.Real().Now(), 0
-	for _, text := range missing {
-		if clock.Real().Now().Sub(started) > textEditionsBatchTarget {
-			return texts, false, nil
+	started := clock.Real().Now()
+	for index, id := range missing {
+		left, err := copyUnowned(ctx, tx, tables, editedText{Kind: at.Kind, ID: id})
+		if err != nil {
+			return 0, false, err
 		}
-		if text.Current {
-			left, err := copyUnowned(ctx, tx, tables, editedText{Kind: at.Kind, ID: text.ID}, at.Counts)
-			if err != nil {
-				return 0, false, err
-			}
-			if left != "" {
-				at.Left = &store.OpenTableCopyItem{Kind: at.Kind, ID: text.ID, Why: store.TableCopyToBuild, Detail: left}
-				return texts, false, nil
-			}
-			texts++
+		if left != "" {
+			at.Left = &store.OpenTableCopyItem{Kind: at.Kind, ID: id, Why: store.TableCopyToBuild, Detail: left}
+			return index, false, nil
 		}
-		at.ID = text.ID
+		at.ID = id
+		if c.filledLongEnough(started) {
+			return index + 1, false, nil
+		}
 	}
+	texts := len(missing)
 	switch {
 	case end != everyIDUpTo:
 		at.ID = end
@@ -205,7 +209,7 @@ func (c *TextEditions) fillUnowned(ctx context.Context, tx pgx.Tx, at *textEditi
 	return texts, false, nil
 }
 
-func copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedText, counts map[string]int) (left string, err error) {
+func copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedText) (left string, err error) {
 	owner, _, err := sourceOwner(ctx, tx, text.Kind, text.ID)
 	if err != nil {
 		return "", err
@@ -218,7 +222,10 @@ func copyUnowned(ctx context.Context, tx pgx.Tx, tables itemTables, text editedT
 	} else if !held {
 		return "locked", nil
 	}
-	return "", copyEditions(ctx, tx, []editedText{text}, counts)
+	if err := holdEditedTexts(ctx, tx, text); err != nil {
+		return "", err
+	}
+	return "", followText(ctx, tx, text)
 }
 
 func holdUnownedEditions(ctx context.Context, tx pgx.Tx, tables itemTables, id string) (bool, error) {
@@ -238,74 +245,33 @@ func holdUnownedEditions(ctx context.Context, tx pgx.Tx, tables itemTables, id s
 	return free, nil
 }
 
-func copyEditions(ctx context.Context, tx pgx.Tx, texts []editedText, counts map[string]int) error {
-	if len(texts) == 0 {
-		return nil
+func followText(ctx context.Context, tx pgx.Tx, text editedText) error {
+	if _, err := tx.Exec(ctx, `select public.text_editions_follow($1, $2::uuid)`, text.Kind, text.ID); err != nil {
+		return fmt.Errorf("copy the editions of the %s %s: %w", text.Kind, text.ID, err)
 	}
+	return nil
+}
+
+func holdEditedTexts(ctx context.Context, tx pgx.Tx, texts ...editedText) error {
 	kinds, ids := make([]string, len(texts)), make([]string, len(texts))
 	for index, text := range texts {
 		kinds[index], ids[index] = text.Kind, text.ID
 	}
 	for _, kind := range []ItemKind{ItemAsk, ItemComment} {
-		if err := holdEditedTexts(ctx, tx, kind, kinds, ids); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(ctx, `
-		select public.text_editions_follow(text.kind, text.id)
-		from unnest($1::text[], $2::uuid[]) as text (kind, id)`, kinds, ids); err != nil {
-		return fmt.Errorf("copy the editions of %d texts, from %s %s: %w", len(texts), texts[0].Kind, texts[0].ID, err)
-	}
-	rows, err := tx.Query(ctx, `
-		select o.kind, o.id, o.why, o.detail from table_copy_open o
-		where o.copy = $1 and o.kind = 'comment' and o.id = any($2) and o.why = $3 and o.detail <> 'parts'
-			and (select coalesce(sum(octet_length(h.body)), 0) from post_body_history h where h.comment_id = o.id::uuid) <= $4
-		order by o.id`, TextEditionsCopy, ids, store.TableCopyToBuild, textEditionsMostHeld)
-	if err != nil {
-		return fmt.Errorf("read which comments the job has to build: %w", err)
-	}
-	build, err := pgx.CollectRows(rows, pgx.RowToStructByPos[store.OpenTableCopyItem])
-	if err != nil {
-		return fmt.Errorf("read which comments the job has to build: %w", err)
-	}
-	for _, item := range build {
-		owed, err := textsOwed(ctx, tx, item.ID)
-		if err != nil {
-			return err
-		}
-		if owed {
+		if !slices.Contains(kinds, string(kind)) {
 			continue
 		}
-		built, err := buildCommentEditions(ctx, tx, item.ID, keepAwake(ctx, tx, buildSilentAtMost))
-		if err != nil {
-			return err
-		}
-		if built == nil {
-			continue
-		}
-		if err := writeOpenComment(ctx, tx, item, built, nil, counts); err != nil {
-			return err
+		if _, err := store.LockRows(ctx, tx, `
+			select from `+string(kind)+`s item where item.id in (
+				select text.id from unnest($1::text[], $2::uuid[]) as text (kind, id) where text.kind = $3)
+			order by item.id for key share`, kinds, ids, string(kind)); err != nil {
+			return fmt.Errorf("hold the %ss whose editions are copied: %w", kind, err)
 		}
 	}
 	return nil
 }
 
-func holdEditedTexts(ctx context.Context, tx pgx.Tx, kind ItemKind, kinds, ids []string) error {
-	if _, err := store.LockRows(ctx, tx, `
-		select from `+string(kind)+`s item where item.id in (
-			select text.id from unnest($1::text[], $2::uuid[]) as text (kind, id) where text.kind = $3)
-		order by item.id for key share`, kinds, ids, string(kind)); err != nil {
-		return fmt.Errorf("hold the %ss whose editions are copied: %w", kind, err)
-	}
-	return nil
-}
-
-func writeOpenComment(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment, deadline *time.Time, counts map[string]int) error {
-	if deadline != nil {
-		if err := limitStatements(ctx, tx, *deadline); err != nil {
-			return err
-		}
-	}
+func writeOpenComment(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment, deadline time.Time) error {
 	switch {
 	case built.gone:
 		if _, err := tx.Exec(ctx, `delete from text_editions where comment_id = $1::uuid`, item.ID); err != nil {
@@ -318,23 +284,16 @@ func writeOpenComment(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyIt
 			return fmt.Errorf("write the editions of the comment %s: %w", item.ID, err)
 		}
 	}
-	if built.counts[countGaveUp]+built.counts[countInexact] > 0 {
+	if built.gaveUp > 0 || built.inexact {
 		slog.WarnContext(ctx, "dispatch: the old tables do not say every edition of a comment", "comment", item.ID,
-			countGaveUp, built.counts[countGaveUp], countInexact, built.counts[countInexact])
-	}
-	for name, count := range built.counts {
-		counts[name] += count
+			"gave_up", built.gaveUp, "inexact", built.inexact)
 	}
 	return store.CloseTableCopyOpen(ctx, tx, TextEditionsCopy, item)
 }
 
 func (c *TextEditions) commentAhead(ctx context.Context, tx pgx.Tx, id string) (*builtComment, error) {
 	if ahead := c.ahead; ahead != nil && ahead.id == id {
-		if version, err := commentVersion(ctx, tx, id); err != nil || version == ahead.version {
-			return ahead, err
-		}
-		c.ahead = nil
-		return nil, nil
+		return ahead, nil
 	}
 	c.ahead = nil
 	if owed, err := textsOwed(ctx, tx, id); err != nil || owed {
@@ -385,10 +344,13 @@ func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.Open
 	}
 	if kind == ItemComment {
 		c.ahead = nil
-		if version, err := commentVersion(ctx, tx, item.ID); err != nil || version != built.version {
+		if version, err := textVersion(ctx, tx, ItemComment, item.ID); err != nil || version != built.version {
 			return err
 		}
-		return writeOpenComment(ctx, tx, item, built, &deadline, map[string]int{})
+		if err := limitStatements(ctx, tx, deadline); err != nil {
+			return err
+		}
+		return writeOpenComment(ctx, tx, item, built, deadline)
 	}
 	if item.Why == store.TableCopyToBuild {
 		if _, err := tx.Exec(ctx, `delete from text_editions where ask_id = $1::uuid`, item.ID); err != nil {
@@ -399,7 +361,7 @@ func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.Open
 		}
 	}
 	var outcome string
-	if err := tx.QueryRow(ctx, `select public.text_editions_follow($1, $2::uuid)`, item.Kind, item.ID).Scan(&outcome); err != nil {
+	if err := tx.QueryRow(ctx, `select public.text_editions_follow($1, $2::uuid, true)`, item.Kind, item.ID).Scan(&outcome); err != nil {
 		return fmt.Errorf("copy the editions of the question %s again: %w", item.ID, err)
 	}
 	if outcome == "behind" {
@@ -433,7 +395,7 @@ func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 			return false, deadline, err
 		}
 	}
-	if err := holdEditedTexts(ctx, tx, kind, []string{string(kind)}, []string{id}); err != nil {
+	if err := holdEditedTexts(ctx, tx, editedText{Kind: string(kind), ID: id}); err != nil {
 		return false, deadline, err
 	}
 	return true, deadline, limitStatements(ctx, tx, deadline)
@@ -446,22 +408,60 @@ func limitStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	return nil
 }
 
-// Equal compares one text again that table_copy_open names as different, and holds until tx ends the
-// lock that a save of the text takes. So no save can lose the only trace of an edition that it could not
-// copy, where the caller deletes the mark in tx. Equal says no where it cannot hold the text now, and
-// where the text changed or got another owner while it waited. It fails before it has held the owner for
-// three seconds, as Again does.
+type comparedAhead struct {
+	text    editedText
+	version string
+	equal   bool
+}
+
+// Equal compares one text again that table_copy_open names as different. To compare a large text takes
+// seconds, so Equal does it before it asks for the lock that a save of the text takes. It then holds that
+// lock until tx ends, and says yes only if the text is still the one that it compared. So no save can lose
+// the only trace of an edition that it could not copy, where the caller deletes the mark in tx. Equal says
+// no where it cannot hold the text now, and where the text changed or got another owner while it waited.
+// As with Again, c keeps what it compared for the call with the owner held.
 func (c *TextEditions) Equal(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
 	kind := ItemKind(item.Kind)
+	ahead, err := c.comparedAhead(ctx, tx, editedText{Kind: item.Kind, ID: item.ID})
+	if err != nil || !ahead.equal {
+		return false, err
+	}
 	if held, _, err := c.holdText(ctx, tx, kind, item.ID); err != nil || !held {
 		return false, err
 	}
-	compared := store.TableCopyCompared{Counts: map[string]int64{}}
-	skipped, err := compareTexts(ctx, tx, kind, []string{item.ID}, &compared)
-	return err == nil && len(skipped)+len(compared.Differs) == 0, err
+	c.compared = nil
+	version, err := textVersion(ctx, tx, kind, item.ID)
+	return err == nil && version == ahead.version, err
 }
 
-// Compare compares the next batch of texts on both sides.
+func (c *TextEditions) comparedAhead(ctx context.Context, tx pgx.Tx, text editedText) (*comparedAhead, error) {
+	if ahead := c.compared; ahead != nil && ahead.text == text {
+		return ahead, nil
+	}
+	c.compared = nil
+	ahead := &comparedAhead{text: text}
+	var err error
+	if ahead.version, err = textVersion(ctx, tx, ItemKind(text.Kind), text.ID); err != nil {
+		return nil, err
+	}
+	compared := store.TableCopyCompared{Counts: map[string]int64{}}
+	skipped, err := compareTexts(ctx, tx, ItemKind(text.Kind), []string{text.ID}, &compared)
+	if err != nil {
+		return nil, err
+	}
+	if ahead.equal = len(skipped)+len(compared.Differs) == 0; ahead.equal {
+		c.compared = ahead
+	}
+	return ahead, nil
+}
+
+// Compare compares the next batch of texts on both sides. A batch that ran into the time limit of a
+// statement comes again with half the texts.
 func (c *TextEditions) Compare(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
-	return compareTextEditions(ctx, tx, place)
+	by := textEditionsComparison{texts: cmp.Or(c.compareSize, textEditionsMostTexts), remembered: textEditionsMostRemembered}
+	compared, err := by.next(ctx, tx, place)
+	if store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && ctx.Err() == nil {
+		c.compareSize = max(by.texts/2, 1)
+	}
+	return compared, err
 }

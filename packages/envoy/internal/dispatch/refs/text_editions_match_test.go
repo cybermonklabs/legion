@@ -65,8 +65,6 @@ func TestTextEditionsMatch(t *testing.T) {
 		created  *string
 		deleted  bool
 		want     []string
-		lost     int
-		unplaced int
 		gaveUp   int
 	}{
 		{
@@ -207,7 +205,6 @@ func TestTextEditionsMatch(t *testing.T) {
 				`2 lost b1:stored="?"`,
 				`3 item w1 b1:stored="three"`,
 			},
-			lost: 1,
 		},
 		{
 			name:     "a lost edition between two equal wordings keeps the older one's words",
@@ -218,7 +215,6 @@ func TestTextEditionsMatch(t *testing.T) {
 				`1 lost b1:stored="?"`,
 				`2 item w1 b2:stored="one"`,
 			},
-			lost: 1,
 		},
 		{
 			name:     "the first wording comes from the event that made the comment",
@@ -239,7 +235,6 @@ func TestTextEditionsMatch(t *testing.T) {
 				`1 lost b1:stored="?"`,
 				`2 item w0 b1:stored="two"`,
 			},
-			lost: 1,
 		},
 		{
 			name:     "an event with the next wording's words needs no row of its own",
@@ -280,7 +275,6 @@ func TestTextEditionsMatch(t *testing.T) {
 			wordings: []string{"one two"},
 			editions: [][]editionPart{editionParts("b1=other")},
 			want:     []string{`1 item w0 b1:stored="?"`},
-			unplaced: 1,
 		},
 		{
 			name:     "a search without an end is given up",
@@ -291,7 +285,7 @@ func TestTextEditionsMatch(t *testing.T) {
 				`1 lost` + strings.Repeat(` b1:stored="?" b2:stored="?"`, 13) + ` b3:stored="?"`,
 				`2 item w1 b9:stored="x"`,
 			},
-			lost: 1, gaveUp: 1,
+			gaveUp: 1,
 		},
 		{
 			name:     "a part does not end inside a word",
@@ -302,7 +296,6 @@ func TestTextEditionsMatch(t *testing.T) {
 				`1 lost b1:stored="?" b2:stored="?"`,
 				`2 item w1 b3:stored="x"`,
 			},
-			lost: 1,
 		},
 		{
 			name:     "a deleted comment takes its numbers by order",
@@ -318,7 +311,6 @@ func TestTextEditionsMatch(t *testing.T) {
 			deleted:  true,
 			created:  whole("one"),
 			want:     []string{`1 event`, `2 lost`, `3 here w0`, `4 item w1`},
-			lost:     1,
 		},
 		{
 			name:     "a deleted comment with more wordings than editions",
@@ -346,8 +338,8 @@ func TestTextEditionsMatch(t *testing.T) {
 			if got := matchLines(match, kept...); !slices.Equal(got, tc.want) {
 				t.Errorf("the rows are\n\t%s\nwant\n\t%s", strings.Join(got, "\n\t"), strings.Join(tc.want, "\n\t"))
 			}
-			if got, want := [3]int{match.lost, match.unplaced, match.gaveUp}, [3]int{tc.lost, tc.unplaced, tc.gaveUp}; got != want {
-				t.Errorf("lost, unplaced and given up are %v, want %v", got, want)
+			if match.gaveUp != tc.gaveUp {
+				t.Errorf("the search gave up %d wordings, want %d", match.gaveUp, tc.gaveUp)
 			}
 		})
 	}

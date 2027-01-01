@@ -155,7 +155,11 @@ func TestTextEditionsOfACommentThatWasAMessage(t *testing.T) {
 	second = edit("new words\n\nx")
 	third = edit("x")
 	fourth := edit("new words\n\nx")
-	w.expect("the part is reworded, goes and comes back", "comment", id, at(`1 e1 here b1:1/1=? b2:1/1="x" until bob`, first),
+	if mark := w.marks(id); mark != "to_build part_made" {
+		t.Errorf("a part that comes back leaves the mark %q, want to_build part_made", mark)
+	}
+	w.again()
+	w.expect("the part is reworded, goes and comes back", "comment", id, at(`1 e1 here b2:1/1="x" b1:1/1=? until bob`, first),
 		at(`2 e2 here b1:1/2="new words" b2:1/1="x" until bob`, second), at(`3 e3 here b2:1/1="x" until bob`, third),
 		at(`4 e4 item b1:1/4="new words" b2:1/1="x"`, fourth))
 	w.rebuilt("the part is reworded, goes and comes back", id)
@@ -212,25 +216,25 @@ func TestTextEditionsCountsAMovedCommentThatIsNotExact(t *testing.T) {
 	w.exec(textsOwedTable)
 	var id string
 	edit := func(words string) { w.save(func(s *editionsSave) { s.reword(id, words); s.index(id) }) }
-	build := func() (counts map[string]int) {
+	build := func() (inexact bool) {
 		if err := w.step(func(tx pgx.Tx) error {
 			built, err := buildCommentEditions(t.Context(), tx, id, func() error { return nil })
 			if err == nil {
-				counts = built.counts
+				inexact = built.inexact
 			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		return counts
+		return inexact
 	}
 	w.save(func(s *editionsSave) {
 		id = s.move("old words\n\nx", nil, movedPart{text: "old words", recut: true}, movedPart{text: "x"})
 	})
 	edit("new words\n\nx")
 	w.save(func(s *editionsSave) { s.drain(id) })
-	if counts := build(); counts[countInexact] != 0 {
-		t.Errorf("a comment with one edit counts %v, want none that is not exact", counts)
+	if build() {
+		t.Error("a comment with one edit counts as not exact")
 	}
 	w.save(func(s *editionsSave) {
 		id = s.move("old words\n\nx", nil, movedPart{text: "old words", recut: true}, movedPart{text: "x"})
@@ -238,8 +242,8 @@ func TestTextEditionsCountsAMovedCommentThatIsNotExact(t *testing.T) {
 	w.save(func(s *editionsSave) { s.reword(id, "new words\n\nx") })
 	edit("newer words\n\nx")
 	w.save(func(s *editionsSave) { s.drain(id) })
-	if counts := build(); counts[countInexact] != 1 {
-		t.Errorf("two edits of one part under one index count %v, want one comment that is not exact", counts)
+	if !build() {
+		t.Error("two edits of one part under one index count as exact")
 	}
 	w.save(func(s *editionsSave) {
 		id = s.move("old words\n\nx", nil, movedPart{text: "old words", recut: true, madeAt: s.at.Add(-100 * time.Millisecond)}, movedPart{text: "x"})
@@ -248,13 +252,13 @@ func TestTextEditionsCountsAMovedCommentThatIsNotExact(t *testing.T) {
 	edit("newer words\n\nx")
 	w.exec(`update events set payload = payload || '{"body": "new", "body_truncated": true}' where payload ->> 'id' = $1`, id)
 	w.save(func(s *editionsSave) { s.drain(id) })
-	if counts := build(); counts[countInexact] != 1 {
-		t.Errorf("a part whose edit has a cut event counts %v, want one comment that is not exact", counts)
+	if !build() {
+		t.Error("a part whose edit has a cut event counts as exact")
 	}
 	w.exec(`delete from comment_block_texts t where comment_id = $1 and block_id = 'b1'
 		and revision < (select max(revision) from comment_block_texts l where l.comment_id = t.comment_id and l.block_id = t.block_id)`, id)
 	w.exec(`update comment_block_texts set revision = 9 where comment_id = $1 and block_id = 'b1'`, id)
-	if counts := build(); counts[countInexact] != 1 {
-		t.Errorf("a part whose first text is newer than the comment counts %v, want one comment that is not exact", counts)
+	if !build() {
+		t.Error("a part whose first text is newer than the comment counts as exact")
 	}
 }

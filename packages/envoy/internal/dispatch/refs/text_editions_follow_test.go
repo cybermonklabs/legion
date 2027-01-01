@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -213,74 +214,122 @@ func TestAnErrorOfTextEditionsRefusesNoSave(t *testing.T) {
 	w.expect("the edit done again", "ask", ask.ID, `1 e1 event ask.opened b1:1/1 b2:1/1 @2`, `2 e2 item b1:1/2 b2:1/1 @4`)
 }
 
-// TestTheFollowOfTextEditionsReadsNoWholeTable: a connection keeps the plans that it made while the tables
-// were empty. With one that reads a whole table for each part, a save would hold the lock of its issue
-// longer with each row that any text adds.
-func TestTheFollowOfTextEditionsReadsNoWholeTable(t *testing.T) {
-	t.Parallel()
-	w := newEditionsWorld(t)
-	w.exec(`vacuum analyze comments, asks, events, comment_blocks, comment_block_state, comment_block_texts, ask_blocks, ask_block_state, ask_block_texts, post_body_history, text_editions, table_copy_open`)
-	var posted, edited, removed string
-	var asked, reworded *model.Ask
-	w.save(func(s *editionsSave) {
-		edited, removed = s.post("A\n\nB"), s.post("A")
-		s.index(edited)
-		s.index(removed)
-	})
-	w.save(func(s *editionsSave) { reworded = s.open("Q", "a", "b") })
-	w.save(func(s *editionsSave) { s.reword(edited, "A"); s.index(edited) })
-	w.before(func() {
-		w.save(func(s *editionsSave) { posted = s.post("A\n\nB"); s.index(posted) })
-		w.save(func(s *editionsSave) { asked = s.open("Q", "a", "b") })
-		w.save(func(s *editionsSave) { s.reword(edited, "C\n\nB"); s.index(edited); s.remove(removed) })
-		w.save(func(s *editionsSave) { s.rewordAsk(reworded, "Q2", "b", "c") })
-	})
-	if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `set local plan_cache_mode = force_generic_plan`); err != nil {
-			return err
-		}
-		whole := func() (tables map[string]int) {
-			if err := tx.QueryRow(t.Context(), `select coalesce(json_object_agg(relname, seq_scan) filter (where seq_scan > 0), '{}') from pg_stat_xact_user_tables`).Scan(&tables); err != nil {
-				t.Fatal(err)
-			}
-			return tables
-		}
-		follow := func(kind, id string) (outcome string, read map[string]int) {
-			before := whole()
-			if err := tx.QueryRow(t.Context(), `select text_editions_follow($1, $2::uuid)`, kind, id).Scan(&outcome); err != nil {
-				t.Fatal(err)
-			}
-			read = whole()
-			maps.DeleteFunc(read, func(table string, scans int) bool { return before[table] == scans })
-			return outcome, read
-		}
-		for _, text := range []struct{ what, kind, id string }{
-			{"a new comment", "comment", posted}, {"an edit of a comment", "comment", edited}, {"a deleted comment", "comment", removed},
-			{"a new question", "ask", asked.ID}, {"an edit of a question", "ask", reworded.ID},
-		} {
-			if outcome, read := follow(text.kind, text.id); outcome != "right" || len(read) > 0 {
-				t.Errorf("%s: the follow says %q and read these tables whole: %v", text.what, outcome, read)
-			}
-		}
-		control, err := tx.Begin(t.Context())
-		if err != nil {
-			return err
-		}
-		for _, statement := range []string{
-			`alter function text_editions_follow(text, uuid) reset enable_seqscan`, `discard plans`, `delete from text_editions where part_ids = '{b1,b2}'`,
-		} {
-			if _, err := control.Exec(t.Context(), statement); err != nil {
-				return err
-			}
-		}
-		if outcome, read := follow("comment", posted); outcome != "right" || read["comment_block_texts"] == 0 {
-			t.Errorf("without its setting the follow says %q and reads these tables whole: %v, so this test shows nothing", outcome, read)
-		}
-		return control.Rollback(t.Context())
-	}); err != nil {
+type followReader struct {
+	w          *editionsWorld
+	connection *pgxpool.Conn
+}
+
+func (w *editionsWorld) followReader() followReader {
+	w.t.Helper()
+	connection, err := w.database.Pool.Acquire(w.t.Context())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.t.Cleanup(connection.Release)
+	return followReader{w: w, connection: connection}
+}
+
+const fewIndexEntries = 100
+
+func (r followReader) rolledBack(run func(tx pgx.Tx, readBy func(statement string, args ...any) (answer any, read map[string]int))) {
+	t := r.w.t
+	t.Helper()
+	tx, err := r.connection.Begin(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	w.requireEqual("after the follow")
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, err := tx.Exec(t.Context(), `select set_config('plan_cache_mode', 'force_generic_plan', true)`); err != nil {
+		t.Fatal(err)
+	}
+	reads := func() (whole, entries map[string]int) {
+		if err := tx.QueryRow(t.Context(), `
+			select (select coalesce(json_object_agg(relname, seq_scan) filter (where seq_scan > 0), '{}') from pg_stat_xact_user_tables),
+				(select json_object_agg(indexrelname, pg_stat_get_xact_tuples_returned(indexrelid)) from pg_stat_user_indexes)`).Scan(&whole, &entries); err != nil {
+			t.Fatal(err)
+		}
+		return whole, entries
+	}
+	run(tx, func(statement string, args ...any) (answer any, read map[string]int) {
+		whole, entries := reads()
+		if err := tx.QueryRow(t.Context(), statement, args...).Scan(&answer); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		read, entriesAfter := reads()
+		maps.DeleteFunc(read, func(table string, scans int) bool { return whole[table] == scans })
+		for index, after := range entriesAfter {
+			if after -= entries[index]; after > fewIndexEntries {
+				read[index] = after
+			}
+		}
+		return answer, read
+	})
+}
+
+// TestTheFollowOfTextEditionsReadsItsOwnRows: a connection keeps the plans that it made while the tables
+// were empty. With one that reads a whole table or a whole index, a save would hold the lock of its issue
+// longer with each row that any text adds. The setting that forbids the one still allows the other.
+func TestTheFollowOfTextEditionsReadsItsOwnRows(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	w.exec(`alter table text_editions set (autovacuum_enabled = off)`)
+	for _, table := range append([]string{"table_copy_open"}, editionTables...) {
+		w.exec(`vacuum analyze ` + table)
+	}
+	const follow = `select text_editions_follow($1, $2::uuid)`
+	const highestCorrection = `select coalesce(max(e.correction_id), 0) from text_editions e where e.comment_id = $1::uuid`
+	type text struct{ what, kind, id string }
+	var posted, edited, removed string
+	var asked, reworded *model.Ask
+	connection := w.followReader()
+	w.before(func() {
+		w.save(func(s *editionsSave) {
+			posted, edited, removed = s.post("A\n\nB"), s.post("A"), s.post("A")
+			s.index(posted)
+			s.index(edited)
+			s.index(removed)
+			asked, reworded = s.open("Q", "a", "b"), s.open("Q", "a", "b")
+		})
+		each := func(beside string, texts ...text) {
+			connection.rolledBack(func(tx pgx.Tx, readBy func(statement string, args ...any) (any, map[string]int)) {
+				if _, err := tx.Exec(t.Context(), `savepoint without_sequential_scans; set local enable_seqscan = off`); err != nil {
+					t.Fatal(err)
+				}
+				if _, read := readBy(highestCorrection, posted); (read["text_editions_correction"] > 0) != (beside == "many other texts") {
+					t.Errorf("beside %s, a statement that reads the whole index of the corrections reads %v, so this test shows nothing", beside, read)
+				}
+				if _, err := tx.Exec(t.Context(), `rollback to savepoint without_sequential_scans`); err != nil {
+					t.Fatal(err)
+				}
+				for _, text := range texts {
+					if outcome, read := readBy(follow, text.kind, text.id); outcome != "right" || len(read) > 0 {
+						t.Errorf("%s beside %s: the follow says %q and read these tables whole, or so many entries of these indexes: %v", text.what, beside, outcome, read)
+					}
+				}
+			})
+		}
+		made := []text{{"a new comment", "comment", posted}, {"a new question", "ask", asked.ID}}
+		each("no other text", made...)
+		w.followReader().rolledBack(func(tx pgx.Tx, readBy func(statement string, args ...any) (any, map[string]int)) {
+			if _, err := tx.Exec(t.Context(), `alter function text_editions_follow(text, uuid, boolean) reset enable_seqscan`); err != nil {
+				t.Fatal(err)
+			}
+			if outcome, read := readBy(follow, "comment", posted); outcome != "right" || read["comment_block_texts"] == 0 {
+				t.Errorf("without its setting the follow says %q and reads these tables whole: %v, so this test shows nothing", outcome, read)
+			}
+		})
+		for _, text := range []text{{kind: "comment", id: edited}, {kind: "comment", id: removed}, {kind: "ask", id: reworded.ID}} {
+			w.exec(follow, text.kind, text.id)
+		}
+		w.save(func(s *editionsSave) { s.reword(edited, "B"); s.index(edited) })
+		w.exec(follow, "comment", edited)
+		w.save(func(s *editionsSave) { s.reword(edited, "C\n\nD"); s.index(edited); s.remove(removed) })
+		w.save(func(s *editionsSave) { s.rewordAsk(reworded, "Q2", "b", "c") })
+		made = append(made, text{"an edit of a comment", "comment", edited}, text{"a deleted comment", "comment", removed}, text{"an edit of a question", "ask", reworded.ID})
+		each("few other texts", made...)
+		w.multiply(3 * fewIndexEntries)
+		each("many other texts", made...)
+	})
 }
 
 func (w *editionsWorld) followReads(id, relation string) (reads int) {
@@ -304,33 +353,6 @@ func (w *editionsWorld) followReads(id, relation string) (reads int) {
 		w.t.Fatal(err)
 	}
 	return reads
-}
-
-// TestTextEditionsReadsItsEditionsOnceForAllPartsThatComeBack: the edition in which a part was made stands
-// in an earlier edition when the part comes back. With a search for each such part, the commit would take
-// longer with each edition and with each part. The counters of a transaction still hold what earlier ones of
-// its connection read, so followReads takes the difference.
-func TestTextEditionsReadsItsEditionsOnceForAllPartsThatComeBack(t *testing.T) {
-	t.Parallel()
-	w := newEditionsWorld(t)
-	reads := map[int]int{}
-	for _, parts := range []int{3, 30} {
-		var id string
-		w.save(func(s *editionsSave) { id = s.post("A") })
-		w.save(func(s *editionsSave) { s.reword(id, manyParts("A", parts)); s.index(id) })
-		w.save(func(s *editionsSave) { s.reword(id, "A"); s.index(id) })
-		w.before(func() {
-			w.save(func(s *editionsSave) { s.reword(id, manyParts("A", parts)); s.index(id) })
-		})
-		reads[parts] = w.followReads(id, "text_editions")
-		if made := w.read(`select part_made::text from text_editions where comment_id = $1 and words_in = 'item'`, id); made[0] != "{0"+strings.Repeat(",0", parts)+"}" {
-			t.Errorf("%d parts came back with %s as the editions in which they were made, want those of the first edition", parts, made)
-		}
-	}
-	if reads[3] != reads[30] {
-		t.Errorf("the follow read text_editions %d times for 3 parts that came back and %d times for 30", reads[3], reads[30])
-	}
-	w.requireEqual("at the end")
 }
 
 // TestTextEditionsReadsTheWordsOfACommentInPieces: a long comment stands in a table beside comments, and
@@ -360,40 +382,6 @@ func TestTextEditionsReadsTheWordsOfACommentInPieces(t *testing.T) {
 		t.Errorf("the follow fetched the words %d times, and %d times where each part ends in white space", reads["."], reads["\t"])
 	}
 	w.requireEqual("at the end")
-}
-
-// TestTextEditionsLeavesACommentOfVeryManyPartsToTheJob: a save holds the lock of its issue while the
-// commit finds the place of each part, and the fill holds it too.
-func TestTextEditionsLeavesACommentOfVeryManyPartsToTheJob(t *testing.T) {
-	t.Parallel()
-	w := newEditionsWorld(t)
-	for parts, mark := range map[int]string{2000: "", 2001: "to_build parts"} {
-		var id string
-		post := func(s *editionsSave) { id = s.post(manyParts("A", parts-1)); s.index(id) }
-		for what, write := range map[string]func(){
-			"a save": func() { w.save(post) },
-			"an edit of one part": func() {
-				w.save(func(s *editionsSave) { s.reword(id, manyParts("B", parts-1)); s.index(id) })
-			},
-			"the fill": func() {
-				w.before(func() { w.save(post) })
-				if _, err := w.fill(); err != nil {
-					t.Fatal(err)
-				}
-			},
-		} {
-			if what == "an edit of one part" {
-				w.save(post)
-				w.again()
-			}
-			write()
-			if got := w.marks(id); got != mark {
-				t.Errorf("%s with %d parts leaves the mark %q, want %q", what, parts, got, mark)
-			}
-			w.again()
-			w.requireEqual(fmt.Sprintf("after %s with %d parts and the job", what, parts))
-		}
-	}
 }
 
 // TestAChangeOfKeysAloneWritesNoEdition changes the columns that say who may read a text, and the marks
@@ -433,9 +421,9 @@ func TestACommitFollowsEachTextOfTextEditionsOnce(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
 	w.exec(`create sequence follows`)
-	w.exec(`alter function text_editions_follow(text, uuid) rename to text_editions_follow_counted`)
-	w.exec(`create function text_editions_follow(of_kind text, of_id uuid) returns text language plpgsql as $$
-		begin perform nextval('follows'); return text_editions_follow_counted(of_kind, of_id); end $$`)
+	w.exec(`alter function text_editions_follow(text, uuid, boolean) rename to text_editions_follow_counted`)
+	w.exec(`create function text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text language plpgsql as $$
+		begin perform nextval('follows'); return text_editions_follow_counted(of_kind, of_id, whole); end $$`)
 	follows := func(what string, want int, mark string, write func(s *editionsSave) string) {
 		t.Helper()
 		w.exec(`select setval('follows', 1, false)`)

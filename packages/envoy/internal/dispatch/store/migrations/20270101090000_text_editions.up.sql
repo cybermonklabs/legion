@@ -29,9 +29,16 @@
 -- short of something or ends a statement, and those that end a transaction for good.
 --
 -- A comment can have words that no index has read. It is 'behind' then, and needs no mark while the newest
--- edition here is the one that the old tables have. A comment of more than 2,000 parts always goes to the
--- job: to find the places of very many parts takes seconds, and the save holds the lock of its issue
--- meanwhile.
+-- edition here is the one that the old tables have.
+--
+-- A save holds the lock of its issue while the commit calls text_editions_follow, and so does the fill of
+-- the job. So the function leaves each text to the job whose step could take seconds, before it writes a row.
+-- That is a comment with more than 2,000 rows in comment_blocks, where the parts that are gone stand too,
+-- with more than 20 wordings that are not here yet, or with a part that comes back, since its part_made
+-- can stand in any earlier edition. It is also a question that lacks more than 20 editions, with more than
+-- 300 events, since each event has the whole question, or with more than 100 parts, those that are gone
+-- among them. The job builds a comment itself. For a question it calls the function with whole, and then no
+-- limit of a question counts.
 --
 -- A save writes one row for each part, and each one calls the trigger at the commit, while the save holds
 -- the lock of its issue. So a transaction remembers in dispatch.text_editions_followed which texts it has
@@ -40,14 +47,16 @@
 --
 -- text_editions_comment_parts finds the places of the parts from the last one to the first: each ends
 -- where the one behind it begins, less the white space between them. It reads the body in pieces, since
--- PostgreSQL counts the characters of a text from its start each time. A question has no such places.
--- A part that comes back keeps its part_made. The earlier editions are read once for all such parts, since
--- a comment can have many editions and very many parts that come back in one save.
+-- PostgreSQL counts the characters of a text from its start each time. A piece is no longer than it has to
+-- be, since each part looks at all that is left of it. A question has no such places.
 -- A connection keeps the plan that it made for a statement, and can have made it while a table was empty.
 -- Each part would then read the whole table, so text_editions_follow and what it calls read by an index.
+-- That can still be the index of another column, which max(correction_id) would read from its end up to a
+-- row of the same comment. With + 0 it cannot.
 -- text_editions_follow_ask finds the words of each earlier edition in the events of the question: the
 -- first one behind that of the edition before with the same parts and the same person, and with another
--- order or another person than that edition had.
+-- order or another person than that edition had. It takes each event apart once and compares the sums of the
+-- parts, and then that of each earlier edition once more for its parts.
 --
 -- No answer reads the table in this release. It has no foreign key to comments or asks, since making
 -- one waits for every writer of them, and no primary key, since a row belongs to one of two texts: the
@@ -136,7 +145,6 @@ declare
   kept integer;
   step integer;
   stood integer;
-  earlier jsonb;
 begin
   ids := '{}'; types := '{}'; made := '{}'; changed := '{}'; places_from := '{}'; places_to := '{}';
   for part in
@@ -160,7 +168,7 @@ begin
       kept := length(rtrim(tail, E' \t\r\n'));
       tail := left(tail, kept + length(words) - bare);
       exit when kept >= bare or tail_from = 0;
-      step := least(tail_from, greatest(8192, length(words)));
+      step := least(tail_from, greatest(8192, length(words) - length(tail)));
       tail_from := tail_from - step;
       tail := substr(body, tail_from + 1, step) || tail;
     end loop;
@@ -175,12 +183,11 @@ begin
     types := part.type || types;
     changed := part.changed_revision || changed;
     stood := array_position(before.part_ids, part.block_id);
-    if stood is null and part.first_revision < revision and earlier is null then
-      select coalesce(jsonb_object_agg(held.id, held.made order by e.place), '{}') into earlier
-      from public.text_editions e cross join lateral unnest(e.part_ids, e.part_made) as held (id, made)
-      where e.comment_id = of_comment;
+    if stood is null and part.first_revision < revision then
+      refused := 'part_made';
+      return;
     end if;
-    made := coalesce(before.part_made[stood], (earlier ->> part.block_id)::integer,
+    made := coalesce(before.part_made[stood],
       case when part.came_without then 1 when part.made_at is null then 0 else part.first_revision end) || made;
     if part.changed_revision = revision then
       changed_at := greatest(changed_at, part.changed_at);
@@ -221,7 +228,7 @@ begin
   if state.revision = 0 or state.body_sha256 is null then
     return unread;
   end if;
-  select coalesce(max(e.correction_id), 0) into last_correction from public.text_editions e where e.comment_id = of_comment;
+  select coalesce(max(e.correction_id + 0), 0) into last_correction from public.text_editions e where e.comment_id = of_comment;
   if present.number = state.revision and present.next_part = state.next_block and present.text_sha256 = state.body_sha256
     and not exists (select from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction) then
     return case when array_position(present.part_from, null) is not null and exists (
@@ -241,8 +248,11 @@ begin
       return 'comment_block_texts_owed';
     end if;
   end if;
-  if (select count(*) from public.comment_blocks b where b.comment_id = of_comment and b.position is not null) > 2000 then
+  if (select count(*) from (select from public.comment_blocks b where b.comment_id = of_comment limit 2001) part) > 2000 then
     return 'parts';
+  end if;
+  if (select count(*) from (select from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction limit 21) correction) > 20 then
+    return 'correction_id';
   end if;
 
   select * into present from public.text_editions e where e.comment_id = of_comment and e.words_in = 'item' for update;
@@ -307,10 +317,11 @@ begin
 end;
 $$;
 
-create function public.text_editions_ask_event(payload jsonb, out keys text[], out sorted text[], out answered_by text)
-language sql immutable parallel safe set search_path = pg_catalog, public, pg_temp
+create function public.text_editions_ask_event(payload jsonb, out keys text[], out keys_sum text, out sorted_sum text, out answered_by text)
+language sql stable parallel safe set search_path = pg_catalog, public, pg_temp
 as $$
-  select array_agg(part.key order by part.step), array_agg(part.key order by part.key collate "C"), payload -> 'answer' ->> 'user'
+  select array_agg(part.key order by part.step), public.text_edition_sum(array_agg(part.key order by part.step)::text),
+    public.text_edition_sum(array_agg(part.key order by part.key collate "C")::text), payload -> 'answer' ->> 'user'
   from (
     select said.step, replace(said.type || E'\n' || said.words, E'\r\n', E'\n') as key
     from (
@@ -331,7 +342,7 @@ $$;
 
 create function public.text_editions_ask_parts(of_ask uuid, edition integer, in_order text[],
   out ids text[], out types text[], out texts text[], out made integer[], out changed integer[],
-  out keys text[], out sorted text[], out answered_by text, out changed_at timestamptz)
+  out keys text[], out keys_sum text, out sorted_sum text, out answered_by text, out changed_at timestamptz)
 language sql stable security definer set search_path = pg_catalog, public, pg_temp
 as $$
   with part as (
@@ -349,7 +360,8 @@ as $$
   select coalesce(array_agg(part.block_id order by part.step), '{}'), coalesce(array_agg(part.type order by part.step), '{}'),
     coalesce(array_agg(part.text order by part.step), '{}'), coalesce(array_agg(part.made order by part.step), '{}'),
     coalesce(array_agg(part.changed order by part.step), '{}'), coalesce(array_agg(part.key order by part.step), '{}'),
-    coalesce(array_agg(part.key order by part.key collate "C"), '{}'), max(part.answered_by),
+    public.text_edition_sum(array_agg(part.key order by part.step)::text),
+    public.text_edition_sum(array_agg(part.key order by part.key collate "C")::text), max(part.answered_by),
     (select greatest(max(b.changed_at) filter (where b.changed_revision = edition),
         max(b.made_at) filter (where held.first = edition), max(b.removed_at) filter (where held.last = edition))
       from public.ask_blocks b
@@ -359,7 +371,7 @@ as $$
   from part
 $$;
 
-create function public.text_editions_follow_ask(of_ask uuid) returns text
+create function public.text_editions_follow_ask(of_ask uuid, whole boolean) returns text
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
@@ -367,8 +379,10 @@ declare
   present public.text_editions;
   item record;
   parts record;
+  events record;
   event record;
-  before_keys text[];
+  event_keys text[];
+  before_sum text;
   before_user text;
   last_event bigint;
   edition integer;
@@ -380,13 +394,9 @@ begin
   end if;
   select * into present from public.text_editions e where e.ask_id = of_ask and e.words_in = 'item' for update;
   if state.revision = 0 or state.body_sha256 is null then
-    return case when coalesce(present.number, 0) = state.revision then 'behind' else 'revision' end;
+    return 'behind';
   end if;
-  if present.number > state.revision or present.number = state.revision and present.text_sha256 <> state.body_sha256 then
-    delete from public.text_editions e where e.ask_id = of_ask;
-    present := null;
-  end if;
-  if present.number = state.revision then
+  if present.number = state.revision and present.text_sha256 = state.body_sha256 then
     update public.text_editions e set next_part = state.next_block
     where e.ask_id = of_ask and e.words_in = 'item' and e.next_part <> state.next_block;
     return 'right';
@@ -395,29 +405,50 @@ begin
   if not found then
     return 'behind';
   end if;
+  if present.number >= state.revision then
+    present := null;
+  end if;
+  if not whole then
+    if state.revision - coalesce(present.number, 0) > 20 then
+      return 'revision';
+    end if;
+    if (select count(*) from (select from public.events v
+        where v.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and v.payload ->> 'id' = of_ask::text limit 301) said) > 300 then
+      return 'words_event';
+    end if;
+    if (select count(*) from (select from public.ask_blocks b where b.ask_id = of_ask limit 101) part) > 100 then
+      return 'parts';
+    end if;
+  end if;
+  if present.number is null then
+    delete from public.text_editions e where e.ask_id = of_ask;
+  end if;
 
-  select coalesce(max(e.words_event), 0) into last_event from public.text_editions e where e.ask_id = of_ask;
-  select said.keys, said.answered_by into before_keys, before_user
-  from public.text_editions e
-  join public.events v on v.id = e.words_event
-  cross join lateral public.text_editions_ask_event(v.payload) said
-  where e.ask_id = of_ask and e.number = present.number - 1;
+  if state.revision > 1 then
+    select coalesce(max(e.words_event), 0) into last_event from public.text_editions e where e.ask_id = of_ask;
+    select array_agg(v.id) as ids, array_agg(said.keys_sum) as keys_sums, array_agg(said.sorted_sum) as sorted_sums, array_agg(said.answered_by) as users,
+        array_agg(case v.type when 'ask.answered' then coalesce((v.payload -> 'answer' ->> 'at')::timestamptz, v.created_at)
+          when 'ask.edited' then coalesce((v.payload ->> 'edited_at')::timestamptz, v.created_at) else v.created_at end) as times
+      into events
+      from public.events v
+      cross join lateral public.text_editions_ask_event(v.payload) said
+      where v.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and v.payload ->> 'id' = of_ask::text;
+    select said.keys_sum, said.answered_by into before_sum, before_user
+      from public.text_editions e
+      join unnest(events.ids, events.keys_sums, events.users) as said (id, keys_sum, answered_by) on said.id = e.words_event
+      where e.ask_id = of_ask and e.number = present.number - 1;
+  end if;
 
   for edition in coalesce(present.number, 1)..state.revision - 1 loop
     parts := public.text_editions_ask_parts(of_ask, edition, case when edition = present.number then present.part_ids end);
-    select v.id, v.id > last_event as later, said.keys, said.answered_by,
-      case v.type when 'ask.answered' then coalesce((v.payload -> 'answer' ->> 'at')::timestamptz, v.created_at)
-        when 'ask.edited' then coalesce((v.payload ->> 'edited_at')::timestamptz, v.created_at) else v.created_at end as at
-      into event
-      from public.events v
-      cross join lateral public.text_editions_ask_event(v.payload) said
-      where v.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited') and v.payload ->> 'id' = of_ask::text
-        and case when edition = present.number then said.keys = parts.keys else said.sorted = parts.sorted end
+    select said.id, said.id > last_event as later, said.at, said.keys_sum, said.answered_by into event
+      from unnest(events.ids, events.times, events.keys_sums, events.sorted_sums, events.users) as said (id, at, keys_sum, sorted_sum, answered_by)
+      where case when edition = present.number then said.keys_sum = parts.keys_sum else said.sorted_sum = parts.sorted_sum end
         and (parts.answered_by is null or said.answered_by = parts.answered_by)
-        and (v.id <= last_event or (said.keys, said.answered_by) is distinct from (before_keys, before_user))
-      order by v.id > last_event desc, case when v.id > last_event then v.id else -v.id end
+        and (said.id <= last_event or (said.keys_sum, said.answered_by) is distinct from (before_sum, before_user))
+      order by said.id > last_event desc, case when said.id > last_event then said.id else -said.id end
       limit 1;
-    before_keys := event.keys;
+    before_sum := event.keys_sum;
     before_user := event.answered_by;
     last_event := greatest(last_event, event.id);
     if edition = present.number then
@@ -426,6 +457,7 @@ begin
       where e.ask_id = of_ask and e.words_in = 'item';
       continue;
     end if;
+    select said.keys into event_keys from public.events v cross join lateral public.text_editions_ask_event(v.payload) said where v.id = event.id;
     insert into public.text_editions (ask_id, place, number, at, words_in, words_event, part_words, answered_by,
       part_ids, part_types, part_made, part_changed, text_sha256)
     select of_ask, edition, edition, coalesce(parts.changed_at, case when event.later then event.at end),
@@ -439,7 +471,7 @@ begin
     from (select key, step, row_number() over (partition by key order by step) as nth
       from unnest(parts.keys) with ordinality as part (key, step)) own
     join (select key, step, row_number() over (partition by key order by step) as nth
-      from unnest(coalesce(event.keys, parts.keys)) with ordinality as part (key, step)) said using (key, nth);
+      from unnest(coalesce(event_keys, parts.keys)) with ordinality as part (key, step)) said using (key, nth);
   end loop;
 
   parts := public.text_editions_ask_parts(of_ask, state.revision,
@@ -451,7 +483,7 @@ begin
 end;
 $$;
 
-create function public.text_editions_follow(of_kind text, of_id uuid) returns text
+create function public.text_editions_follow(of_kind text, of_id uuid, whole boolean default false) returns text
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
 as $$
 declare
@@ -461,7 +493,7 @@ declare
   refused_constraint text;
 begin
   begin
-    outcome := case of_kind when 'comment' then public.text_editions_follow_comment(of_id) when 'ask' then public.text_editions_follow_ask(of_id) end;
+    outcome := case of_kind when 'comment' then public.text_editions_follow_comment(of_id) when 'ask' then public.text_editions_follow_ask(of_id, whole) end;
   exception when others then
     if left(sqlstate, 2) in ('40', '53', '55', '57', '58', 'XX') then
       raise;
@@ -529,8 +561,8 @@ $$;
 
 revoke execute on function public.text_edition_sum(text),
   public.text_editions_comment_parts(uuid, text, integer, public.text_editions), public.text_editions_follow_comment(uuid),
-  public.text_editions_ask_event(jsonb), public.text_editions_ask_parts(uuid, integer, text[]), public.text_editions_follow_ask(uuid),
-  public.text_editions_follow(text, uuid), public.text_editions_changed(), public.text_editions_follow_once(text, uuid),
+  public.text_editions_ask_event(jsonb), public.text_editions_ask_parts(uuid, integer, text[]), public.text_editions_follow_ask(uuid, boolean),
+  public.text_editions_follow(text, uuid, boolean), public.text_editions_changed(), public.text_editions_follow_once(text, uuid),
   public.text_editions_follow_comment_row(), public.text_editions_follow_ask_row() from public;
 
 do $$

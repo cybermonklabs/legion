@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -168,16 +169,17 @@ func TestTextEditionsFollowRandomSaves(t *testing.T) {
 		t.Errorf("the comparison read %v, which is too little to prove much", counts)
 	}
 	r.exec(`delete from text_editions`)
-	if _, err := r.fill(); err != nil {
+	if err := r.fill(); err != nil {
 		t.Fatal(err)
 	}
+	r.again()
 	r.requireEqual("after a fill of the same texts")
 }
 
-func (r *randomEditions) moveDocument(ctx context.Context, begin func(tx pgx.Tx) error) (<-chan error, *atomic.Int64) {
+func (r *randomEditions) moveDocument(ctx context.Context, mostDeadlocks int, begin func(tx pgx.Tx) error) (<-chan error, *atomic.Int64) {
 	ended, moves := make(chan error, 1), &atomic.Int64{}
 	go func() {
-		for {
+		for deadlocks := 0; ; {
 			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
 				if err := begin(tx); err != nil {
 					return err
@@ -185,6 +187,10 @@ func (r *randomEditions) moveDocument(ctx context.Context, begin func(tx pgx.Tx)
 				_, err := tx.Exec(ctx, `update artifacts set project_key = case project_key when 'EDN' then 'EDP' else 'EDN' end where id = $1`, r.document)
 				return err
 			}); err != nil {
+				if store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) && deadlocks < mostDeadlocks {
+					deadlocks++
+					continue
+				}
 				if ctx.Err() != nil {
 					err = nil
 				}
@@ -198,14 +204,14 @@ func (r *randomEditions) moveDocument(ctx context.Context, begin func(tx pgx.Tx)
 }
 
 // TestTextEditionsFollowSavesBesideChangesOfTheirKeys moves a document to another project while its
-// comments and questions are saved. Both take the lock of the document.
+// comments and questions are saved. Both take the lock of the document, so a second deadlock is a fault.
 func TestTextEditionsFollowSavesBesideChangesOfTheirKeys(t *testing.T) {
 	t.Parallel()
 	r := newRandomEditions(t, 3)
 	r.owners = r.owners[1:]
 	r.saves(40)
 	ctx, stop := context.WithCancel(t.Context())
-	moved, moves := r.moveDocument(ctx, func(tx pgx.Tx) error {
+	moved, moves := r.moveDocument(ctx, 1, func(tx pgx.Tx) error {
 		_, err := store.HoldOwner(ctx, tx, store.ArtifactOwner(r.document))
 		return err
 	})
@@ -225,7 +231,7 @@ func TestTextEditionsFollowSavesBesideChangesOfTheirKeys(t *testing.T) {
 }
 
 // TestTextEditionsFillBesideSaves fills the table with the texts from before its triggers while saves and
-// changes of keys go on.
+// changes of keys go on. These changes take no lock of the document, so some of them can end in a deadlock.
 func TestTextEditionsFillBesideSaves(t *testing.T) {
 	t.Parallel()
 	r := newRandomEditions(t, 2)
@@ -234,11 +240,11 @@ func TestTextEditionsFillBesideSaves(t *testing.T) {
 		t.Fatalf("before the fill text_editions holds %s rows", copied)
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	moved, _ := r.moveDocument(ctx, func(pgx.Tx) error { return nil })
+	moved, _ := r.moveDocument(ctx, 10, func(pgx.Tx) error { return nil })
 	filled := make(chan error, 1)
 	go func() {
 		for range 3 {
-			if _, err := r.fill(); err != nil {
+			if err := r.fill(); err != nil {
 				filled <- err
 				return
 			}

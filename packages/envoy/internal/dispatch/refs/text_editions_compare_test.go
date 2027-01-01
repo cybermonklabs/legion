@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-var wholeTextEditionsComparison = textEditionsComparison{texts: 500, remembered: 10_000}
+var wholeTextEditionsComparison = textEditionsComparison{texts: textEditionsMostTexts, remembered: textEditionsMostRemembered}
 
 type comparedWorld struct {
 	*editionsWorld
@@ -61,6 +61,7 @@ func newComparedWorld(t testing.TB) *comparedWorld {
 	w.edit("edited", "One 🙂 y\n\nTwo\nlines\n\nThree")
 	w.edit("edited", "Three\n\nOne 🙂 y\n\nTwo\nlines")
 	w.edit("edited", "Three\n\nOne 🙂 y\n\nTwo\nlines\n")
+	w.again()
 
 	w.post("kept", "A\n\nB")
 	w.edit("kept", "A\n\nB")
@@ -73,8 +74,15 @@ func newComparedWorld(t testing.TB) *comparedWorld {
 			s.exec(`update comment_blocks set type = 'text' where comment_id = $1 and block_id = 'b1'`, w.ids[name])
 		})
 	}
-	w.exec(`update text_editions set words_in = 'lost', text_sha256 = null, part_from = '{null,null}', part_to = '{null,null}'
-		where comment_id = $1 and number = 1`, w.ids["lost"])
+	w.before(func() {
+		lost := w.ids["lost"]
+		w.exec(`update comment_block_texts set text = 'Z' where comment_id = $1 and block_id = 'b1'`, lost)
+		w.exec(`insert into comment_block_texts (comment_id, block_id, revision, text) values ($1, 'b1', 2, 'A')`, lost)
+		w.exec(`update comment_blocks set changed_revision = 2 where comment_id = $1 and block_id = 'b1'`, lost)
+		w.exec(`update text_editions set words_in = 'lost', text_sha256 = null, part_from = '{null,null}', part_to = '{null,null}'
+			where comment_id = $1 and number = 1`, lost)
+		w.exec(`update text_editions set part_changed[1] = 2 where comment_id = $1 and number = 2`, lost)
+	})
 
 	w.post("deleted", "A\n\nB")
 	w.edit("deleted", "A\n\nC")
@@ -313,6 +321,8 @@ func TestTextEditionsCompareOneWrongThing(t *testing.T) {
 		{"white space behind the last part", "twins", "", present(`body || E' \r\n\t'`)},
 		{"no part in words of other white space", "blank", "", present(`E'\v\u00a0\n\u3000'`)},
 		{"words of a question that are lost", "answered", "words_in", []string{edition(`words_in = 'lost', words_event = null, text_sha256 = null`, 1)}},
+		{"words that the next wording still has", "reread", "words_in", []string{
+			edition(`words_in = 'lost', text_sha256 = null, part_from = '{null,null}', part_to = '{null,null}'`, 1)}},
 		{"places in words that are lost", "lost", "part_from", []string{edition(`part_from = '{0,3}', part_to = '{1,4}'`, 1)}},
 
 		{"other words of a part in the old table", "reread", "part_from", []string{`update comment_block_texts set text = 'X' where comment_id = $1 and block_id = 'b2'`}},
@@ -464,7 +474,7 @@ func TestTextEditionsCompareRefusesAPlaceItCannotRead(t *testing.T) {
 		`[]`:                 "read the place of the comparison of text_editions",
 		`{"step":"another"}`: `the comparison of text_editions has no step "another"`,
 	} {
-		if compared, err := compareTextEditions(t.Context(), nil, json.RawMessage(place)); err == nil || !strings.Contains(err.Error(), want) || compared.Done {
+		if compared, err := (&TextEditions{}).Compare(t.Context(), nil, json.RawMessage(place)); err == nil || !strings.Contains(err.Error(), want) || compared.Done {
 			t.Errorf("the place %s answers %+v and %v, want the error %q", place, compared, err, want)
 		}
 	}
@@ -499,39 +509,10 @@ func TestTextEditionsCompareReadsByKey(t *testing.T) {
 	t.Parallel()
 	w := newComparedWorld(t)
 	const copies = 300
-	w.before(func() {
-		newID := func(column string) string {
-			return `'` + column + `', md5(n::text || t.` + column + `::text)::uuid`
-		}
-		nodeID := func(kind string) string {
-			return `, 'node_id', '` + kind + `/' || md5(n::text || t.` + kind + `_id::text)::uuid || '#' || t.block_id`
-		}
-		if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
-				return err
-			}
-			for _, table := range []struct{ name, changes string }{
-				{"comments", newID("id")}, {"asks", newID("id")}, {"messages", newID("id")},
-				{"events", `'id', t.id + n * 1000000, 'seq', t.seq + n * 1000000`},
-				{"comment_block_state", newID("comment_id")}, {"ask_block_state", newID("ask_id")},
-				{"comment_blocks", newID("comment_id") + nodeID("comment")}, {"ask_blocks", newID("ask_id") + nodeID("ask")},
-				{"comment_block_texts", newID("comment_id")}, {"ask_block_texts", newID("ask_id")},
-				{"post_body_history", newID("comment_id") + `, 'id', t.id + n * 1000000`},
-				{"text_editions", newID("comment_id") + `, ` + newID("ask_id") + `, 'words_event', t.words_event + n * 1000000, 'correction_id', t.correction_id + n * 1000000`},
-			} {
-				if _, err := tx.Exec(t.Context(), `insert into `+table.name+` overriding system value
-					select (jsonb_populate_record(t, jsonb_build_object(`+table.changes+`))).* from `+table.name+` t cross join generate_series(1, `+fmt.Sprint(copies)+`) n`); err != nil {
-					return fmt.Errorf("copy %s: %w", table.name, err)
-				}
-				if _, err := tx.Exec(t.Context(), `analyze `+table.name); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	})
+	w.before(func() { w.multiply(copies) })
+	for _, table := range editionTables {
+		w.exec(`analyze ` + table)
+	}
 	var sent []explaintest.Statement
 	w.rolledBack(func(tx pgx.Tx) {
 		recorded := &explaintest.RecordedTx{Tx: tx}
@@ -545,8 +526,7 @@ func TestTextEditionsCompareReadsByKey(t *testing.T) {
 		sent = recorded.Sent
 	})
 	keyed := map[string]string{"table_copy_open": explaintest.AnyIndex}
-	for _, table := range []string{"comments", "asks", "messages", "events", "comment_block_state", "ask_block_state", "comment_blocks", "ask_blocks",
-		"comment_block_texts", "ask_block_texts", "post_body_history", "text_editions"} {
+	for _, table := range editionTables {
 		keyed[table] = explaintest.AnyIndex
 	}
 	keys := explaintest.NewIndexKeys(w.database.Pool)
@@ -600,8 +580,13 @@ func TestTextEditionsCompareWordsSavedAgain(t *testing.T) {
 	edited := `(select (v.payload ->> 'edited_at')::timestamptz from events v where v.type = 'comment.edited' and v.payload ->> 'id' = e.comment_id::text order by v.id limit 1)`
 	at("spaces", edited+` + interval '1 second'`)
 	compare("the time of the second save", 3)
-	w.exec(`update events set payload = payload || '{"body": "", "body_truncated": true}' where payload ->> 'id' = $1`, w.ids["spaces"])
-	compare("the time of a save whose event has not all its words", 3)
+	cut := func(begins string) {
+		w.exec(`update events set payload = payload || jsonb_build_object('body', $2::text, 'body_truncated', true) where payload ->> 'id' = $1`, w.ids["spaces"], begins)
+	}
+	cut("A")
+	compare("the time of a save whose event has only the beginning of these words", 3)
+	cut("B")
+	compare("the time of a save whose event begins with other words", 2, "comment spaces at")
 	w.exec(`update events set payload = payload - 'body_truncated' where payload ->> 'id' = $1`, w.ids["spaces"])
 	compare("the time of a save of other words", 2, "comment spaces at")
 	at("spaces", edited+` + interval '1 microsecond'`)
@@ -617,8 +602,9 @@ func TestTextEditionsCompareWordsSavedAgain(t *testing.T) {
 	compare("a question's time that is that of an earlier run of the same words", 0, "ask order at", "ask swapped at", "comment read anew at", "comment spaces at")
 
 	w.exec(`delete from text_editions`)
-	if _, err := w.fill(); err != nil {
+	if err := w.fill(); err != nil {
 		t.Fatal(err)
 	}
-	compare("as the fill wrote them", 0)
+	w.again()
+	compare("as the fill and the job wrote them", 0)
 }

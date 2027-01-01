@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -59,30 +60,30 @@ type storedComment struct {
 }
 
 const (
-	countLost     = "lost"
-	countUnplaced = "parts_without_places"
-	countGaveUp   = "gave_up"
-	countInexact  = "inexact"
-
 	wordingsReadAtOnce = 4 << 20
+	partsWrittenAtOnce = 20_000
 	buildSilentAtMost  = time.Second
 )
 
 type builtComment struct {
 	id      string
 	version string
-	comment *storedComment
 	gone    bool
 	behind  bool
-	rows    []textEditionRow
-	times   []editionTime
-	counts  map[string]int
+	rows    []builtRow
+	gaveUp  int
+	inexact bool
+}
+
+type builtRow struct {
+	parts  int
+	values []any
 }
 
 func buildCommentEditions(ctx context.Context, tx pgx.Tx, id string, awake func() error) (*builtComment, error) {
 	built := &builtComment{id: id}
 	var err error
-	if built.version, err = commentVersion(ctx, tx, id); err != nil {
+	if built.version, err = textVersion(ctx, tx, ItemComment, id); err != nil {
 		return nil, err
 	}
 	comment, err := readStoredComment(ctx, tx, id, awake)
@@ -93,10 +94,9 @@ func buildCommentEditions(ctx context.Context, tx pgx.Tx, id string, awake func(
 	if err != nil {
 		return nil, fmt.Errorf("read the comment %s for text_editions: %w", id, err)
 	}
-	if version, err := commentVersion(ctx, tx, id); err != nil || version != built.version {
+	if version, err := textVersion(ctx, tx, ItemComment, id); err != nil || version != built.version {
 		return nil, err
 	}
-	built.comment = comment
 	if built.behind = comment.revision == 0 || comment.bodySum != comment.wordings[len(comment.wordings)-1].sum; built.behind {
 		return built, nil
 	}
@@ -104,32 +104,41 @@ func buildCommentEditions(ctx context.Context, tx pgx.Tx, id string, awake func(
 	if err != nil {
 		return nil, fmt.Errorf("match the wordings of the comment %s: %w", id, err)
 	}
-	built.times = comment.times(match.rows)
-	if comment.moved && len(comment.stood) == 0 && comment.hearNoFirstText(match.rows, built.times) {
+	times := comment.times(match.rows)
+	if comment.moved && len(comment.stood) == 0 && comment.hearNoFirstText(match.rows, times) {
 		if match, err = comment.match(awake); err != nil {
 			return nil, fmt.Errorf("match the wordings of the comment %s: %w", id, err)
 		}
-		built.times = comment.times(match.rows)
+		times = comment.times(match.rows)
 	}
-	built.rows = match.rows
-	built.counts = map[string]int{
-		countLost: match.lost, countUnplaced: match.unplaced, countGaveUp: match.gaveUp, countInexact: comment.inexact(match.rows, built.times),
+	built.gaveUp, built.inexact = match.gaveUp, comment.inexact(match.rows, times)
+	for index := range match.rows {
+		if err := awake(); err != nil {
+			return nil, err
+		}
+		built.rows = append(built.rows, comment.row(match.rows[index], index+1, times[index]))
 	}
 	return built, nil
 }
 
-func commentVersion(ctx context.Context, tx pgx.Tx, id string) (string, error) {
-	var version string
-	err := tx.QueryRow(ctx, `
-		select concat_ws(' ',
-			(select c.xmin::text from comments c where c.id = $1::uuid),
-			(select s.xmin::text from comment_block_state s where s.comment_id = $1::uuid),
-			(select count(*) || ' ' || coalesce(max(h.id), 0) from post_body_history h where h.comment_id = $1::uuid),
-			(select string_agg(b.xmin::text, ',' order by b.block_id) from comment_blocks b where b.comment_id = $1::uuid),
-			(select public.text_edition_sum(string_agg(t.xmin::text, ',' order by t.block_id, t.revision)) from comment_block_texts t where t.comment_id = $1::uuid),
-			(select string_agg(e.xmin::text, ',' order by e.place) from text_editions e where e.comment_id = $1::uuid))`, id).Scan(&version)
+func textVersion(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (string, error) {
+	tables, err := kind.tables()
 	if err != nil {
-		return "", fmt.Errorf("read which version of the comment %s stands: %w", id, err)
+		return "", err
+	}
+	corrections := ""
+	if kind == ItemComment {
+		corrections = `(select count(*) || ' ' || coalesce(max(h.id), 0) from post_body_history h where h.comment_id = $1::uuid),`
+	}
+	var version string
+	if err := tx.QueryRow(ctx, `
+		select concat_ws(' ', `+corrections+`
+			(select i.xmin::text from `+tables.items+` i where i.id = $1::uuid),
+			(select s.xmin::text from `+tables.state+` s where s.`+tables.item+` = $1::uuid),
+			(select string_agg(b.xmin::text, ',' order by b.block_id) from `+tables.blocks+` b where b.`+tables.item+` = $1::uuid),
+			(select public.text_edition_sum(string_agg(t.xmin::text, ',' order by t.block_id, t.revision)) from `+tables.texts+` t where t.`+tables.item+` = $1::uuid),
+			(select string_agg(e.xmin::text, ',' order by e.place) from text_editions e where e.`+tables.item+` = $1::uuid))`, id).Scan(&version); err != nil {
+		return "", fmt.Errorf("read which version of the %s %s stands: %w", kind, id, err)
 	}
 	return version, nil
 }
@@ -439,20 +448,20 @@ func (c *storedComment) firstTextEvent(part *storedEditionPart, rows []textEditi
 	return times[index].event
 }
 
-func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) int {
+func (c *storedComment) inexact(rows []textEditionRow, times []editionTime) bool {
 	if slices.ContainsFunc(rows, func(row textEditionRow) bool { return row.number == 0 && row.wordsIn != wordsInNext }) {
-		return 1
+		return true
 	}
 	if !c.moved || c.deletedAt != nil {
-		return 0
+		return false
 	}
 	for _, part := range c.parts {
 		if part.unheard && rows[0].number == 0 ||
 			!part.unheard && len(c.stood) == 0 && len(part.revisions) > 0 && part.revisions[0] > 1 && c.firstTextEvent(part, rows, times) == nil {
-			return 1
+			return true
 		}
 	}
-	return 0
+	return false
 }
 
 var errHeldTooLong = errors.New("the rows of the comment took longer than a save may wait")
@@ -460,66 +469,73 @@ var errHeldTooLong = errors.New("the rows of the comment took longer than a save
 const stopStatementsAt = `select set_config('statement_timeout',
 	greatest(1, ceil(1000 * extract(epoch from $1::timestamptz - clock_timestamp())))::integer::text, true)`
 
-func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline *time.Time) error {
-	c := b.comment
-	batch := &pgx.Batch{}
-	batch.Queue(`delete from text_editions where comment_id = $1::uuid`, c.id)
-	for index, row := range b.rows {
-		var number, nextPart *int
-		var sum *string
-		var event, correction *int64
-		var replacedBy []byte
-		var replacedAt *time.Time
-		if row.sum != "" {
-			sum = &row.sum
-		}
-		switch row.wordsIn {
-		case wordsInItem:
-			nextPart = &c.nextPart
-		case wordsInEvent:
-			event = &c.events[0].id
-		}
-		if row.wording >= 0 && row.wording < len(c.replaced) {
-			wording := c.replaced[row.wording]
-			correction, replacedBy, replacedAt = &wording.id, wording.by, &wording.at
-		}
-		var ids, types []string
-		var made, changed []int
-		var from, to []*int
-		if row.number > 0 {
-			number = &row.number
-			ids, types, made, changed, from, to = []string{}, []string{}, []int{}, []int{}, []*int{}, []*int{}
-		}
-		for _, placed := range row.parts {
-			part := c.part(placed.id)
-			_, since := part.textAt(row.number)
-			ids, types = append(ids, placed.id), append(types, placed.nodeType)
-			made, changed = append(made, part.made()), append(changed, since)
-			if placed.from < 0 {
-				from, to = append(from, nil), append(to, nil)
-			} else {
-				from, to = append(from, &placed.from), append(to, &placed.to)
-			}
-		}
-		if deadline != nil {
-			batch.Queue(stopStatementsAt, *deadline)
-		}
-		batch.Queue(`
-			insert into text_editions (comment_id, place, number, at, text_sha256, next_part, words_in, words, words_event,
-				correction_id, replaced_by, replaced_at, part_ids, part_types, part_made, part_changed, part_from, part_to)
-			select $1::uuid, $2::integer, $3::integer, $4::timestamptz, $5::text, $6::integer, $7::text,
-				case when $7::text = 'here' then (select h.body from post_body_history h where h.id = $9::bigint) end, $8::bigint,
-				$9::bigint, $10::jsonb, $11::timestamptz, $12::text[], $13::text[], $14::integer[], $15::integer[], $16::integer[], $17::integer[]
-			where $18::timestamptz is null or clock_timestamp() < $18::timestamptz`,
-			c.id, index+1, number, b.times[index].at, sum, nextPart, row.wordsIn, event,
-			correction, replacedBy, replacedAt, ids, types, made, changed, from, to, deadline).Exec(func(written pgconn.CommandTag) error {
-			if written.RowsAffected() == 0 {
-				return errHeldTooLong
-			}
-			return nil
-		})
+func (b *builtComment) write(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	if _, err := tx.Exec(ctx, `delete from text_editions where comment_id = $1::uuid`, b.id); err != nil {
+		return err
 	}
-	return tx.SendBatch(ctx, batch).Close()
+	for rows := b.rows; len(rows) > 0; {
+		batch := &pgx.Batch{}
+		for parts := 0; len(rows) > 0 && parts < partsWrittenAtOnce; rows = rows[1:] {
+			parts += 1 + rows[0].parts
+			batch.Queue(stopStatementsAt, deadline)
+			batch.Queue(`
+				insert into text_editions (comment_id, place, number, at, text_sha256, next_part, words_in, words, words_event,
+					correction_id, replaced_by, replaced_at, part_ids, part_types, part_made, part_changed, part_from, part_to)
+				select $2::uuid, $3::integer, $4::integer, $5::timestamptz, $6::text, $7::integer, $8::text,
+					case when $8::text = 'here' then (select h.body from post_body_history h where h.id = $10::bigint) end, $9::bigint,
+					$10::bigint, $11::jsonb, $12::timestamptz, $13::text[], $14::text[], $15::integer[], $16::integer[], $17::integer[], $18::integer[]
+				where clock_timestamp() < $1::timestamptz`, append([]any{deadline, b.id}, rows[0].values...)...).Exec(func(written pgconn.CommandTag) error {
+				if written.RowsAffected() == 0 {
+					return errHeldTooLong
+				}
+				return nil
+			})
+		}
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *storedComment) row(row textEditionRow, place int, time editionTime) builtRow {
+	var number, nextPart *int
+	var sum *string
+	var event, correction *int64
+	var replacedBy []byte
+	var replacedAt any
+	if row.sum != "" {
+		sum = &row.sum
+	}
+	switch row.wordsIn {
+	case wordsInItem:
+		nextPart = &c.nextPart
+	case wordsInEvent:
+		event = &c.events[0].id
+	}
+	if row.wording >= 0 && row.wording < len(c.replaced) {
+		wording := c.replaced[row.wording]
+		correction, replacedBy, replacedAt = &wording.id, wording.by, wording.at
+	}
+	var ids, types []string
+	var made, changed []int
+	var from, to []pgtype.Int4
+	if row.number > 0 {
+		number = &row.number
+		ids, types, made, changed, from, to = []string{}, []string{}, []int{}, []int{}, []pgtype.Int4{}, []pgtype.Int4{}
+	}
+	for _, placed := range row.parts {
+		part := c.part(placed.id)
+		_, since := part.textAt(row.number)
+		ids, types = append(ids, placed.id), append(types, placed.nodeType)
+		made, changed = append(made, part.made()), append(changed, since)
+		hasPlace := placed.from >= 0
+		from = append(from, pgtype.Int4{Int32: int32(placed.from), Valid: hasPlace})
+		to = append(to, pgtype.Int4{Int32: int32(placed.to), Valid: hasPlace})
+	}
+	return builtRow{parts: len(ids), values: []any{
+		place, number, time.at, sum, nextPart, row.wordsIn, event, correction, replacedBy, replacedAt, ids, types, made, changed, from, to,
+	}}
 }
 
 func (c *storedComment) part(id string) *storedEditionPart {

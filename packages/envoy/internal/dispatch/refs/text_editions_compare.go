@@ -41,10 +41,6 @@ type textEditionsPlace struct {
 	Skipped map[ItemKind][]string `json:"skipped"`
 }
 
-func compareTextEditions(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
-	return textEditionsComparison{texts: 500, remembered: 10_000}.next(ctx, tx, place)
-}
-
 func (c textEditionsComparison) next(ctx context.Context, tx pgx.Tx, place json.RawMessage) (store.TableCopyCompared, error) {
 	at := textEditionsPlace{Step: compareEveryText, Kind: ItemAsk, Skipped: map[ItemKind][]string{}}
 	if len(place) > 0 {
@@ -404,7 +400,8 @@ func (t *comparedText) add(row comparedRow) {
 	}
 	row.says = t.wordsOfRow(&row, later)
 	if row.says == nil {
-		t.check(row.WordsIn == comparedWordsLost && t.kind == ItemComment, t.wordsColumn(&row))
+		lost := row.WordsIn == comparedWordsLost && t.kind == ItemComment
+		t.check(lost && !t.heldByTheNextWording(&row, later), t.wordsColumn(&row))
 	} else {
 		t.check(row.TextSHA256 == row.says.sum, "text_sha256")
 	}
@@ -417,6 +414,27 @@ func (t *comparedText) add(row comparedRow) {
 	}
 	row.Words, row.Event = "", nil
 	t.rows = append(t.rows, row)
+}
+
+func (t *comparedText) heldByTheNextWording(row, later *comparedRow) bool {
+	if row.Number == nil || t.Item.DeletedAt != nil || later == nil || later.says == nil {
+		return false
+	}
+	var held []string
+	for _, id := range row.PartIDs {
+		text := t.newestText(id, *row.Number)
+		if text == nil || text.Text == nil {
+			return false
+		}
+		held = append(held, itemblocks.Hash(*text.Text))
+	}
+	var next []string
+	for _, block := range itemblocks.Split(string(later.says.characters)) {
+		next = append(next, block.Hash)
+	}
+	slices.Sort(held)
+	slices.Sort(next)
+	return slices.Equal(held, next)
 }
 
 func (t *comparedText) compare(counts map[string]int64) {
@@ -598,7 +616,9 @@ func (t *comparedText) savedEarlier(row *comparedRow) bool {
 	if t.Item.DeletedAt != nil || slices.ContainsFunc(t.rows, func(other comparedRow) bool { return other.At != nil && other.At.After(*row.At) }) {
 		return false
 	}
-	if slices.ContainsFunc(row.Saves, func(save comparedItem) bool { return save.Truncated || t.wordsOf(save).sum == t.present.sum }) {
+	if slices.ContainsFunc(row.Saves, func(save comparedItem) bool {
+		return save.Truncated && strings.HasPrefix(t.Item.Body, save.Body) || t.wordsOf(save).sum == t.present.sum
+	}) {
 		return true
 	}
 	return t.kind == ItemComment && row.At.Equal(t.Item.CreatedAt) && !slices.ContainsFunc(t.rows, func(earlier comparedRow) bool {
