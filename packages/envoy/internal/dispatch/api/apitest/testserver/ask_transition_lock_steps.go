@@ -27,7 +27,7 @@ func (r *StoreWriterRig) AskAnswer() apitest.StoreWriter {
 			},
 			r.askRowWrittenStep(),
 			r.eventAppendStep(),
-			r.tupleAppendStep(),
+			r.plainTupleAppendStep(),
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			ask := apitest.DecodeBody[model.Ask](t, apitest.Created(t, "open the ask the run answers", apitest.DispatchRequest(t, r.Handler, http.MethodPost,
