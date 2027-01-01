@@ -175,6 +175,38 @@ func TestAnActorWhoseLauncherIsNotConnectedIsHeld(t *testing.T) {
 	g.requireKept(owner, paths, "a rescued delete of an actor with no launcher link")
 }
 
+// A rescued delete that stops after Agent Substrate deleted the actor, with its owner record intended
+// deleted and not closed, is finished by the next call. Once the record is closed the issue has no
+// actor and no volume, and a call returns runtime.ErrNoActor, as for an issue that never had one.
+//
+// Control: a DeleteRescuedIssueActor that takes no live record as nothing to delete returns nil for
+// the issue with neither.
+func TestTheNextRescuedDeleteFinishesOneThatStoppedHalfway(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := spawned(t)
+	g.loseDelete.Store(true)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil || !strings.Contains(err.Error(), "reply of DeleteActor was lost") {
+		t.Fatalf("DeleteRescuedIssueActor whose delete lost its reply = %v, want that error", err)
+	}
+	if _, held := g.actorState(owner); held {
+		t.Fatal("Agent Substrate still holds the actor whose delete committed")
+	}
+	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
+		t.Fatalf("the record of %s after the halfway delete = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("the next DeleteRescuedIssueActor = %v, want it to finish the delete", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+
+	for _, issue := range []string{testIssue, "LEGION-999"} {
+		if err := g.r.DeleteRescuedIssueActor(g.ctx, issue); !errors.Is(err, runtime.ErrNoActor) {
+			t.Errorf("DeleteRescuedIssueActor(%s) with no actor and no volume = %v, want runtime.ErrNoActor", issue, err)
+		}
+	}
+}
+
 // A record whose CreateActor never answered, and whose name holds no actor, is closed by cleanup
 // once no create of it can still commit; until then cleanup waits, and the record stays.
 func TestCleanupClosesARecordWhoseActorWasNeverCreatedOnceNoCreateCanCommit(t *testing.T) {

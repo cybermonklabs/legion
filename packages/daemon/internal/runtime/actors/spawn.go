@@ -120,8 +120,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		}
 	}
 	in := r.start
-	in.Spec, in.Project, in.StopGrace = spec, r.project, r.stopGrace
-	in.Actor = actorstart.ActorRef{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	in.Spec, in.Project, in.StopGrace, in.ActorUID = spec, r.projectToken, r.stopGrace, owner.UID
 	in.Workspace, err = r.workspaceOf(kind, spec)
 	if err != nil {
 		return fail("name its workspace", err)

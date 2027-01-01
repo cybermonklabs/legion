@@ -46,14 +46,17 @@ func (r *Runtime) CleanupTree(ctx context.Context, tree string) error {
 // DeleteRescuedIssueActor deletes the issue's actor and its volume on an operator's word that the
 // issue's work is saved elsewhere. It reads no unpushed work, but a saved report with no final
 // answer, or a saved request the launcher cannot read, still holds the actor: a
-// *runtime.ActorHeldError. An issue with no live actor has nothing to delete.
+// *runtime.ActorHeldError. The issue's live owner record stands for its actor and its volume until
+// both are deleted, so a call after a delete that stopped halfway, with the record intended deleted
+// and not yet closed, finishes that delete; an issue with no live record has neither, and the call
+// returns runtime.ErrNoActor.
 func (r *Runtime) DeleteRescuedIssueActor(ctx context.Context, issue string) error {
 	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
 	if err != nil {
 		return fmt.Errorf("read the actor of %s: %w", issue, err)
 	}
 	if !ok {
-		return nil
+		return fmt.Errorf("issue %s of project %s: %w", issue, r.project, runtime.ErrNoActor)
 	}
 	return r.deleteIssueActor(ctx, owner, DeleteRescued)
 }

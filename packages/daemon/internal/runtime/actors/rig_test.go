@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -156,6 +157,9 @@ type rig struct {
 	drains    map[string][]string
 	deleted   map[string]bool
 	reads     atomic.Int64 // GetActor and ListActors calls: reads of actor state
+	// loseDelete makes the next DeleteActor that Agent Substrate commits return an error, as a delete
+	// whose reply is lost does.
+	loseDelete atomic.Bool
 }
 
 type alertSpy struct {
@@ -207,6 +211,9 @@ func (c spyClient) DeleteActor(ctx context.Context, ref substrate.Ref) error {
 		c.g.mu.Lock()
 		c.g.deleted[ref.UID] = true
 		c.g.mu.Unlock()
+		if c.g.loseDelete.CompareAndSwap(true, false) {
+			return errors.New("the reply of DeleteActor was lost")
+		}
 	}
 	return err
 }
@@ -251,7 +258,8 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	options := Options{
 		Project: testProject, Substrate: spyClient{Client: g.client, g: g}, Owners: g.owners, Verifier: verifier, Actors: g.actors,
 		Start: actorstart.Input{
-			Connect: "wss://" + streamHost + "/legion/v1/worker", Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh",
+			Connect: "wss://" + streamHost + ":443/stream", StreamCAFile: "/etc/legion/worker-stream-ca.pem",
+			Legion: "/opt/legion/bin/legion", GH: "/usr/local/bin/gh", SessionDSNFile: "/var/run/legion/session-store/dsn",
 			Agent: []string{g.agent}, BootTimeout: 120 * time.Second, RegistrationIntervals: 3,
 			DaemonURL: "https://" + streamHost, EnvoyURL: "https://envoy.legion.example", NATSURLs: []string{"wss://nats.legion.example:443"},
 			DispatchURL: "https://dispatch.legion.example",
@@ -455,7 +463,7 @@ func (g *rig) spec(issue string, role claim.Role, generation uint64) runtime.Spa
 		g.t.Fatal(err)
 	}
 	return runtime.SpawnSpec{
-		Claim: token, Project: testProject, Tree: testTree, Issue: issue, Role: role, Generation: generation,
+		Claim: token, Project: project, Tree: testTree, Issue: issue, Role: role, Generation: generation,
 		BootToken: fmt.Sprintf("boot-%s-g%d", token, generation), Backend: runtime.BackendOmp,
 		Prompt:     runtime.PromptParts{RolePromptPaths: []string{rolePrompt}, Addressing: "Legion addressing: notifications.role." + string(token)},
 		Repository: ghrepo.MustParse("sjawhar/legion-smoke"), DefaultBranch: "main",
