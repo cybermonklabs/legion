@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch applies each kept GitHub event once the failure has passed, a push and a settlement of a pull request's checks among them, also where no delivery settings are stored.
-  A kept event that nothing can apply, or that is 28 days old, is given up with one ERROR line, and `envoy_dispatch_delivery_unapplied_total` counts it.
-time: 2026-12-30T14:00:00Z
-custom:
-  Issue: delivery-kept-events

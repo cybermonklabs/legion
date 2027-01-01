@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A session whose token says that another connection of the session holds another list of
-  projects keeps its running connection, and goes on dialling where it has none: the hub admits the
-  token once the other list is free. The warning says that the list differs, and in which of
-  `projects`, `access` and `identity`.
-time: 2026-12-29T06:00:00Z
-custom:
-  Issue: INFRA-9351

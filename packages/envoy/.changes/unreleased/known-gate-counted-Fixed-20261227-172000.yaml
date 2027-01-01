@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The known-session store's test over a bucket that its user may not open now counts any request that
-  `WaitForCacheReady` sends there, together with the open's. A gate that sends one, drops its error and
-  answers nil fails the test.
-time: 2026-12-27T17:20:00Z
-custom:
-    Issue: INFRA-8445

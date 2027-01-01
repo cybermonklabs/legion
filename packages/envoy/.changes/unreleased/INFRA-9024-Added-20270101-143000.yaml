@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  A session of package `nativeclient` gives CI events with their text, which it fetches by the reference in the mailbox.
-  Where the text cannot be had, the message comes all the same: `SessionMessage.CIEvent` says what the event is, and
-  whether its store did not answer, has the text no more, or has one that is too large.
-time: 2027-01-01T14:30:00Z
-custom:
-  Issue: INFRA-9024

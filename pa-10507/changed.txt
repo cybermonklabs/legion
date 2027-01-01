@@ -1,0 +1,13 @@
+packages/dispatch/e2e/github-account.ts
+packages/dispatch/e2e/github-snippet-cache.multiprocess.e2e.ts
+packages/envoy/ARCHITECTURE.md
+packages/envoy/internal/dispatch/api/core/github_snippet.go
+packages/envoy/internal/dispatch/api/github/github_snippet.go
+packages/envoy/internal/dispatch/api/github/github_snippet_authority.go
+packages/envoy/internal/dispatch/api/tests/github/github_snippet_authority_test.go
+packages/envoy/internal/dispatch/api/tests/github/github_snippet_private_answer_test.go
+packages/envoy/internal/dispatch/github/owner_rules.go
+packages/envoy/internal/dispatch/github/snippets.go
+packages/envoy/internal/dispatch/github/snippets_private_answer_test.go
+packages/envoy/internal/dispatch/github/snippets_test.go
+packages/envoy/.changes/unreleased/INFRA-10507-private-answer-Fixed-20270101-133500.yaml

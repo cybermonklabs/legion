@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A controller whose configuration names no Oh My Pi settings overlay no longer takes one from an `.env` file: Oh My Pi reads an empty or absent `PI_CONFIG_FILES` from such a file, the one in the directory it starts in first, so a repository could name settings that count as the operator's. The controller's launch now names a settings file of the daemon's, as each issue role's on Oh My Pi did before, so its list is never empty. A `PI_CONFIG_FILES` in the operator's own `~/.env` has no effect on the controller any more: name the file in `runtime.tmux.pi_config_files`, `runtime.kubernetes.pod.env` or `role_config_files`.
-time: 2026-12-31T15:10:00Z
-custom:
-  Issue: INFRA-7923

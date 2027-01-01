@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  An agent's edit reads and renders its document before it takes its issue's lock, also when a page has the document open.
-  Under the lock it takes only what changed since then.
-  After an install of another block schema, the edit reads and renders the document again.
-  What an edit stores and what it refuses stay the same.
-time: 2026-12-30T02:15:00Z
-custom:
-  Issue: INFRA-7364

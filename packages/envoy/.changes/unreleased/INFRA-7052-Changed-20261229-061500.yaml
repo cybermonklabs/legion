@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  A session's first registration sends the NATS server fewer requests: 13 to JetStream instead of 19, where nothing is stored for the session yet.
-
-  To find where the session's consumer starts, the listener asked for the first message on each of the session's six own subjects, and asked again about each one that had none. It now asks first whether the subject holds a message, and reads one only where it does.
-time: 2026-12-29T06:15:00Z
-custom:
-  Issue: INFRA-7052

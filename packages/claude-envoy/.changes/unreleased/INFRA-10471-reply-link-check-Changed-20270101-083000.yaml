@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  No link can name a project document by a name that holds `#b-` after another `#`, such as
-  `C# notes#b-1.md`: `dispatch read` answers `INVALID_REFERENCE`. Name such a document by its slug.
-time: 2027-01-01T08:30:00Z
-custom:
-  Issue: INFRA-10471

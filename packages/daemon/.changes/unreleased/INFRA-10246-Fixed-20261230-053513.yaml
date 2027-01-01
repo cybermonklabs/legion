@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The description of `state_token_file` in `legion config reference` and in `deploy/kubernetes/daemon/legion.yaml.example` no longer says that its bearer opens an issue's pod release records: daemon API contract entry `20261228072956_round-and-close-read-nothing` removed that route.
-time: 2026-12-30T05:35:13Z
-custom:
-  Issue: INFRA-10246

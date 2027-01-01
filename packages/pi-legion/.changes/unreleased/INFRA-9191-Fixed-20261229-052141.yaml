@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  The scenario scripts that write production text (rebuild.ts, label-comments.ts and
-  fetch-spec-sources.ts) no longer take an empty .git or .jj directory for a checkout. An empty
-  /tmp/.git on a shared host made them refuse every output directory under /tmp; git looks past such
-  a directory, and so do they now.
-time: 2026-12-29T05:21:41Z
-custom:
-  Issue: INFRA-9191

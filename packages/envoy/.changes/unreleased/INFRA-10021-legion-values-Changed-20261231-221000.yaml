@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  While a project is private, the Legion board and an issue's Legion part answer a reader who does not see every project as follows. A failed read of the daemon or of the event store is told in one fixed sentence. The time of the daemon's last read is that of the last one whose issues are all in projects that they see. An issue that waits for a document of a hidden project shows no wait.
-time: 2026-12-31T22:10:00Z
-custom:
-  Issue: INFRA-10021

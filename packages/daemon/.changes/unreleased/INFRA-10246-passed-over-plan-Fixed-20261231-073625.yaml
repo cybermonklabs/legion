@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When a project's experiment draws an issue into a variant whose `plan` is `default` after its owner gave it a plan, as an architect does for a child before it moves it to `todo`, Legion passes that plan over: it selects the project's default steps for the issue and tells the architect with one `plan-not-taken` notice, also when Dispatch's reply to that selection is lost. In that case Legion sends the notice only when Dispatch shows the default steps of the generation that the selection wrote. Before, the owner's plan ran under the group `owner`, and Legion never selected the default steps. An owner's plan of tasks stands when the issue has a task attempt, or when Dispatch keeps it because the issue has a recorded step. Then the architect gets one `plan-not-taken` notice for that version of the plan, which says that Legion kept it and why, and Legion records that the owner's plan was selected (`ownerPlanSelected`), so `legion state` does not count the issue in its draw. Legion passes over only an owner's plan of the generation it runs, and names the version of that plan that it read. If the owner changed the plan after that read, Legion sends no notice and decides again from the new version. Dispatch never lets these default steps replace an owner's plan of steps.
-time: 2026-12-31T07:36:25Z
-custom:
-  Issue: INFRA-10246

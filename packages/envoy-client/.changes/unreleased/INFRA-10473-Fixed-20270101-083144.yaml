@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch results` no longer says that a production check's deploy "does not hold the merge" when the deployed commit holds the merge but is not on the branch that the check is compared with. For the reason `deploy_not_merged` it now says that Dispatch "did not place that commit at what the check is compared with". For the reason `no_result` it now says that "no result qualifies for this check". Neither sentence names a merge, so both are also true for a `default_branch` check, which needs no merge.
-time: 2027-01-01T08:31:44Z
-custom:
-  Issue: INFRA-10473

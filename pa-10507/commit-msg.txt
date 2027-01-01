@@ -1,0 +1,18 @@
+fix(dispatch): overlapping reads that disagree on who may see a repository end its evidence
+
+A read whose answer contradicted the stored one was refused, and only its own
+process remembered why. So a failed second request forgot "private", a reader
+of a reopened repository got nothing, and a third overlapping read could still
+store "public" over a file whose read had learned "private".
+
+Publish now stores every answer. Where it differs from one stored while the
+read ran, the same transaction ends the repository's evidence, so that every
+process asks GitHub again. Each store moves validated_at on, which shows a
+later reader of it that another answer came in between.
+
+A reader whose last check finds ended evidence asks until the 30 seconds of the
+read are over, since other reads can end it more than twice. An answer without
+the repository's id is not stored, because nothing says whose it is.
+
+The browser test ends a claim on one process alone: the claims stand in the
+database that both share, so the second call found none.

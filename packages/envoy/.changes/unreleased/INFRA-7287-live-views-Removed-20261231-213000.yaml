@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  Dispatch's live socket `/ws/live` no longer serves the views `timeline`, `measures` and `pipeline`, which no page asks for.
-  A page of an older build that still asks for one gets the new error `UNKNOWN_VIEW` and keeps its socket, and with it its events. Any other unknown view is `INVALID_FRAME`, as before.
-  The socket sends no `freshness` frame any more, and no `INVALID_QUERY` or `DELIVERY_NOT_CONFIGURED`. The `items`, `maps` and `counts` of its frames are always empty.
-  The log line `dispatch: delivery live recompute` no longer has `prs=` and `runs=`.
-time: 2026-12-31T21:30:00Z
-custom:
-  Issue: INFRA-7287

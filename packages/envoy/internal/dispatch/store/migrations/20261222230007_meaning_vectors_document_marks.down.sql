@@ -1,2 +1,0 @@
-drop trigger meaning_vectors_document_unmarked on public.artifact_deletions;
-drop trigger meaning_vectors_document_marked on public.artifact_deletions;

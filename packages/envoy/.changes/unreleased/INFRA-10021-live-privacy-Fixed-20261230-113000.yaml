@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An open Dispatch page gets the events of a private project only where its reader sees that project, live and when it catches up. A limited member's page gets no other person's marks on issues and threads. The live view and the history of an agent open only for a reader who may read that agent's conversation. For everyone else the agent answers as one that does not exist, and an open view ends within ten seconds after its reader loses the agent, or a few seconds later while the database is slow. A personal token reads an agent that worked in a private project only where the token lists that project.
-time: 2026-12-30T11:30:00Z
-custom:
-  Issue: INFRA-10021

@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  A route that `/api/v2` no longer has answers `410 API_ROUTE_ENDED` in place of `404 NO_ROUTE`. Its `error` and its `hint` name the route that took its place, or say that none did, and `error` says how to get a newer `dispatch` command where that helps. The web app treats it as it treats `410 API_V1_ENDED`: it looks for a newer build and offers the reload. No route has ended yet. The text of `410 API_V1_ENDED` now says more plainly when your `dispatch` command is old.
-time: 2027-01-01T00:40:00.000000000Z
-custom:
-  Issue: INFRA-10462

@@ -1,9 +1,0 @@
-kind: Changed
-body: >-
-  `session_id` is optional in the payloads of `ask.follower_added`, `ask.follower_removed`, `thread.follower_added` and
-  `thread.follower_removed`: it is left out for a reader who may not see the follower. An event on the message stream can
-  carry fields that only Dispatch and the listener read: `project` in an entry of `references_changed`,
-  `references_changed_truncated_projects`, `result_sources` in `check.state_changed` and `event_projects` in
-  `role.undelivered`. `by` and `by_seq` of `issue.stopped` are optional, only together: they are left out for a reader who
-  may not know the issue that was stopped.
-time: 2026-12-28T18:40:00Z

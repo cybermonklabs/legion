@@ -1,5 +1,0 @@
-AGENT_TOKEN_INPUT agent token expiry out of bounds
-AGENT_TOKEN_INPUT agent token name blank
-PROJECTS_REQUIRED token has to list a project and lists none
-TOKEN_PROJECTS_INPUT token projects invalid
-TOKEN_SCOPES_INPUT token scopes invalid

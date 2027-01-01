@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Retros route findings after close to the root architect. A retro records the URL of a review
-  thread that needs a fix, replies with the recorded defect ID, and resolves the thread.
-time: 2027-01-01T10:50:21Z
-custom:
-  Issue: INFRA-3570

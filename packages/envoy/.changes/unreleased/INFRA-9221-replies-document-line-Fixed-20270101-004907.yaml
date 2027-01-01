@@ -1,5 +1,0 @@
-kind: Fixed
-body: In the Inbox, an approval request whose replies stand above its documents draws a line between the last reply and the documents, the same line and space as the one above the replies. The last reply no longer runs into the document tabs.
-time: 2027-01-01T00:49:07Z
-custom:
-  Issue: INFRA-9221

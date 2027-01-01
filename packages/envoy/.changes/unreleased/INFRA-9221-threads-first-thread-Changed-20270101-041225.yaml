@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch's Threads tab of an issue shows its first thread beside the list as soon as the tab opens in the two-column layout, as the Inbox shows its first item. The thread is the first row of the list as it is shown. The address names it in place of the tab's own, so Back still leaves the tab in one step. Below the two-column width the tab opens on its list alone, and narrowing the window drops only a thread the tab showed by itself. A thread named in the address, a thread you picked and an open New thread stay. Typing a reply or an answer in the thread the tab showed by itself makes it yours.
-time: 2027-01-01T04:12:25Z
-custom:
-  Issue: INFRA-9221

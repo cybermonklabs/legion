@@ -1,3 +1,0 @@
-v1 v2 TARGET_SPANS_BLOCKS 400, v1 TARGET_SPANS_BLOCKS 400	400	application/json	{}	{"code":"TARGET_SPANS_BLOCKS","error":"m"}
-v2 problem v2 TARGET_SPANS_BLOCKS 400, v1 TARGET_SPANS_BLOCKS 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#target_spans_blocks","title":"Bad Request","status":400,"detail":"m","code":"TARGET_SPANS_BLOCKS","error":"m"}
-v2 v2 TARGET_SPANS_BLOCKS 400, v1 TARGET_SPANS_BLOCKS 400	400	application/json	{}	{"code":"TARGET_SPANS_BLOCKS","error":"m"}

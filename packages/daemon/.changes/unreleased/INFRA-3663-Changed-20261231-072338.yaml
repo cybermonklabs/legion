@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-    The repository cache no longer fetches from GitHub every `refresh_minutes` while nothing moved.
-    It fetches when the daemon passes on a push to the default branch, when an issue pod names a default-branch tip the cache lacks, and one hour after its last fetch when neither came (`--backstop`).
-    It still fetches at most once every `refresh_minutes`, and an issue pod whose tip the cache lacks waits for the cache's fetch only when the last fetch began more than `refresh_minutes` ago, for at most five minutes.
-time: 2026-12-31T07:23:38Z
-custom:
-    Issue: INFRA-3663

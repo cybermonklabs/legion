@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  register_plan help explains how to name implementation and joining tasks in another task's attests
-  and how to cancel a running check of unchanged work.
-time: 2027-01-01T01:49:27Z
-custom:
-  Issue: INFRA-3570

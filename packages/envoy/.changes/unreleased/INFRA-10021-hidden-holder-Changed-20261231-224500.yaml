@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A reader who may not see the agent that holds a claim or a route is told nothing of that agent's state. The route reads `no_holder`, the claim says only whether it can be taken now, and the refusal of a claim gives the session's id and the time of the claim, without the session's state.
-time: 2026-12-31T22:45:00Z
-custom:
-  Issue: INFRA-10021

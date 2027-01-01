@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Recording a failed result after the merge, and reading or requesting the verified close of an issue, no longer take minutes on an issue with many merged pull requests. Dispatch asked GitHub about every pair of a result's commit and a merged pull request of the issue. It now asks only about the merges of the plan's tasks, which are the ones that the close judges, and a failed result asks about none of them.
-time: 2027-01-01T11:00:00Z
-custom:
-  Issue: INFRA-8862

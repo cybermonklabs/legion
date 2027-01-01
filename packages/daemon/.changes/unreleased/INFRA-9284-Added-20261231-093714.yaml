@@ -1,5 +1,0 @@
-kind: Added
-body: 'Every launch of an issue''s role carries `legion.repository` in `OTEL_RESOURCE_ATTRIBUTES`, after `legion.role` and before `legion.arms`: the repository of the launch''s task, or the issue''s for a launch without a task, as `owner/name` in lower case (percent-encoded as `owner%2Fname`), so a model call''s telemetry names the repository without reading the working directory, and GitHub''s capitals in an issue''s record and Dispatch''s lower case in a task''s placement give one value. The controller and the image and boot probes carry none. The loader refuses an operator value that names `legion.repository`, as it refuses `legion.issue`, `legion.role` and `legion.arms`.'
-time: 2026-12-31T09:37:14Z
-custom:
-    Issue: INFRA-9284

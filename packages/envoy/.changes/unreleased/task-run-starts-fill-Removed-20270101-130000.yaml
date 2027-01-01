@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  Dispatch's servers no longer store the task run starts of document versions that earlier releases left without them: the boot repair `fill-task-run-starts` is gone. `legion-envoy-v79.6.0` does this work. Before this release first runs on a database that a release before `legion-envoy-v79.6.0` created, run `legion-envoy-v79.6.0` on it until its log says `dispatch: no stored document version owes its task run starts` and the query of that step answers `0`. "Migrations" in the guide "Running Dispatch" has the step and the query.
-  `envoy-dispatch load-card-corpus` still stores the task run starts of each document it loads. It no longer records the versions that it cannot read in `task_run_starts_fill_unreadable`.
-time: 2027-01-01T13:00:00Z
-custom:
-  Issue: task-run-starts-fill

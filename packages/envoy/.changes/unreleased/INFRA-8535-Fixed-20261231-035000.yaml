@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `envoy-role-service` no longer follows an older record of a role group than its process has read before, over all its connections. A damaged NATS server can name an older record than the newest, or none. Nobody follows such a record now, the log names it with both numbers, and `envoy_role_service_unreadable_records_total` counts it. Before, a group could go back to the side that it had left.
-time: 2026-12-31T03:50:00Z
-custom:
-  Issue: INFRA-8535

@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  The id of a project's Legion daemon, `legion-daemon:<key>`, holds the project's key. A reader who may not see the
-  project gets the system actor `dispatch` where the daemon stands as an actor, and `dispatch` where a field or a sentence
-  gives the id, in the API's answers and in live events. The id of any other agent stays. While every project is public,
-  nothing changes for a full member.
-time: 2027-01-01T00:00:00Z
-custom:
-  Issue: INFRA-10019

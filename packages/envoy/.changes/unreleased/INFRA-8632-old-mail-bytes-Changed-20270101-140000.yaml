@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `ENVOY_CATCHUP_OLD_MAIL_GIB` of Envoy's read service limits the bytes of the old mail that a replica
-  holds. It limited the number of copies, one for each 7,567 bytes, so texts of 16 KiB took more than
-  twice the setting. The reader still goes over it by what the larger copies of one request take more.
-  No session gets its mail from the service yet.
-time: 2027-01-01T14:00:00Z
-custom:
-  Issue: INFRA-8632

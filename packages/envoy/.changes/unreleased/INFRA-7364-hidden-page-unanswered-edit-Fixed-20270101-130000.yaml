@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A document page that goes to the background with text that Dispatch has not confirmed gives up a dead connection after 30 seconds, not after three minutes, and sends the text again on a new one.
-time: 2027-01-01T13:00:00Z
-custom:
-  Issue: INFRA-7364

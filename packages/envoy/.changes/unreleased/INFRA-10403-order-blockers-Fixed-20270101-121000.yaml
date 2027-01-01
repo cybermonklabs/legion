@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Since 88.0.0, Dispatch's read of a project's delivery order could take far longer than before where
-  PostgreSQL's statistics record the tables as empty and they are not. PostgreSQL then decided the
-  blockers of the whole order again for each issue. It now decides them once.
-time: 2027-01-01T12:10:00Z
-custom:
-  Issue: INFRA-10403

@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch decides faster which agents of a long list a person or an agent may see, because it compares the agents' ids by their bytes. The answers do not change.
-  First deploy a build that has the indexes `session_projects_session_bytes`, `agent_sessions_id_bytes` and `session_reached_projects_session_bytes`, and let `owed index build` finish for each of them. Then deploy this change. Without the first index, this read is very slow on a large table.
-time: 2026-12-31T14:41:00Z
-custom:
-  Issue: INFRA-7293

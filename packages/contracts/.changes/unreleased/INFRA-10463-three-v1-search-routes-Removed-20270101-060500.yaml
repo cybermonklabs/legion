@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The Dispatch OpenAPI document of `/api/v1` no longer has these three routes, which answer `410 API_V1_ENDED`: `GET /api/v1/search-records`, `POST /api/v1/search-records/{id}/opened-hits` and `GET /api/v1/search/coverage`.
-  - Their schemas `PageOfSearchRecordRead`, `SearchColdDrops`, `SearchCoverage`, `SearchCoverageCounts`, `SearchCoverageKinds`, `SearchCoverageNotIndexed`, `SearchEmbedCall`, `SearchHelpers`, `SearchOpenedHit`, `SearchOpenedHitInput`, `SearchRecordFilters`, `SearchRecordOpening`, `SearchRecordOwner`, `SearchRecordRead`, `SearchRecordResult` and `SearchStep` stay in the `/api/v2` document. `SearchOpenedHit` and `SearchOpenedHitInput` are also in the document of the internal calls.
-  - `@legion/contracts` no longer exports their types. Import each from `@legion/contracts/dispatch-api-v2`.
-time: 2027-01-01T06:05:00Z
-custom:
-  Issue: INFRA-10463

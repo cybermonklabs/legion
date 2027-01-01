@@ -1,5 +1,0 @@
-kind: Changed
-body: A person can close an issue with a reason through `POST /api/v2/issues/{key}/close`, also an issue with no parent. Where close verification finds unfinished work, such as a check that never passed, Dispatch closes the issue as cancelled, records the reason on the close request and keeps every check result. An open direct child still holds the close with 409 `CLOSE_CHILD_OPEN`. Before, only the current managing parent's proven architect could send a reason, so an issue with no parent whose checks could not pass could not be closed by anyone. A session or the project daemon that sends a reason still needs the managing parent's right.
-time: 2026-12-31T13:06:33Z
-custom:
-  Issue: SAMI-1

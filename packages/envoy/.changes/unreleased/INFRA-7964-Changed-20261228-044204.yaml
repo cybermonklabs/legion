@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Every `merge-bot-check` command takes the deployment's repository, branch, App and bot identities, ruleset and check names as inputs, writes them into the record it makes, and judges a replay by that record: `--repo` has no default, and no command assumes one deployment's names any more.
-  So `required-set` also takes the workflow job key, the required check names and the staging branch prefix, `writer`, `goal`, `staging` and `verdict-time` take the branch and the identities they audit, `verdict-time` takes `--labels-from`, the time its Dispatch began to serve the label-write journal, and `github-stack` takes the App, the check name, the scratch repository's default branch and the production repository it refuses to write to.
-  The Actions workflow, job and step names of `--actions-config` and `--main-record-workflow` must be the merge bot's own fixed names (`ci.yaml`, `ci-ok`, `ci`, `prepare-packages` and `package-part`, `Judge this leg`, `Build and test`, its setup steps and `.github/workflows/ci-main-record.yaml`): another name is a usage error, and a record that names another fails.
-time: 2026-12-28T04:42:04Z
-custom:
-  Issue: INFRA-7964

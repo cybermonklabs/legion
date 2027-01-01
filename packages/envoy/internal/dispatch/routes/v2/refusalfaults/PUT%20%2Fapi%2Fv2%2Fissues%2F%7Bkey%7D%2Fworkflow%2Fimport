@@ -1,6 +1,0 @@
-ACTOR_KIND run report caller proves no session
-INVALID_MARKDOWN document's block pointer breaks a rule
-INVALID_MARKDOWN the selected plan version is no valid document
-NOT_FOUND the selected plan version has no row
-PLAN_INPUT plan input invalid
-RUN_REPORT_INPUT run report input invalid

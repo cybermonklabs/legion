@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The API descriptions say what a removal deletes. Removing an untouched document deletes its
-  artifact row and keeps its room state row, marked removed, and a conversation's removed file
-  has its artifact row deleted. They said before that no row was left.
-time: 2026-12-27T04:35:00Z
-custom:
-  Issue: INFRA-7423

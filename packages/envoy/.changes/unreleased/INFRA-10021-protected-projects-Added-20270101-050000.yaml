@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  While a project is private or being prepared to be private, each copy of a Dispatch event, message or mention for one agent or one role, and each question that Define asks an agent, names the hidden projects that protect its item, in the field `protected_projects` of the event. No agent is shown the field, and an agent gets the copy only if it may see each of those projects. A copy whose field cannot be read goes to nobody. A reply that quotes Dispatch's own note about an undelivered post reaches only agents that may see every private project. The field is absent while every project is public. The programs that read it are released before the first project is prepared.
-time: 2027-01-01T05:00:00Z
-custom:
-  Issue: INFRA-10021

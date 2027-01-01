@@ -1,0 +1,467 @@
+legion-remote-test: 19:40:18Z +0s ref 2c3ff9f844d29f7b4984ffa64b296d9b460399bc, run 20270101T193405Z-2c3ff9f844d2-4a14, class build-nosandbox-spot, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 60 CPUs visible, kernel 6.18.66+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 19:40:18Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 19:40:18Z +0s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 19:40:20Z +2s deb set: postgresql-client-18 from gs://theorem-build-io-us-central1/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 19:40:20Z +2s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 19:40:21Z +3s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 19:40:23Z +5s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 19:40:23Z +5s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 19:40:23Z +5s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 19:40:23Z +5s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 19:40:23Z +5s source: the Job names no source bundle, so the source comes from the git cache
+legion-remote-test: 19:40:37Z +19s packs: the fetch of main's history and the release tags: 1 pack(s), 90946372 bytes, in 13.3 s
+legion-remote-test: 19:40:37Z +19s packs: the fetch of 2c3ff9f844d29f7b4984ffa64b296d9b460399bc beside main: 1 pack(s), 480141 bytes, in 0.5 s
+legion-remote-test: 19:41:09Z +51s packs: main's files: 1 pack(s), 170358865 bytes, in 31.2 s
+legion-remote-test: 19:41:20Z +62s packs: the checkout: 1 pack(s), 35396339 bytes, in 11.4 s
+legion-remote-test: 19:41:20Z +62s checked out 2c3ff9f844d29f7b4984ffa64b296d9b460399bc scratch: every order, new code
+legion-remote-test: 19:41:20Z +62s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 19:41:20Z +62s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 19:41:20Z +62s the sidecar allows 10 prepared transactions
+legion-remote-test: 19:41:33Z +75s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz, generation 1798832461681769: 515957846 compressed bytes, 10163 entries, in 12 s; expired test results and refreshed trim.txt
+legion-remote-test: 19:41:33Z +75s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20270101T193405Z-2c3ff9f844d2-4a14/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 19:41:38Z +80s go module cache: gs://theorem-build-io-us-central1/out/legion/gomod/860b6e45904ad048eeb819b677a13fdba92e47dd6a364c7cfe292ac5bbee7e78.tar as the command's first GOPROXY, file:///work/gomodproxy
+legion-remote-test: 19:41:38Z +80s setup done: since the pod started its network received 1669756780 bytes and sent 13477696 bytes, every interface but lo
+legion-remote-test: 19:41:38Z +80s running in . as uid 1000: 
+set -o pipefail; mkdir -p /work/out/orders; cd packages/envoy
+go test -tags testhooks -c -o /tmp/orders.test ./internal/dispatch/api/tests/github || exit 9
+cd internal/dispatch/api/tests/github; code=0
+IFS='|'; for set in $(printf %s 'ORDER_WORKERS=64 ORDER_TURNS=2 ORDER_EVENTS=1 ORDER_TOTAL=3 ORDER_FAILS=0 ORDER_ONLY="memory of a process"|ORDER_WORKERS=64 ORDER_TURNS=2 ORDER_EVENTS=1 ORDER_TOTAL=3 ORDER_FAILS=0 ORDER_ONLY="another repository, PUBLIC"|ORDER_WORKERS=64 ORDER_TURNS=2 ORDER_EVENTS=1 ORDER_TOTAL=3 ORDER_FAILS=0 ORDER_ONLY="one file by branch"'); do
+echo "ORDERS SET $set"
+env -S "$set" /tmp/orders.test -test.run '^TestEveryOrderOfThreeOverlappingReads$' -test.parallel 256 -test.timeout 0 2>>/work/out/orders/stderr.log | tee -a /work/out/orders/orders.log || code=1
+done
+grep -v '^{\|level=' /work/out/orders/stderr.log | head -c 6000; exit $code
+
+legion-remote-test: the test command runs on CPUs 4-43
+go: downloading github.com/jackc/pgx/v5 v5.13.0
+go: downloading golang.org/x/sys v0.51.0
+go: downloading golang.org/x/sync v0.25.0
+go: downloading github.com/google/uuid v1.6.0
+go: downloading golang.org/x/net v0.65.0
+go: downloading github.com/google/go-github/v93 v93.0.0
+go: downloading golang.org/x/oauth2 v0.38.0
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
+go: downloading github.com/coreos/go-oidc/v3 v3.21.0
+go: downloading github.com/go-jose/go-jose/v4 v4.1.6
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading github.com/pganalyze/pg_query_go/v6 v6.2.5
+go: downloading github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
+go: downloading golang.org/x/text v0.45.0
+go: downloading github.com/swaggest/openapi-go v0.2.61
+go: downloading google.golang.org/protobuf v1.36.12
+go: downloading github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
+go: downloading github.com/swaggest/jsonschema-go v0.3.78
+go: downloading cloud.google.com/go/storage v1.71.0
+go: downloading github.com/aws/aws-sdk-go-v2 v1.47.4
+go: downloading github.com/aws/aws-sdk-go-v2/config v1.33.10
+go: downloading github.com/aws/aws-sdk-go-v2/service/s3 v1.113.4
+go: downloading github.com/aws/smithy-go v1.28.6
+go: downloading google.golang.org/api v0.312.0
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading github.com/grafana/ai-sdk v0.1.0-alpha.5
+go: downloading github.com/grafana/ai-sdk/providers/openai-compatible v0.1.0-alpha.2
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.41
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+go: downloading cloud.google.com/go v0.123.0
+go: downloading authelia.com/provider/oauth2 v0.3.3
+go: downloading github.com/swaggest/refl v1.4.0
+go: downloading github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.63.1
+go: downloading golang.org/x/time v0.16.0
+go: downloading github.com/nats-io/nkeys v0.5.1
+go: downloading gopkg.in/yaml.v2 v2.4.0
+go: downloading github.com/nats-io/nuid v1.0.1
+go: downloading github.com/synadia-io/orbit.go/jetstreamext v0.4.0
+go: downloading golang.org/x/crypto v0.61.0
+go: downloading github.com/aws/aws-sdk-go-v2/credentials v1.20.10
+go: downloading github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.4
+go: downloading github.com/aws/aws-sdk-go-v2/service/signin v1.10.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/sso v1.38.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/ssooidc v1.43.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/sts v1.51.5
+go: downloading github.com/klauspost/compress v1.21.0
+go: downloading github.com/jackc/puddle/v2 v2.2.3
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+go: downloading github.com/aws/aws-sdk-go-v2/service/kms v1.61.1
+go: downloading github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.50.4
+go: downloading github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.20
+go: downloading github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.7
+go: downloading github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.7
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.22
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.5
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.7
+go: downloading github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.4
+go: downloading github.com/nats-io/jwt/v2 v2.9.1
+go: downloading github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
+go: downloading golang.org/x/mod v0.44.0
+go: downloading cloud.google.com/go/auth v0.24.4
+go: downloading github.com/googleapis/enterprise-certificate-proxy v0.3.25
+go: downloading github.com/synadia-io/orbit.go/natsext v0.1.3
+go: downloading cloud.google.com/go/compute/metadata v0.10.0
+go: downloading cloud.google.com/go/iam v1.15.1
+go: downloading github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.62.0
+go: downloading github.com/googleapis/gax-go/v2 v2.27.0
+go: downloading go.opentelemetry.io/contrib/detectors/gcp v1.47.0
+go: downloading go.opentelemetry.io/otel v1.47.0
+go: downloading go.opentelemetry.io/otel/metric v1.47.0
+go: downloading go.opentelemetry.io/otel/sdk/metric v1.47.0
+go: downloading go.opentelemetry.io/otel/sdk v1.47.0
+go: downloading go.opentelemetry.io/otel/trace v1.47.0
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
+go: downloading google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c
+go: downloading google.golang.org/grpc v1.85.0
+go: downloading github.com/google/go-querystring v1.2.0
+go: downloading github.com/anthropics/anthropic-sdk-go v1.84.0
+go: downloading github.com/grafana/ai-sdk/providers/anthropic v0.1.0-alpha.3
+go: downloading github.com/grafana/ai-sdk/providers/azure v0.1.0-alpha.1
+go: downloading github.com/grafana/ai-sdk/providers/openai v0.1.0-alpha.2
+go: downloading github.com/openai/openai-go/v3 v3.96.0
+go: downloading github.com/stretchr/testify v1.12.1
+go: downloading github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.7
+go: downloading github.com/pkg/errors v0.9.1
+go: downloading github.com/dgraph-io/ristretto v0.2.0
+go: downloading github.com/hashicorp/go-retryablehttp v0.7.8
+go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c
+go: downloading cloud.google.com/go/monitoring v1.32.1
+go: downloading github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0
+go: downloading github.com/invopop/jsonschema v0.14.0
+go: downloading github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op
+go: downloading github.com/minio/highwayhash v1.0.4
+go: downloading github.com/go-logr/logr v1.4.4
+go: downloading go.opentelemetry.io/otel/log v1.47.0
+go: downloading github.com/hashicorp/go-cleanhttp v0.5.2
+go: downloading github.com/tetratelabs/wazero v1.12.0
+go: downloading github.com/wasilibs/wazero-helpers v0.0.0-20250123031827-cd30c44769bb
+go: downloading github.com/pb33f/ordered-map/v2 v2.3.2
+go: downloading github.com/tidwall/sjson v1.2.5
+go: downloading github.com/tidwall/gjson v1.20.0
+go: downloading github.com/go-logr/stdr v1.2.2
+go: downloading github.com/standard-webhooks/standard-webhooks/libraries v0.0.1
+go: downloading go.opentelemetry.io/auto/sdk v1.2.1
+go: downloading github.com/cespare/xxhash/v2 v2.3.0
+go: downloading github.com/dustin/go-humanize v1.0.1
+go: downloading go.yaml.in/yaml/v3 v3.0.6
+go: downloading github.com/envoyproxy/go-control-plane/envoy v1.40.0
+go: downloading github.com/bahlo/generic-list-go v0.2.0
+go: downloading github.com/buger/jsonparser v1.6.1
+go: downloading github.com/pb33f/go-yaml v0.1.1
+go: downloading github.com/tidwall/match v1.2.0
+go: downloading github.com/tidwall/pretty v1.2.2
+go: downloading github.com/spiffe/go-spiffe/v2 v2.8.1
+go: downloading github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
+go: downloading github.com/envoyproxy/go-control-plane v0.14.0
+go: downloading cel.dev/expr v0.25.3
+go: downloading github.com/envoyproxy/protoc-gen-validate v1.3.3
+go: downloading github.com/coder/websocket v1.8.15
+go: downloading github.com/google/s2a-go v0.1.11
+go: downloading go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
+go: downloading cloud.google.com/go/auth/oauth2adapt v0.3.1
+go: downloading go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
+go: downloading github.com/felixge/httpsnoop v1.1.0
+ORDERS SET ORDER_WORKERS=64 ORDER_TURNS=2 ORDER_EVENTS=1 ORDER_TOTAL=3 ORDER_FAILS=0 ORDER_ONLY="memory of a process"
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 9515 states, 23236 steps, 13783 runs, 920 waiting, longest 42 steps, 20s, 1346 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 20373 states, 53350 steps, 33046 runs, 345 waiting, longest 42 steps, 40s, 3302 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 32174 states, 85731 steps, 53642 runs, 586 waiting, longest 42 steps, 1m0s, 5419 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 42712 states, 113537 steps, 70913 runs, 496 waiting, longest 45 steps, 1m20s, 7222 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 51541 states, 137095 steps, 85639 runs, 355 waiting, longest 46 steps, 1m40s, 8776 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 60462 states, 162916 steps, 102543 runs, 530 waiting, longest 46 steps, 2m0s, 10589 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 68118 states, 186478 steps, 118433 runs, 478 waiting, longest 46 steps, 2m20s, 12281 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 75496 states, 210040 steps, 134617 runs, 316 waiting, longest 46 steps, 2m40s, 13961 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 84382 states, 237158 steps, 152852 runs, 495 waiting, longest 46 steps, 3m0s, 15910 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 92385 states, 262344 steps, 170041 runs, 344 waiting, longest 46 steps, 3m20s, 17793 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 101009 states, 287878 steps, 186947 runs, 620 waiting, longest 46 steps, 3m40s, 19636 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 111368 states, 317556 steps, 206274 runs, 658 waiting, longest 46 steps, 4m0s, 21717 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 121068 states, 345466 steps, 224484 runs, 565 waiting, longest 46 steps, 4m20s, 23639 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 130162 states, 372486 steps, 242406 runs, 562 waiting, longest 46 steps, 4m40s, 25583 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 138763 states, 399262 steps, 260595 runs, 583 waiting, longest 46 steps, 5m0s, 27513 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 146965 states, 424007 steps, 277125 runs, 414 waiting, longest 46 steps, 5m20s, 29330 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 155397 states, 450412 steps, 295097 runs, 430 waiting, longest 46 steps, 5m40s, 31365 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 164916 states, 479790 steps, 314955 runs, 263 waiting, longest 46 steps, 6m0s, 33419 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 175479 states, 512473 steps, 337077 runs, 201 waiting, longest 46 steps, 6m20s, 35837 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 185249 states, 542085 steps, 356915 runs, 177 waiting, longest 46 steps, 6m40s, 37930 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS RESULT the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 194143 states, 570607 steps, 376509 runs, 0 waiting, longest 46 steps, 7m0s, 40061 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS COUNT the file in the memory of a process, PUBLIC#3130 then PRIVATE#3130: 16739573025193664512 orders
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 10129 states, 24686 steps, 14623 runs, 713 waiting, longest 47 steps, 20s, 1436 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 21125 states, 53890 steps, 32852 runs, 597 waiting, longest 47 steps, 40s, 3320 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 30496 states, 78690 steps, 48284 runs, 803 waiting, longest 47 steps, 1m0s, 4900 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 38115 states, 99979 steps, 61949 runs, 773 waiting, longest 47 steps, 1m20s, 6377 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 47310 states, 126064 steps, 78845 runs, 891 waiting, longest 47 steps, 1m40s, 8096 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 55891 states, 151565 steps, 95766 runs, 530 waiting, longest 47 steps, 2m0s, 9936 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 63496 states, 175499 steps, 112081 runs, 551 waiting, longest 47 steps, 2m20s, 11640 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 73386 states, 204629 steps, 131326 runs, 372 waiting, longest 47 steps, 2m40s, 13650 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 83389 states, 233757 steps, 150457 runs, 557 waiting, longest 47 steps, 3m0s, 15693 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 92763 states, 259489 steps, 166810 runs, 536 waiting, longest 47 steps, 3m20s, 17396 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 102334 states, 287294 steps, 185045 runs, 637 waiting, longest 47 steps, 3m40s, 19340 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 111042 states, 312757 steps, 201802 runs, 506 waiting, longest 47 steps, 4m0s, 21150 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 119068 states, 338111 steps, 219135 runs, 439 waiting, longest 47 steps, 4m20s, 23010 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 127557 states, 364486 steps, 237017 runs, 479 waiting, longest 47 steps, 4m40s, 25053 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 135181 states, 389439 steps, 254345 runs, 435 waiting, longest 47 steps, 5m0s, 26947 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 144282 states, 418291 steps, 274102 runs, 309 waiting, longest 47 steps, 5m20s, 29057 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 155433 states, 450361 steps, 295030 runs, 431 waiting, longest 47 steps, 5m40s, 31356 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 165379 states, 479948 steps, 314669 runs, 362 waiting, longest 47 steps, 6m0s, 33309 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 174287 states, 506971 steps, 332775 runs, 306 waiting, longest 47 steps, 6m20s, 35262 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 184063 states, 536558 steps, 352598 runs, 396 waiting, longest 47 steps, 6m40s, 37406 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 193523 states, 566380 steps, 372964 runs, 259 waiting, longest 47 steps, 7m0s, 39624 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS RESULT the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 195870 states, 574163 steps, 378360 runs, 0 waiting, longest 47 steps, 7m5s, 40247 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS COUNT the file in the memory of a process, PRIVATE#3130 then PUBLIC#3130: 16565090319734245376 orders
+PASS
+ORDERS SET ORDER_WORKERS=64 ORDER_TURNS=2 ORDER_EVENTS=1 ORDER_TOTAL=3 ORDER_FAILS=0 ORDER_ONLY="another repository, PUBLIC"
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 13882 states, 31320 steps, 17509 runs, 678 waiting, longest 49 steps, 20s, 1786 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 24529 states, 59358 steps, 34888 runs, 642 waiting, longest 49 steps, 40s, 3597 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 35361 states, 88178 steps, 52889 runs, 518 waiting, longest 49 steps, 1m0s, 5390 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 45884 states, 117402 steps, 71584 runs, 634 waiting, longest 49 steps, 1m20s, 7318 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 57916 states, 149615 steps, 91758 runs, 402 waiting, longest 49 steps, 1m40s, 9473 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 68939 states, 181275 steps, 112410 runs, 586 waiting, longest 49 steps, 2m0s, 11580 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 78853 states, 210588 steps, 131794 runs, 600 waiting, longest 49 steps, 2m20s, 13559 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 89122 states, 240989 steps, 151946 runs, 352 waiting, longest 49 steps, 2m40s, 15774 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 100032 states, 272118 steps, 172151 runs, 321 waiting, longest 49 steps, 3m0s, 17888 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 109964 states, 300761 steps, 190863 runs, 377 waiting, longest 49 steps, 3m20s, 19854 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 120174 states, 330385 steps, 210288 runs, 118 waiting, longest 49 steps, 3m40s, 21913 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 131378 states, 361829 steps, 230515 runs, 397 waiting, longest 49 steps, 4m0s, 24124 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 142544 states, 394675 steps, 252195 runs, 422 waiting, longest 49 steps, 4m20s, 26508 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 152642 states, 423344 steps, 270771 runs, 459 waiting, longest 49 steps, 4m40s, 28492 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 161467 states, 449805 steps, 288409 runs, 370 waiting, longest 49 steps, 5m0s, 30465 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 168195 states, 471989 steps, 303853 runs, 349 waiting, longest 49 steps, 5m20s, 32127 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 177756 states, 500553 steps, 322868 runs, 387 waiting, longest 49 steps, 5m40s, 34101 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 187018 states, 529006 steps, 342046 runs, 298 waiting, longest 49 steps, 6m0s, 36232 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 196365 states, 556759 steps, 360471 runs, 648 waiting, longest 49 steps, 6m20s, 38258 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 204388 states, 582390 steps, 378063 runs, 293 waiting, longest 49 steps, 6m40s, 40113 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 213771 states, 609810 steps, 396106 runs, 417 waiting, longest 49 steps, 7m0s, 42136 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 222650 states, 637512 steps, 414936 runs, 509 waiting, longest 49 steps, 7m20s, 44081 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 232645 states, 667149 steps, 434568 runs, 735 waiting, longest 49 steps, 7m40s, 46196 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 242819 states, 696990 steps, 454248 runs, 466 waiting, longest 49 steps, 8m0s, 48339 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 252780 states, 726217 steps, 473503 runs, 556 waiting, longest 49 steps, 8m20s, 50451 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 262251 states, 754332 steps, 492152 runs, 530 waiting, longest 49 steps, 8m40s, 52444 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 271450 states, 782394 steps, 511008 runs, 351 waiting, longest 49 steps, 9m0s, 54529 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 281040 states, 811420 steps, 530448 runs, 265 waiting, longest 49 steps, 9m20s, 56670 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 290089 states, 839592 steps, 549578 runs, 293 waiting, longest 49 steps, 9m40s, 58780 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 300153 states, 869747 steps, 569666 runs, 481 waiting, longest 49 steps, 10m0s, 61052 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 310127 states, 900462 steps, 590399 runs, 275 waiting, longest 49 steps, 10m20s, 63329 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 320846 states, 933512 steps, 612736 runs, 193 waiting, longest 49 steps, 10m40s, 65793 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 331088 states, 965600 steps, 634578 runs, 182 waiting, longest 49 steps, 11m0s, 68119 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 341581 states, 998998 steps, 657488 runs, 196 waiting, longest 49 steps, 11m20s, 70633 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 352331 states, 1032597 steps, 680336 runs, 357 waiting, longest 49 steps, 11m40s, 73004 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 363820 states, 1067067 steps, 703316 runs, 632 waiting, longest 49 steps, 12m0s, 75446 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 374671 states, 1100301 steps, 725707 runs, 408 waiting, longest 49 steps, 12m20s, 77814 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 385638 states, 1133709 steps, 748142 runs, 411 waiting, longest 49 steps, 12m40s, 80145 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 396041 states, 1165584 steps, 769607 runs, 442 waiting, longest 49 steps, 13m0s, 82432 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 406784 states, 1199754 steps, 793043 runs, 196 waiting, longest 49 steps, 13m20s, 84918 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 417691 states, 1234106 steps, 816479 runs, 239 waiting, longest 49 steps, 13m40s, 87408 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far another repository, PUBLIC#3130 then PUBLIC#4141: 428355 states, 1269045 steps, 840758 runs, 51 waiting, longest 49 steps, 14m0s, 90133 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS RESULT another repository, PUBLIC#3130 then PUBLIC#4141: 428557 states, 1269809 steps, 841283 runs, 0 waiting, longest 49 steps, 14m1s, 90202 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS COUNT another repository, PUBLIC#3130 then PUBLIC#4141: 4260639406503564288 orders
+PASS
+ORDERS SET ORDER_WORKERS=64 ORDER_TURNS=2 ORDER_EVENTS=1 ORDER_TOTAL=3 ORDER_FAILS=0 ORDER_ONLY="one file by branch"
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 11631 states, 29622 steps, 18064 runs, 245 waiting, longest 42 steps, 20s, 1825 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 24747 states, 62636 steps, 37951 runs, 682 waiting, longest 45 steps, 40s, 3800 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 36771 states, 96219 steps, 59524 runs, 409 waiting, longest 45 steps, 1m0s, 6046 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 47822 states, 127178 steps, 79429 runs, 480 waiting, longest 45 steps, 1m20s, 8130 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 57923 states, 155329 steps, 97466 runs, 408 waiting, longest 45 steps, 1m40s, 9961 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 68149 states, 184658 steps, 116589 runs, 114 waiting, longest 45 steps, 2m0s, 11972 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 79821 states, 218187 steps, 138427 runs, 521 waiting, longest 45 steps, 2m20s, 14269 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 90773 states, 249569 steps, 158867 runs, 758 waiting, longest 45 steps, 2m40s, 16465 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 100837 states, 279996 steps, 179233 runs, 364 waiting, longest 45 steps, 3m0s, 18707 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 111949 states, 309500 steps, 197624 runs, 682 waiting, longest 45 steps, 3m20s, 20665 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 121728 states, 337900 steps, 216252 runs, 778 waiting, longest 45 steps, 3m40s, 22683 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 132012 states, 369005 steps, 237067 runs, 472 waiting, longest 45 steps, 4m0s, 25025 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 141171 states, 397655 steps, 256558 runs, 608 waiting, longest 45 steps, 4m20s, 27113 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 150633 states, 426377 steps, 275818 runs, 408 waiting, longest 45 steps, 4m40s, 29241 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 160466 states, 456207 steps, 295824 runs, 289 waiting, longest 45 steps, 5m0s, 31536 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 171054 states, 487531 steps, 316559 runs, 494 waiting, longest 45 steps, 5m20s, 33660 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 179431 states, 514172 steps, 334819 runs, 393 waiting, longest 45 steps, 5m40s, 35652 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 188521 states, 543410 steps, 354966 runs, 297 waiting, longest 45 steps, 6m0s, 37815 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 199725 states, 576218 steps, 376571 runs, 344 waiting, longest 45 steps, 6m20s, 40149 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 211037 states, 609352 steps, 398394 runs, 515 waiting, longest 45 steps, 6m40s, 42509 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 220975 states, 639907 steps, 419013 runs, 387 waiting, longest 45 steps, 7m0s, 44711 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 231183 states, 671378 steps, 440272 runs, 311 waiting, longest 45 steps, 7m20s, 46976 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 241168 states, 701271 steps, 460184 runs, 375 waiting, longest 45 steps, 7m40s, 49162 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 250433 states, 730706 steps, 480343 runs, 529 waiting, longest 45 steps, 8m0s, 51402 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 260316 states, 761275 steps, 501038 runs, 315 waiting, longest 45 steps, 8m20s, 53659 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 270293 states, 792702 steps, 522501 runs, 294 waiting, longest 45 steps, 8m40s, 56104 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 281569 states, 827307 steps, 545821 runs, 863 waiting, longest 45 steps, 9m0s, 58668 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 292927 states, 860907 steps, 568074 runs, 735 waiting, longest 45 steps, 9m20s, 60987 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 303598 states, 894459 steps, 590938 runs, 414 waiting, longest 45 steps, 9m40s, 63399 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 314277 states, 927744 steps, 613556 runs, 394 waiting, longest 45 steps, 10m0s, 65873 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 325034 states, 960897 steps, 635942 runs, 247 waiting, longest 45 steps, 10m20s, 68231 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 335601 states, 994251 steps, 658740 runs, 301 waiting, longest 45 steps, 10m40s, 70686 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 347915 states, 1031688 steps, 683868 runs, 388 waiting, longest 45 steps, 11m0s, 73338 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS RESULT one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 356010 states, 1057906 steps, 701955 runs, 0 waiting, longest 45 steps, 11m14s, 75341 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS COUNT one file by branch and by commit, PUBLIC#3130 then PRIVATE#3130: 24440296997718646784 orders
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 11809 states, 29922 steps, 18176 runs, 302 waiting, longest 40 steps, 20s, 1855 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 24327 states, 64136 steps, 39867 runs, 647 waiting, longest 40 steps, 40s, 4102 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 37508 states, 98733 steps, 61299 runs, 720 waiting, longest 40 steps, 1m0s, 6339 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 48096 states, 128226 steps, 80198 runs, 363 waiting, longest 44 steps, 1m20s, 8272 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 59346 states, 159426 steps, 100140 runs, 350 waiting, longest 44 steps, 1m40s, 10430 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 68172 states, 185290 steps, 117186 runs, 520 waiting, longest 44 steps, 2m0s, 12241 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 78073 states, 213990 steps, 135983 runs, 421 waiting, longest 44 steps, 2m20s, 14210 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 88193 states, 243670 steps, 155547 runs, 345 waiting, longest 44 steps, 2m40s, 16266 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 98868 states, 274801 steps, 175995 runs, 259 waiting, longest 44 steps, 3m0s, 18506 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 109862 states, 305275 steps, 195479 runs, 470 waiting, longest 44 steps, 3m20s, 20576 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 120865 states, 336574 steps, 215770 runs, 325 waiting, longest 44 steps, 3m40s, 22703 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 131369 states, 367210 steps, 235901 runs, 310 waiting, longest 44 steps, 4m0s, 24977 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 141282 states, 397565 steps, 256360 runs, 175 waiting, longest 44 steps, 4m20s, 27215 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 152014 states, 429229 steps, 277276 runs, 501 waiting, longest 44 steps, 4m40s, 29438 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 161637 states, 458220 steps, 296652 runs, 179 waiting, longest 44 steps, 5m0s, 31609 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 170761 states, 487224 steps, 316535 runs, 603 waiting, longest 44 steps, 5m20s, 33639 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 180739 states, 517553 steps, 336893 runs, 322 waiting, longest 44 steps, 5m40s, 35894 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 190923 states, 548272 steps, 357415 runs, 309 waiting, longest 44 steps, 6m0s, 38195 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 201439 states, 579129 steps, 377765 runs, 444 waiting, longest 44 steps, 6m20s, 40410 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 211239 states, 609492 steps, 398312 runs, 433 waiting, longest 44 steps, 6m40s, 42639 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 219984 states, 638134 steps, 418216 runs, 178 waiting, longest 44 steps, 7m0s, 44731 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 230084 states, 669492 steps, 439476 runs, 190 waiting, longest 44 steps, 7m20s, 47013 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 240068 states, 700309 steps, 460303 runs, 250 waiting, longest 44 steps, 7m40s, 49253 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 250354 states, 732284 steps, 482008 runs, 212 waiting, longest 44 steps, 8m0s, 51648 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 261967 states, 766795 steps, 504906 runs, 186 waiting, longest 44 steps, 8m20s, 53987 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 272636 states, 799614 steps, 527062 runs, 211 waiting, longest 44 steps, 8m40s, 56455 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 283645 states, 834035 steps, 550481 runs, 185 waiting, longest 44 steps, 9m0s, 59064 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 294726 states, 867956 steps, 573313 runs, 336 waiting, longest 44 steps, 9m20s, 61557 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 304624 states, 899556 steps, 595009 runs, 209 waiting, longest 44 steps, 9m40s, 63919 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 315686 states, 933553 steps, 617948 runs, 330 waiting, longest 44 steps, 10m0s, 66371 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 326531 states, 966664 steps, 640210 runs, 387 waiting, longest 44 steps, 10m20s, 68675 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 337361 states, 1000930 steps, 663644 runs, 249 waiting, longest 44 steps, 10m40s, 71175 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS so far one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 349961 states, 1038391 steps, 688531 runs, 206 waiting, longest 44 steps, 11m0s, 73820 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS RESULT one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 359160 states, 1064793 steps, 705716 runs, 0 waiting, longest 44 steps, 11m13s, 75691 steps taken again, 0 of them led elsewhere, faults map[]
+ORDERS COUNT one file by branch and by commit, PRIVATE#3130 then PUBLIC#3130: 24056572713425666048 orders
+PASS
+dispatch api tests: the default logger writes to /work/tmp/dispatch-api-default-logger-11013307.log
+testdb: took 62 of 62 test connection slots on localhost:5432 after 22ms; slot key 7725926408315695147; -test.parallel 256 -> 61
+storetest: Open's template dispatch_shared_v1_bbd3d9d4af344580_a942b37ccfaf on localhost:5432 made in 2.847s
+storetest: the sweep of the databases that ended runs left ended (run befc8d29aa192e3f, pid 41818): 0 dropped, 0 kept, 0 failed
+write oracle: 4127592 commits checked, 0 misses
+storetest clones: n=128 wait_s=94.486 wait_max_s=1.546 create_s=11.426 create_max_s=0.290 open_s=1.783 in_progress_s=3.726 tests_s=844.888
+storetest: shared templates on localhost:5432 after this binary's tests: dispatch_shared_v1_bbd3d9d4af344580_a942b37ccfaf
+api: the /api/v2 refusal guard held 0 refusal bodies, 0 distinct, to their operations' documents in 0s
+UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration
+257 of the 258 mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached 2 routes:
+	DELETE /api/v1/artifacts/{id}
+	DELETE /api/v1/asks/{id}/followers/{session_id}
+	DELETE /api/v1/comments/{id}
+	DELETE /api/v1/comments/{id}/followers/{session_id}
+	DELETE /api/v1/issues/{key}/claim
+	DELETE /api/v1/me/agent-tokens/{id}
+	DELETE /api/v1/messages/{id}
+	DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}
+	DELETE /api/v1/projects/{key}/legion/daemon
+	DELETE /api/v1/projects/{key}/proven-sessions
+	DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}
+	DELETE /api/v2/artifacts/{id}
+	DELETE /api/v2/artifacts/{id}/subscribers/{session_id}
+	DELETE /api/v2/asks/{id}/followers/{session_id}
+	DELETE /api/v2/comments/{id}
+	DELETE /api/v2/comments/{id}/followers/{session_id}
+	DELETE /api/v2/credential-grants/{id}
+	DELETE /api/v2/issues/{key}/check-in
+	DELETE /api/v2/issues/{key}/claim
+	DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}
+	DELETE /api/v2/issues/{key}/subscribers/{session_id}
+	DELETE /api/v2/machine-logins/{id}
+	DELETE /api/v2/me/agent-tokens/{id}
+	DELETE /api/v2/me/github-account
+	DELETE /api/v2/me/push-subscriptions/{id}
+	DELETE /api/v2/me/signins/{id}
+	DELETE /api/v2/messages/{id}
+	DELETE /api/v2/priorities/{id}
+	DELETE /api/v2/projects/{key}/access/persons/{email}
+	DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}
+	DELETE /api/v2/projects/{key}/legion/daemon
+	DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}
+	DELETE /api/v2/settings/new-issue
+	DELETE /api/v2/tokens/{id}
+	PATCH /api/internal/search-records/{id}
+	PATCH /api/v1/artifacts/{id}
+	PATCH /api/v1/comments/{id}
+	PATCH /api/v1/issues/{key}
+	PATCH /api/v1/me/agent-tokens/{id}
+	PATCH /api/v1/messages/{id}
+	PATCH /api/v1/priorities/{id}
+	PATCH /api/v2/artifacts/{id}
+	PATCH /api/v2/comments/{id}
+	PATCH /api/v2/issues/{key}
+	PATCH /api/v2/me/agent-tokens/{id}
+	PATCH /api/v2/me/marks
+	PATCH /api/v2/me/marks/{kind}/{id}
+	PATCH /api/v2/messages/{id}
+	PATCH /api/v2/priorities/{id}
+	PATCH /api/v2/projects/{key}
+	POST /api/internal/projects/{key}/outages
+	POST /api/v1/agents/{session_id}/artifacts
+	POST /api/v1/agents/{session_id}/interrupts
+	POST /api/v1/agents/{session_id}/messages
+	POST /api/v1/artifacts/{id}/approval-requests
+	POST /api/v1/artifacts/{id}/asks
+	POST /api/v1/artifacts/{id}/blocks/{block_id}/keep
+	POST /api/v1/artifacts/{id}/comments
+	POST /api/v1/artifacts/{id}/plan-reviews
+	POST /api/v1/artifacts/{id}/restores
+	POST /api/v1/artifacts/{id}/reviews
+	POST /api/v1/artifacts/{id}/versions
+	POST /api/v1/artifacts/{id}/versions/{number}/reviews
+	POST /api/v1/asks/{id}/answer
+	POST /api/v1/asks/{id}/decline
+	POST /api/v1/asks/{id}/resolve
+	POST /api/v1/broadcasts
+	POST /api/v1/comments/{id}/accept
+	POST /api/v1/comments/{id}/deliveries
+	POST /api/v1/comments/{id}/reject
+	POST /api/v1/comments/{id}/reopen
+	POST /api/v1/comments/{id}/reply
+	POST /api/v1/comments/{id}/resolve
+	POST /api/v1/credential-grants/{id}/revoke
+	POST /api/v1/credential-requests/machine-lookup
+	POST /api/v1/credential-requests/{id}/approve
+	POST /api/v1/credential-requests/{id}/deny
+	POST /api/v1/credential-requests/{id}/dismiss
+	POST /api/v1/delivery-rank
+	POST /api/v1/issues
+	POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert
+	POST /api/v1/issues/{key}/artifacts/{slug}/versions
+	POST /api/v1/issues/{key}/asks
+	POST /api/v1/issues/{key}/claim
+	POST /api/v1/issues/{key}/comments
+	POST /api/v1/issues/{key}/constraints
+	POST /api/v1/issues/{key}/handoffs/{phase}
+	POST /api/v1/issues/{key}/lenses
+	POST /api/v1/issues/{key}/messages
+	POST /api/v1/issues/{key}/nodes/{id}/findings
+	POST /api/v1/issues/{key}/nodes/{id}/pointers
+	POST /api/v1/issues/{key}/nodes/{id}/settle
+	POST /api/v1/issues/{key}/nodes/{id}/state
+	POST /api/v1/issues/{key}/result-carries
+	POST /api/v1/issues/{key}/result-carries/dry-run
+	POST /api/v1/issues/{key}/results
+	POST /api/v1/issues/{key}/results/dry-run
+	POST /api/v1/issues/{key}/risks
+	POST /api/v1/issues/{key}/status-change
+	POST /api/v1/markdown/file-round-trip
+	POST /api/v1/markdown/round-trip
+	POST /api/v1/me/agent-tokens
+	POST /api/v1/me/inbox/dismiss
+	POST /api/v1/me/inbox/dismiss-by-type
+	POST /api/v1/me/inbox/read
+	POST /api/v1/me/inbox/read-by-type
+	POST /api/v1/messages/{id}/deliveries
+	POST /api/v1/messages/{id}/deliveries/{attempt}/accept
+	POST /api/v1/messages/{id}/reply
+	POST /api/v1/priorities
+	POST /api/v1/projects/{key}/architecture-source/sync
+	POST /api/v1/projects/{key}/architecture-sources/sync
+	POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync
+	POST /api/v1/projects/{key}/artifacts/{slug}/versions
+	POST /api/v1/projects/{key}/delivery-rank
+	POST /api/v1/projects/{key}/related
+	POST /api/v1/projects/{key}/results
+	POST /api/v1/results/{id}/retract
+	POST /api/v1/search-records/{id}/opened-hits
+	POST /api/v2/agents/{session_id}/artifacts
+	POST /api/v2/agents/{session_id}/interrupts
+	POST /api/v2/agents/{session_id}/meslegion-remote-test: 20:33:17Z +3179s the test command exited 0
+legion-remote-test: 20:33:17Z +3179s --artifacts: /work/out/orders packed, 7730 bytes, sha256 a41f0c8eb1c22707b54e10c5e5d7662ff6794bd28702aeff2a32ef40372a1ff9
+legion-remote-test: 20:33:17Z +3179s --artifacts: stored as gs://theorem-build-io-us-central1/results/legion/20270101T193405Z-2c3ff9f844d2-4a14/artifacts.tar.gz, generation 1798835597713324, sha256 a41f0c8eb1c22707b54e10c5e5d7662ff6794bd28702aeff2a32ef40372a1ff9
+legion-remote-test: usage: 3099 s, mean 18.87 cores, busiest minute 19.94 cores, memory peak 8.77 GiB (the test container cgroup), anon 7.66 GiB, file 7.88 GiB at the memory peak, PostgreSQL data peak 3.56 GiB of its 8Gi memory-backed volume
+legion-remote-test: 20:33:18Z +3180s disk: /work/src 1.1G, /work/gopath 1.2G, /work/gocache 4.6G, /work/tmp 276K, /work/home 76K, /work/cache 4.0K, 
+legion-remote-test: 20:33:44Z +3206s go cache: not stored: gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz no longer matches generation 1798832461681769; a prior upload attempt may already have succeeded
+legion-remote-test: 20:33:45Z +3207s pod legion-rt-mgd9k-fm72d ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+legion-remote-test: 20:33:45Z +3207s log copied to gs://theorem-build-io/out/legion/20270101T193405Z-2c3ff9f844d2-4a14/pod.log

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A secrets broker that has no connection to a set of NATS servers over which it cuts connections now tries once in two seconds.
-  Before, it tried about five times a second while the servers refused it.
-  A connection whose right has ended is gone within ten seconds once the servers take sign-ins again, also where the broker's last try before that hung.
-  The broker now warns, once for each name, when its sign-in lands on a server that `BROKER_NATS_SERVER_NAMES` or `BROKER_NATIVE_NATS_SERVER_NAMES` lacks.
-time: 2027-01-01T16:00:00Z
-custom:
-  Issue: INFRA-9351

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A legacy move (`POST /api/v2/session-moves/assign` with `legacy_source_sandbox_uid`) whose source session still has an Envoy registration is now refused `409 SESSION_MOVE_SOURCE_REGISTERED`, not `503 ENVOY_UNAVAILABLE`, so the watch and an operator can tell a source the listener still holds a registry entry for (live, unresponsive or gone but not yet removed) from a listener that did not answer. Repeat the same assignment once the listener removes that entry. `503 ENVOY_UNAVAILABLE` still means that Dispatch read no usable stopped registration.
-  The listener now answers its Dispatch-only stopped-move views (`GET /v1/registry/<id>?view=stopped-move-registration` and `view=stopped-move-owner`) for a session it still holds a registry entry for with `409` and the code `still_registered`, where it answered `404`. Dispatch's refusals of a regular move are unchanged. Until the listener runs this build, Dispatch still answers that case `503 ENVOY_UNAVAILABLE`.
-  A broker that reads the legacy account from `BROKER_LEGACY_SESSION_MOVE_ACCOUNT` ends the old pod's broker tokens under the session name when the person's pod takes it. An older broker leaves the old pod's access token active after the move until it expires (`BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default).
-time: 2026-12-27T22:50:59Z
-custom:
-  Issue: INFRA-9191

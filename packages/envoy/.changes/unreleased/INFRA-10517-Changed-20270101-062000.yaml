@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch now keeps, for good, its record of the sessions and roles that a comment's event goes to, and why, whoever wrote the comment. `published_destinations` still says which copies arrived. Until now it deleted most of these rows of `event_recipients` a day and an hour after the event.
-  A session that Dispatch names late, because its copy arrived after the event was recorded as sent, now gets its row for an agent's comment too.
-  Migration `20270101061117_event_recipients_comment_id` adds the column `comment_id` to `event_recipients`. The database writes the comment's id into it, for the build before this release too, and keeps each row that has one while its event stands. `20270101061119_event_recipients_comment_id_fill` fills the rows that would otherwise be deleted, and `20270101061121_event_recipients_deletable` adds the index by which the maintenance pass finds the rows it still deletes.
-  An operator does nothing.
-time: 2027-01-01T06:20:00Z
-custom:
-  Issue: INFRA-10517

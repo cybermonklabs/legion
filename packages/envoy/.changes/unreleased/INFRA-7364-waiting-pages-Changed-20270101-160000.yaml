@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  A page whose document needs space that other documents take while they load waits up to 45
-  seconds for it, in place of 20, before it is told that Dispatch is busy. Once the server
-  stops, a page that waits gets its 503 at once and loads nothing.
-time: 2027-01-01T16:00:00Z
-custom:
-  Issue: INFRA-7364

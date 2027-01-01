@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An issue's history reads a handoff's fields as it comes near the view of the box that scrolls the history now. Before, after the box that held the history stopped scrolling, the history kept watching that box, so the fields of a handoff the reader scrolled to were not read.
-time: 2026-12-31T08:49:55Z
-custom:
-  Issue: INFRA-6758

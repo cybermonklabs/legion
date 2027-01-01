@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Daemon API contract 20261231151204 `actor-delete`: the operator's
-  `POST /legion/v1/operator/actors/delete`, which deletes a rescued issue's actor. No other HTTP
-  shape moves.
-time: 2026-12-31T15:12:04Z
-custom:
-  Issue: INFRA-9380

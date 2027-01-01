@@ -1,2 +1,0 @@
-v2 problem v2 CHECK_IN_OTHER_SESSION 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#check_in_other_session","title":"Forbidden","status":403,"detail":"m","code":"CHECK_IN_OTHER_SESSION","error":"m"}
-v2 v2 CHECK_IN_OTHER_SESSION 403, v1 none	403	application/json	{}	{"code":"CHECK_IN_OTHER_SESSION","error":"m"}

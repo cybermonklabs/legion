@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Dispatch can read the conversation of an agent that Legion's launcher runs over the Agent Client Protocol, and show it in the live view that every agent has: text, reasoning, tools and their results, pictures, the to-do list, subagents, summaries, and earlier turns. An agent that nobody serves over the protocol keeps the stream of its Envoy plugin. No deployment uses it yet.
-time: 2026-12-30T06:49:49Z
-custom:
-  Issue: INFRA-8609

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-    When a child closes as cancelled, the daemon now gives the agents it stops the reason
-    "<key> was cancelled", not "<key> was cancelled by its managing parent". A person can
-    now also cancel an issue with a reason, so the old text could name the wrong actor.
-time: 2026-12-31T13:47:51Z
-custom:
-    Issue: SAMI-1

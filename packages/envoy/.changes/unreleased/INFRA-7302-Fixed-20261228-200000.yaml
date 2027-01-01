@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A keyword search at a past time finds its page in the snapshot in which it read its caller's
-  access. It read each in a snapshot of its own, so a caller who lost a project between the two
-  could be shown what was written in that project after the loss.
-time: 2026-12-28T20:00:00Z
-custom:
-  Issue: INFRA-7302

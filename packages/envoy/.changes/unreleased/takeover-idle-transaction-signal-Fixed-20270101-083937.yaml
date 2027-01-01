@@ -1,5 +1,0 @@
-kind: Fixed
-body: A `worker` process that takes the events outbox from a process whose hold lapsed ends each of that process's idle transactions from before the lapse, also at the moment its backend wakes to handle a signal, such as one that another session's `DROP DATABASE` or catalog change sends. It read an idle transaction by its wait event alone, which is empty for that moment, so it could leave the transaction and its locks to the 15-second idle limit.
-time: 2027-01-01T08:39:37Z
-custom:
-  Issue: takeover-idle-transaction-signal

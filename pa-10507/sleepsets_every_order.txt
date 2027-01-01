@@ -1,0 +1,748 @@
+//go:build testhooks
+
+package github_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// The steps of a read. Each name is where the read stands still until the search lets it go on.
+const (
+	stepStart   = "start"   // the request: its evidence, the stored file, and the evidence before the claim
+	stepClaim   = "claim"   // the stored answer's time, the claim, and the stored file again
+	stepLook    = "look"    // the evidence after the claim, with the generation
+	stepAsk     = "ask"     // GitHub decides its answer
+	stepFail    = "ask!"    // GitHub fails
+	stepPublish = "publish" // the answer arrives and is stored
+	stepCheck   = "check"   // the evidence before the lines are answered
+	stepRetry   = "retry"   // a read that lost its claim looks again
+	stepTurn    = "turn"    // the repository changes its visibility
+	stepEvent   = "event"   // an event ends the evidence
+	stepLapse   = "lapse"   // the claims lapse, as those of a process that died
+)
+
+const (
+	actorTurn = 3 + iota
+	actorEvent
+	actorLapse
+)
+
+type orderAction struct {
+	actor int
+	step  string
+}
+
+func (a orderAction) String() string {
+	if a.actor < 3 {
+		return string(rune('A'+a.actor)) + "." + a.step
+	}
+	return a.step
+}
+
+type orderKey struct{}
+
+type orderStop struct {
+	step     string
+	response *httptest.ResponseRecorder
+}
+
+type orderRead struct {
+	index    int
+	stops    chan orderStop
+	resume   chan string
+	free     atomic.Bool
+	mu       sync.Mutex
+	next     string
+	at       string
+	running  bool
+	done     bool
+	asks     int
+	rechecks bool
+	failed   bool
+	refused  bool
+	judged   int
+	waits    string
+	answer   *orderAnswer
+	response *httptest.ResponseRecorder
+}
+
+func (r *orderRead) park(step string) string {
+	if r.free.Load() {
+		return step
+	}
+	r.stops <- orderStop{step: step}
+	return <-r.resume
+}
+
+func (r *orderRead) sees(sql string) {
+	switch {
+	case strings.Contains(sql, "insert into github_repository_generations"):
+		r.park(stepClaim)
+		r.expect(stepLook)
+	case strings.Contains(sql, "left join github_reader_proofs"):
+		if orderRouteAsks() {
+			r.judged++
+			r.expect("")
+			if r.judged > 1 {
+				r.park(stepCheck)
+			}
+			return
+		}
+		r.mu.Lock()
+		next := r.next
+		r.next = ""
+		r.mu.Unlock()
+		if next != "" {
+			r.park(next)
+		}
+	}
+}
+
+// orderRouteAsks says whether the route itself reads the evidence, before the read or before its answer.
+func orderRouteAsks() bool {
+	var callers [64]uintptr
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers[:])])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.Function, ".snippetAuthority") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+func (r *orderRead) expect(step string) {
+	r.mu.Lock()
+	r.next = step
+	r.mu.Unlock()
+}
+
+type orderTracer struct{}
+
+func (orderTracer) see(ctx context.Context, sql string) {
+	if read, ok := ctx.Value(orderKey{}).(*orderRead); ok {
+		read.sees(sql)
+	}
+}
+func (o orderTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	o.see(ctx, data.SQL)
+	return ctx
+}
+func (orderTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (o orderTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		o.see(ctx, query.SQL)
+	}
+	return ctx
+}
+func (orderTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (orderTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+type orderAnswer struct {
+	read       int
+	seq        int
+	visibility string
+	stored     bool
+}
+
+type orderState struct {
+	id         int64
+	visibility string
+}
+
+func (s orderState) String() string { return fmt.Sprintf("%s#%d", s.visibility, s.id) }
+
+type orderPlan struct {
+	name   string
+	states [2]orderState
+	warm   bool // the process of the third read holds its file, and the evidence behind it has ended
+	people [3]string
+	refs   [3]string
+	paths  [3]string
+	alike  [3]bool // read i is the same as read i-1, so it starts after it
+	turns  int
+	events int
+	lapses int
+	fails  int
+	total  int // turns and events together
+}
+
+func (p orderPlan) key(read *orderRead, recheck bool) string {
+	if recheck {
+		return "recheck"
+	}
+	return p.refs[read.index] + "/" + p.paths[read.index]
+}
+
+type orderRig struct {
+	plan     orderPlan
+	database *store.Store
+	handlers [3]http.Handler
+	reading  [3]atomic.Pointer[orderRead]
+	mu       sync.Mutex
+	truth    int
+	seq      int
+	answers  []*orderAnswer
+	run      int
+	sample   *rand.Rand
+}
+
+func newOrderRig(t *testing.T, plan orderPlan) *orderRig {
+	t.Helper()
+	rig := &orderRig{plan: plan, database: storetest.Open(t)}
+	var first http.Handler
+	for i := range rig.handlers {
+		base := githubtest.Server(t, githubtest.Spec{Handle: rig.gitHub(t, i)})
+		person := &snippetPrincipalIdentity{header: apitest.HeaderIdentity(rig.database)}
+		handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+			Store: rig.database, App: &auth.AppConfig{ClientID: "Iv1.authority", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: base,
+			Identity: person, TestHooks: true, GithubOAuth: githuboauth.New("Iv1.authority", "not-a-secret", base, base),
+			Metrics: metrics.New(), Tracer: orderTracer{},
+		})
+		*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(served)) = func(key string) {
+			read := rig.reading[i].Load()
+			read.expect("")
+			read.waits = dispatchgithub.SnippetClaimPrefix + dispatchgithub.CacheKey(key)
+			read.park(stepRetry)
+		}
+		rig.handlers[i] = handler
+		if first == nil {
+			first = handler
+		}
+	}
+	created := apitest.DispatchRequest(t, first, http.MethodPost, "/api/v1/projects", map[string]string{"key": "AUTH", "name": "Authority"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", created.Code, created.Body.String())
+	}
+	apitest.SeedExec(t, rig.database, "repository filter", `update projects set default_repo = $1 where key = 'AUTH'`, apitest.SnippetRepository)
+	links := &snippetAuthorityRig{database: rig.database}
+	links.Connect(t, "alice", 10)
+	links.Connect(t, "bob", 11)
+	return rig
+}
+
+func (rig *orderRig) gitHub(t *testing.T, server int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/installation"):
+			fmt.Fprintf(w, `{"id":%d,"permissions":{"contents":"read"}}`, 77+server)
+		case strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"ghs_authority","expires_at":%q}`, time.Now().Add(24*time.Hour).Format(time.RFC3339))
+		case r.URL.Path == "/graphql":
+			var query struct {
+				Variables map[string]string `json:"variables"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&query); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			read := rig.reading[server].Load()
+			fail := read.park(stepAsk) == stepFail
+			rig.mu.Lock()
+			state := rig.plan.states[rig.truth]
+			rig.seq++
+			refused := strings.HasSuffix(r.Header.Get("Authorization"), "ghu_bob") && state.visibility != "PUBLIC"
+			switch {
+			case fail:
+				read.failed = true
+			case refused:
+				read.refused = true
+			default:
+				read.answer = &orderAnswer{read: server, seq: rig.seq, visibility: state.visibility}
+				rig.answers = append(rig.answers, read.answer)
+			}
+			rig.mu.Unlock()
+			read.park(stepPublish)
+			if fail {
+				fmt.Fprint(w, `{"data":null,"errors":[{"type":"INTERNAL","message":"GitHub fails"}]}`)
+				return
+			}
+			if refused {
+				fmt.Fprint(w, `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"]}]}`)
+				return
+			}
+			found := map[string]any{"databaseId": state.id, "visibility": state.visibility}
+			for index := 0; ; index++ {
+				ref, ok := query.Variables[fmt.Sprint("e", index)]
+				if !ok {
+					break
+				}
+				if ref == "main" {
+					ref = apitest.SnippetBranchHead
+				}
+				found[fmt.Sprint("c", index)] = map[string]any{"oid": ref, "file": map[string]any{"object": map[string]any{
+					"byteSize": len(apitest.SnippetLines(12)), "text": apitest.SnippetLines(12), "isBinary": false, "isTruncated": false,
+				}}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": found}})
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}
+}
+
+type orderFault struct {
+	kind  string
+	trace []orderAction
+}
+
+type orderResult struct {
+	faults    []orderFault
+	branches  [][]orderAction // orders that this run did not take
+	redundant bool
+	depth     int
+	weight    float64 // in a sample, how many orders this random one stands for
+}
+
+// independent says whether two steps do the same in either order, so that only one order needs a run.
+func (rig *orderRig) independent(reads []*orderRead, a, b orderAction) bool {
+	if a.actor == b.actor {
+		return false
+	}
+	pair := []string{a.step, b.step}
+	slices.Sort(pair)
+	sameKey := func() bool {
+		first, second := reads[a.actor], reads[b.actor]
+		return first.rechecks && second.rechecks || rig.plan.key(first, first.rechecks) == rig.plan.key(second, second.rechecks)
+	}
+	switch strings.Join(pair, "+") {
+	case "publish+start", "claim+publish", "look+publish", "publish+publish", "check+publish", "publish+retry",
+		"event+start", "event+look", "event+publish", "check+event", "event+retry",
+		"claim+claim", "claim+retry", "look+retry", "lapse+publish", "claim+lapse", "lapse+retry",
+		"ask+turn", "ask!+ask!":
+		return false
+	case "event+turn":
+		return rig.plan.total >= rig.plan.turns+rig.plan.events
+	case "claim+look":
+		return !sameKey()
+	}
+	return true
+}
+
+// try runs one order: the steps of prefix, then the first step that is possible each time.
+func (rig *orderRig) try(t *testing.T, prefix []orderAction) (result orderResult) {
+	rig.run++
+	ctx := t.Context()
+	began := time.Now()
+	for _, sql := range []string{`delete from github_repository_visibility`, `delete from github_reader_proofs`, `delete from github_repository_generations`,
+		`delete from github_snippet_refs`, `delete from github_snippet_files`, `delete from duty_holds where name like 'github-read:%'`} {
+		if _, err := rig.database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("clear the store: %v", err)
+		}
+	}
+	rig.truth, rig.seq, rig.answers = 0, 0, nil
+	path := func(i int) string { return fmt.Sprintf("r%d/%s", rig.run, rig.plan.paths[i]) }
+	request := func(read *orderRead) *http.Request {
+		request := apitest.NewDispatchRequest(t, http.MethodGet,
+			apitest.SnippetTarget(apitest.SnippetRepository, rig.plan.refs[read.index], path(read.index), 10, 12), nil, rig.plan.people[read.index])
+		return request.WithContext(context.WithValue(request.Context(), orderKey{}, read))
+	}
+	endEvidence := func() {
+		if _, err := rig.database.Pool.Exec(ctx, `update github_repository_generations set generation = generation + 1`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rig.plan.warm {
+		read := &orderRead{index: 2}
+		read.free.Store(true)
+		rig.reading[2].Store(read)
+		rig.handlers[2].ServeHTTP(httptest.NewRecorder(), request(read))
+		if len(rig.answers) != 1 {
+			t.Fatalf("the read before the order asked GitHub %d times, want once", len(rig.answers))
+		}
+		rig.answers = nil
+		endEvidence()
+	}
+	reads := make([]*orderRead, 3)
+	for i := range reads {
+		reads[i] = &orderRead{index: i, at: stepStart, stops: make(chan orderStop, 1), resume: make(chan string, 1)}
+		rig.reading[i].Store(reads[i])
+	}
+	var trace []orderAction
+	fault := func(kind string) {
+		result.faults = append(result.faults, orderFault{kind: kind, trace: slices.Clone(trace)})
+	}
+	latest := func() *orderAnswer {
+		var last *orderAnswer
+		for _, answer := range rig.answers {
+			if answer.stored && (last == nil || answer.seq > last.seq) {
+				last = answer
+			}
+		}
+		return last
+	}
+	turns, events, lapses, fails, asked, looked := 0, 0, 0, 0, false, false
+	claimed := func(name string) (held bool) {
+		if err := rig.database.Pool.QueryRow(ctx, `select exists (select from duty_holds where name like $1 and expires_at > clock_timestamp())`, name).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	wait := func(read *orderRead) {
+		select {
+		case stop := <-read.stops:
+			read.at, read.response = stop.step, stop.response
+			read.done = stop.response != nil
+		case <-time.After(40 * time.Second):
+			t.Fatalf("read %d does not stop after %v", read.index, trace)
+		}
+	}
+	finish := func() {
+		for _, read := range reads {
+			read.free.Store(true)
+		}
+		for _, read := range reads {
+			if read.running && !read.done {
+				read.resume <- read.at
+			}
+		}
+		for _, read := range reads {
+			for read.running && !read.done {
+				wait(read)
+			}
+		}
+	}
+	defer finish()
+
+	var sleeping []orderAction
+	result.weight = 1
+	for depth := 0; ; depth++ {
+		if depth > 400 {
+			fault("the reads do not end")
+			return result
+		}
+		var possible []orderAction
+		left := 0
+		for i, read := range reads {
+			if read.done {
+				continue
+			}
+			left++
+			if read.at == stepStart && rig.plan.alike[i] && !reads[i-1].running {
+				continue
+			}
+			if read.at == stepRetry && claimed(read.waits) {
+				continue
+			}
+			possible = append(possible, orderAction{i, read.at})
+			if read.at == stepAsk && fails < rig.plan.fails {
+				possible = append(possible, orderAction{i, stepFail})
+			}
+		}
+		if left == 0 {
+			result.depth = depth
+			if time.Since(began) > 5*time.Second {
+				fault("0: the order took longer than 5 seconds, so a request may have timed out")
+			}
+			return result
+		}
+		if turns < rig.plan.turns && turns+events < rig.plan.total && asked {
+			possible = append(possible, orderAction{actorTurn, stepTurn})
+		}
+		if events < rig.plan.events && turns+events < rig.plan.total && looked {
+			possible = append(possible, orderAction{actorEvent, stepEvent})
+		}
+		if lapses < rig.plan.lapses && claimed("github-read:%") {
+			possible = append(possible, orderAction{actorLapse, stepLapse})
+		}
+		open := slices.DeleteFunc(slices.Clone(possible), func(a orderAction) bool { return slices.Contains(sleeping, a) })
+		if len(open) == 0 {
+			result.redundant = true
+			return result
+		}
+		chosen := open[0]
+		if depth < len(prefix) {
+			chosen = prefix[depth]
+			if !slices.Contains(open, chosen) {
+				t.Fatalf("the order %v cannot be run again: %v is not possible after %v, only %v", prefix, chosen, trace, open)
+			}
+		} else if rig.sample != nil {
+			chosen = open[rig.sample.IntN(len(open))]
+			result.weight *= float64(len(open))
+		} else {
+			for _, other := range open[1:] {
+				result.branches = append(result.branches, append(slices.Clone(trace), other))
+			}
+		}
+		earlier := slices.Concat(sleeping, open[:slices.Index(open, chosen)])
+		sleeping = slices.DeleteFunc(earlier, func(a orderAction) bool { return !rig.independent(reads, a, chosen) })
+		trace = append(trace, chosen)
+
+		switch chosen.step {
+		case stepTurn:
+			turns++
+			asked = false
+			rig.mu.Lock()
+			rig.truth = 1 - rig.truth
+			rig.mu.Unlock()
+			continue
+		case stepEvent:
+			events++
+			looked = false
+			endEvidence()
+			continue
+		case stepLapse:
+			lapses++
+			if _, err := rig.database.Pool.Exec(ctx, `update duty_holds set expires_at = now() where name like 'github-read:%'`); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		read := reads[chosen.actor]
+		switch chosen.step {
+		case stepStart:
+			read.running = true
+			go func() {
+				response := httptest.NewRecorder()
+				rig.handlers[read.index].ServeHTTP(response, request(read))
+				read.stops <- orderStop{response: response}
+			}()
+		case stepFail:
+			fails++
+			read.resume <- chosen.step
+		case stepAsk:
+			asked = true
+			read.resume <- chosen.step
+		case stepLook:
+			looked = true
+			read.resume <- chosen.step
+		default:
+			read.resume <- chosen.step
+		}
+		answer := read.answer
+		wait(read)
+		switch chosen.step {
+		case stepPublish:
+			if answer != nil {
+				answer.stored = true
+				read.answer = nil
+			}
+		case stepCheck:
+			read.rechecks = true
+		}
+		last := latest()
+		if chosen.step == stepPublish && last != nil && last.visibility != "PUBLIC" {
+			authority, err := dispatchgithub.Authority(ctx, rig.database.Pool, apitest.SnippetRepository, dispatchgithub.Reader{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verdict, _ := dispatchgithub.Judge(authority.State); verdict == dispatchgithub.Serve {
+				kind := "2: the store serves everyone although the newest answer is private"
+				commit := rig.plan.refs[last.read]
+				if commit == "main" {
+					commit = apitest.SnippetBranchHead
+				}
+				_, held, err := dispatchgithub.FileForNobody(ctx, rig.database.Pool, apitest.SnippetRepository, commit, path(last.read))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if held {
+					kind = "1: the store serves everyone the file of a read that learned private"
+				}
+				fault(kind)
+			}
+		}
+		if read.done {
+			var body struct {
+				Snippet *struct{ Lines []string }
+			}
+			if err := json.Unmarshal(read.response.Body.Bytes(), &body); err != nil || read.response.Code != http.StatusOK {
+				fault(fmt.Sprintf("the route answers %d %s", read.response.Code, read.response.Body))
+				continue
+			}
+			linked := rig.plan.people[read.index] == "alice"
+			switch {
+			case body.Snippet != nil && !linked && last != nil && last.visibility != "PUBLIC":
+				fault("1: a reader without access gets lines although the newest answer is private")
+			case body.Snippet == nil && !read.failed && !read.refused && (linked || last != nil && last.visibility == "PUBLIC"):
+				fault("3: a reader who may have the lines gets nothing")
+			}
+		}
+	}
+}
+
+func orderPlans() []orderPlan {
+	number := func(name string, otherwise int) int {
+		if value, err := strconv.Atoi(os.Getenv(name)); err == nil {
+			return value
+		}
+		return otherwise
+	}
+	turns, events, fails, total := number("ORDER_TURNS", 2), number("ORDER_EVENTS", 1), number("ORDER_FAILS", 1), number("ORDER_TOTAL", 2)
+	anyone := [3]string{"carol", "dave", "erin"}
+	commit, branch := apitest.SnippetCommit, apitest.SnippetBranchHead
+	commits, files := [3]string{commit, commit, commit}, [3]string{"a.go", "b.go", "c.go"}
+	same := [3]string{"a.go", "a.go", "c.go"}
+	public, private := orderState{3130, "PUBLIC"}, orderState{3130, "PRIVATE"}
+	otherPublic, otherPrivate := orderState{4141, "PUBLIC"}, orderState{4141, "PRIVATE"}
+	turn := [][2]orderState{{public, private}, {private, public}}
+	var plans []orderPlan
+	add := func(states [][2]orderState, plan orderPlan) {
+		for _, pair := range states {
+			plan.states, plan.turns, plan.total = pair, turns, total
+			if plan.lapses == 0 {
+				plan.events, plan.fails = events, fails
+			}
+			plans = append(plans, plan)
+		}
+	}
+	add(turn, orderPlan{name: "three files", people: anyone, refs: commits, paths: files, alike: [3]bool{false, true, true}})
+	add(turn, orderPlan{name: "one file by branch and by commit", people: anyone, refs: [3]string{"main", branch, commit}, paths: same})
+	add(turn, orderPlan{name: "one file twice, claims lapse", people: anyone, refs: commits, paths: same, alike: [3]bool{false, true, false}, lapses: 1})
+	add(turn, orderPlan{name: "one reader with access", people: [3]string{"alice", "dave", "erin"}, refs: commits, paths: files, alike: [3]bool{false, false, true}})
+	add(turn, orderPlan{name: "a linked reader with access and one without", people: [3]string{"alice", "bob", "erin"}, refs: commits, paths: files})
+	add(turn, orderPlan{name: "the file in the memory of a process", people: anyone, refs: commits, paths: files, alike: [3]bool{false, true, false}, warm: true})
+	add([][2]orderState{{public, otherPublic}}, orderPlan{name: "another repository", people: anyone, refs: commits, paths: files, alike: [3]bool{false, true, true}})
+	add([][2]orderState{{public, otherPrivate}, {private, otherPublic}}, orderPlan{name: "another repository, one reader with access", people: [3]string{"alice", "dave", "erin"}, refs: commits, paths: files, alike: [3]bool{false, false, true}})
+	return plans
+}
+
+func TestEveryOrderOfThreeOverlappingReads(t *testing.T) {
+	workers := runtime.GOMAXPROCS(0)
+	if value, err := strconv.Atoi(os.Getenv("ORDER_WORKERS")); err == nil {
+		workers = value
+	}
+	limit := 1 << 62
+	if value, err := strconv.Atoi(os.Getenv("ORDER_LIMIT")); err == nil {
+		limit = value
+	}
+	samples, _ := strconv.Atoi(os.Getenv("ORDER_SAMPLE"))
+	for _, plan := range orderPlans() {
+		{
+			name := fmt.Sprintf("%s, %v then %v", plan.name, plan.states[0], plan.states[1])
+			if only := os.Getenv("ORDER_ONLY"); only != "" && !strings.Contains(name, only) {
+				continue
+			}
+			t.Run(name, func(t *testing.T) {
+				var mu sync.Mutex
+				more := sync.NewCond(&mu)
+				stack := make([][]orderAction, max(1, samples))
+				weight := 0.0
+				busy, orders, redundant, deepest := 0, 0, 0, 0
+				kinds := map[string]int{}
+				shortest := map[string][]orderAction{}
+				began := time.Now()
+				report := func(what string) {
+					fmt.Printf("ORDERS %s %s: %d orders, %d repeated runs, %d waiting, %d running, longest %d steps, %v, faults %v\n",
+						what, name, orders, redundant, len(stack), busy, deepest, time.Since(began).Round(time.Second), kinds)
+				}
+				ended := make(chan struct{})
+				go func() {
+					for tick := time.NewTicker(20 * time.Second); ; {
+						select {
+						case <-ended:
+							return
+						case <-tick.C:
+							mu.Lock()
+							report("so far")
+							mu.Unlock()
+						}
+					}
+				}()
+				t.Run("workers", func(t *testing.T) {
+					for w := range workers {
+						t.Run(strconv.Itoa(w), func(t *testing.T) {
+							t.Parallel()
+							rig := newOrderRig(t, plan)
+							if samples > 0 {
+								rig.sample = rand.New(rand.NewPCG(uint64(w), 10507))
+							}
+							for {
+								mu.Lock()
+								for len(stack) == 0 && busy > 0 {
+									more.Wait()
+								}
+								if len(stack) == 0 || orders >= limit || t.Failed() {
+									more.Broadcast()
+									mu.Unlock()
+									return
+								}
+								prefix := stack[len(stack)-1]
+								stack = stack[:len(stack)-1]
+								busy++
+								mu.Unlock()
+								ended := false
+								defer func() {
+									if !ended {
+										mu.Lock()
+										busy--
+										stack = nil
+										more.Broadcast()
+										mu.Unlock()
+									}
+								}()
+								result := rig.try(t, prefix)
+								ended = true
+								mu.Lock()
+								busy--
+								stack = append(stack, result.branches...)
+								if result.redundant {
+									redundant++
+								} else {
+									orders++
+									weight += result.weight
+								}
+								deepest = max(deepest, result.depth)
+								seen := map[string]bool{}
+								for _, fault := range result.faults {
+									if !seen[fault.kind] {
+										kinds[fault.kind]++
+									}
+									seen[fault.kind] = true
+									if old, held := shortest[fault.kind]; !held || len(fault.trace) < len(old) {
+										shortest[fault.kind] = fault.trace
+										fmt.Printf("ORDERS found in %s: %s\n    %v\n", name, fault.kind, fault.trace)
+									}
+								}
+								more.Broadcast()
+								mu.Unlock()
+							}
+						})
+					}
+				})
+				close(ended)
+				report("RESULT")
+				if samples > 0 {
+					fmt.Printf("ORDERS ESTIMATE %s: %.0f orders in all\n", name, weight/float64(samples))
+				}
+				for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+					fmt.Printf("ORDERS FAULT %s: in %d orders: %s\n    shortest: %v\n", name, kinds[kind], kind, shortest[kind])
+					t.Errorf("%d orders: %s", kinds[kind], kind)
+				}
+			})
+		}
+	}
+}

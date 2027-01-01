@@ -1,5 +1,0 @@
-kind: Removed
-body: The load-test tools lose their deployment on virtual machines. The directory `packages/envoy/loadtest/vm/` and the commands `loadgen vm-sample` and `loadgen step-check` are gone. `step-check` judged only the steps of that deployment. No load test ran on it any more. The local stack and the cluster copy work as before.
-time: 2026-12-31T09:40:00Z
-custom:
-  Issue: INFRA-7170

@@ -1,6 +1,0 @@
-{
-  "additionalProperties": {
-    "$ref": "#/components/schemas/UserIssueState"
-  },
-  "type": "object"
-}

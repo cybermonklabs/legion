@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    Only the listener pod that owns the receive term advances the expiry walk and judges running
-    sessions. A standby reads stream state without asking for session positions. A walker that
-    loses its receive term stops before the next window of recipients, leaving the message for
-    the next owner. Shutdown waits for the expiry observer before draining NATS.
-time: 2026-12-29T11:12:04.000000000Z
-custom:
-    Issue: INFRA-8612

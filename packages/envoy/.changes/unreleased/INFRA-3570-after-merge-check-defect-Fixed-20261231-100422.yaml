@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A failed result of an after_merge check on an open task-form issue is a defect of the issue when the results comparison places its commit at the issue's after-merge subject merge. This includes a merge that delivers a child issue through its parent's pull request, so a child with no pull request of its own also gets the defect. Once a plan task names the result as its fixes_defect, the result stays a defect even if that plan changes the subject merge. The defect holds a verified close until that task is delivered or cancelled with a reason, also when no architect is registered. Dispatch judges the failure right after it records the result and sends the issue architect one message for it, keyed by the result, that names the check, the result and its commit. If that message cannot go yet, a later after_merge failure or verified close request sends it. A failure at a commit that does not hold the subject merge is no defect and sends no message.
-time: 2026-12-31T10:04:22Z
-custom:
-  Issue: INFRA-3570

@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-    The claim role `sub-owner` (`claim.RoleSubOwner`) is none of `claim.Roles`, so no pod's role
-    list changes, and `appauth.AppRoleFor` gives it the review App, since a sub-owner writes no
-    issue branch. `prompts.ComposedRoles` lists the roles that `Compose` takes.
-time: 2026-11-28T20:24:55Z
-custom:
-    Issue: pr6112

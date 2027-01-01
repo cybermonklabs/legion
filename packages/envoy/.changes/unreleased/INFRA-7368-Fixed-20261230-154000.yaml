@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  When a full log queue drops lines, Dispatch's server now says so in the log: once standard error
-  takes lines again, it writes the WARN `dispatch: a full queue dropped log writes` with the name of
-  the queue (`access`, `diagnostic` or `stop-report`) and the number of writes dropped since the last
-  such WARN. The two line counters do not count the WARN.
-time: 2026-12-30T15:40:00Z
-custom:
-  Issue: INFRA-7368

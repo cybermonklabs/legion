@@ -1,5 +1,0 @@
-kind: Fixed
-body: Where Bazel runs the tests on its own machine, four of the event store tests that read live views under Dispatch's read limit of 5 s run with no other test beside them, so that other tests no longer slow those reads. On a remote executor nothing changes.
-time: 2026-12-28T01:20:00Z
-custom:
-  Issue: INFRA-9932

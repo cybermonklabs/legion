@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `NodeChangedEventPayloadSchema` takes the kinds `ask` and `comment` beside `requirement` and `check`, and the states
-  `live` and `overtaken` beside `proposed`, `settled` and `gone`, for the entry of a question or a post that a write
-  moved.
-time: 2026-12-30T20:50:48Z
-custom:
-  Issue: INFRA-1253

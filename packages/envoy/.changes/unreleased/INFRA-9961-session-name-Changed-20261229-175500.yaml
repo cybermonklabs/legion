@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The NATS auth service refuses a session's login when the session's name is longer than 200 bytes, with the label `bad_session_id`. This holds for every token with such a name, whichever broker issued it. The broker enrols no such name today. A name of 200 bytes or less keeps its login, its NATS user name, its account and its grant.
-time: 2026-12-29T17:55:00Z
-custom:
-    Issue: INFRA-9961-session-name

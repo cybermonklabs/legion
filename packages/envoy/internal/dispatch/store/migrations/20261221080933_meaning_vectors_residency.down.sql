@@ -1,2 +1,0 @@
-drop table meaning_vectors_residency;
-drop table meaning_vectors_residency_epochs;

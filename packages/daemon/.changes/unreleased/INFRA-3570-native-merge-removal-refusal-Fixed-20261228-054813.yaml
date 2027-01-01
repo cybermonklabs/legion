@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  A task workflow merger's merge-queue removal that the Envoy listener refuses as a message (a 413 for a message past the max payload, or a 400 for a field it requires, each with its reason) now ends at its run with the outbox's refusal line, as the positional merger's removal already did. Before, the row retried on its backoff. `notify.Send` now also wraps `ErrMessageRefused` for such an answer; every caller that reads `ErrRefused` sees no change.
-time: 2026-12-28T05:48:13Z
-custom:
-  Issue: INFRA-3570

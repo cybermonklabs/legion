@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Dispatch's delivery intakes and its CI intake no longer go back to the oldest message that the stream holds when NATS answers with an old end of the stream. Where the stream has more than one copy, a take-over that reads an end before the last message it was handed changes nothing, says so at ERROR and asks again. It goes back only once a stored message shows that the stream lost messages and went on, and it names the start and stores it before it creates the consumer. A consumer whose answer shows its start and no delivery yet starts there, not at the oldest message. The CI intake's gap check on `ENVOY_NOTIFICATIONS` records no gap on such an answer.
-time: 2026-12-30T20:30:00Z
-custom:
-  Issue: INFRA-7368

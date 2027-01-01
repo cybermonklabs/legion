@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  Cipher accepts only the `legion/full-suite` commit status on the scoped Legion publisher route. Dispatch accepts the publisher's broker credential only for reads of Legion merge-bot staging receipts and on the caller-introspection routes, which tell a caller what its own credential may do. The credential must still be read-only on all of them.
-custom:
-  Issue: INFRA-6469

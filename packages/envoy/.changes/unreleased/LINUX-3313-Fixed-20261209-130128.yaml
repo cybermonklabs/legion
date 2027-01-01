@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The first legacy CI reconcile pass looks in the listener's CI record for the heads it takes up.
-  It prioritizes heads with a missing CI record, newest first, among the 500 newest unread heads.
-  Its log identifies each missing record and each head whose CI record the pass created or updated.
-time: 2026-12-09T13:01:28Z
-custom:
-    Issue: LINUX-3313

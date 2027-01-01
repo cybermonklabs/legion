@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Rewrite timing tests wait for the exact run's log after its database commit. Scope-mark
-  buffer tests require positive measurements separately from their growth controls.
-time: 2026-12-26T10:15:00Z
-custom:
-  Issue: INFRA-9529

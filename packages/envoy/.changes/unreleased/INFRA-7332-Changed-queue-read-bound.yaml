@@ -1,9 +1,0 @@
-kind: Changed
-time: 2027-01-01T01:00:00Z
-custom:
-  Issue: INFRA-7332
-body: |-
-  The server's read of the search queue now gives up after 400 ms and not 500, so a row that commits right after
-  one read is found within a second by the next, also where the next read runs out. The warning for a failed read
-  and the help text of `envoy_dispatch_search_queue_wake_read_failures_total` now say what happens then: each
-  failed read wakes the readers of the queue, which look for themselves.

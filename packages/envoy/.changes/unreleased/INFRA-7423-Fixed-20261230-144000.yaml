@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A write that waits for a busy issue, document or project no longer ends early when a cancel request from another session reaches its connection. It stands in line again with the time that is left. Before, a request got `429 EDIT_QUEUE_FULL` before its limit, and a write without a limit failed.
-time: 2026-12-30T14:40:00Z
-custom:
-  Issue: INFRA-7423

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  An agent's edit of a document in which a page keeps typing takes what the page typed up to one moment, and reads only the blocks that the page changed again. Before it stores its version, it looks whether the blocks around its text still stand, in the open document and in one that another process of the server has open. It started up to three times from the newest letter, then copied the whole document, and built it once more to see whether its text was lost. It held its issue's lock meanwhile: a large table held it for more than a second and a half.
-time: 2027-01-01T03:10:00Z
-custom:
-  Issue: INFRA-7364

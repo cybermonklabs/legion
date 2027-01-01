@@ -1,7 +1,0 @@
-CHECK_AMBIGUOUS check reference ambiguous
-INVALID_MARKDOWN document's block pointer breaks a rule
-NEGATIVE_CONTROL_REQUIRED pass with no negative control
-RESULT_COMMIT_UNKNOWN result commit held by no repository
-RESULT_CONTRADICTS result counts contradict its verdict
-RESULT_INPUT result input invalid
-UNKNOWN_CHECK check missing

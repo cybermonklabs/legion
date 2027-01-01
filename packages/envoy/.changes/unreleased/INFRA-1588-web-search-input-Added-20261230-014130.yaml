@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The `gcp:Dispatch` component configures the command bar's web search. `webSearchKind` renders `DISPATCH_WEB_SEARCH_KIND`, and the optional `webSearchEndpoint` renders `DISPATCH_WEB_SEARCH_ENDPOINT`. The optional `webSearchKeySecret` names the Secret Manager secret that holds the service's key. The component mounts it as the file that `DISPATCH_WEB_SEARCH_KEY_FILE` names, and grants the app's account read access to it. With none of them set, the render does not change.
-time: 2026-12-30T01:41:30Z
-custom:
-  Issue: INFRA-1588

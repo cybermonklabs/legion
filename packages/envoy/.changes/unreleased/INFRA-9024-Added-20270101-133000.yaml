@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  A session of package `nativeclient` can move to the new mail path and back. `Rights.PathChange` is the number of the
-  session's newest move, which the host takes from the token's answer. A host's own `Dial` returns `ErrOldPath` where
-  the token names the old path: the session then opens no other connection, and `WordOldPath` tells the host.
-time: 2027-01-01T13:30:00Z
-custom:
-  Issue: INFRA-9024

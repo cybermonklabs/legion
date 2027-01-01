@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  Daemon API contract entry 20261231190116 (`tmux-locator-generation`) records `locator.tmux.generation` on every claim view
-  of `GET /legion/v1/state`, of `GET /legion/v1/issues/{key}/record` and of the operator's claim
-  routes: the generation of an agent in `acp_roles`, which the launcher in its pane runs. Every
-  other pane carries no such key. A caller below the entry is served every claim view without it.
-time: 2026-12-31T19:01:16Z
-custom:
-  Issue: INFRA-8609

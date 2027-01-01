@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The token exchange and the pane routes take a signed subject token only if its `exp` is a time up to the end of the year 9999. They refuse an `exp` that is null, that becomes 0 in whole seconds (as 0.5 does) or that is read as a later time, with 400 at the exchange and 401 at the pane routes. A number such as 1e19 can overflow to a negative time on amd64, and that token is still handled as an expired one. Every other token is answered as before.
-time: 2026-12-27T20:53:16Z
-custom:
-  Issue: INFRA-5873

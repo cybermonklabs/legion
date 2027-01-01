@@ -1,3 +1,0 @@
-kind: Changed
-body: Declare the /api/v2 write routes that nothing refers to without a name, so that a linter no longer calls their handlers unused.
-time: 2026-12-28T20:40:00Z

@@ -1,0 +1,25 @@
+Comment:
+f1ea6626-c205-48a7-84f1-9f72081dad06 · session 01a2cf16-6716-7bd0-81b7-77eece303e6c
+> What goes wrong.
+Position: plan_task[16] › paragraph[2]
+Body: **Before the next handoff of `private-answer`: try every order of three overlapping reads once.** The review of #21032 at `b19a5b59` found three faults, and each one is an order that no test tried. One more order found by hand would cost one more round.
+
+**How.** Write a small program or test that takes three reads of one repository through their steps (take the claim, ask GitHub, publish, check before the answer) in every order. The repository changes once, from public to private or back, at each possible moment. The reads are alike, so an order that only swaps two of them counts once. Run it one time on the build cluster. Keep in the repository only the orders that failed at `b19a5b59`, as small tests.
+
+**What must hold in each order:**
+
+1. A read that learned "private" from GitHub never gives its lines to somebody without access, whatever the other reads stored.
+2. It does not forget that answer, also when it asks again or another process takes over.
+3. A read that may give lines does give them or asks again, until the limit of 30 seconds for the whole read. It never answers nothing because two answers differ.
+
+**The control:** the same program at `b19a5b59` must find the reviewer's findings 1, 2 and 3. If it does not, it does not try enough.
+
+The repair is the builder's choice. The reviewer's proposal keeps the contradiction in the database that all processes share, not in a variable of one process. That is a good start, because all three findings come from that variable.
+
+Reply chain:
+- none
+Node: comment dispatch://INFRA-10507/comment/f1ea6626-c205-48a7-84f1-9f72081dad06 · made by session 01a2cf16-6716-7bd0-81b7-77eece303e6c at 2027-01-01T15:45:48.717182Z · changed by session 01a2cf16-6716-7bd0-81b7-77eece303e6c at 2027-01-01T15:45:48.717182Z · part of dispatch://INFRA-10507/artifact/plan-md (version 41)
+Referenced by:
+- none
+Links:
+- anchored_to artifact dispatch://INFRA-10507/artifact/plan-md (plan.md · 2027-01-01T15:45:48.717182Z)

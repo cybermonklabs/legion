@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The description of `GET /api/v1/issues/{key}/results` now says that `deploy_not_merged` means Dispatch found no qualifying basis of the check for the deploy's commit, such as a deploy whose commit is not on the compared branch. Before, it named only a deploy that does not hold the merge. The answer itself does not change.
-time: 2027-01-01T08:31:44Z
-custom:
-  Issue: INFRA-10473

@@ -1,2 +1,0 @@
-v2 problem v2 LENS_KIND_REQUIRED 400, v1 none	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#lens_kind_required","title":"Bad Request","status":400,"detail":"m","code":"LENS_KIND_REQUIRED","error":"m"}
-v2 v2 LENS_KIND_REQUIRED 400, v1 none	400	application/json	{}	{"code":"LENS_KIND_REQUIRED","error":"m"}

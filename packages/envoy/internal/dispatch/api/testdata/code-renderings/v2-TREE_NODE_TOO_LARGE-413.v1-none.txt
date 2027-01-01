@@ -1,2 +1,0 @@
-v2 problem v2 TREE_NODE_TOO_LARGE 413, v1 none	413	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#tree_node_too_large","title":"Request Entity Too Large","status":413,"detail":"m","code":"TREE_NODE_TOO_LARGE","error":"m"}
-v2 v2 TREE_NODE_TOO_LARGE 413, v1 none	413	application/json	{}	{"code":"TREE_NODE_TOO_LARGE","error":"m"}

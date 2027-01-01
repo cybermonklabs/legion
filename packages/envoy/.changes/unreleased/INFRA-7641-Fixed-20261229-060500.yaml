@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A page of `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` judges the blockers of its
-  issues in one call for the whole page. It judged them twice for each issue, which made each page slower.
-time: 2026-12-29T06:05:00Z
-custom:
-    Issue: INFRA-7641

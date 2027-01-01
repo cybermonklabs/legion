@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A `delete_row` or `delete_column` with a precondition checks its row or column in the copy of the document that it then changes, and takes a new copy only where a page has changed, opened or closed the document meanwhile. It read the whole document a second time while it held its issue's lock.
-time: 2026-12-31T19:00:00Z
-custom:
-  Issue: INFRA-7364

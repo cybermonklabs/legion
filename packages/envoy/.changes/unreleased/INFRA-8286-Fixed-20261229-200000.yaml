@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The load tests find the commands of an `envoy-dispatch` whose subcommand table names its fields. `loadtest/stack.sh`
-  started such a build without its `migrate` step, and `loadtest/cluster/cluster.sh up --stored-order-source` refused
-  such a commit.
-time: 2026-12-29T20:00:00Z
-custom:
-    Issue: INFRA-8286

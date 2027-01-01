@@ -1,3 +1,0 @@
-kind: Changed
-body: GitHub connections, link flows, token storage and repository authority now share a subject-owned persistence package. Other Dispatch modules use its functions instead of querying its tables.
-time: 2026-12-29T19:57:00Z

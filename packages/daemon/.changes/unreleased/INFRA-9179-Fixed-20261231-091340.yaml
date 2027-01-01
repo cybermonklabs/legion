@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A root moved to the backlog now stops its work and its children's work when the root gained and lost
-  a parent while Legion missed its notifications. Previously Legion marked root and children stopped and
-  left them at work, waiting for history it could not read.
-time: 2026-12-31T09:13:40Z
-custom:
-  Issue: INFRA-9179

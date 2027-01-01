@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A comment, a suggestion or a question that an agent makes on the text of a document no longer puts the agent's id into the document's stored state, which `GET /ws/doc/{room}` sends to everybody who opens the document.
-  The mark in the text and the record beside a comment's mark now hold `unknown` as the writer where they held `session:<id>`, and so does the record of each reply by an agent. A person's login stays.
-  The web app and the comment and ask routes name the agent as before.
-  A mark that is already in a document keeps the id. A comment's record loses it when Dispatch next stores the record: at an edit or a deletion in the thread, a change of the comment's state, or a reply. An answer to a mention's delivery (`POST /api/v1/comments/{id}/reply`) stores no record, and neither does any write in a retired document.
-time: 2026-12-28T18:22:00Z
-custom:
-  Issue: INFRA-10020

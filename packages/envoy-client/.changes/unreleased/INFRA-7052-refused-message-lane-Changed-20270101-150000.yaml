@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The client counts `notifications.envoy.deadletter.`, the records of refused messages, as private
-  subjects, as the listener does, so it registers no topic that reaches them.
-time: 2027-01-01T15:00:00Z
-custom:
-  Issue: INFRA-7052

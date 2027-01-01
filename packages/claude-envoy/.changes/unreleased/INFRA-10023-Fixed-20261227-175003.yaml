@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Automatic NATS connection failures are logged to stderr.
-  The connection recovers silently once a token is available.
-  When GitHub events may be missing, the next prompt or Codex tool hook tells the affected session to check GitHub once per interruption without starting a turn.
-time: 2026-12-27T17:50:03Z
-custom:
-    Issue: INFRA-10023

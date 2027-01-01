@@ -1,3 +1,0 @@
-ASK_ID_INPUT rewrite ask id not a UUID
-INVALID_JSON rewrite body given
-NOT_FOUND ask missing

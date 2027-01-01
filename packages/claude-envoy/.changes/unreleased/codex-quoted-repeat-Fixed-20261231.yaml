@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  In Codex, a message that quotes the line about a possible repeat, and moves from an older thread's
-  queue to the next thread, no longer says that it may be a repeat itself.
-time: 2026-12-31T06:15:00Z
-custom:
-  Issue: INFRA-8612

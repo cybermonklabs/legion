@@ -1,3 +1,0 @@
-v1 v2 ISSUE_CREATE_SCOPE_REQUIRED 403, v1 ISSUE_CREATE_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"ISSUE_CREATE_SCOPE_REQUIRED","error":"m"}
-v2 problem v2 ISSUE_CREATE_SCOPE_REQUIRED 403, v1 ISSUE_CREATE_SCOPE_REQUIRED 403	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#issue_create_scope_required","title":"Forbidden","status":403,"detail":"m","code":"ISSUE_CREATE_SCOPE_REQUIRED","error":"m"}
-v2 v2 ISSUE_CREATE_SCOPE_REQUIRED 403, v1 ISSUE_CREATE_SCOPE_REQUIRED 403	403	application/json	{}	{"code":"ISSUE_CREATE_SCOPE_REQUIRED","error":"m"}

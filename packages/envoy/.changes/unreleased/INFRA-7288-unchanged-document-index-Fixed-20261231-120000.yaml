@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An edit that a page makes while another Dispatch process stores an edit of the same document gets its version. The page's process measured the edit on the document without the other one, and could store it as an update that changed nothing. The newest version then lacked a text that the document held, until the next edit. Such an update now counts as a change, and the version that it needs names its author. No version is written where the text is the same.
-  The reopen of an issue moves an approval request to the newest version also where such an update came after that version and changed no text. `envoy-dispatch stored-order` counts such updates in `same_text`, and they are no mismatch.
-  The block index finishes a document whose newest version an older build wrote in another way, such as a line break in a field as `\n`. Until now it found a difference that no edit had made, and loaded the document again in each later pass. It now takes the document as that version where the stored updates after the version changed no content.
-time: 2026-12-31T12:00:00Z
-custom:
-  Issue: INFRA-7288

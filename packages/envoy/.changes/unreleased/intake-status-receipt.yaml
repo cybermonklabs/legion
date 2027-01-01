@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The intake path keeps deliveries from separate GitHub Apps distinct when the Apps send status
-  events with the same delivery ID. After handling an event, the listener skips repeats from
-  the same App.
-time: 2026-12-22T00:48:23Z

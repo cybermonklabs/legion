@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When the database refuses the periodic reread of open documents, the process rereads them again within two seconds instead of at the next interval.
-time: 2026-12-31T21:20:00Z
-custom:
-  Issue: INFRA-7361

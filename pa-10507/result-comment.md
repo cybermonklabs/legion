@@ -1,0 +1,6 @@
+Result of the rerun of `b19a5b59`: both jobs are red again, and the required one fails because of this pull request.
+
+- [`ci`](https://github.com/cybermonklabs/legion/actions/runs/53155348484/job/164613015709), on `main` at `d41104f9`: the layout test passes now. `//packages/dispatch:e2e_verified_github_events_3` fails in "a dead read claimant cannot publish after replacement":
+  `the read_claim aging {"kind":"read_claim"}: {"code":"NOTHING_TO_AGE","error":"no matching durable GitHub state exists"}`
+  This pull request made the hook pass over claims that have ended. `packages/dispatch/e2e/round-robin-proxy.ts` sends each `/_test/` call to both processes and returns the failed answer if one fails. The first call ends the claim, and the second finds none. Whether it fails depends on the order of the two calls. I will fix it in this pull request.
+- [`Larger package tests / ci`](https://github.com/cybermonklabs/legion/actions/runs/53155348752/job/164613022092): no test case failed. Three cases of `//packages/envoy/internal/dispatch/api/tests/routes` took 60.4 s, 64.1 s and 77.9 s, over the limit of 60 s. This job tested the first attempt's merge again (`1943a439`, on `main` at `ddbb3959`), not the current `main` as I wrote above. I do not rerun it at this head.

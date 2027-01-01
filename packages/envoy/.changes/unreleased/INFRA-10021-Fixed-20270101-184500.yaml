@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The feed of a project's controller says that the strategic priorities of an issue changed only where the
-  issue gains or loses one that still exists. A priority that was deleted no longer counts.
-time: 2027-01-01T18:45:00Z
-custom:
-  Issue: INFRA-10021

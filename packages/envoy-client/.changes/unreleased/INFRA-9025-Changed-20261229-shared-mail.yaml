@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Extract the host-call row, event loop and standstill watch from native role mail so session mail can use them too. Keep role-mail ordering, pauses, receipts, callback ordering and notices unchanged, and enforce the new modules' import boundaries with lint rules.
-time: 2026-12-29T16:00:00Z
-custom:
-  Issue: INFRA-9025

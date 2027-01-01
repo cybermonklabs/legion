@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  When the NATS server refuses the listener's subscription for the role service's hand-overs and the
-  listener hears of it only after it has counted the subscription as confirmed, it now takes that
-  back: `envoy_listener_role_pass_subscribed` reads 0 and the log names the refusal. Before, the
-  gauge read 1 until the next reconnect.
-time: 2026-12-31T05:50:00Z
-custom:
-    Issue: INFRA-8633

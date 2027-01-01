@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A Dispatch server divides its shared pool into two. The request pool runs callers' statements, in the database role of requests once row security is on or a person is limited: it has 4 connections where the roles include `api` or `rooms`, and 2 elsewhere. The system pool has the rest and runs everything else. A process opens no more connections than before. What an open page reads for its events and its live views of Legion, for somebody who does not see every project, runs on the request pool, and everything else still runs on the system pool. While row security is off and nobody is limited, no answer changes.
-  The least `DISPATCH_POOL_SIZE_SHARED` is now 5, and 11 in a process whose roles include `worker`. `envoy-infra`'s `gcp:Dispatch` refuses a `poolSizes.shared` below that. The searches share the system pool, so at the default pool size a process takes at most 8 meaning slots (`DISPATCH_MEANING_SLOTS`, `meaningSlots`), and 7 where its roles include `worker`. Before you deploy, lower a set number that is higher, or raise the pool size: the server refuses to start with it, and `gcp:Dispatch` refuses it too. The default of 4 slots needs no change.
-  On `/metrics` the request pool is `pool="request-role"`. `pool="requests"` stays the name of the rest of the shared pool, which is smaller by the request pool's connections. The line `dispatch: roles` also logs `shared_requests` and `shared_system`.
-  A server opens no request pool where the role `dispatch_app` or `dispatch_open` is missing, may not be taken by the server's login, or can pass the row policies. While row security is off and nobody is limited, it logs `dispatch: requests run as the tables' owner until this server starts again` with what to repair, and serves. Repair that and restart the server. In every other state it refuses to start. `envoy-dispatch row-security on` refuses such a role too.
-time: 2027-01-01T08:00:00Z
-custom:
-  Issue: INFRA-10021

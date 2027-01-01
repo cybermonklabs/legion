@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A repair records each parked push of a merge window base branch at its own push time: parked pushes with no force flag as one move, then parked forced pushes as one confirmed rewrite, and a parked push with no usable time as the newest move. Until the repair records a parked move, the branch's saved file lists no longer count as current for a release that reads them after a roll back. A push marker takes the push from the envelope's own fields, so a tag push moves no branch, and a push time more than five minutes ahead of Dispatch's clock, or at or before the Unix epoch, counts as no time. A base tip that GitHub has not moved yet, read within a minute of a push, no longer records an invalidation or counts as a complete read, and a push applied while a read compares the tips keeps the stored tip.
-time: 2026-12-30T23:42:58Z
-custom:
-  Issue: INFRA-10216

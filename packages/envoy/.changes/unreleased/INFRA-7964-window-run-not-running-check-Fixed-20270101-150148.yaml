@@ -1,5 +1,0 @@
-kind: Fixed
-body: A `merge-window` run of Dispatch's own App that is still in progress is no longer a running required check of a running holder, as readiness already does not count it.
-time: 2027-01-01T15:01:48Z
-custom:
-    Issue: INFRA-7964

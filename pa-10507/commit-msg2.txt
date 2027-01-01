@@ -1,0 +1,18 @@
+fix(dispatch): a lost read cannot deadlock, and a name that passes on takes no file along
+
+Publish goes on after a lost claim, whose row belongs to the read that took
+over. It locked that row before the repository's generation, so the two reads
+could wait for each other, and PostgreSQL dropped the answer of one of them.
+It now locks the generation first.
+
+Files are stored under a repository's name, which can pass to another
+repository. Lines of an old private repository then went to everyone once the
+new one was public. An answer with another id now deletes the stored files of
+the name and ends its evidence, and each file carries its id to the last
+check. An answer without a repository keeps the known id.
+
+GitHub's events name a repository by its id alone, so the name keeps no id
+until an answer with the new one stands, and no event is missed meanwhile.
+
+The three reads of GitHub refuse an answer without the repository's id. Only
+the read of a file did, so a recheck took such an answer for none.

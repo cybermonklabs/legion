@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A NATS sign-in needs less CPU to check a session's subjects against the protected consumers: the
-  comparison of two subjects allocates nothing and takes about a third of the time. A create of a
-  copied bucket takes the start guard its client was given, 36 s when none was, as in the command:
-  what the command does is unchanged.
-time: 2026-12-28T06:00:00Z
-custom:
-  Issue: INFRA-8088

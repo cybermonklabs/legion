@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When an attested person's pod takes a session name that the legacy account holds, the take now ends every token that account holds under that name: its access tokens and its read-only tokens. The take and the ends are in one transaction. Each ended token leaves an ended right with the cause `session_moved`. Once every broker process runs with both settings of the connection cut ("The cut of a connection whose right has ended" in the broker's operations guide), the brokers cut the hub connections that those tokens opened within 10 seconds. Before, the legacy pod's token, and any copy of it, kept acting as the session until the token expired, and its hub connections stayed until their logins ended. The account's tokens under other names and the person's own tokens stay live. A take that `BROKER_SESSION_HANDOVERS` declares as a handover from the legacy account, and a move between two instances of one person's session, end no token here.
-time: 2027-01-01T13:03:29Z
-custom:
-  Issue: INFRA-9191

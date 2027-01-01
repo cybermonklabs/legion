@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  A listener with `ENVOY_DISPATCH_ENDPOINTS=on` serves up to 256 requests of Dispatch at once, where it
-  served 64, and answers `busy` past that. One broadcast asks for up to 100 sessions at once, and it fails
-  as a whole where one of them is answered `busy`. Update the listeners beside Dispatch to this release
-  before a Dispatch reaches its sessions through these endpoints.
-time: 2027-01-01T09:12:00Z
-custom:
-  Issue: INFRA-9354

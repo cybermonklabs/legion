@@ -1,0 +1,5 @@
+legion-remote-test: source bundle: steps 20270101T205546Z-be676c4fae2d-3e55 auth=0.7 list=0.4 mirror=46.5 refs=103.9 bundles=33.2 lookup=1.3 fetch=56.6 upload=33.9
+legion-remote-test: source bundle: staged 20270101T205546Z-be676c4fae2d-3e55 in 277 s; the pod reads in/legion-remote-test/src/history-da42f4f9896da0ad2757c7407c0168e6f7adb7e7-20270101.bundle, in/legion-remote-test/src/run-20270101T205546Z-be676c4fae2d-3e55.bundle and 1 tip pack(s) from the build I/O bucket of its region over Private Google Access
+legion-remote-test: job builds/legion-rt-p5vzs: sh at be676c4fae2d on build-nosandbox-spot (native), test container 24 CPU 32Gi; run 20270101T205546Z-be676c4fae2d-3e55
+legion-remote-test: following the log into /legion/scratch/tmp/pa-10507/old-ids.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker theorem-us-central1

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Every broker client that refuses `http://LOCALHOST` refuses three more spellings that Go sends to `HTTP_PROXY`: `http://127.0.0.1.`, `http://localhost..` and `localhost` with an ideographic full stop at its end. Before, a client with a named identity sent its credential to the proxy for each. `agent-secrets-helper install` takes white space off its `--url`, a non-breaking space included, where it wrote a unit whose helper did not start.
-time: 2026-12-29T01:20:00Z
-custom:
-  Issue: INFRA-9626

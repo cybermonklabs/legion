@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  Two more `/api/v1` routes of asks are gone. Each now answers 410 `API_V1_ENDED`. The rewrite of an ask has one address, `/api/v2/asks/{id}/rewrite`:
-
-  - `POST /api/v1/asks/{id}/instructed-rewrites`: `PUT /api/v2/asks/{id}/rewrite` with the same body.
-  - `GET /api/v1/asks/{id}/rewrites/stream`: `GET /api/v2/asks/{id}/rewrite` with `Accept: text/event-stream`.
-time: 2027-01-01T04:22:02Z
-custom:
-  Issue: INFRA-10464

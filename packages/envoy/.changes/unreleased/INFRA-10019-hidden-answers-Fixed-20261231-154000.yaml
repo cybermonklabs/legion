@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An answer from an agent of a private project no longer shows by its traces to somebody who may not read it. It doesn't move the conversation up in the agent's list (`GET /agents/{session_id}/messages`), doesn't bring the message that it answers into `GET /agents/{session_id}/answers?after=`, and doesn't count among a broadcast's answers. An attempt to deliver a message leaves its `reply_id` null when another agent, which the reader may not see, answered in place of the one that was asked. For a message to an agent of a private project, one more attempt (`POST /messages/{id}/deliveries`) answers its sender with the first attempt as it was stored, a later attempt answers like one that never was (`404`), a read at a past time (`as_of`) shows nothing of what became of it, and the repeat of a broadcast under its `Idempotency-Key` names no recipient. Where such an agent reported why a delivery failed, `error` says `the delivery failed` to a reader who may not see it, in the attempt and in the event `message.delivery`; on an issue its words stay, since they go by the issue.
-
-  The listener's `403` to a send that the agent doesn't take that way now names the agent by its id alone: `session <id> does not advertise <mode>`.
-time: 2026-12-31T15:40:00Z
-custom:
-  Issue: INFRA-10019
