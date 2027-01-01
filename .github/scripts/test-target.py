@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shlex
 import runpy
 import shutil
 import subprocess
@@ -259,7 +260,7 @@ def prepare_bazel_test(args, request):
         selected = "set(" + " ".join(request["labels"]) + ")"
         query = subprocess.run(
             ["bazel", "query", *bazel_config, "--lockfile_mode=error", "--output=streamed_jsonproto",
-             "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath",
+             "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath,args,service",
              f"{selected} + labels(data, {selected})"],
             cwd=args.tested_checkout, text=True, capture_output=True,
         )
@@ -456,6 +457,61 @@ def canonical(label):
     return label
 
 
+def absolute(label, package):
+    """A label written in a BUILD file of `package` (`:name`, `name`, `//p`, `//p:name`), as
+    //p:name; another repository's label as written."""
+    label = canonical(label)
+    if label.startswith("@"):
+        return label
+    if label.startswith("//"):
+        path, colon, name = label[2:].partition(":")
+        return f"//{path}:{name if colon else path.rsplit('/', 1)[-1]}"
+    return f"//{package}:{label.removeprefix(':')}"
+
+
+LABEL_VARIABLE = re.compile(r"\$\((?:rootpaths?|locations?|execpaths?|rlocationpaths?) ([^)\s]+)\)")
+
+
+def bazel_args(args) -> list:
+    """Tokenize a rule's `args` with Bazel's Bourne-shell quoting, preserving label expansions.
+    Raises ValueError on unreadable quoting."""
+    words = []
+    for argument in args:
+        if argument and not any(character in argument for character in "'\"\\ \t"):
+            words.append(argument)
+            continue
+        variables = [match[0] for match in LABEL_VARIABLE.finditer(argument)]
+        protected = argument
+        for index, variable in enumerate(variables):
+            protected = protected.replace(variable, f"\x00{index}\x00", 1)
+        lexer = shlex.shlex(protected, posix=True)
+        lexer.whitespace = " \t"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+        for token in tokens:
+            for index, variable in enumerate(variables):
+                token = token.replace(f"\x00{index}\x00", variable)
+            words.append(token)
+    return words
+
+
+def service_executable_index(args):
+    """Skip the options consumed by the Go and Dispatch wrappers."""
+    at = 0
+    widths = {
+        "--tagged": 4, "--shard": 3, "--check": 2, "--native": 2,
+        "--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2, "--test": 2,
+    }
+    dispatch = False
+    while at < len(args) and (option := args[at]) in widths:
+        dispatch = dispatch or option == "--wrapper"
+        at += widths[option]
+    if dispatch and at < len(args) and args[at] == "--":
+        at += 1
+    return at
+
+
 def go_graph(output, labels):
     rules = {}
     for line in (output / "go-producers-query.jsonl").read_text().splitlines():
@@ -478,6 +534,21 @@ def go_graph(output, labels):
                 tags = next((item.get("stringListValue", []) for item in inner.get("attribute", []) if item["name"] == "tags"), [])
                 if inner.get("ruleClass") in {"go_test", "go_test_binary"} and "ci-inner" in tags:
                     inners.append(dependency)
+            data = attributes.get("data", {}).get("stringListValue", [])
+            wrapper = any(canonical(item) == "//bazel/go:wrapper.sh" for item in data)
+            if kind in {"service_test", "timed_service_test"} and (len(inners) > 1 or wrapper):
+                args = bazel_args(attributes.get("args", {}).get("stringListValue", []))
+                if kind == "timed_service_test":
+                    launcher = LABEL_VARIABLE.fullmatch(args[1].removeprefix("./")) if len(args) >= 2 else None
+                    declared = attributes.get("service", {}).get("stringValue", "")
+                    if (not launcher or not args[0].isdigit()
+                            or absolute(launcher.group(1), label[2:].partition(":")[0]) != canonical(declared)):
+                        raise ValueError(f"{label}: invalid timed service launcher")
+                    args = args[2:]
+                at = service_executable_index(args)
+                match = LABEL_VARIABLE.fullmatch(args[at].removeprefix("./")) if at < len(args) else None
+                target = absolute(match.group(1), label[2:].partition(":")[0]) if match else None
+                inners = [inner for inner in inners if inner == target]
             if kind not in {"sh_test", "service_test", "timed_service_test"} or len(inners) != 1:
                 raise ValueError(f"{label}: no unambiguous existing Go producer in the target graph")
             native = inners[0]

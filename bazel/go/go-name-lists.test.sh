@@ -29,6 +29,10 @@ trap 'rm -rf "$work"' EXIT
 root="$work/root"
 dir=packages/daemon/internal/daemon
 pkg="//$dir"
+guest_dir=packages/daemon/internal/serviceguest
+guest="//$guest_dir:guest"
+mkdir -p "$root/$guest_dir"
+printf 'package serviceguest\n\nimport "testing"\n\nfunc TestGuest(t *testing.T) {}\n' > "$root/$guest_dir/guest_test.go"
 mkdir -p "$root/bazel/go" "$root/$dir"
 mkdir -p "$root/tests/models"
 printf '{"schema":1,"models":[]}\n' > "$root/tests/models/manifest.json"
@@ -234,6 +238,9 @@ defaults() {
   service_run='^(TestD)$$'
   timed_run='^(TestE)$$'
   service_runner="$pkg:daemon_service_test_run"
+  timed_launcher='$(rootpath :daemon_timed_test_service)'
+  timed_runner_data="$pkg:daemon_timed_test_inner,$guest"
+  timed_inner='$(rootpath :daemon_timed_test_inner)'
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
@@ -261,10 +268,11 @@ graph() {
     RULE_TEST="$service_runner" rule "$pkg:daemon_service_test" service_test - - "$pkg:daemon_service_test_inner" -test.run "$service_run"
     rule "$pkg:daemon_service_test_run" sh_test - manual "$pkg:daemon_service_test_inner"
     rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
-    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
-      900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
-    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
-    rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$pkg:daemon_timed_test_inner"
+    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner,$guest" \
+      900 "$timed_launcher" "$timed_inner" -test.run "$timed_run" -- '$(rootpath //packages/daemon/internal/serviceguest:guest)' -test.run TestGuest '$(rootpath :daemon_timed_test_inner)'
+    RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner,$guest" -test.run "$timed_run"
+    rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$timed_runner_data"
+    rule "$guest" go_test_binary auto "ci-inner,manual" "//$guest_dir:all_files"
     rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
       "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/tagged-tests)' \
@@ -1513,13 +1521,32 @@ check "names only the skipped test no part runs, under the public label" \
   "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_skip_service_test: its -test.skip takes TestB, which no other Go test target of $dir runs")" '1:true')"
 extra=
 
+echo "case: the deadline must launch the declared service"
+defaults
+timed_launcher='$(rootpath //packages/daemon/internal/serviceguest:guest)'
+run_check wrong_launcher
+check "rejects the guest in the launcher slot" "$(contains "$out" "^$pkg:daemon_timed_test: timed service arguments lack")"
+
+echo "case: the runner must hold the selected executable"
+defaults
+timed_runner_data="$guest"
+run_check missing_runner_data
+check "rejects a guest-only runner" "$(contains "$out" "^$pkg:daemon_timed_test: its service does not name a runner")"
+
+echo "case: a timed service with a guest must identify its executable"
+defaults
+timed_inner=not-a-label
+run_check missing_timed_inner
+check "exits 1" "$(is "$status" 1)"
+check "names the ambiguous service" "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
+
 echo "case: a timed service wrapper's list is checked under the public label"
 defaults
-timed_run='^(TestGone)$$'
+timed_run='^(TestGuest)$$'
 run_check timed_run
 check "exits 1" "$(is "$status" 1)"
 check "names the public timed target" \
-  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGone, which no _test.go file of $dir")"
+  "$(contains "$out" "^$pkg:daemon_timed_test: its -test.run names TestGuest, which no _test.go file of $dir")"
 check "does not name its internal service or run" "$(is "$(contains "$out" 'daemon_timed_test_(service|run):')" false)"
 
 echo "case: a service wrapper whose test does not name its runner fails"

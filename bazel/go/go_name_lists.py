@@ -857,6 +857,8 @@ class GoTest(NamedTuple):
 def absolute(label: str, package: str) -> str:
     """A label written in a BUILD file of `package` (`:name`, `name`, `//p`, `//p:name`), as
     //p:name; another repository's label as written."""
+    if label.startswith(("@//", "@@//")):
+        label = label.lstrip("@")
     if label.startswith("@"):
         return label
     if label.startswith("//"):
@@ -911,6 +913,22 @@ def target_args(label: str, args) -> list:
         return list(args)
 
 
+def service_executable_index(args):
+    """Skip the options consumed by the Go and Dispatch wrappers."""
+    at = 0
+    widths = {
+        "--tagged": 4, "--shard": 3, "--check": 2, "--native": 2,
+        "--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2, "--test": 2,
+    }
+    dispatch = False
+    while at < len(args) and (option := args[at]) in widths:
+        dispatch = dispatch or option == "--wrapper"
+        at += widths[option]
+    if dispatch and at < len(args) and args[at] == "--":
+        at += 1
+    return at
+
+
 def go_tests(saved=None, *, graph=None) -> dict:
     """Each public Go test run, including by-hand entry points, by label: label -> GoTest.
 
@@ -920,7 +938,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
     its args or LEGION_WRAPPED_TEST. A by-hand sh_binary owns its untagged go_test_binary the
     same way. A service_test or timed_service_test holds the inner in data; its args are the Go
     arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
-    service executable before those arguments. Internal service and runner tests are not
+    service executable before those arguments. Where data holds several inner Go tests, the
+    wrapper's first positional argument names the one. Internal service and runner tests are not
     independent targets.
     """
     tests, inners, wrappers, services = {}, {}, [], []
@@ -1015,10 +1034,25 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if not held:
             continue
-        if len(held) != 1:
-            problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
-            continue
         args = target_args(label, args)
+        if kind == "timed_service_test":
+            launcher = LABEL_VARIABLE.fullmatch(args[1].removeprefix("./")) if len(args) >= 2 else None
+            declared = attributes_of(rules[label]).get("service", {}).get("stringValue", "")
+            if not launcher or not args[0].isdigit() or absolute(launcher.group(1), package) != absolute(declared, package):
+                problems.append(f"{label}: timed service arguments lack the deadline and service executable")
+                continue
+            args = args[2:]
+        if len(held) > 1 or "//bazel/go:wrapper.sh" in data:
+            at = service_executable_index(args)
+            variable = LABEL_VARIABLE.fullmatch(args[at].removeprefix("./")) if at < len(args) else None
+            selected = absolute(variable.group(1), package) if variable else None
+            if selected not in held:
+                problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one named in its args")
+                continue
+            held, named = [selected], [at]
+        else:
+            named = [at for at, word in enumerate(args)
+                     if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
         service = rules.get(label, {})
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")
@@ -1031,13 +1065,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
             problems.append(f"{label}: its service does not name a runner holding the inner Go test")
             continue
         inner = inners[held[0]]
-        if kind == "timed_service_test":
-            if len(args) < 2 or not args[0].isdigit() or not LABEL_VARIABLE.fullmatch(args[1]):
-                problems.append(f"{label}: timed service arguments lack the deadline and service executable")
-                continue
-            args = args[2:]
-        named = [at for at, word in enumerate(args)
-                 if (variable := LABEL_VARIABLE.fullmatch(word)) and absolute(variable.group(1), package) == held[0]]
         if len(named) > 1:
             problems.append(f"{label}: its args name the inner Go test more than once")
             continue
@@ -1299,7 +1326,7 @@ def read_args(label: str, args) -> list:
     is still checked."""
     read, found = [], []
     for flag in READ_FLAGS:
-        plain = flag_value(args, flag)
+        plain = flag_value(args[:args.index("--")] if "--" in args else args, flag)
         try:
             value = go_flag(args, flag)
         except ValueError as error:
