@@ -144,29 +144,42 @@ func TestPendingWorkerReportKeepsItsKeyAndNeverOwesANotice(t *testing.T) {
 	apitest.WantStatus(t, "record the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 		map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
 	key := uuid.NewString()
-	request := func(savedAt json.RawMessage, changed bool) *http.Request {
+	fixtureRequest := f.Request(t, key)
+	var members map[string]json.RawMessage
+	if err := json.NewDecoder(fixtureRequest.Body).Decode(&members); err != nil {
+		t.Fatal(err)
+	}
+	fixtureRequest.Body.Close()
+	encode := func(indent string) string {
 		t.Helper()
-		r := f.Request(t, key)
-		var members map[string]json.RawMessage
-		if err := json.NewDecoder(r.Body).Decode(&members); err != nil {
-			t.Fatal(err)
-		}
-		r.Body.Close()
-		members["saved_at"] = savedAt
-		if changed {
-			members["summary"] = json.RawMessage(`"A different report"`)
-		}
-		body, err := json.Marshal(members)
+		body, err := json.MarshalIndent(members, "", indent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		return string(body)
+	}
+	request := func(body string) *http.Request {
+		r := f.Request(t, key)
+		r.Body.Close()
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
 		return r
 	}
-	savedAt := json.RawMessage(`"2026-12-28T06:52:42.318Z"`)
-	pending := f.Serve(request(savedAt, false))
+	delete(members, "saved_at")
+	withoutSavedAt := encode("  ")
+	const changedSavedAt = `"an invalid save time"`
+	members["saved_at"] = json.RawMessage(changedSavedAt)
+	withChangedSavedAt := encode("  ")
+	members["saved_at"] = json.RawMessage(`"2026-12-28T06:52:42.318Z"`)
+	withSavedAt := encode("  ")
+	reformatted := encode("\t")
+	members["summary"] = json.RawMessage(`"A different report"`)
+	changedFacts := encode("  ")
+
+	pending := f.Serve(request(withSavedAt))
 	apitest.RequireRefused(t, pending, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
-	apitest.RequireRefused(t, f.Serve(request(savedAt, true)), http.StatusUnprocessableEntity, "KEY_REUSED")
+	apitest.RequireRefused(t, f.Serve(request(changedFacts)), http.StatusUnprocessableEntity, "KEY_REUSED")
+	apitest.RequireRefused(t, f.Serve(request(reformatted)), http.StatusUnprocessableEntity, "KEY_REUSED")
+	apitest.RequireRefused(t, f.Serve(request(withoutSavedAt)), http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	if count := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_report_notices
 		where issue_key = $1 and request_key = $2 and pending and due_at is null`, f.Issue.Key, key); count != 1 {
 		t.Fatalf("a temporary refusal kept %d matching identity rows without a timer", count)
@@ -186,11 +199,23 @@ func TestPendingWorkerReportKeepsItsKeyAndNeverOwesANotice(t *testing.T) {
 	checkNoNotice()
 	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
 	f.ObservePull(t, repositoryID, pullID)
-	accepted := f.Serve(request(savedAt, false))
+	accepted := f.Serve(request(withSavedAt))
 	f.RequireAcceptance(t, accepted, key)
-	replay := f.Serve(request(json.RawMessage(`"an invalid save time"`), false))
-	if replay.Code != http.StatusOK || !apitest.Replayed(replay) || !bytes.Equal(replay.Body.Bytes(), accepted.Body.Bytes()) {
-		t.Fatalf("the accepted report replay = %d %s, want the original acceptance %s", replay.Code, replay.Body, accepted.Body)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "omitted", body: withoutSavedAt},
+		{name: "changed in the middle", body: withChangedSavedAt},
+		{name: "changed at the beginning", body: "{\n  \"saved_at\": " + changedSavedAt + "," + strings.TrimPrefix(withoutSavedAt, "{")},
+		{name: "changed at the end", body: strings.TrimSuffix(withoutSavedAt, "\n}") + ",\n  \"saved_at\": " + changedSavedAt + "\n}"},
+	} {
+		replay := f.Serve(request(tc.body))
+		if replay.Code != accepted.Code || !apitest.Replayed(replay) || !bytes.Equal(replay.Body.Bytes(), accepted.Body.Bytes()) ||
+			replay.Header().Get(contracts.IdempotencyKeyHeader) != key ||
+			replay.Header().Get("Content-Type") != accepted.Header().Get("Content-Type") {
+			t.Fatalf("replay with saved_at %s = %d %s with headers %v, want the original acceptance %d %s", tc.name, replay.Code, replay.Body, replay.Header(), accepted.Code, accepted.Body)
+		}
 	}
 	checkNoNotice()
 	f.CheckEffects(t, "after accepting the original key once", 1)

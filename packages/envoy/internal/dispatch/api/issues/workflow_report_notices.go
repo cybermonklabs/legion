@@ -75,17 +75,15 @@ func reportBodyWithoutSavedAt(raw []byte) ([][]byte, error) {
 			before = after
 			continue
 		}
-		start := skipSpace(before)
 		if !first {
-			comma := start
-			start = skipSpace(comma + 1)
-			return [][]byte{raw[:comma], raw[comma+1 : start], raw[after:]}, nil
+			comma := skipSpace(before)
+			return [][]byte{raw[:comma], raw[after:]}, nil
 		}
 		comma := skipSpace(after)
 		if comma < len(raw) && raw[comma] == ',' {
-			return [][]byte{raw[:start], raw[after:comma], raw[comma+1:]}, nil
+			return [][]byte{raw[:before], raw[after:comma], raw[comma+1:]}, nil
 		}
-		return [][]byte{raw[:start], raw[after:]}, nil
+		return [][]byte{raw[:before], raw[after:]}, nil
 	}
 	return [][]byte{raw}, nil
 }

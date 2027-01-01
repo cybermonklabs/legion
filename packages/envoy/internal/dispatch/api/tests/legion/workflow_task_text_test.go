@@ -347,6 +347,40 @@ func TestAReplacementKeyCannotReadTheOriginalTaskTextFirst(t *testing.T) {
 	}
 }
 
+func TestAReplacementKeyCannotReadRetiredTaskText(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	const savedText = "The original worker’s saved task text."
+	key := rig.Bound.Broker.Jkt
+	apitest.WantStatus(t, "bind the worker and save its text",
+		confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &key, &report.TaskText{Text: savedText, PlanID: rig.PlanID(t)}), http.StatusOK)
+	apitest.WantStatus(t, "retire the bound launch", rig.Call(t, http.MethodDelete,
+		"/runs/"+rig.Attempt+"/launches/1?cancel=true", rig.Daemon, nil), http.StatusOK)
+
+	var retired bool
+	var boundKey *string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select retired, worker_key_thumbprint from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, rig.Attempt).Scan(&retired, &boundKey); err != nil {
+		t.Fatal(err)
+	}
+	if !retired || boundKey == nil || *boundKey != key {
+		t.Fatal("premise: launch 1 must be retired and retain its original worker key")
+	}
+
+	replacement := rig.Read(t, replacementTaskTextCaller(t, rig))
+	original := rig.Read(t, rig.Bound)
+	requireTextRefusal(t, "the original key still gets a stale response", original, apicode.RunReportConflict)
+	var read *time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select read_at from workflow_launch_task_texts
+		where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, rig.Attempt).Scan(&read); err != nil || read != nil {
+		t.Fatalf("a refused read was recorded at %v (%v)", read, err)
+	}
+	if strings.Contains(replacement.Body.String(), savedText) || strings.Contains(original.Body.String(), savedText) {
+		t.Fatal("a refused read returned the saved text")
+	}
+	requireTextRefusal(t, "a replacement key for the same session cannot read a retired launch", replacement, apicode.RunReportForbidden)
+}
+
 func TestALegacyTaskLaunchKeepsItsSessionOnlyAuthorization(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskTextRig(t)

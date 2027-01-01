@@ -60,16 +60,21 @@ func (s *Server) readTaskText(w http.ResponseWriter, r *http.Request) {
 		if attempt == nil {
 			return nil, legionkit.ErrReportMissing
 		}
+		launch, launchErr := workflowstore.ReadRunLaunch(ctx, write.tx, write.Issue, write.Run, number)
+		keyErr := core.AuthorizeTaskWorkerKey(write.writer, launch.WorkerKey)
+		if launchErr == nil && keyErr != nil && launch.Session != "" && launch.Session == write.writer.Caller.ID &&
+			(attempt.TeamIssue == "" || write.writer.CallerProject.Is(attempt.TeamProject)) {
+			return nil, keyErr
+		}
 		ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, number, attempt.TaskKey, write.writer, http.Header{})
 		if err != nil {
 			return nil, err
 		}
-		launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.Issue, write.Run, number)
-		if err != nil {
-			return nil, err
+		if launchErr != nil {
+			return nil, launchErr
 		}
-		if err := core.AuthorizeTaskWorkerKey(write.writer, launch.WorkerKey); err != nil {
-			return nil, err
+		if keyErr != nil {
+			return nil, keyErr
 		}
 		if !ready {
 			return nil, core.ErrReportStale
