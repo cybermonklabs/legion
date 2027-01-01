@@ -117,6 +117,7 @@ type mixTargetPool struct {
 	inWindow     bool
 	owners       map[string]string
 	mount        string
+	order        *editOrder
 }
 
 func newMixTargetPool(perReplica bool, read func(ctx context.Context, conn *pgx.Conn) ([]mixTarget, error)) *mixTargetPool {
@@ -348,9 +349,21 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 		}
 		return d.advance(t, pool, spec), src, 0, true
 	}
-	t, moved, ok := d.take(r, pool, spec, src, pooled, s.drawReplica(r), person, s.pin > 0)
-	if !ok {
+	replica := s.drawReplica(r)
+	var stand *editStandIn
+	if pool.order != nil {
+		stand = d.standIn(pool)
+		src, pooled = stand.source(spec.hole), false
+		if s.pin == 0 {
+			replica = stand.replicaFrom(replica)
+		}
+	}
+	t, moved, ok := d.take(r, pool, spec, src, pooled, replica, person, s.pin > 0)
+	if !ok || (stand != nil && moved) {
 		return mixTarget{}, "", 0, false
+	}
+	if stand != nil {
+		t.picks = []string{stand.places[replica].pick}
 	}
 	pool.own(t)
 	if spec.once {
@@ -402,10 +415,11 @@ type mixReplicaForm struct {
 	table      mixIDTable
 	closes     *mixCloseHold
 	owner      string
+	listText   mixListText
 }
 
 func mixReplicaFormOf(s *mixSetup, p *mixPools, e *mixEntry, spec mixTargetSpec) mixReplicaForm {
-	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans, closes: p.closes, owner: model.CanonicalLogin(p.personalOwner)}
+	f := mixReplicaForm{multiple: max(1, s.copy.Multiple), spans: s.spans, closes: p.closes, owner: model.CanonicalLogin(p.personalOwner), listText: s.listText}
 	var table mixIDTable
 	switch spec.hole {
 	case "key":
@@ -440,6 +454,10 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 	spread := holeSpread(e.source.Keys, spec.hole)
 	form := mixReplicaFormOf(s, p, e, spec)
 	top := mixTargetTop(s, spread, spec.hole)
+	list := "targets of " + e.Method + " " + e.Route
+	if spec.writeKind != "" {
+		list += ", " + spec.writeKind
+	}
 	reads := []string{spec.held}
 	if spec.heldWithin != nil {
 		_, from, to := s.uploadWindow()
@@ -457,9 +475,11 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 			}
 			return rows, err
 		}
+		done := s.listing("the " + list)
 		if rows, err = read(ctx, conn); err != nil {
 			return nil, err
 		}
+		done(len(rows))
 		if len(rows) > 0 {
 			inWindow = i < len(reads)-1
 			break
@@ -474,8 +494,15 @@ func loadMixTargetPool(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixS
 		pool.hold(t)
 	}
 	pool.sources.spread(spread)
-	if pool.refused, err = readMixRefusals(ctx, conn, spec, form); err != nil {
-		return nil, err
+	if spec.refused != "" {
+		done, refused := s.listing("the refused "+list), 0
+		if pool.refused, err = readMixRefusals(ctx, conn, spec, form); err != nil {
+			return nil, err
+		}
+		if pool.refused != nil {
+			refused = len(pool.refused.held)
+		}
+		done(refused)
 	}
 	return pool, nil
 }
@@ -523,7 +550,7 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 	}
 	args = append(args, f.closes.ids(), f.owner)
 	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
-			from (`+held+`) t(id, person, session, extra)
+			from (`+f.listText.of(held)+`) t(id, person, session, extra)
 			where t.id <> all(coalesce($`+strconv.Itoa(len(args)-1)+`::text[], '{}'))),
 		f as (`+families+`)
 		select f.id, f.person, f.session, f.extra, f.proven, exists (select 1 from (select login from public.session_owners

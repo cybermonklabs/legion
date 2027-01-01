@@ -1,0 +1,562 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+var (
+	classedSpecTexts  = []int{0, 3, 12, 60, 300, 900, 2500}
+	classedNotesTexts = []int{0, 3, 12, 60, 300, 900}
+	classedTitles     = []string{"Weigh the cargo", "Paint the bridge", "Count the lanterns", "Mend the harbour wall", "Sort the letters", "Tune the organ", "Plant the orchard"}
+)
+
+func classedCopy(t *testing.T) targetCopy {
+	t.Helper()
+	base := targetCopyFilled(t)
+	return openTargetCopy(t, storetest.OpenFilled(t, storetest.Filled{Key: "loadtest-classed-copy", From: &base, Fill: func(ctx context.Context, database *store.Store) error {
+		handler, stop := newStoppableEditTestServer(t, database, 0, docs.DefaultSettle)
+		defer stop()
+		writer := map[string]any{"kind": "session", "id": "ses-writer"}
+		twice := func(path, name string) {
+			for _, text := range []string{"# Notes\n\nOne lane.\n", "# Notes\n\nTwo lanes.\n"} {
+				editTestOK(t, handler, http.MethodPost, path, "", map[string]any{"name": name, "content": text, "actor": writer})
+			}
+		}
+		for i, texts := range classedSpecTexts {
+			key := fmt.Sprintf("ED-%d", i+4)
+			editTestOK(t, handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": "ED", "title": classedTitles[i], "spec": "# Spec\n\nThe lane reads the queue.\n"})
+			var spec string
+			if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, key).Scan(&spec); err != nil {
+				return err
+			}
+			editTestOK(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", "alice", map[string]any{"ops": []map[string]any{{"op": "replace", "find": "reads", "with": "drains"}}})
+			if _, err := database.Pool.Exec(ctx, `insert into comments (issue_key, author, body, created_at)
+				select $1, '{"kind": "session", "id": "ses-writer"}', 'A remark.', now() - interval '1 hour' from generate_series(1, $2::int)`, key, texts); err != nil {
+				return err
+			}
+		}
+		for i, texts := range classedNotesTexts {
+			name := fmt.Sprintf("notes-%d.md", i)
+			twice("/api/v1/issues/ED-2/artifacts", name)
+			if _, err := database.Pool.Exec(ctx, `insert into comments (artifact_id, author, body, created_at)
+				select a.id, '{"kind": "session", "id": "ses-writer"}', 'A remark.', now() - interval '1 hour' from artifacts a, generate_series(1, $2::int) where a.name = $1`, name, texts); err != nil {
+				return err
+			}
+		}
+		twice("/api/v1/projects/ED/artifacts", "guide.md")
+		for _, path := range []string{"/api/v1/issues/ED-2/artifacts", "/api/v1/projects/ED/artifacts"} {
+			uploadDayFile(t, handler, path)
+		}
+		_, err := database.Pool.Exec(ctx, `update issues set closed_at = now() where key = 'ED-1'`)
+		return err
+	}}))
+}
+
+func specRow(hour, day, texts int64) editedDocument {
+	return editedDocument{Kind: "doc", Spec: true, Open: true, Hour: hour, Day: day, Texts: texts, TextsDay: &texts}
+}
+
+func otherRow(hour, first, texts int64, project bool) editedDocument {
+	return editedDocument{Kind: "doc", Open: true, Hour: hour, HourFirst: first, Day: hour, DayFirst: first, Texts: texts, ProjectDocument: project}
+}
+
+func classedProduction() *editDocumentsInput {
+	return &editDocumentsInput{Name: "edit-documents-test.json", SHA256: "test", File: editDocumentsFile{Schema: editDocumentsSchema, Hour: time.Now().UTC().Truncate(time.Hour), Documents: []editedDocument{
+		specRow(0, 3, 0), specRow(0, 2, 3), specRow(0, 5, 12), specRow(0, 10, 60), specRow(0, 33, 300), specRow(4, 43, 900), specRow(0, 4, 2500),
+		otherRow(70, 10, 0, false), otherRow(4, 0, 3, false), otherRow(3, 0, 12, false), otherRow(5, 0, 60, false), otherRow(7, 0, 300, false), otherRow(1, 0, 900, false),
+		otherRow(20, 0, 0, true),
+		{Kind: "file", Open: true, Hour: 20, HourFirst: 5, Day: 20, DayFirst: 5},
+	}}}
+}
+
+func (c targetCopy) following(t *testing.T, in *editDocumentsInput, rec copyRecord, phaseCopies int, routes ...mixRoute) (*mixRun, *mixDrawer) {
+	t.Helper()
+	day := mixSource{From: time.Now().Add(-24 * time.Hour), To: time.Now().Add(24 * time.Hour)}
+	mr, d := c.drawerOn(t, mixDocument{Schema: mixSchema, Source: day, Routes: routes}, rec, func(o *mixReplayOptions) {
+		o.editDocuments, o.phaseCopies = in, phaseCopies
+	})
+	d.ids = []string{"ses-run-1", "ses-run-2", "ses-run-3"}
+	d.s.registered = len(d.ids)
+	var marker int64
+	d.marker = func() int64 { marker++; return marker }
+	return mr, d
+}
+
+func classedRoutes() []mixRoute {
+	routes := []mixRoute{targetRoute(mixDocumentEditRoute, accesslog.KindSharedToken, landing), targetRoute(mixIssueUploadRoute, accesslog.KindSharedToken, landing),
+		targetRoute(mixProjectUploadRoute, accesslog.KindSharedToken, landing)}
+	for i, hourly := range []float64{59, 60, 15} {
+		routes[i].RequestsPerDay = 24 * hourly
+	}
+	return routes
+}
+
+func classedRecord(multiple int) copyRecord {
+	return copyRecord{Multiple: multiple, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 10}},
+		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}}
+}
+
+func writtenDocument(req mixRequest) string {
+	switch write := req.body.(type) {
+	case *mixEdit:
+		return write.id
+	case *mixNewVersion:
+		return write.id
+	}
+	return ""
+}
+
+type drawnTexts struct {
+	versions, texts float64
+	classes         map[int]float64
+}
+
+func (c targetCopy) drawnTexts(t *testing.T, d *mixDrawer, draws int) (specs, others, all drawnTexts) {
+	t.Helper()
+	known := map[string]int{}
+	for i, texts := range classedSpecTexts {
+		known[c.value(t, `select id::text from artifacts where issue_key = $1 and is_primary`, fmt.Sprintf("ED-%d", i+4))] = texts
+	}
+	spec := func(id string) bool { _, ok := known[id]; return ok }
+	notes := map[string]int{c.value(t, `select id::text from artifacts where name = 'guide.md'`): 0}
+	for i, texts := range classedNotesTexts {
+		notes[c.value(t, `select id::text from artifacts where name = $1`, fmt.Sprintf("notes-%d.md", i))] = texts
+	}
+	specs, others, all = drawnTexts{classes: map[int]float64{}}, drawnTexts{classes: map[int]float64{}}, drawnTexts{classes: map[int]float64{}}
+	r := rand.New(rand.NewPCG(5, 8))
+	for range draws {
+		req, ok := d.draw(r)
+		if !ok {
+			t.Fatalf("a draw of %s named no document", req.entry.Name)
+		}
+		id := writtenDocument(req)
+		if id == "" {
+			continue
+		}
+		into, texts := &others, notes[id]
+		if spec(id) {
+			into, texts = &specs, known[id]
+		} else if _, ok := notes[id]; !ok {
+			t.Fatalf("a draw named document %s, which the seed gave no texts", id)
+		}
+		for _, count := range []*drawnTexts{into, &all} {
+			count.versions++
+			count.texts += float64(texts)
+			count.classes[texts]++
+		}
+	}
+	return specs, others, all
+}
+
+func (d drawnTexts) mean() float64 { return d.texts / max(d.versions, 1) }
+
+func TestNewVersionsReadAsManyTextsAsProductions(t *testing.T) {
+	t.Parallel()
+	c := classedCopy(t)
+	_, old := c.following(t, nil, classedRecord(1), 0, classedRoutes()...)
+	const specMean, otherMean, allMean = 592.66, 33.48, 54.99
+	if _, _, all := c.drawnTexts(t, old, 2000); within(all.mean(), allMean, 0.1*allMean) {
+		t.Fatalf("without production's documents a new version reads %.1f texts, as production's %.1f: this seed cannot show the draw", all.mean(), allMean)
+	}
+	_, d := c.following(t, classedProduction(), classedRecord(1), 0, classedRoutes()...)
+	const draws = 6000
+	specs, others, all := c.drawnTexts(t, d, draws)
+	for _, kind := range []struct {
+		name   string
+		drawn  drawnTexts
+		mean   float64
+		shares map[int]float64
+	}{
+		{"specs", specs, specMean, map[int]float64{0: 0.03, 3: 0.02, 12: 0.05, 60: 0.10, 300: 0.33, 900: 0.43, 2500: 0.04}},
+		{"other documents", others, otherMean, map[int]float64{0: 0.80, 3: 0.04, 12: 0.03, 60: 0.05, 300: 0.07, 900: 0.01}},
+		{"all", all, allMean, nil},
+	} {
+		if !within(kind.drawn.mean(), kind.mean, 0.1*kind.mean) {
+			t.Errorf("a new version of %s reads %.1f texts, want production's %.2f within 10%%", kind.name, kind.drawn.mean(), kind.mean)
+		}
+		for texts, share := range kind.shares {
+			if got := kind.drawn.classes[texts] / kind.drawn.versions; !within(got, share, 0.02) {
+				t.Errorf("%.3f of the new versions of %s are of the document with %d texts, want %.2f", got, kind.name, texts, share)
+			}
+		}
+	}
+	if got := specs.versions / all.versions; !within(got, 4.0/104, 0.01) {
+		t.Errorf("%.3f of the new versions are of specs, want production's %.3f", got, 4.0/104)
+	}
+	if got := all.versions / draws; !within(got, 104.0/134, 0.03) {
+		t.Errorf("%.3f of the requests write a later version of a document, want production's 104 of 134", got)
+	}
+	plan := d.s.editDocuments()
+	if plan == nil || plan.Planned == nil || !within(plan.Planned.All.Versions, 104, 0.5) || !within(plan.Planned.All.MeanTexts, allMean, 0.5) {
+		t.Errorf("the plan is %+v, want production's 104 later versions an hour with a mean of %.2f texts", plan, allMean)
+	}
+}
+
+func TestAnEditedDocumentKeepsItsShareOverTheReplicasOfACopy(t *testing.T) {
+	t.Parallel()
+	c, rec := multipliedTargetCopy(t, 2)
+	in := &editDocumentsInput{File: editDocumentsFile{Schema: editDocumentsSchema, Hour: time.Now().UTC().Truncate(time.Hour), Documents: []editedDocument{specRow(5, 5, 4)}}}
+	spec := c.value(t, `select id::text from artifacts where issue_key = 'ED-1' and is_primary`)
+	route := targetRoute(mixDocumentEditRoute, accesslog.KindSharedToken, landing)
+	drawn := func(d *mixDrawer) map[string]int {
+		out := map[string]int{}
+		r := rand.New(rand.NewPCG(5, 8))
+		for range 900 {
+			req, ok := d.draw(r)
+			if !ok {
+				t.Fatal("a draw named no document")
+			}
+			out[writtenDocument(req)]++
+		}
+		return out
+	}
+	_, d := c.following(t, in, rec, 0, route)
+	if got := drawn(d); len(got) != 2 || !within(float64(got[spec]), 450, 75) {
+		t.Errorf("900 edits of one document fell on %v, want each of its two replicas about 450 times", got)
+	}
+	_, pinned := c.following(t, in, rec, 2, route)
+	copies, held := pinned.drawCopies(11)
+	for k, req := range copies {
+		if !held[k] || writtenDocument(req) != copyReplicaID(spec, k) {
+			t.Errorf("copy %d of a phase's edit goes to %q, want replica %d of %s", k, writtenDocument(req), k, spec)
+		}
+	}
+	c.exec(t, `update issues set closed_at = now() where key = (select issue_key from artifacts where id = $1::uuid)`, copyReplicaID(spec, 1))
+	_, d = c.following(t, in, rec, 0, route)
+	if got := drawn(d); got[spec] != 900 {
+		t.Errorf("with one replica's issue closed the edits fell on %v, want the other alone", got)
+	}
+}
+
+func TestARunWithoutProductionsClassesDoesNotStart(t *testing.T) {
+	t.Parallel()
+	c := classedCopy(t)
+	day := mixSource{From: time.Now().Add(-24 * time.Hour), To: time.Now().Add(24 * time.Hour)}
+	check := func(in *editDocumentsInput) error {
+		s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7, editDocuments: in}, mixDocument{Schema: mixSchema, Source: day, Routes: classedRoutes()}, "", classedRecord(1), "", dryMixPools(16))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = checkMixTargets(context.Background(), c.url, s, 0, time.Hour)
+		return err
+	}
+	if err := check(classedProduction()); err != nil {
+		t.Fatalf("a copy with each of production's classes is refused: %v", err)
+	}
+	heavier := classedProduction()
+	heavier.File.Documents[6] = specRow(0, 4, 9000)
+	if err := check(heavier); err == nil || !strings.Contains(err.Error(), "specs") || strings.Contains(err.Error(), "no document") {
+		t.Errorf("a plan whose specs read 30%% fewer texts than production's ended with %v, want a refusal by the specs' mean", err)
+	}
+	c.exec(t, `update issues set closed_at = now() where key = 'ED-10'`)
+	if err := check(classedProduction()); err == nil || !strings.Contains(err.Error(), "specs with more than 2000 texts") || !strings.Contains(err.Error(), "4.0%") {
+		t.Errorf("a copy whose only spec above 2000 texts is closed ended with %v, want a refusal that names the class and production's 4.0%%", err)
+	}
+}
+
+func TestTheCountOfTextsIsTheServersScope(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	c.exec(t, `with plan as (select id from artifacts where name = 'plan.md'), spec as (select id from artifacts where issue_key = 'ED-1' and is_primary),
+		root as (insert into comments (issue_key, author, body, anchor) select 'ED-1', '{}', 'On the plan.', jsonb_build_object('artifact_id', plan.id) from plan returning id),
+		own as (insert into comments (artifact_id, author, body) select id, '{}', 'The plan''s own.' from plan returning id),
+		ask as (insert into asks (issue_key, author, question, block_artifact_id, block_id) select 'ED-1', '{}', 'Which?', id, 'b-1' from plan returning id),
+		reply as (insert into comments (issue_key, author, body, reply_to) select 'ED-1', '{}', 'A reply.', id from root returning id)
+		insert into comments (issue_key, author, body, ask_id) select 'ED-1', '{}', 'On the ask.', id from ask`)
+	c.exec(t, `insert into messages (issue_key, author, body) values ('ED-1', '{}', 'A message.'), ('ED-2', '{}', 'Another.')`)
+	rows, err := c.database.Pool.Query(ctx, `select d.id::text, (select count(*) from (`+editScopeTexts+`) q) from artifacts d`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counted := map[string]int{}
+	var id string
+	var n int
+	if _, err := pgx.ForEachRow(rows, []any{&id, &n}, func() error { counted[id] = n; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	most := 0
+	for id, n := range counted {
+		sources, err := refs.ScopeSources(ctx, c.database.Pool, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != len(sources)-1 {
+			t.Errorf("document %s has %d texts, and the server reads %d beside the document", id, n, len(sources)-1)
+		}
+		most = max(most, n)
+	}
+	if plan := c.document(t, "ED-1", "plan.md"); counted[plan] != 5 || most < 5 {
+		t.Errorf("the plan has %d texts, want its comment, the reply, its own comment, its ask and the comment on that", counted[plan])
+	}
+}
+
+func TestProductionsDocumentsCountTextsUpToTheEndOfTheirHourAndDay(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	c.exec(t, `update comments set created_at = '2026-12-20T00:00:00Z'`)
+	c.exec(t, `update asks set created_at = '2026-12-20T00:00:00Z'`)
+	c.exec(t, `insert into comments (issue_key, author, body, created_at) values ('ED-1', '{}', 'In the next hour.', '2026-12-29T01:00:00Z'), ('ED-1', '{}', 'In the next day.', '2026-12-30T00:00:00Z')`)
+	c.exec(t, `update artifact_versions set created_at = '2026-12-20T00:00:00Z'`)
+	c.exec(t, `update artifact_versions v set created_at = '2026-12-29T00:59:59Z' from artifacts a where a.id = v.artifact_id and a.issue_key = 'ED-1' and (v.number > 1 or a.name = 'plan.md')`)
+	conn, err := pgx.Connect(ctx, c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	var script, answer strings.Builder
+	if err := editDocumentsCommand([]string{"-sql"}, &script); err != nil {
+		t.Fatal(err)
+	}
+	results, err := conn.PgConn().Exec(ctx, strings.ReplaceAll(script.String(), `:'hour'`, `'2026-12-29T00:00:00Z'`)).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, result := range results {
+		for _, row := range result.Rows {
+			answer.Write(append(slices.Clone(row[0]), '\n'))
+		}
+	}
+	dir := t.TempDir()
+	rows, out := filepath.Join(dir, "rows.jsonl"), filepath.Join(dir, "edit-documents.json")
+	if err := os.WriteFile(rows, []byte("SET\n"+answer.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := editDocumentsCommand([]string{"-hour", "2026-12-29T00:00:00Z", "-rows", rows, "-out", out}, &answer); err != nil {
+		t.Fatal(err)
+	}
+	in, err := readEditDocuments(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documents := in.File.Documents
+	if len(documents) != 2 || !documents[0].Spec || documents[1].Spec {
+		t.Fatalf("the hour's documents are %+v, want the edited spec and the new plan", documents)
+	}
+	spec, plan := documents[0], documents[1]
+	if spec.Hour != 1 || spec.HourFirst != 0 || spec.Texts != 4 || spec.TextsDay == nil || *spec.TextsDay != 5 {
+		t.Errorf("the spec is %+v with %d texts at the day's end, want one later version, 4 texts at the hour's end and 5 at the day's", spec, *spec.TextsDay)
+	}
+	if plan.Hour != 1 || plan.HourFirst != 1 || plan.Texts != 0 || plan.TextsDay != nil {
+		t.Errorf("the plan is %+v, want one first version and no text", plan)
+	}
+}
+
+func TestProductionsSharesComeFromLaterVersionsOfDocuments(t *testing.T) {
+	t.Parallel()
+	f := classedProduction().File
+	reads := f.reads()
+	if f.specsOf() != editOfDay || !within(reads.Later.Specs.MeanTexts, 592.66, 0.01) || !within(reads.Later.Others.MeanTexts, 33.48, 0.01) || !within(reads.Later.All.MeanTexts, 54.98, 0.01) || reads.Later.All.Versions != 104 {
+		t.Errorf("with 4 specs in the hour the later versions are %+v of the %s, want those of the day's specs in the hour's share", reads.Later, f.specsOf())
+	}
+	if files, documents, versions := f.uploads(false, 65); files != 20 || documents != 10 || versions != 35 {
+		t.Errorf("65 accepted uploads are %d files, %d new documents and %d new versions, want 20, 10 and 35", files, documents, versions)
+	}
+	f.Documents = append(f.Documents, specRow(196, 196, 50))
+	if reads := f.reads(); f.specsOf() != editOfHour || reads.Later.Specs.Versions != 200 || !within(reads.Later.Specs.MeanTexts, 67, 0.01) {
+		t.Errorf("with 200 specs in the hour the later versions are %+v of the %s, want the hour's own", reads.Later.Specs, f.specsOf())
+	}
+}
+
+func TestStandInsAreTheNearestDocumentsThatAnEditCanChange(t *testing.T) {
+	t.Parallel()
+	unit := func(versions float64, texts int64) editUnit { return editUnit{editWeight: editWeight{versions, texts}} }
+	held := func(id string, texts int64) editCandidate { return editCandidate{id: id, texts: texts} }
+	for _, tc := range []struct {
+		name  string
+		units []editUnit
+		held  []editCandidate
+		want  map[string]float64
+	}{
+		{"the nearest of the class", []editUnit{unit(3, 130)}, []editCandidate{held("a", 400), held("b", 150), held("c", 99)}, map[string]float64{"b": 3}},
+		{"documents as near share the versions", []editUnit{unit(5, 0), unit(4, 0), unit(1, 0)}, []editCandidate{held("a", 0), held("b", 0)}, map[string]float64{"a": 5, "b": 5}},
+		{"one whose history holds no change is passed over", []editUnit{unit(2, 600)}, []editCandidate{held("fixed", 600), held("b", 1900)}, map[string]float64{"b": 2}},
+	} {
+		chosen, missing, err := chooseStandIns(tc.units, tc.held, func(c editCandidate) (bool, error) { return c.id != "fixed", nil })
+		if err != nil || len(missing) != 0 {
+			t.Fatalf("%s: missing %v (%v)", tc.name, missing, err)
+		}
+		got := map[string]float64{}
+		for _, s := range chosen {
+			got[s.id] = s.versions
+		}
+		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%s: the versions fall on %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	_, missing, err := chooseStandIns([]editUnit{unit(2, 600)}, []editCandidate{held("fixed", 600), held("b", 90)}, func(c editCandidate) (bool, error) { return c.id != "fixed", nil })
+	if err != nil || missing[editCell{false, 5}] != 2 {
+		t.Errorf("a class whose only document takes no edit leaves %v (%v), want its 2 versions missing", missing, err)
+	}
+}
+
+func TestAShortWindowDrawsEachDocumentAtItsShare(t *testing.T) {
+	t.Parallel()
+	var standIns []*editStandIn
+	for i, versions := range []float64{255, 120, 80, 30, 10, 5} {
+		standIns = append(standIns, &editStandIn{editCandidate: editCandidate{id: fmt.Sprint(i)}, versions: versions})
+	}
+	order := newEditOrder([]*editSequence{newEditSequence(standIns[:1]), newEditSequence(standIns[1:])}, []float64{0.04, 0.96})
+	for window := range 20 {
+		got := map[string]float64{}
+		for range 100 {
+			got[order.next().id]++
+		}
+		for i, want := range []float64{4, 96 * 120 / 245., 96 * 80 / 245., 96 * 30 / 245., 96 * 10 / 245., 96 * 5 / 245.} {
+			if math.Abs(got[fmt.Sprint(i)]-want) > 3 {
+				t.Fatalf("window %d of 100 draws takes document %d %.0f times, want %.1f within 3", window, i, got[fmt.Sprint(i)], want)
+			}
+		}
+	}
+}
+
+func TestAnEditMovesWithinItsClass(t *testing.T) {
+	t.Parallel()
+	ws := newMixEditWalks("")
+	ws.movesAmong([]string{"none-1", "none-2", "heavy-1", "heavy-2"})
+	ws.movesWithin([][]string{{"none-1", "none-2"}, {"heavy-1", "heavy-2"}})
+	ws.takesNoEdit("heavy-1", mixEditUnchanged)
+	for range 3 {
+		if other, ok := ws.another("heavy-1"); !ok || other != "heavy-2" {
+			t.Fatalf("an edit that heavy-1 cannot take goes to %q, want heavy-2, the other document of its class", other)
+		}
+	}
+	ws.takesNoEdit("heavy-2", mixEditUnchanged)
+	if other, ok := ws.another("heavy-1"); ok {
+		t.Errorf("with no document of its class left the edit goes to %q, want none", other)
+	}
+}
+
+func TestTheRunCountsTheTextsAndTheQuestionRowsOfItsNewVersions(t *testing.T) {
+	t.Parallel()
+	for _, table := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the table %t", table), func(t *testing.T) {
+			t.Parallel()
+			c := classedCopy(t)
+			ctx := t.Context()
+			if table {
+				c.exec(t, `insert into document_scope_questions (artifact_id, version, questions) select id, 1, '[]' from artifacts where is_primary or name = 'notes-4.md'`)
+			} else {
+				c.exec(t, `drop table document_scope_questions`)
+			}
+			mr, d := c.following(t, classedProduction(), classedRecord(1), 0, classedRoutes()...)
+			if err := d.s.edits.prepare(ctx, []string{c.document(t, "ED-2", "notes-0.md")}); err != nil {
+				t.Fatal(err)
+			}
+			heavy := c.document(t, "ED-2", "notes-4.md")
+			r := rand.New(rand.NewPCG(5, 8))
+			var later, specs, heavies int64
+			from := time.Now()
+			for range 90 {
+				req, ok := d.draw(r)
+				if !ok {
+					t.Fatal("a draw named no document")
+				}
+				if status := c.send(t, mr, req); status/100 != 2 {
+					t.Fatalf("%s was answered %d", req.path, status)
+				}
+				if id := writtenDocument(req); id != "" {
+					later++
+					switch {
+					case id == heavy:
+						heavies++
+					case c.value(t, `select is_primary::text from artifacts where id = $1::uuid`, id) == "true":
+						specs++
+					}
+				}
+			}
+			if specs == 0 || heavies == 0 {
+				t.Fatalf("90 requests wrote %d specs and %d versions of the document with 300 texts, want some of each", specs, heavies)
+			}
+			record := mr.record(nil, nil, nil, mixSocketCounts{}).EditDocuments
+			record.measure(ctx, c.url, from, time.Now().Add(time.Second))
+			if record.Run == nil || record.Run.Later.All.Versions != float64(later) || record.Run.Later.Specs.Versions != float64(specs) || !within(record.Run.Later.Others.Shares[4], float64(heavies)/float64(later-specs), 1e-9) {
+				t.Errorf("the run's count is %+v (%s), want %d later versions, %d of specs and %d with 300 texts", record.Run, record.Unread, later, specs, heavies)
+			}
+			want := editQuestionCount{Table: table}
+			if table {
+				want.Specs.With, want.Others = specs, editQuestionRow{With: heavies, Without: later - specs - heavies}
+			}
+			if record.Questions == nil || *record.Questions != want {
+				t.Errorf("with the table %t the rows before the writes are %+v, want %+v", table, record.Questions, want)
+			}
+		})
+	}
+}
+
+func TestAnEditDocumentsFileOfAnotherHourIsRefused(t *testing.T) {
+	t.Parallel()
+	hour := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	doc := mixDocument{Source: mixSource{From: hour, To: hour.Add(24 * time.Hour)}}
+	in := &editDocumentsInput{File: editDocumentsFile{Hour: hour}}
+	if err := in.checkMix(doc, 0); err != nil {
+		t.Errorf("the mix's own hour is refused: %v", err)
+	}
+	if err := in.checkMix(doc, 1); err == nil {
+		t.Error("the file of hour 00 is taken for a replay of hour 01")
+	}
+	in.File.Hour = hour.Add(-time.Hour)
+	if err := in.checkMix(doc, -1); err == nil {
+		t.Error("the file of the day before the mix's is taken")
+	}
+	path := filepath.Join(t.TempDir(), "edit-documents.json")
+	for name, change := range map[string]func(f *editDocumentsFile){
+		"no later version":      func(f *editDocumentsFile) { f.Documents = []editedDocument{otherRow(1, 1, 0, false)} },
+		"a spec with no day":    func(f *editDocumentsFile) { f.Documents[0].TextsDay = nil },
+		"more first than all":   func(f *editDocumentsFile) { f.Documents[7].HourFirst = 90 },
+		"another schema":        func(f *editDocumentsFile) { f.Schema = 2 },
+		"no start of an hour":   func(f *editDocumentsFile) { f.Hour = f.Hour.Add(time.Minute) },
+		"the file as it should": func(*editDocumentsFile) {},
+	} {
+		f := classedProduction().File
+		change(&f)
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readEditDocuments(path); (err == nil) != (name == "the file as it should") {
+			t.Errorf("%s: the file was read with %v", name, err)
+		}
+	}
+}
+
+func TestACampaignsRunsTakeItsEditedDocuments(t *testing.T) {
+	t.Parallel()
+	c := &campaign{st: &campaignState{Config: campaignConfig{EditDocumentsSHA256: "wanted"}}}
+	j := &campaignJob{Name: "edited-control", Dir: t.TempDir()}
+	for _, sha := range []string{"wanted", "different", ""} {
+		b, err := json.Marshal(summary{Mix: &mixRecord{EditDocuments: &editDocumentsRecord{SHA256: sha}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(j.Dir, summaryFileName), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.checkRunEditDocuments(j); (err == nil) != (sha == "wanted") {
+			t.Errorf("a run whose edited documents have SHA-256 %q is read with %v", sha, err)
+		}
+	}
+}

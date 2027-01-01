@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -169,11 +171,14 @@ func (c targetCopy) drawerFor(t *testing.T, routes ...mixRoute) (*mixRun, *mixDr
 		Census: copyCensus{Sizes: copySizes{Copy: copySizeDistributions{IssueBytes: copyDistribution{P50: 100, Max: 1000}}}}})
 }
 
-func (c targetCopy) drawerOn(t *testing.T, doc mixDocument, rec copyRecord) (*mixRun, *mixDrawer) {
+func (c targetCopy) drawerOn(t *testing.T, doc mixDocument, rec copyRecord, change ...func(*mixReplayOptions)) (*mixRun, *mixDrawer) {
 	t.Helper()
 	ctx := context.Background()
 	routes := doc.Routes
 	o := mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7}
+	for _, set := range change {
+		set(&o)
+	}
 	s, err := planMixSetup(o, doc, "", rec, "", dryMixPools(16))
 	if err != nil {
 		t.Fatal(err)
@@ -1158,6 +1163,158 @@ func TestTheReplaysDocumentPoolsTakeTheServersLiveDocuments(t *testing.T) {
 	}
 }
 
+func serversClauses(t *testing.T) mixListText {
+	t.Helper()
+	document := func(alias string) string {
+		return liveDocumentSQL(alias) + ` and ` + alias + `.session_id is null and ` + access.DocumentClause(alias, mixSharedTokenViewer) + ` and ` + outsideProbeProjects(alias+".project_key")
+	}
+	served := strings.NewReplacer(
+		mixSharedTokenIssue, access.ProjectClause("i.project_key", mixSharedTokenViewer)+` and `+outsideProbeProjects("i.project_key"),
+		mixSharedTokenAsk, access.ItemOwnerClause("k.issue_key", "k.artifact_id", mixSharedTokenViewer)+` and `+outsideProbeItems("k"),
+		mixSharedTokenComment, access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer)+` and `+outsideProbeItems("c"),
+		mixSharedTokenResult, access.IssueProjectClause("r.issue_key", mixSharedTokenViewer)+` and `+outsideProbeProjects("split_part(r.issue_key, '-', 1)")+
+			` and (r.check_issue_key is null or `+access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer)+`)`,
+		mixVisibleDocument("a"), document("a"), mixVisibleDocument("b"), document("b"))
+	return func(list string) string {
+		text := served.Replace(list)
+		if strings.Contains(text, mixReadable) {
+			t.Errorf("the list still names the readable projects beside the server's clauses:\n%s", text)
+		}
+		return text
+	}
+}
+
+func TestTheReplaysListsHoldTheItemsTheServerShowsTheSharedToken(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	ctx := context.Background()
+	for _, key := range []string{"PR", probeProjectA} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": key, "name": "Project " + key})
+	}
+	c.exec(t, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+			select key, split_part(key, '-', 1), split_part(key, '-', 2)::integer, 'Issue ' || key, 'triage', '{"kind":"user","id":"alice"}'::jsonb, 'm' || (900 + n)
+			from unnest(array['ED-9', 'PR-1', 'PROBEA-1']) with ordinality made(key, n);
+		insert into artifacts (project_key, session_id, slug, name, kind, created_by)
+			select project, session, slug, slug || '.md', 'doc', '{"kind":"user","id":"alice"}'::jsonb
+			from (values ('ED', null, 'charter'), ('ED', null, 'binned'), ('ED', null, 'gone'), ('PR', null, 'secret'), ('PROBEA', null, 'probe'),
+				(null, 'ses-open', 'open'), (null, 'ses-shut', 'shut')) made(project, session, slug);
+		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'Text.', '[]'::jsonb from artifacts where issue_key is null;
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+			select id, now(), '{"kind":"user","id":"alice"}'::jsonb, 1 from artifacts where slug = 'binned';
+		insert into comments (issue_key, artifact_id, author, body)
+			select null, id, created_by, slug from artifacts where issue_key is null
+			union all select key, null, created_by, key from issues where number in (1, 9) and key <> 'ED-1';
+		insert into comments (issue_key, author, body, deleted_at) values ('ED-1', '{"kind":"user","id":"alice"}', 'withdrawn', now());
+		insert into asks (issue_key, artifact_id, author, question)
+			select null, id, created_by, slug from artifacts where issue_key is null
+			union all select key, null, created_by, key from issues where number in (1, 9) and key <> 'ED-1';
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, session, actor)
+			select r.issue, r.holder, a.id, 'check-1', 1, 'sha', 'tester', lpad(r.n::text, 40, '0'), 'pass', 'ses-recorder', '{"kind":"session","id":"ses-recorder"}'::jsonb
+			from (values (1, 'ED-2', 'ED-1'), (2, 'ED-2', 'PR-1'), (3, 'PR-1', 'ED-1'), (4, 'PROBEA-1', 'PROBEA-1'), (5, 'ED-2', 'PROBEA-1'), (6, 'ED-9', 'ED-1'), (7, 'ED-1', 'ED-9')) r(n, issue, holder)
+			join artifacts a on a.issue_key = 'ED-1' and a.is_primary;
+		insert into session_projects_filled default values on conflict do nothing;
+		insert into session_projects (session_id, project_key) values ('ses-open', 'ED') on conflict do nothing;
+		insert into session_owners (session_id, login) values ('ses-open', 'bob') on conflict do nothing`)
+	c.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'PR'`)
+	if err := pgx.BeginFunc(ctx, c.database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{`set local session_replication_role = replica`, `delete from artifacts where slug = 'gone'`, `delete from issues where key = 'ED-9'`} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	session, err := readMixListText(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := serversClauses(t)
+	read := func(list string, text mixListText) []mixTarget {
+		t.Helper()
+		rows, err := readMixTargets(ctx, conn, list, "", func(target *mixTarget, extra string) error {
+			target.key = extra
+			return nil
+		}, nil, mixPoolLimit, mixReplicaForm{multiple: 1, listText: text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	for _, mount := range sortedKeys(mixTargetSpecs) {
+		for what, list := range map[string]string{"targets": mixTargetSpecs[mount].held, "refused targets": mixTargetSpecs[mount].refused} {
+			if list == "" {
+				continue
+			}
+			want := read(list, servers)
+			for form, text := range map[string]mixListText{"the list session": session, "a session of its own": nil} {
+				if got := read(list, text); !reflect.DeepEqual(got, want) {
+					t.Errorf("the %s of %s are %+v in %s, and %+v by the server's clauses", what, mount, got, form, want)
+				}
+			}
+		}
+	}
+	var ids []string
+	for _, target := range read(mixTargetSpecs["PATCH /api/v1/comments/{id}"].held, session) {
+		ids = append(ids, target.id)
+	}
+	const shown = "binned, charter, open"
+	if got := c.value(t, `select coalesce(string_agg(body, ', ' order by body), '') from comments where id::text = any($1) and body not like 'A %'`, ids); got != shown {
+		t.Errorf("beside those the copy held before, the replay edits the comments %q, want %q", got, shown)
+	}
+
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7},
+		mixDocument{Schema: mixSchema, Routes: []mixRoute{targetRoute("POST /api/v1/issues/{key}/asks", mixPersonKind, map[string]float64{"2xx": 1000})}}, "",
+		copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 9}, {Project: "PR", Issues: 1}, {Project: probeProjectA, Issues: 1}}}, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]int{}
+	s.listed = func(name string, rows int, _ time.Duration) { listed[name] = rows }
+	pools, err := loadMixPools(ctx, c.url, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := strings.Split(c.value(t, servers(`select string_agg(i.key, ',' order by md5(i.key)) from public.issues i where i.closed_at is null and `+mixSharedTokenIssue)), ",")
+	if want := map[string][]string{"ED": open}; len(open) != 3 || !reflect.DeepEqual(pools.openSources, want) || listed["the open issues"] != len(open) {
+		t.Errorf("the open issues are %v of %d rows logged, want the three of %v", pools.openSources, listed["the open issues"], want)
+	}
+}
+
+func TestTheReplayLogsEachListThatItReads(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	key := mixKeySpread{Hole: "key", Top: []mixKeyWeight{{Key: "ED-1", Weight: 1}}, Distinct: 1}
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 1, hour: mixHourDay, rngSeed: 7},
+		mixDocument{Schema: mixSchema, Routes: []mixRoute{
+			readRoute(http.MethodGet, "/api/v1/issues/{key}/handoffs/{phase}", 1000, key),
+			readRoute(http.MethodGet, "/api/v1/artifacts/{id}/blocks/{block_id}", 1000),
+			readRoute(http.MethodGet, "/api/v1/artifacts/{id}/changes", 1000),
+			readRoute(http.MethodGet, "/api/v1/deploys", 1000),
+			targetRoute("POST /api/v1/deploys", mixPersonKind, map[string]float64{"2xx": 1000}),
+		}}, "", copyRecord{Multiple: 1, ProjectSpans: []copyProjectSpan{{Project: "ED", Issues: 9}}}, "", dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]int{}
+	s.listed = func(name string, _ int, _ time.Duration) { listed[name]++ }
+	if _, err := loadMixPools(t.Context(), c.url, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"the handoff phases", "the document blocks", "the documents of two versions", "the deployed repositories", "the deployed programs with live checks"} {
+		if listed[name] != 1 {
+			t.Errorf("the list of %s is logged %d times, want once: %v", name, listed[name], sortedKeys(listed))
+		}
+	}
+}
+
 func TestReplayDirectPersonalCommentEditsKeepTheirTokenOwner(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
@@ -1296,5 +1453,68 @@ func TestTheRowsThatAJSONColumnNamesAreFoundInAFixedNumberOfPasses(t *testing.T)
 	}
 	if requested := c.value(t, `select count(*)::text from asks where kind = 'approval' and state = 'open'`); requested != "801" {
 		t.Errorf("the copy holds %s open approval requests, want 801", requested)
+	}
+}
+
+var mixRecordedChecksByResult = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', a.issue_key, 'document', a.slug,
+		'commit', r.commit_sha, 'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
+		'excluded', r.excluded) order by r.created_at, r.id)::text
+	from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
+	where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
+		and (a.issue_key = r.issue_key or a.issue_key in (with recursive above(key) as (
+			select parent_key from public.issues where key = r.issue_key union select i.parent_key from above join public.issues i on i.key = above.key) select key from above))
+		and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
+		and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
+	group by r.issue_key`
+
+func TestTheRecordedChecksAreTheSameJudgedOnceForADocumentAsForEachResult(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writer := map[string]any{"kind": "session", "id": "ses-writer"}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/projects", "alice", map[string]any{"key": "PR", "name": "Private"})
+	for _, issue := range [][2]string{{"ED", "Hold the line"}, {"ED", "Count every parcel"}, {"PR", "Paint a fence"}} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues", "alice", map[string]any{"project": issue[0], "title": issue[1], "spec": "# Spec\n\nThe service reads the queue.\n"})
+	}
+	editTestOK(t, c.handler, http.MethodPatch, "/api/v1/issues/ED-4", "alice", map[string]any{"parent": "ED-1"})
+	twoChecks := resultCheckDocument + "\n" + strings.ReplaceAll(resultCheckDocument, "#c1", "#c2")
+	for _, key := range []string{"ED-1", "ED-2", "ED-3", "ED-4", "ED-5", "PR-1"} {
+		editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", "", map[string]any{"name": "verification.md", "content": twoChecks, "actor": writer})
+	}
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-1/artifacts", "", map[string]any{"name": "notes.md", "content": resultCheckDocument, "actor": writer})
+	for i, r := range []struct{ issue, checkIssue, owner, name, block, verdict, session string }{
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-4", "ED-4", "ED-4", "verification.md", "c1", "pass", "ses-a"},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c2", "pass", "ses-a"},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c1", "pass", "ses-b"},
+		{"ED-4", "ED-1", "ED-1", "verification.md", "c1", "pass", "ses-a"},
+		{"ED-4", "ED-4", "ED-1", "verification.md", "c2", "pass", "ses-b"},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "c1", "fail", ""},
+		{"ED-1", "ED-1", "ED-1", "verification.md", "gone", "fail", "ses-a"},
+		{"ED-1", "ED-1", "ED-1", "notes.md", "c1", "fail", "ses-a"},
+		{"ED-1", "ED-5", "ED-1", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-1", "PR-1", "ED-1", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-1", "ED-2", "ED-2", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-3", "ED-3", "ED-3", "verification.md", "c1", "fail", "ses-a"},
+		{"ED-5", "ED-5", "ED-5", "verification.md", "c1", "fail", "ses-a"},
+		{"PR-1", "PR-1", "PR-1", "verification.md", "c1", "fail", "ses-a"},
+	} {
+		c.exec(t, `insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, session, actor, created_at)
+			values ($1, $2, $3::uuid, $4, 1, 'sha', 'tester', lpad($5, 40, '0'), $6, $7, '{"kind":"session","id":"ses-writer"}', now() + make_interval(secs => $5::integer))`,
+			r.issue, r.checkIssue, c.document(t, r.owner, r.name), r.block, fmt.Sprint(i+1), r.verdict, r.session)
+	}
+	c.exec(t, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count) values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, c.document(t, "ED-3", "verification.md"))
+	c.exec(t, `update issues set status = 'done', closed_at = now() where key = 'ED-5'`)
+	c.exec(t, `update projects set visibility = 'private', owner = 'alice' where key = 'PR'`)
+	rows := func(list string) string {
+		return c.value(t, `select coalesce(string_agg(l.key || ' ' || l.checks, E'\n' order by l.key), '') from (`+list+`) l(key, person, session, checks)`)
+	}
+	got, byResult := rows(mixRecordedChecks), rows(mixRecordedChecksByResult)
+	if got != byResult {
+		t.Errorf("the list judged once for each document:\n%s\nthe list judged for each result:\n%s", got, byResult)
+	}
+	named := c.value(t, `select string_agg(l.key || ' ' || (r->>'issue') || '#' || (r->>'check') || ' ' || ltrim(r->>'commit', '0') || ' ' || (r->>'verdict'), ', ' order by l.key, n)
+		from (`+mixRecordedChecks+`) l(key, person, session, checks), jsonb_array_elements(l.checks::jsonb) with ordinality e(r, n)`)
+	if want := "ED-1 ED-1#c1 1 fail, ED-1 ED-1#c2 3 pass, ED-1 ED-1#c1 4 pass, ED-4 ED-4#c1 2 pass, ED-4 ED-1#c1 5 pass, ED-4 ED-1#c2 6 pass"; named != want {
+		t.Errorf("the recorded checks are %s, want %s", named, want)
 	}
 }

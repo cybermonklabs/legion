@@ -71,6 +71,7 @@ type reportRun struct {
 	HarnessCommit         string                     `json:"harness_commit"`
 	HarnessImageRef       string                     `json:"harness_image_ref"`
 	HarnessIdentityUnread string                     `json:"harness_identity_unread,omitempty"`
+	ListsS                *float64                   `json:"lists_s,omitempty"`
 	MixSHA256             string                     `json:"mix_sha256"`
 	MixMode               string                     `json:"mix_mode"`
 	CreateProject         string                     `json:"create_project"`
@@ -79,6 +80,7 @@ type reportRun struct {
 	OneProject            *mixOneProject             `json:"one_project,omitempty"`
 	Uploads               *mixUploadCounts           `json:"uploads,omitempty"`
 	WriteKinds            map[string][]mixWriteKind  `json:"write_kinds,omitempty"`
+	EditDocuments         *editDocumentsRecord       `json:"edit_documents,omitempty"`
 	Differences           *mixDifferences            `json:"differences,omitempty"`
 	CopyRecordSHA256      string                     `json:"copy_record_sha256"`
 	Multiples             reportMultiples            `json:"multiples"`

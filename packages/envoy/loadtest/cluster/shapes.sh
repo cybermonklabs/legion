@@ -524,6 +524,7 @@ shape_targets_check() {
     runner_put "${OPT[schedule]}" "$schedule"
   fi
   [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "$dir/mix-top-up.json"
+  [ -z "${OPT[edit-documents]:-}" ] || runner_put "${OPT[edit-documents]}" "$dir/edit-documents-${OPT[edit-documents]##*/}"
   local args=(-mix "$mix" -copy "$COPY_DIR/copy.json" -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}"
     -mix-hour "${OPT[mix-hour]}" -warmup "${SHAPE_CACHE_WARMUP_SECONDS}s" -duration "${OPT[duration]}")
   [ -z "${OPT[registered-session-multiple]:-}" ] || args+=(-registered-session-multiple "${OPT[registered-session-multiple]}")
@@ -531,11 +532,12 @@ shape_targets_check() {
   [ -z "$schedule" ] || args+=(-schedule "$schedule" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
   [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
   [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "$dir/mix-top-up.json")
+  [ -z "${OPT[edit-documents]:-}" ] || args+=(-edit-documents "$dir/edit-documents-${OPT[edit-documents]##*/}")
   [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
   script=$(printf '%s\n/work/loadgen mix-targets -pg-file "$f" -out %s/targets.json%s\n' "$COPY_DSN_ENV_PREFIX" "$dir" "$(printf ' %q' "${args[@]}")")
   note "shape: counting the planned requests that find no item on the clone (loadgen mix-targets), before a Dispatch is up"
   runner_start mix-targets sh -c "$script" sh
-  rc=$(runner_wait mix-targets 960)
+  rc=$(runner_wait mix-targets 3660)
   [ "$rc" != 0 ] || return 0
   [ ! -s "$RUN_DIR/logs/mix-targets.log" ] || note "$(tail -n 60 "$RUN_DIR/logs/mix-targets.log")"
   die "shape: loadgen mix-targets ended with $rc, its words above: it names each route and caller that finds too few items on the clone; no Dispatch was started"
@@ -869,7 +871,7 @@ after_hour_run() {
   ((ISOLATED_RC == 0)) || lost="the stub embedder or the Legion daemons' stand-in, which the servers' background work calls, did not start (exit $ISOLATED_RC, above)"
   endpoints "$job"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen after-hour -step "$step" -pg-file "$JOB_SECRETS/pg-url" \
-    -ready "$step/$AFTER_HOUR_READY_FILE" -bound "${AFTER_HOUR_BOUND_S}s" -ready-max "$((MIGRATE_DEADLINE_SECONDS + READY_SECONDS + AFTER_HOUR_SLACK_SECONDS))s" \
+    -ready "$step/$AFTER_HOUR_READY_FILE" -bound "${AFTER_HOUR_BOUND_S}s" -ready-max "$((MIGRATE_WARM_SECONDS + MIGRATE_DEADLINE_SECONDS + READY_SECONDS + AFTER_HOUR_SLACK_SECONDS))s" \
     -out "$step/$AFTER_HOUR_FILE"
   if [ -z "$lost" ] && ! after_hour_counted "$job"; then
     lost="loadgen after-hour counted neither queue before the restart (its log is /work/logs/$job.log in the runner)"
@@ -1426,7 +1428,7 @@ shape_prewarm() {
     if [ -n "$PREWARM_REQUESTED_AT" ]; then
       shape_prewarm_report "$id"
     else
-      note "shape: the prewarm step $id ended at its yield or fix-room file before its restart, so it has no prewarm report"
+      note "shape: the prewarm step $id had no restart, since its yield or fix-room file came first or its replay had no load or no window for it, so it has no prewarm report"
     fi
     isolated run_files_save "prewarm-$id"
     prewarm_cut_record "$id"

@@ -262,6 +262,8 @@ The runner uses credentials made for this copy.
 **The migrate step.**
 `up` probes Dispatch's image for `envoy-dispatch migrate`.
 When present, every Dispatch start (`up`, step reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, `--fleet`, `--rollback-after-ddl`) and roll (`rollout`, `replay-mix --rollout-at`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
+On a copy of production `loadgen warm-migrate` runs before that Job, for at most 1,800 s, and reads the rows that migrate looks up into the copy's memory; the Job runs whatever its result.
+It does not run for `replay-mix --rollout-at`, whose Job runs while the replay measures the database.
 A failed Job stops the command and logs to `logs/migrate-<deployment>.log`.
 Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job.
 
@@ -514,6 +516,7 @@ only the restore Job reads the dump bucket.
 the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
 A campaign's `-prewarm-at`, and `--prewarm-at` of `shape`, count from the start of a restart step's warm-up.
+`loadgen run` first makes its lists from the copy, 20 to 40 minutes at ten times: `cluster.sh` waits up to 3,600 s for them, then stops the run and fails the step with no load sent.
 Both are refused unless they are more than the warm-up and less than the warm-up and `-prewarm-duration` together: 35m fits a warm-up of 30m and a window of 30m, 20m does not.
 The run waits for the step's window and restarts as far into it as the value is past the warm-up, 5 minutes for 35m, however long the load's set-up before the warm-up took.
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
@@ -668,6 +671,23 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Complete `search_word_projects` totals avoid recounting `search_items` when no project remains listed and any existing `search_items_fill` marker is done.
      Preparation records elapsed time, retained pool payload and whether counts came from kept tables or a bounded vector count.
      Pool payload is not process peak memory, and synthetic all-issue scaling bounds are not forecasts for a production-shaped copy.
+
+   - `--edit-documents FILE` (`loadgen run`, `replay-plan` and `mix-targets`: `-edit-documents FILE`) makes the load's new document versions as expensive to read as production's.
+     After a new version the server reads each comment, ask and message in the document's scope, so an edit of a document with 2,000 of them costs more than one of a document with none.
+     Without the file the edits take any document that the load may edit, and the report says that they do not follow production's.
+
+     Make the file for the mix's hour once that UTC day has ended.
+     `loadgen edit-documents -sql` prints a read-only query.
+     Run it on production's data with `psql -X -At -v ON_ERROR_STOP=1 -v hour=2026-12-29T00:00:00Z`, and save its output.
+     Then run `loadgen edit-documents -hour 2026-12-29T00:00:00Z -rows <output> -out <file>`.
+     The file holds counts for each edited document, and no id, key or title.
+
+     For each document of production with a later version in the hour, the load takes the copy's document with the nearest number of texts in the same class, and edits it as often.
+     An hour with fewer than 200 new versions of specs gives the specs of its whole day, at the hour's share.
+     The uploads to an issue or a project take the hour's shares of files, new documents and new versions.
+     The run does not start where the copy has no document of a class, or where the plan's mean is more than 10% from production's for specs or for all documents.
+     `loadgen mix-targets` makes the same check on a finished copy, without any load.
+     *REPORT.md* gives production's, the plan's and the run's own shares and means; the run's own fail nothing.
 
    - Uploads to an issue, document edits, comments and issue changes take their content from the copy's writes of the mix's day (a seed's: its write-target window).
      An upload sends a file, a new document or a document's neighbouring version; comments preserve copied references and safe session replies, and redirect session mentions to registered sessions of the run.
@@ -826,9 +846,10 @@ The result counts the uploads to an issue as one route, whatever their form (a f
    - 6,360 s for `--make-regional`, or 9,960 s to start an instance that is regional
    - 9,960 s for each try of the clone, at most 3 tries, 300 s apart, and 9,960 s after each of the first two that fails, for deleting the instance that it left
    - the time that `up` takes
-   - 4,800 s for the migrate Job, 2,400 s for finishing the seed on the copy, and 2,760 s for each rollout of a Deployment
+   - 1,800 s for reading the rows that migrate looks up into memory, 4,800 s for the migrate Job, 2,400 s for finishing the seed on the copy, and 2,760 s for each rollout of a Deployment
    - 1,900 s for counting the copy's vectors before the load, and 1,900 s after it
    - 3,600 s for preparing the replay's credentials, and 3,600 s for giving the file store's stand-in its files
+   - 3,600 s for the lists that the load makes from the copy before it begins
    - twice the sum of the warm-up, `--duration` and 9,980 s, which covers the load's start and end and the matches: the wait for the load begins again once the failover has ended; three times that sum with `--webhook-rates`
    - 9,960 s for the failover itself
    - 7,200 s for reading the background work before and after the load, and 7,200 s for the replay's judge
@@ -836,7 +857,7 @@ The result counts the uploads to an issue as one route, whatever their form (a f
    - the time that `down` takes, and 9,960 s for the clone's delete without `--keep-earlier`
    - with `--github-fake`, 7,200 s for listing the copy's pull request heads
    - with `--drop-neighbours`, 3,600 s for its pod and the list of the databases, and 1,200 s for each neighbour database
-   - with `--background-multiple`, 28,800 s for its counts and its list of documents, 4,500 s for starting and stopping its open documents, 180 s for stopping the web servers, and `--phase-duration` and 2,720 s, twice with `--webhook-rates`; they replace 3,600 s of the background work's reading
+   - with `--background-multiple`, 28,800 s for its counts and its list of documents, 4,500 s for starting and stopping its open documents, 180 s for stopping the web servers, 3,600 s for the lists of the phase's load, and `--phase-duration` and 2,720 s, twice with `--webhook-rates`; they replace 3,600 s of the background work's reading
 
    Set `--delete-after` later than that too: the sweeper deletes the clone at that time, and the match needs it.
 3. Read the exit status: 0 passed, 3 failed, 4 not judged, and 1 no verdict, or a pass of which a file did not reach the Job's log.
@@ -1022,6 +1043,7 @@ The run writes *merges.json*, which leaves that merge out; `loadgen run -h` give
 `loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured), its value, its limit, its reason and, for a percentile or a share, the counts it was decided on.
 *report.json* also says whether the measure is gated (it decides the verdict) or reported.
 A measure the run cannot read is *unmeasured*, never a pass.
+`run.lists_s` of *report.json* (*meta.json*'s `lists_s`) is how many seconds `loadgen run` took to make its lists before its load began; it gates nothing.
 
 | Measures | Limit |
 | --- | --- |

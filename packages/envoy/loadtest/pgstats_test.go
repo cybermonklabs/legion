@@ -860,7 +860,7 @@ func TestPGStatementsKeepsTheWindowsWritesAndItsSearchRecords(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if want := (pgWritesWindow{RowsInserted: 5, RowsUpdated: 30, InstanceWALBytes: 8000, StatementsWALBytes: 2000, CheckpointsTimed: 1, CheckpointsRequested: 600}); f.Writes == nil || *f.Writes != want {
+	if want := (pgWritesWindow{RowsInserted: 5, RowsUpdated: 30, InstanceWALBytes: 8000, StatementsWALBytes: 2000, CheckpointsTimed: 1, CheckpointsRequested: 600}); f.Writes == nil || !reflect.DeepEqual(*f.Writes, want) {
 		t.Errorf("writes are %+v, want the window's own %+v", f.Writes, want)
 	}
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(out), searchRecordsFile))

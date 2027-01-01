@@ -1649,6 +1649,8 @@ case $verb in
     fi
     if [ -n "${FAKE_REAL_LOADGEN:-}" ] && [ "$ctr" = runner ]; then
       case $c in
+        # Answered further down, where the load's start is added: no real loadgen run writes these files.
+        "cat /work/steps/"*"/meta.json") ;;
         "/work/loadgen prewarm-rate "* | "/work/loadgen prewarm-report "* | "/work/loadgen job-files "* | "/work/loadgen judge-input -step /work/steps/shape "* | 'sh -c cd "/work/steps/'* | \
           "tar -C /work/steps/"* | "cat /work/steps/"*)
           case $c in
@@ -1961,9 +1963,32 @@ case $verb in
       "cat /work/copy/hnsw-m10.json") cat -- "$FAKE_DIR/runner/work/copy/hnsw-m10.json" ;;
       # shape's read of the measured replay's search p95 of its request lines, FAKE_SEARCH_P95 or 0.8 s.
       "cat /work/steps/shape/judge-input.json") jq -cn --argjson p "${FAKE_SEARCH_P95:-0.8}" '{request_line_p95: {search: $p}}' ;;
-      # A replay's meta.json in the runner, where loadgen run writes its window as it opens: the fake
-      # runner's file, or cat's failure where it holds none.
-      "cat /work/steps/"*"/meta.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
+      # A replay's meta.json in the runner, where loadgen run writes its load's start and its window
+      # as each comes: the fake runner's file, with the start that the replay's own start below gives
+      # (load-starts/<job>), zero while its lists are made and then, with lists_s, until the runner
+      # holds its -warmup-from-file, whose time is the start; for a step with no such replay, the
+      # file alone or cat's failure.
+      "cat /work/steps/"*"/meta.json")
+        meta_job=${cmd[1]#/work/steps/}
+        meta_job=${meta_job%/meta.json}
+        case $meta_job in
+          */phase) meta_job=phase-${meta_job%/phase} ;;
+          *) meta_job=replay-mix-$meta_job ;;
+        esac
+        if [ ! -f "$FAKE_DIR/load-starts/$meta_job" ]; then
+          cat -- "$FAKE_DIR/runner${cmd[1]}"
+          exit $?
+        fi
+        read -r lists_end load_start from_file <"$FAKE_DIR/load-starts/$meta_job"
+        if (($(fake_clock) < lists_end)); then
+          echo '{"start": "0001-01-01T00:00:00Z"}'
+        elif [ -n "$from_file" ] && [ ! -e "$FAKE_DIR/runner$from_file" ]; then
+          echo '{"start": "0001-01-01T00:00:00Z", "lists_s": 1}'
+        else
+          [ -z "$from_file" ] || load_start=$(date -u -d "$(<"$FAKE_DIR/runner$from_file")" +%s)
+          { cat -- "$FAKE_DIR/runner${cmd[1]}" 2>/dev/null || echo '{}'; } | jq -c --argjson s "$load_start" '.start //= ($s | todateiso8601)'
+        fi
+        ;;
       "test -s /work/copy/hnsw-m1.json") [ -z "${FAKE_HNSW_M1_MISSING:-}" ] || exit 1 ;;
       # prepare's loadgen job-files of the copy's step directory: the call's arguments into
       # job-files-runs and one framed line.
@@ -2176,10 +2201,29 @@ case $verb in
       # runner's own script here, on the fake runner's /work with this call's standard input, so
       # the script itself writes the credentials and its job's EXIT trap removes them; the job it
       # starts is credential_reader, in place of the loadgen command the start line names.
+      # FAKE_LIVE_JOB=NAME: the job NAME is a process that runs until a signal ends it. Its stop and its
+      # exit status are then those of that process, whose pid is in the fake runner's NAME.pid.
       # FAKE_RUNNER_EXEC_FAIL_AT_START: the pod goes away once the job runs in it, so the start is
       # the last exec of the runner that answers, and a step has nothing left but its wait.
       "sh -c name="*)
         printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/runner-starts"
+        # When the lists of a replay, or of a pre-window phase's, end and its load starts: at once, or
+        # FAKE_LISTS_SECONDS after the job's start, and then not before the runner holds its
+        # -warmup-from-file. Until its load starts the job has no exit status but a stop's or
+        # FAKE_RC_FAIL_JOB's.
+        if [[ ${cmd[4]} == replay-mix-* || (${cmd[4]} == phase-* && ${cmd[4]} != phase-rooms-*) ]]; then
+          lists_end=0 load_start=$(fake_clock) from_file="" prev=""
+          for a in "${cmd[@]:5}"; do
+            [ "$prev" != -warmup-from-file ] || from_file=$a
+            prev=$a
+          done
+          if [ -n "${FAKE_LISTS_SECONDS:-}" ]; then
+            lists_end=$(($(fake_clock) + FAKE_LISTS_SECONDS))
+            load_start=$lists_end
+          fi
+          mkdir -p "$FAKE_DIR/load-starts"
+          printf '%s %s %s\n' "$lists_end" "$load_start" "$from_file" >"$FAKE_DIR/load-starts/${cmd[4]}"
+        fi
         if [[ $c == *"/work/loadgen copy -make-rank-copy "* || $c == *"# copy-multiply"* || $c == *"# prepare-scrub"* ]]; then
           mkdir -p "$FAKE_DIR/graph-jobs"
           public_projects_fake "$c" >"$FAKE_DIR/graph-jobs/${cmd[4]}.log" 2>&1 && rm -f -- "$FAKE_DIR/graph-jobs/${cmd[4]}.rc" ||
@@ -2212,8 +2256,9 @@ case $verb in
           [[ ${cmd[2]} =~ secrets=\'(/work/secrets/[A-Za-z0-9._-]+)\' ]] || { echo "fake kubectl exec: a start given credentials names no directory: $c" >&2; exit 1; }
           claimed=${BASH_REMATCH[1]}
           flags_name_dir "$claimed" "${cmd[@]:5}" || exit 1
-          sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}" \
-            sh -c "$credential_reader" sh "${cmd[4]}" "$FAKE_DIR/runner$claimed" "$FAKE_DIR/runner-credentials" || exit $?
+          started_job=(sh -c "$credential_reader" sh "${cmd[4]}" "$FAKE_DIR/runner$claimed" "$FAKE_DIR/runner-credentials")
+          [ "${cmd[4]}" != "${FAKE_LIVE_JOB:-}" ] || started_job=(tail -f /dev/null)
+          sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}" "${started_job[@]}" || exit $?
         fi
         [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_START:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
         # loadgen run's warm-up as the fake honours it: given -warmup-end-file, it ends at that file
@@ -2342,6 +2387,7 @@ case $verb in
       # read can ever bring back.
       "sh -c pid="*)
         printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-stops"
+        [ "${cmd[4]}" != "${FAKE_LIVE_JOB:-}" ] || sh -c "${cmd[2]//\/work/$FAKE_DIR/runner/work}" sh "${cmd[4]}"
         if [[ ${cmd[2]} == *"kill -KILL"* ]]; then
           printf '%s\n' "${cmd[4]}" >>"$FAKE_DIR/runner-kills"
           [ -z "${FAKE_RUNNER_EXEC_FAIL_AT_KILL:-}" ] || : >"$FAKE_RUNNER_EXEC_FAIL"
@@ -2646,11 +2692,21 @@ case $verb in
       "cat /work/logs/"*.rc)
         rc_job=${cmd[1]##*/}
         rc_job=${rc_job%.rc}
+        if [ "$rc_job" = "${FAKE_LIVE_JOB:-}" ]; then
+          cat -- "$FAKE_DIR/runner/work/logs/$rc_job.rc"
+          exit $?
+        fi
         [ ! -e "$FAKE_DIR/graph-jobs/$rc_job.held" ] || exit 1
         if [ -f "$FAKE_DIR/graph-jobs/$rc_job.rc-once" ]; then
           cat -- "$FAKE_DIR/graph-jobs/$rc_job.rc-once"
           rm -f -- "$FAKE_DIR/graph-jobs/$rc_job.rc-once"
           exit 0
+        fi
+        if [ -f "$FAKE_DIR/load-starts/$rc_job" ] && [ "${FAKE_RC_FAIL_JOB:-}" != "$rc_job" ] &&
+          ! grep -qxF -- "$rc_job" "$FAKE_DIR/runner-stops" 2>/dev/null; then
+          read -r lists_end _ from_file <"$FAKE_DIR/load-starts/$rc_job"
+          (($(fake_clock) >= lists_end)) || exit 1
+          [ -z "$from_file" ] || [ -e "$FAKE_DIR/runner$from_file" ] || exit 1
         fi
         if [ -f "$FAKE_DIR/graph-jobs/$rc_job.rc" ]; then
           cat -- "$FAKE_DIR/graph-jobs/$rc_job.rc"
@@ -4407,7 +4463,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_DRIVE_LOST FAKE_DRIVE_LOST_ON FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
-  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
+  FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_NO_FINAL_METRICS_IMAGE FAKE_BUILD_SETTINGS FAKE_NO_ROLES FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB FAKE_LIVE_JOB FAKE_LISTS_SECONDS \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
@@ -4543,7 +4599,7 @@ reset_fake() {
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
     "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
     "$fake/ci-lane-id" "$fake/ci-repairs-reads" "$fake/calibrate-handed" "$fake/round-trips" "$fake/probe-visibility"
-  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake/row-reach" "$fake/row-reach-m1" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files"
+  rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake/row-reach" "$fake/row-reach-m1" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
@@ -8042,10 +8098,12 @@ local top_up=$tmp/replay-top-up.json
 printf '{"schema":1,"source":{"day":"2026-12-26","hour":"2026-12-26T20:00:00Z"},"routes":[]}\n' >"$top_up"
 local search_profile=$tmp/replay-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
+local edit_documents=$tmp/replay-edited.json
+printf '{"schema":1,"documents":[]}\n' >"$edit_documents"
 run_cluster probe-visibility --namespace "$ns" private
 ((RC == 0)) || fail "probe-visibility private before replay-mix --probe exited $RC: $(cat "$tmp/out")"
 run_cluster replay-mix --namespace "$ns" smoke --mix "$tmp/mix-mount/${replay_mix_file##*/}" "${embed_args[@]}" \
-  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --search-profile "$search_profile" --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
+  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --mix-top-up "$top_up" --search-profile "$search_profile" --edit-documents "$edit_documents" --probe both --graph-bound 'issue>=5100' --graph-bound 'ask_part>10000' --graph-kinds "$replay_kinds"
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
 if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file"; }; then
@@ -8055,6 +8113,8 @@ cmp -s "$top_up" "$fake/runner/work/steps/smoke/mix-top-up-${top_up##*/}" ||
   fail "replay-mix did not copy the top-up file's bytes into the runner"
 cmp -s "$search_profile" "$fake/runner/work/steps/smoke/search-profile-${search_profile##*/}" ||
   fail "replay-mix did not copy the search profile's bytes into the runner"
+cmp -s "$edit_documents" "$fake/runner/work/steps/smoke/edit-documents-${edit_documents##*/}" ||
+  fail "replay-mix did not copy the edited documents' bytes into the runner"
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
 grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
 grep -q -- 'exec dispatch-5d9c -c envoy-dispatch -- .* server-log-read .* -follow' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
@@ -8098,7 +8158,7 @@ start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix sta
 for want in "run -source mix" "-events 0 " "-requests 0 " "-live-resume " "-mix /work/steps/smoke/mix-2026-11-30.json" \
   "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1" "-duration 2m" "-mix-top-up /work/steps/smoke/mix-top-up-${top_up##*/}" \
   "-search-profile /work/steps/smoke/search-profile-${search_profile##*/}" "-search-pools /work/search-pools.json" \
-  "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
+  "-edit-documents /work/steps/smoke/edit-documents-${edit_documents##*/}" "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
 [[ $start != *-search-replace-missing* ]] || fail "replay-mix replaces the search text a copy lacks without --search-replace-missing: $start"
@@ -8526,6 +8586,109 @@ run_cluster down --namespace "$ns"
 pass "replay-mix --kill-at --kill dispatch-pod: a Dispatch pod deleted with --grace-period=0 at its offset, during the window"
 }
 
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+readonly log_bounds='eval "real_$(declare -f runner_wait)"
+runner_wait() { printf "%s\n" "wait $1 $2" >>"$FAKE_DIR/bounds"; real_runner_wait "$@"; }'
+
+# The clock moves with the run's own waits alone, its wait for a runner job (15 s) in any shell; lists-arms keeps each timed arm with the times it read.
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+readonly lists_clock='REPLAY_LISTS_POLL_SECONDS=300
+now() { printf %s "$(<"$FAKE_DIR/clock")"; }
+timer_now() { NOW=$(now); }
+sleep() {
+  [[ $1 != *[!0-9]* && ($BASHPID = "$$" || $1 = 15) ]] || { command sleep "$@"; return; }
+  printf "%s\n" "$(($(now) + $1))" >"$FAKE_DIR/clock.next"
+  mv -f -- "$FAKE_DIR/clock.next" "$FAKE_DIR/clock"
+}
+replay_arm_kill() { printf "%s %s %s %s\n" "$(now)" "$REPLAY_START_S" "$REPLAY_WINDOW_START_S" "$REPLAY_WINDOW_END_S" >>"$FAKE_DIR/../lists-arms"; }'
+
+replay_lists_run() {
+  rm -f -- "$tmp/lists-arms" "$fake/bounds"
+  lists_from=$(date +%s)
+  printf '%s\n' "$lists_from" >"$fake/clock"
+  run_cluster_override "$lists_clock
+$log_bounds
+${2:-}" replay-mix --namespace "$ns" "$1" --mix "$replay_mix_file" "${embed_args[@]}" \
+    --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill dispatch-pod
+  lists_took=$(($(<"$fake/clock") - lists_from))
+}
+
+part_replay_mix_lists() {
+local lists_from lists_took load fired start open end
+replay_mix_setup "$tmp/root-replay-mix-lists"
+FAKE_LISTS_SECONDS=1800 replay_lists_run ll
+((RC == 0)) || fail "replay-mix with lists of 1800 s exited $RC: $(tail -n 5 "$tmp/out")"
+read -r _ load <"$fake/load-starts/replay-mix-ll"
+[ "$(wc -l <"$tmp/lists-arms")" = 1 ] || fail "--kill-at did not fire once: $(cat "$tmp/lists-arms" 2>/dev/null)"
+read -r fired start open end <"$tmp/lists-arms"
+((fired >= load + 30 && fired <= load + 36)) ||
+  fail "--kill-at 30s fired $((fired - load)) s from the load's start, whose lists took 1800 s, and not 30 s after it"
+[ "$((start - load)) $((open - load)) $((end - load))" = "0 30 90" ] ||
+  fail "with lists of 1800 s the replay's start, its window's start and end are $((start - load)), $((open - load)) and $((end - load)) s from the load's start, not 0, 30 and 90"
+grep -qx 'wait replay-mix-ll 2810' "$fake/bounds" || fail "the replay's own limit is not its warm-up's 30 s, window's 60, 20 and 2700: $(grep replay-mix "$fake/bounds")"
+grep -qF "replay-mix ll: the replay's load began at " "$tmp/out" || fail "no note gives the load's start: $(tail -n 5 "$tmp/out")"
+pass "replay-mix counts a timed arm, the window and the replay's own limit from the load's start, 1800 s of lists after the program's"
+}
+
+part_replay_mix_lists_neighbour() {
+local lists_from lists_took lists_end at from fired start open end override got profile=$tmp/lists-neighbour.json
+replay_mix_setup "$tmp/root-replay-mix-lists-neighbour"
+echo '{}' >"$profile"
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+override="REPLAY_NEIGHBOUR_PROFILE=$profile REPLAY_NEIGHBOUR_CONNS=64 HUB_WARMUP_SECONDS=1800"'
+eval "real_$(declare -f replay_neighbour_start)"
+replay_neighbour_start() { now >"$FAKE_DIR/../lists-neighbour-at"; real_replay_neighbour_start "$@"; }'
+FAKE_LISTS_SECONDS=1800 replay_lists_run ln "$override"
+((RC == 0)) || fail "replay-mix beside a neighbour load, with lists of 1800 s, exited $RC: $(tail -n 5 "$tmp/out")"
+read -r lists_end _ <"$fake/load-starts/replay-mix-ln"
+at=$(<"$tmp/lists-neighbour-at")
+((at >= lists_end)) || fail "the neighbour load started $((lists_end - at)) s before the replay had made its lists, so its warm-up and its window ran without the replay's load"
+got=$(grep '^replay-mix-ln ' "$fake/runner-starts")
+[[ "$got " == *" -warmup-from-file /work/steps/ln/warmup-from "* && $got != *" -warmup-from "* ]] || fail "the replay does not take its warm-up's start from a file: $got"
+cmp -s "$fake/driving-from" "$fake/runner/work/steps/ln/warmup-from" ||
+  fail "the file does not hold the neighbour load's own time $(<"$fake/driving-from"): $(cat "$fake/runner/work/steps/ln/warmup-from" 2>/dev/null)"
+from=$(date -u -d "$(<"$fake/driving-from")" +%s)
+[ "$(wc -l <"$tmp/lists-arms")" = 1 ] || fail "--kill-at did not fire once: $(cat "$tmp/lists-arms" 2>/dev/null)"
+read -r fired start open end <"$tmp/lists-arms"
+((start == from && fired >= from + 30 && fired <= from + 36)) || fail "--kill-at 30s fired $((fired - from)) s from the load's start, which the run has $((start - from)) s off"
+((open % 60 == 0 && open - from >= 1800 && open - from <= 1860 && end - open == 60)) ||
+  fail "the window opens $((open - from)) s after the neighbour load's start and lasts $((end - open)) s, not on the full minute after a warm-up of 1800 s and for 60 s"
+grep -qx 'wait replay-mix-ln 4640' "$fake/bounds" || fail "the replay's own limit is not its warm-up's 1800 s, the full minute's 60, window's 60, 20 and 2700: $(grep replay-mix "$fake/bounds")"
+grep -qx neighbour-ln "$fake/runner-stops" || fail "the neighbour load was not stopped at the window's end: $(cat "$fake/runner-stops")"
+FAKE_DRIVING_FROM="" FAKE_LISTS_SECONDS=1800 replay_lists_run lx "$override"
+((RC != 0)) || fail "replay-mix passed beside a neighbour load that names no start: $(tail -n 5 "$tmp/out")"
+grep -qF "replay-mix lx: loadgen neighbour-drive's log names no time that its warm-up counts from (''), so the replay was stopped and no load was sent" "$tmp/out" ||
+  fail "the failed step does not say that the replay was stopped with no load sent: $(tail -n 5 "$tmp/out")"
+grep -qx replay-mix-lx "$fake/runner-stops" || fail "a replay whose neighbour load did not start got no SIGTERM: $(cat "$fake/runner-stops" 2>/dev/null)"
+[ ! -e "$tmp/lists-arms" ] || fail "a timed arm fired on a replay with no load: $(cat "$tmp/lists-arms")"
+pass "beside a neighbour load, replay-mix starts that load once its own lists are made, 1800 s after the program, gives the replay that load's start by file, and so has a whole warm-up and window after them; a neighbour load that does not start stops the replay with no load sent"
+}
+
+part_replay_mix_lists_limit() {
+local lists_from lists_took
+replay_mix_setup "$tmp/root-replay-mix-lists-limit"
+FAKE_LISTS_SECONDS=1000000 replay_lists_run lm
+[ ! -e "$tmp/lists-arms" ] || fail "a timed arm fired on a replay that was still making its lists: $(cat "$tmp/lists-arms")"
+((RC != 0)) || fail "replay-mix passed a replay whose lists never ended: $(tail -n 5 "$tmp/out")"
+grep -qF 'replay-mix lm: the replay was still making its lists from the copy after 3600 s (REPLAY_LISTS_SECONDS), so it was stopped and no load was sent' "$tmp/out" ||
+  fail "the failed step does not name the lists, their limit and that no load was sent: $(tail -n 5 "$tmp/out")"
+grep -qx replay-mix-lm "$fake/runner-stops" || fail "the replay got no SIGTERM at its lists' limit: $(cat "$fake/runner-stops" 2>/dev/null)"
+((lists_took >= 3600 && lists_took < 4200)) || fail "the wait for the lists took $lists_took s, not its limit of 3600"
+pass "replay-mix stops a replay that has not made its lists within 3600 s and fails for that reason, with no timed arm fired"
+}
+
+part_replay_mix_lists_ended() {
+local lists_from lists_took
+replay_mix_setup "$tmp/root-replay-mix-lists-ended"
+FAKE_LISTS_SECONDS=1000000 FAKE_RC_FAIL_JOB=replay-mix-le replay_lists_run le
+[ ! -e "$tmp/lists-arms" ] || fail "a timed arm fired on a replay that ended during its lists: $(cat "$tmp/lists-arms")"
+grep -qF 'replay-mix le: no load began, since the replay, its runner pod or a server'\''s log ended first, so no timed arm fires' "$tmp/out" ||
+  fail "no note says that the replay ended before its load: $(tail -n 5 "$tmp/out")"
+grep -qF 'replay-mix le: loadgen run ended with exit 1 ' "$tmp/out" || fail "the replay's own exit was not read: $(tail -n 5 "$tmp/out")"
+((lists_took < 3600)) || fail "the run waited $lists_took s for the lists of a replay that had ended"
+pass "a replay that ends during its lists fires no timed arm and is not waited for to the lists' limit, and its exit is read"
+}
+
 part_replay_mix_kill_outbox_holder() {
 replay_mix_setup "$tmp/root-replay-mix-kill-outbox-holder"
 FAKE_OUTBOX_HOLDER=dispatch-5d9c run_cluster replay-mix --namespace "$ns" oh --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -8545,7 +8708,7 @@ pass "replay-mix --kill outbox-holder: the outbox publisher's lease holder found
 }
 
 part_replay_mix_rollout() {
-local commit_roll=dddddddddddddddddddddddddddddddddddddddd
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd commit_warm=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee job_at warm_at
 replay_mix_setup "$tmp/root-replay-mix-rollout"
 run_cluster replay-mix --namespace "$ns" ro --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollout-at 30s --to-commit "$commit_roll"
@@ -8562,14 +8725,24 @@ grep -qxF "          image: $(jq -r .images.dispatch "$run_dir/state.json")" <<<
 jq -e --arg c "$commit_roll" '.migrate_job == null and (.pods | length) >= 1 and all(.pods[]; has("pod") and has("deployment") and has("build") and has("started_at") and has("ready_at") and has("deleted_at"))' \
   "$run_dir/steps/ro/rollout.json" >/dev/null ||
   fail "--rollout-at wrote no rollout.json of the roll's pods: $(cat "$run_dir/steps/ro/rollout.json" 2>/dev/null)"
+base=$(wc -l <"$fake/kubectl.log")
+FAKE_MIGRATE_IMAGE=$(image_digest_of "$commit_warm") run_cluster replay-mix --namespace "$ns" rw --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollout-at 30s --to-commit "$commit_warm"
+((RC == 0)) || fail "replay-mix --rollout-at to a build that carries migrate exited $RC: $(cat "$tmp/out")"
+run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-rw 'kill -TERM')
+job_at=$(job_event create migrate-dispatch "${run_at:-0}")
+{ [ -n "$run_at" ] && [ -n "$pgstop" ] && [ -n "$job_at" ] && ((job_at < pgstop)); } ||
+  fail "--rollout-at did not run the build's migrate Job during the replay (run ${run_at:-none}, Job ${job_at:-none}, pgstop ${pgstop:-none})"
+warm_at=$(rline 'loadgen warm-migrate -pg-file')
+[ -z "$warm_at" ] || fail "loadgen warm-migrate read the database that the replay measures before --rollout-at's migrate Job (run $run_at, warm-migrate $warm_at, Job $job_at)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --rollout-at exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --rollout-at: Dispatch rolled in place (its render applied with the new image, then its rollout waited for) at its offset, during the window, into rollout.json"
+pass "replay-mix --rollout-at: Dispatch rolled in place (its render applied with the new image, then its rollout waited for) at its offset, during the window, into rollout.json; the migrate Job of a build that carries one runs there with no loadgen warm-migrate before it"
 }
 
 part_replay_mix_fleet() {
 local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb dep img_a img_b probe_a probe_b job_a done_a scale_a
+local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb dep img_a img_b probe_a probe_b warm_a job_a done_a scale_a
 export FAKE_MIGRATE_IMAGE
 FAKE_MIGRATE_IMAGE=$(image_digest_of "$sha_a")
 replay_mix_setup "$tmp/root-replay-mix-fleet"
@@ -8610,6 +8783,9 @@ done_a=$(job_event poll "migrate-$dep_a" "$base" Complete)
 scale_a=$(rline "scale deployment $dep_a --replicas 1")
 { [ -n "$probe_a" ] && [ -n "$job_a" ] && [ -n "$done_a" ] && [ -n "$scale_a" ] && ((probe_a < job_a && job_a < done_a && done_a < scale_a)); } ||
   fail "--fleet did not probe build $dep_a's image, then run the migrate Job of that image and see it complete, before it scaled the build (probe $probe_a, Job $job_a, complete $done_a, scale $scale_a)"
+warm_a=$(rline "# migrate-warm-$dep_a")
+{ [ -n "$warm_a" ] && ((probe_a < warm_a && warm_a < job_a && job_a < run_at)); } ||
+  fail "no loadgen warm-migrate ran before the migrate Job of the fleet build $dep_a, which starts before the replay (probe $probe_a, warm-migrate ${warm_a:-none}, Job $job_a, run $run_at)"
 dep=$(doc_of Deployment "$dep_a")
 { grep -qxF "          image: $img_a" <<<"$dep" && grep -qxF '            - {name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$dep" &&
   grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/readyz]' <<<"$dep"; } ||
@@ -8791,8 +8967,10 @@ local top_up=$tmp/run-job-top-up.json
 printf '{"schema":1,"routes":[]}\n' >"$top_up"
 local search_profile=$tmp/run-job-search-profile.json
 printf '{"version":3,"sample":1}\n' >"$search_profile"
+local edit_documents=$tmp/run-job-edited.json
+printf '{"schema":1,"documents":[]}\n' >"$edit_documents"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
-  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
+  --active-deadline-seconds 14400 -- tenfold --public-projects "$public_projects" --mix "$mixfile" --mix-top-up "$top_up" --search-profile "$search_profile" --edit-documents "$edit_documents" --schedule "$replay_schedule_file" --schedule-start-minute 39 --dump-bucket example-dump-bucket --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
@@ -8815,7 +8993,11 @@ jq -e --arg p "$mountdir/mix-top-up/${top_up##*/}" '.spec.template.spec.containe
   fail "the ConfigMap does not carry the search profile's bytes"
 jq -e --arg p "$mountdir/search-profile/${search_profile##*/}" '.spec.template.spec.containers[0].args | index("--search-profile") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's search-profile path loses its base name"
-local problems="" file_flags=(mix phase-mix schedule search-profile reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
+[ "$(jq -r '.data["edit-documents"]' <<<"$cm")" = "$(cat "$edit_documents")" ] ||
+  fail "the ConfigMap does not carry the edited documents' bytes"
+jq -e --arg p "$mountdir/edit-documents/${edit_documents##*/}" '.spec.template.spec.containers[0].args | index("--edit-documents") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
+  fail "the Job's edit-documents path loses its base name"
+local problems="" file_flags=(mix phase-mix schedule search-profile edit-documents reuse-copy identity-sample broker-sample embed-sample legion-sample file-store-sample webhook-rates background-base github-fake-graphql-costs)
 [ "$(jq -r '.data.schedule' <<<"$cm")" = "$(cat "$replay_schedule_file")" ] ||
   problems+="the ConfigMap does not carry the schedule's bytes"$'\n'
 jq -e --arg p "$mountdir/schedule/${replay_schedule_file##*/}" '.spec.template.spec.containers[0].args | index("--schedule") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
@@ -10948,7 +11130,7 @@ pass "replay-prepare prepares the restored fixture before one fail-fast migrate 
 
 part_copy_rank_migrate() {
 
-local mark job create complete scale clone make dep image
+local mark job create complete scale clone make warm dep image
 local err='migrate: migrate database: apply migration 20261219120000: ERROR: relation "server_processes" does not exist (SQLSTATE 42P01)'
 export FAKE_MIGRATE=carries
 reset_fake
@@ -10973,6 +11155,16 @@ clone=$(kube_after "$mark" '-rank -rank-side clone')
 { [ -n "$make" ] && [ -n "$create" ] && [ -n "$complete" ] && [ -n "$scale" ] && [ -n "$clone" ] &&
   ((make < create && create < complete && complete < scale && scale < clone)); } ||
   fail "copy step 2 did not make the ranking copy, run its migrate Job and see it complete before it scaled dispatch-rank and ranked through it (make ${make:-none}, Job ${create:-none}, complete ${complete:-none}, scale ${scale:-none}, rank ${clone:-none})"
+warm=$(kube_after "$mark" '# migrate-warm-dispatch-rank')
+{ [ -n "$warm" ] && ((make < warm && warm < create)); } ||
+  fail "no loadgen warm-migrate read the ranking copy into memory before its first migrate Job (make $make, warm-up ${warm:-none}, Job $create)"
+job=$(sed -n '/^migrate-warm-dispatch-rank /,/warm-migrate/p' "$fake/runner-starts")
+# shellcheck disable=SC2016 # the runner's own line, matched as cluster.sh writes it, and the sh that follows the script
+{ [ "$(grep '^DSN_DBNAME=' <<<"$job" | tail -n 1)" = DSN_DBNAME=dispatch_rank ] && grep -qxF '/work/loadgen warm-migrate -pg-file "$f" sh' <<<"$job"; } ||
+  fail "the warm-up before the ranking copy's migrate Job does not read dispatch_rank by a file: $job"
+jq -e '[.migrate_warms["dispatch-rank", "dispatch"] | .exit == 0 and .started_at != null and .started_at <= .ended_at] == [true, true]' "$LOADTEST_CLUSTER_ROOT/$run/state.json" >/dev/null ||
+  fail "the run's record does not give the begin, end and exit status of each warm-up: $(jq -c .migrate_warms "$LOADTEST_CLUSTER_ROOT/$run/state.json")"
+pass "before the migrate Job of the ranking copy, and of the copy, loadgen warm-migrate reads that Job's database in the runner, and the run's record keeps its begin, end and exit status"
 dep=$(doc_of Deployment dispatch-rank)
 { grep -qxF '            - {name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$dep" && grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/readyz]' <<<"$dep"; } ||
   fail "dispatch-rank of a build that carries migrate is not rendered with DISPATCH_MIGRATE_STEP=on and readiness on /readyz: $dep"
@@ -10993,6 +11185,44 @@ FAKE_MIGRATE_FAIL=$err run_cluster copy --namespace "$ns" "${copy_args[@]}"
 [ ! -s "$fake/rank-clone-runs" ] || fail "copy ranked the source through a dispatch-rank whose migrate step failed"
 unset FAKE_MIGRATE
 pass "a failed migrate step of the ranking copy stops copy with the step's error before dispatch-rank is applied, scaled or ranked through"
+}
+
+part_migrate_warm() {
+
+local run what from
+export FAKE_MIGRATE=carries
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-warm
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up of the run whose migrate step is warmed exited $RC: $(cat "$tmp/out")"
+run=$(jq -r .data.run "$fake/lock.json")
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  # shellcheck disable=SC2034 # the sourced cluster.sh reads them
+  CMD=copy NS=$ns
+  set_run "$run"
+  for what in null '{"kind": "seed"}'; do
+    # shellcheck disable=SC2016 # $r is jq's variable
+    state_set '.restore = $r' --argjson r "$what"
+    (migrate_job_run dispatch) >"$tmp/out" 2>&1 || fail "the migrate step of a database whose restore is $what failed: $(cat "$tmp/out")"
+    ! grep '^migrate-warm-' "$fake/runner-starts" || fail "a database whose restore is $what, which holds no copy of production, was read into memory before migrate"
+  done
+  state_set '.restore = {snapshot: "2026-11-30T00:00:00Z"}'
+  from=$(wc -l <"$fake/kubectl.log")
+  (FAKE_RC_FAIL_JOB=migrate-warm-dispatch migrate_job_run dispatch) >"$tmp/out" 2>&1 || fail "a warm-up that failed stopped the migrate step: $(cat "$tmp/out")"
+  { [ -n "$(job_event create migrate-dispatch "$from")" ] && grep -qF 'migrate step: migrate-warm-dispatch ended with 1, ' "$tmp/out" && state_is '.migrate_warms.dispatch.exit == 1'; } ||
+    fail "after a warm-up that failed no migrate Job ran, no note says so, or the record lacks its exit status: $(state .migrate_warms) $(cat "$tmp/out")"
+  from=$(wc -l <"$fake/kubectl.log")
+  rm -f -- "$fake/runner-stops" "$fake/rc-polls"
+  (FAKE_RC_UNTIL_STOP=1 MIGRATE_WARM_SECONDS=0 migrate_job_run dispatch) >"$tmp/out" 2>&1 || fail "a warm-up past its limit stopped the migrate step: $(cat "$tmp/out")"
+  { grep -qx migrate-warm-dispatch "$fake/runner-stops" && [ -n "$(job_event create migrate-dispatch "$from")" ] && grep -qF 'migrate step: migrate-warm-dispatch passed its limit of 0 s and was stopped, ' "$tmp/out" &&
+    state_is '.migrate_warms.dispatch.exit == "timeout"'; } ||
+    fail "a warm-up past its limit was not stopped, noted and recorded before the migrate Job ran: $(state .migrate_warms) $(cat "$tmp/out")"
+)
+pass "loadgen warm-migrate runs before the migrate Job of a copy of production alone; where it fails or passes its limit, a note and the run's record say so and the Job runs all the same"
+unset FAKE_MIGRATE
 }
 
 part_rolling_updates() {
@@ -13389,8 +13619,8 @@ grep -qF -- '-graph-kinds /work/steps/shape/graph-kinds.json' "$fake/graph-runs"
   fail "the graph wait or pg-statements lost the server's kind record"
 grep -qxF DSN_DBNAME=dispatch "$fake/graph-runs" || fail "graph-walkable did not run on the clone's dispatch"
 in_order "hooks=$(kline 'DISPATCH_TEST_ROUTE_DELAY')" "graphs-warm=$(kline '-out /work/steps/shape/graphs-warm.json')" \
-  "neighbour-start=$(kline 'neighbour-drive -dsn-file')" "pg-statements=$(kline 'pg-statements -step /work/steps/shape ')" \
-  "replay=$(kline 'run -source mix -allow-foreign -name shape ')"
+  "pg-statements=$(kline 'pg-statements -step /work/steps/shape ')" "replay=$(kline 'run -source mix -allow-foreign -name shape ')" \
+  "neighbour-start=$(kline 'neighbour-drive -dsn-file')"
 in_order "graphs-warm=$(kline '-out /work/steps/shape/graphs-warm.json')" "search-prepare=$(kline 'loadgen search-prepare')" "neighbour-start=$(kline 'neighbour-drive -dsn-file')"
 for k in shape headroom-1.2 headroom-1.5; do
   grep -qE "^search-prepare-$k .* -out /work/search-pools.json -plan-dir /work/steps/$k -replace-missing$" "$fake/runner-starts" &&
@@ -13407,11 +13637,11 @@ shape_prewarm_later_files headroom-1.2
 cmp -s "$hot" "$fake/runner/work/steps/shape/hot-set-relations.txt" || fail "the hot set's relations were not staged in the runner"
 grep -qE "^neighbour-shape /work/loadgen neighbour-drive -dsn-file /work/secrets/neighbour-shape\.[0-9a-f]+/pg-url -profile /work/steps/shape/neighbour-profile.json -start-minute 39 -minutes 15 -warmup 7200s -warmup-min 1800s -warmup-end-file /work/steps/shape/warmup-done -full-minute -duration 8280s -conns 64 -out /work/steps/shape/neighbour.json$" "$fake/runner-starts" ||
   fail "shape did not select neighbour minutes 39 through 53 for the 15-minute window, with its warm-up, the full minute it opens on and 2 min after it: $(grep '^neighbour-' "$fake/runner-starts")"
-grep -qE "^replay-mix-shape .* -warmup-from $(<"$fake/driving-from") " "$fake/runner-starts" ||
+{ grep -qE "^replay-mix-shape .* -warmup-from-file /work/steps/shape/warmup-from " "$fake/runner-starts" && cmp -s "$fake/driving-from" "$fake/runner/work/steps/shape/warmup-from"; } ||
   fail "the replay's warm-up does not count from the neighbour load's $(<"$fake/driving-from"): $(grep '^replay-mix-shape' "$fake/runner-starts")"
 cmp -s "$nprofile" "$fake/runner/work/steps/shape/neighbour-profile.json" || fail "the neighbour profile was not staged in the runner"
-in_order "neighbour-start=$(kline 'neighbour-drive -dsn-file')" "driving=$(kline 'grep -qF neighbour-drive: driving')" \
-  "pg-statements=$(kline 'pg-statements -step /work/steps/shape ')" "replay=$(kline 'run -source mix -allow-foreign -name shape ')" \
+in_order "pg-statements=$(kline 'pg-statements -step /work/steps/shape ')" "replay=$(kline 'run -source mix -allow-foreign -name shape ')" \
+  "neighbour-start=$(kline 'neighbour-drive -dsn-file')" "driving=$(kline 'grep -qF neighbour-drive: driving')" \
   "neighbour-stop=$(awk '/kill -TERM/ && /neighbour-shape/ { print NR; exit }' "$fake/kubectl.log")" \
   "job-files=$(awk '/job-files -step/ && /neighbour.json/ { print NR; exit }' "$fake/kubectl.log")"
 at=$(grep -n '^replay-mix-shape ' "$fake/runner-starts" | cut -d: -f1)
@@ -14647,12 +14877,15 @@ part_shape_targets() {
 local targets
 shape_targets_setup
 export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets
-run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+printf '{"schema":1,"documents":[]}\n' >"$tmp/shape-edited.json"
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by" --edit-documents "$tmp/shape-edited.json"
 ((RC == 0)) || fail "shape whose routes find their items exited $RC: $(tail -n 5 "$tmp/out")"
 targets=$(grep -A12 '^mix-targets ' "$fake/runner-starts" | grep -F -- '/work/loadgen mix-targets ') || fail "shape ran no loadgen mix-targets"
-for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m'; do
+for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m' '-edit-documents /work/targets/edit-documents-shape-edited.json'; do
   [[ "$targets " == *" $flag "* ]] || fail "loadgen mix-targets did not get the replay's $flag: $targets"
 done
+cmp -s "$tmp/shape-edited.json" "$fake/runner/work/targets/edit-documents-shape-edited.json" ||
+  fail "shape did not copy the edited documents' bytes to loadgen mix-targets"
 in_order "heads=$(grep -n '^pr-heads ' "$fake/runner-starts" | cut -d: -f1)" "targets=$(grep -n '^mix-targets ' "$fake/runner-starts" | cut -d: -f1)" "seed-finish=$(grep -n '^reuse-seed-finish ' "$fake/runner-starts" | cut -d: -f1)" \
   "replay=$(grep -n '^replay-mix-shape ' "$fake/runner-starts" | cut -d: -f1)"
 pass "shape counts the planned requests that find no item on its clone after the pull request heads are written and before a Dispatch is up, with the replay's own flags and the warm-up at its bound"
@@ -15255,9 +15488,10 @@ pass "a refused guard and a failed trial each stop calibrate, deleting the insta
 
 part_embed_query_delays() {
 
-local delays=$tmp/query-delays.json answers=$tmp/answers.json name=eqd stop cp judge
+local delays=$tmp/query-delays.json answers=$tmp/answers.json tables=$tmp/tables.json name=eqd stop cp judge
 printf '{"schema": 1, "delays": []}\n' >"$delays"
 printf '[]\n' >"$answers"
+printf '{}\n' >"$tables"
 replay_mix_setup "$tmp/root-embed-query-delays"
 run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$tmp/no-such-delays.json"
@@ -15265,7 +15499,7 @@ run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${emb
   fail "replay-mix took a missing --embed-query-delays: $(cat "$tmp/out")"
 [ ! -d "$run_dir/steps/$name" ] || fail "a refused replay-mix made its step directory"
 run_cluster replay-mix --namespace "$ns" "$name" --mix "$replay_mix_file" "${embed_args[@]}" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$delays" --production-answers "$answers"
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --embed-query-delays "$delays" --production-answers "$answers" --production-tables "$tables"
 ((RC == 0)) || fail "replay-mix --embed-query-delays exited $RC: $(cat "$tmp/out")"
 cmp -s "$delays" "$fake/runner/work/stub-embed/$name/query-delays" || fail "the delays were not staged in the runner"
 grep -qE "^stub-embed-$name .* -query-delays /work/stub-embed/$name/query-delays " "$fake/runner-starts" ||
@@ -15276,6 +15510,8 @@ grep -qF -- "-mix /work/steps/$name/mix-2026-11-30.json -embed-query-delays /wor
   fail "judge-input was not given -embed-query-delays: $(cat "$fake/judge-input-runs")"
 grep -qF -- "-production-answers /work/steps/$name/production-answers.json" "$fake/judge-input-runs" && cmp -s "$answers" "$fake/runner/work/steps/$name/production-answers.json" ||
   fail "judge-input was not given the file of production's answers: $(cat "$fake/judge-input-runs")"
+grep -qF -- "-production-tables /work/steps/$name/production-tables.json" "$fake/judge-input-runs" && cmp -s "$tables" "$fake/runner/work/steps/$name/production-tables.json" ||
+  fail "judge-input was not given the file of production's tables: $(cat "$fake/judge-input-runs")"
 ! grep -F 'job-files' "$fake/kubectl.log" | grep -q 'stub-embed.log\|query-delays' || fail "job-files shipped the stub embedder's log or the delays"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
@@ -15286,7 +15522,7 @@ part_run_job_shape() {
 
 local image doc cm job mountdir flag args=() before1=$tmp/rj-before-1.sql before2=$tmp/rj-before-2.sql
 local -A files=([hot-set-relations]=$tmp/rj-hot.txt [graph-kinds]=$tmp/rj-kinds.json [reuse-copy]=$tmp/rj-copy.json [mix]=$tmp/rj-mix.json
-  [embed-query-delays]=$tmp/rj-delays.json [production-answers]=$tmp/rj-answers.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
+  [embed-query-delays]=$tmp/rj-delays.json [production-answers]=$tmp/rj-answers.json [production-tables]=$tmp/rj-tables.json [neighbour-profile]=$tmp/rj-neighbour.json [production-flags]=$tmp/rj-production.json)
 run_job_doc() {
   doc=$(PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$tmp/out") || fail "run-job did not print YAML: $(cat "$tmp/out")"
   cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")

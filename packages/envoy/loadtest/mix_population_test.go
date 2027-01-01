@@ -131,10 +131,11 @@ func TestDumpDocumentReadsKeepOwnerAndSlugMarginals(t *testing.T) {
 	}
 }
 
-// TestDeployWritesUseEligibleCopiedRepositoryAndProgram: the replay's deploys name the eligible
-// repositories and programs of the copy at the share each had of the deploys of the mix's day, and
-// of the copy's last full day when the mix's day lies after its recovery point.
-func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
+// TestDeployWritesNameEachDeployedPairByItsShare: the replay's deploys name the repositories and
+// programs of the copy at the share each had of the deploys of the mix's day, and of the copy's last
+// full day when the mix's day lies after its recovery point. Most of a day's deploys are of a pair
+// that no open issue has a live check of, and such a deploy announces nothing.
+func TestDeployWritesNameEachDeployedPairByItsShare(t *testing.T) {
 	t.Parallel()
 	database, handler, _ := copyWithIssues(t, 4)
 	ctx := context.Background()
@@ -155,14 +156,13 @@ func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	exec(`insert into check_result_retractions (result_id, reason, actor)
 		select id, 'withdrawn', '{"kind":"user","id":"alice"}'::jsonb from check_results where issue_key = 'ACME-4'`)
 	from := time.Now().UTC().Add(-time.Hour)
-	for i := range 10 {
-		program := "worker"
-		if i >= 7 {
-			program = "renderer"
-		}
+	unchecked, worker, renderer := [2]string{"acme/site", "web"}, [2]string{"acme/worker", "worker"}, [2]string{"acme/worker", "renderer"}
+	shares := map[[2]string]float64{unchecked: 0.7, worker: 0.2, renderer: 0.1}
+	deployed := slices.Concat(slices.Repeat([][2]string{unchecked}, 7), slices.Repeat([][2]string{worker}, 2), [][2]string{renderer})
+	for i, pair := range deployed {
 		exec(`insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by, fanned_out_at)
-			values ('acme/worker', $1, $2, $3, 'route', '{"kind":"user","id":"alice"}'::jsonb, now())`,
-			program, fmt.Sprintf("%040d", i), from.Add(time.Duration(i)*time.Minute))
+			values ($1, $2, $3, $4, 'route', '{"kind":"user","id":"alice"}'::jsonb, now())`,
+			pair[0], pair[1], fmt.Sprintf("%040d", i), from.Add(time.Duration(i)*time.Minute))
 	}
 	exec(`update check_results set check_program = '' where issue_key = 'ACME-1'`)
 	exec(`update check_results set check_program = 'renderer' where issue_key = 'ACME-2'`)
@@ -179,56 +179,57 @@ func TestDeployWritesUseEligibleCopiedRepositoryAndProgram(t *testing.T) {
 	var marker int64
 	d := newMixDrawer(s, s.sessionIDs(), 7159, func() int64 { marker++; return marker })
 	r := rand.New(rand.NewPCG(7159, 262))
-	programs := map[string]int{}
+	named := func(req mixRequest) [2]string {
+		body := req.body.(map[string]any)
+		return [2]string{body["repo"].(string), body["program"].(string)}
+	}
+	drawn := map[[2]string]int{}
 	for range 10000 {
 		req, held := d.draw(r)
 		if !held {
-			t.Fatal("the deploy draw has no eligible copied pair")
+			t.Fatal("the deploy draw has no copied pair")
 		}
-		body := req.body.(map[string]any)
-		if body["repo"] != "acme/worker" {
-			t.Fatalf("the deploy draw names unrelated repository %v", body["repo"])
+		drawn[named(req)]++
+	}
+	for pair, want := range shares {
+		if share := float64(drawn[pair]) / 10000; share < want-0.03 || share > want+0.03 {
+			t.Errorf("%v took %.3f of deploys, want the day's %.1f: %v", pair, share, want, drawn)
 		}
-		programs[body["program"].(string)]++
 	}
-	if share := float64(programs["worker"]) / 10000; share < 0.67 || share > 0.73 {
-		t.Errorf("worker took %.3f of deploys, want the captured 0.7: %v", share, programs)
-	}
-	sentPrograms := map[string]bool{}
+	sentOf := map[[2]string]int{}
 	sent := 0
 	for range 100 {
-		if sent >= 5 && len(sentPrograms) == 2 {
+		if sent >= 5 && len(sentOf) == len(shares) {
 			break
 		}
 		req, held := d.draw(r)
 		if !held {
-			t.Fatal("the deploy write has no eligible repository and program")
+			t.Fatal("the deploy write has no repository and program")
 		}
 		if answer := sendAsTheReplay(t, ctx, handler, req); answer.Code != http.StatusCreated {
 			t.Fatalf("the replay deploy answered %d: %s", answer.Code, answer.Body.String())
 		}
 		sent++
-		sentPrograms[req.body.(map[string]any)["program"].(string)] = true
+		sentOf[named(req)]++
 	}
 	if _, err := delivery.FanOutDeploys(ctx, database.Pool, events.NewBroker()); err != nil {
 		t.Fatal(err)
 	}
 	var stored, announced, ignored int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is not null and repo = 'acme/worker' and program in ('worker','renderer')`).Scan(&stored); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from deploys where fanned_out_at is not null`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Pool.QueryRow(ctx, `select count(distinct issue_key) filter (where issue_key in ('ACME-1','ACME-2')),
 		count(*) filter (where issue_key in ('ACME-3','ACME-4')) from events where type = 'deploy.recorded'`).Scan(&announced, &ignored); err != nil {
 		t.Fatal(err)
 	}
-	if stored != 10+sent || len(sentPrograms) != 2 || announced != 2 || ignored != 0 {
-		t.Errorf("stored %d eligible deploys after %d writes of %v, announced to %d live issues and %d ineligible issues; want %d, both programs, 2, 0",
-			stored, sent, sentPrograms, announced, ignored, 10+sent)
+	if stored != len(deployed)+sent || len(sentOf) != len(shares) || announced != 2 || ignored != 0 {
+		t.Errorf("stored %d deploys after %d writes of %v, announced to %d live issues and %d ineligible issues; want %d, all three pairs, 2, 0",
+			stored, sent, sentOf, announced, ignored, len(deployed)+sent)
 	}
-	exec(`insert into check_result_retractions (result_id, reason, actor)
-		select id, 'withdrawn', '{"kind":"user","id":"alice"}'::jsonb from check_results where issue_key in ('ACME-1','ACME-2')`)
+	exec(`delete from deploys`)
 	if _, err := prepareAsTheRunDoes(t, database, doc, s.copy); err == nil || !strings.Contains(err.Error(), "POST /api/v1/deploys") {
-		t.Errorf("with every live result retracted, the replay planned the deploy write: %v", err)
+		t.Errorf("with no deploy in the copy, the replay planned the deploy write: %v", err)
 	}
 }
 

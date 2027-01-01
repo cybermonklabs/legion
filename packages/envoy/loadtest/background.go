@@ -53,6 +53,7 @@ type backgroundFile struct {
 type backgroundLoop struct {
 	Loop       string            `json:"loop"`
 	Owed       int64             `json:"owed"`
+	Taken      *int64            `json:"taken,omitempty"`
 	Unit       string            `json:"unit"`
 	Class      string            `json:"class,omitempty"`
 	How        string            `json:"how"`
@@ -499,7 +500,7 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 			loop.Unmeasured = "no -nats was given, so the copy's NATS, which holds its owed work, was not read"
 			loop.How = "unmeasured: " + loop.Unmeasured
 		default:
-			n, where, err := countNATSLoop(ctx, js, def)
+			n, err := countNATSLoop(ctx, js, def)
 			var absent consumerMissing
 			switch {
 			case errors.As(err, &absent):
@@ -509,7 +510,7 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 				loop.Unmeasured = unreadNATS(err)
 				loop.How = "unmeasured: " + loop.Unmeasured
 			default:
-				loop.Owed, loop.How = n, loop.How+"; "+where
+				loop.Owed, loop.Taken, loop.How = n.owed, n.taken, loop.How+"; "+n.where
 			}
 		}
 		if def.uncounted != "" && loop.Inactive == "" {
@@ -579,35 +580,43 @@ type consumerMissing string
 
 func (e consumerMissing) Error() string { return string(e) }
 
-func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def backgroundLoopDef) (owed int64, where string, err error) {
+type natsLoopCount struct {
+	owed  int64
+	taken *int64
+	where string
+}
+
+func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def backgroundLoopDef) (natsLoopCount, error) {
+	var owed int64
 	read, cancel := context.WithTimeout(ctx, backgroundNATSWait)
 	defer cancel()
 	if def.keys != nil {
 		kv, err := js.KeyValue(def.keys.bucket)
 		if errors.Is(err, nats.ErrBucketNotFound) && def.keys.owes == nil {
-			return 0, "the copy's NATS holds no bucket " + def.keys.bucket, nil
+			return natsLoopCount{where: "the copy's NATS holds no bucket " + def.keys.bucket}, nil
 		}
 		if err != nil {
-			return 0, "", fmt.Errorf("bucket %s: %w", def.keys.bucket, err)
+			return natsLoopCount{}, fmt.Errorf("bucket %s: %w", def.keys.bucket, err)
 		}
 		now := time.Now()
 		for _, filter := range def.keys.filters {
 			n, err := countKeys(read, kv, filter, def.keys.owes, now)
 			if err != nil {
-				return 0, "", fmt.Errorf("keys %s of bucket %s: %w", filter, def.keys.bucket, err)
+				return natsLoopCount{}, fmt.Errorf("keys %s of bucket %s: %w", filter, def.keys.bucket, err)
 			}
 			owed += n
 		}
 		limits, err := streamLimits(read, js, "KV_"+def.keys.bucket)
 		if err != nil {
-			return 0, "", err
+			return natsLoopCount{}, err
 		}
 		what := "the keys " + strings.Join(def.keys.filters, " and ")
 		if def.keys.what != "" {
 			what = "the " + def.keys.what
 		}
-		return owed, fmt.Sprintf("%s of bucket %s; %s", what, def.keys.bucket, limits), nil
+		return natsLoopCount{owed: owed, where: fmt.Sprintf("%s of bucket %s; %s", what, def.keys.bucket, limits)}, nil
 	}
+	var taken int64
 	var parts, limits []string
 	streams := map[string]bool{}
 	for _, c := range def.consumers {
@@ -615,23 +624,24 @@ func countNATSLoop(ctx context.Context, js nats.JetStreamContext, def background
 			limit, err := streamLimits(read, js, c.stream)
 			switch {
 			case errors.Is(err, nats.ErrStreamNotFound):
-				return 0, "", consumerMissing(fmt.Sprintf("the copy's NATS holds no stream %s, whose consumer %s the server binds where the loop runs, so what it owes cannot be counted", c.stream, c.durable))
+				return natsLoopCount{}, consumerMissing(fmt.Sprintf("the copy's NATS holds no stream %s, whose consumer %s the server binds where the loop runs, so what it owes cannot be counted", c.stream, c.durable))
 			case err != nil:
-				return 0, "", err
+				return natsLoopCount{}, err
 			}
 			limits, streams[c.stream] = append(limits, limit), true
 		}
 		info, err := js.ConsumerInfo(c.stream, c.durable, nats.Context(read))
 		switch {
 		case errors.Is(err, nats.ErrConsumerNotFound):
-			return 0, "", consumerMissing(fmt.Sprintf("the copy's NATS holds no consumer %s of %s, which the server binds where the loop runs, so what it owes cannot be counted", c.durable, c.stream))
+			return natsLoopCount{}, consumerMissing(fmt.Sprintf("the copy's NATS holds no consumer %s of %s, which the server binds where the loop runs, so what it owes cannot be counted", c.durable, c.stream))
 		case err != nil:
-			return 0, "", fmt.Errorf("consumer %s of %s: %w", c.durable, c.stream, err)
+			return natsLoopCount{}, fmt.Errorf("consumer %s of %s: %w", c.durable, c.stream, err)
 		}
 		owed += int64(info.NumPending) + int64(info.NumAckPending)
+		taken += int64(info.Delivered.Consumer) - int64(info.NumAckPending)
 		parts = append(parts, fmt.Sprintf("consumer %s of %s: %d undelivered and %d unacknowledged", c.durable, c.stream, info.NumPending, info.NumAckPending))
 	}
-	return owed, strings.Join(append(parts, limits...), "; "), nil
+	return natsLoopCount{owed: owed, taken: &taken, where: strings.Join(append(parts, limits...), "; ")}, nil
 }
 
 func countKeys(ctx context.Context, kv nats.KeyValue, filter string, owes func(key string, value []byte, now time.Time) bool, now time.Time) (int64, error) {

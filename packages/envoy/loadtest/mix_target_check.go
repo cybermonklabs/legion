@@ -19,7 +19,7 @@ import (
 // The judge calls an entry sent under 0.95 of its offer unmeasured.
 const mixUnservedShare = 0.05
 
-const mixTargetCheckTimeout = 15 * time.Minute
+const mixTargetCheckTimeout = time.Hour
 
 // mixTargetNeed is what the planned load asks of the copy for one entry under one kind of caller: its requests,
 // those that found no item to write or read, the items of its pool and those that this caller may write.
@@ -186,6 +186,8 @@ type mixTargetCheck struct {
 	Limit      float64         `json:"unserved_share_limit"`
 	Needs      []mixTargetNeed `json:"needs"`
 	LeftOut    []mixLeftOut    `json:"left_out,omitempty"`
+
+	EditDocuments *editDocumentsRecord `json:"edit_documents,omitempty"`
 }
 
 func (c mixTargetCheck) refusal() error {
@@ -239,7 +241,7 @@ func checkMixTargets(ctx context.Context, dsn string, s *mixSetup, warmup, windo
 		return p.refill(rows), nil
 	})
 	return mixTargetCheck{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, WarmupS: warmup.Seconds(), DurationS: window.Seconds(),
-		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut}, err
+		Limit: mixUnservedShare, Needs: needs, LeftOut: planned.leftOut, EditDocuments: planned.editDocuments()}, err
 }
 
 func runMixTargets(args []string) error { return mixTargetsCommand(args, os.Stdout) }
@@ -281,6 +283,10 @@ func mixTargetsCommand(args []string, stdout io.Writer) error {
 	dsn, err := os.ReadFile(*pgFile)
 	if err != nil {
 		return err
+	}
+	lg := newLogger("mix-targets")
+	s.listed = func(name string, rows int, took time.Duration) {
+		lg.Printf("read the list of %s: %d rows in %.1f s", name, rows, took.Seconds())
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mixTargetCheckTimeout)
 	defer cancel()

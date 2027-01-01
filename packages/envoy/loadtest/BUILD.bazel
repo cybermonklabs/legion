@@ -337,9 +337,11 @@ go_library(
         "background_raise.go",
         "background_report.go",
         "background_segments.go",
+        "background_work.go",
         "backlog.go",
         "campaign.go",
         "campaign_connection_memory.go",
+        "campaign_edit_documents.go",
         "campaign_first.go",
         "campaign_handover.go",
         "campaign_job_files.go",
@@ -447,6 +449,9 @@ go_library(
         "delivery_settings.go",
         "dump_write.go",
         "durable_probe.go",
+        "edit_documents.go",
+        "edit_documents_record.go",
+        "edit_stand_ins.go",
         "editors.go",
         "effects.go",
         "events.go",
@@ -528,6 +533,7 @@ go_library(
         "mix_fetch.go",
         "mix_hour.go",
         "mix_line.go",
+        "mix_lists.go",
         "mix_logging.go",
         "mix_one_project.go",
         "mix_plan.go",
@@ -738,6 +744,7 @@ go_library(
         "util.go",
         "vector_identity.go",
         "vmsample.go",
+        "warm.go",
         "webhook_rates.go",
         "webhooks.go",
         "wholeread.go",
@@ -1186,6 +1193,7 @@ go_test(
         "api_transport_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
+        "background_work_test.go",
         "cloudsql_fixture_test.go",
         "cloudsqlcpu_test.go",
         "cluster_hub_size_test.go",
@@ -3334,8 +3342,16 @@ go_test(
     ],
 )
 
-# gazelle:exclude delivery_settings_test.go
+# gazelle:exclude copy_lock_room_test.go
+# gazelle:exclude copy_marked_seed_test.go
+# gazelle:exclude edit_documents_test.go
 # gazelle:exclude copy_protocol_test.go
+# gazelle:exclude copy_title_check_test.go
+# gazelle:exclude delivery_settings_test.go
+# gazelle:exclude failover_gates_test.go
+# gazelle:exclude failover_rules_test.go
+# gazelle:exclude failover_run_test.go
+# gazelle:exclude failover_test.go
 # gazelle:exclude families_test.go
 # gazelle:exclude isolated_database_test.go
 # gazelle:exclude locked_buffer_test.go
@@ -3350,45 +3366,39 @@ go_test(
 # gazelle:exclude mix_every_read_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_one_project_test.go
-# gazelle:exclude mix_phase_replicas_test.go
 # gazelle:exclude mix_open_writes_test.go
+# gazelle:exclude mix_phase_replicas_test.go
 # gazelle:exclude mix_plan_messages_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_population_test.go
 # gazelle:exclude mix_reads_more_test.go
 # gazelle:exclude mix_reads_test.go
-# gazelle:exclude roster_authors_copy_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_search_input_test.go
 # gazelle:exclude mix_search_test.go
-# gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_target_check_test.go
 # gazelle:exclude mix_target_identity_test.go
+# gazelle:exclude mix_targets_test.go
 # gazelle:exclude mix_topup_test.go
 # gazelle:exclude mix_trees_test.go
 # gazelle:exclude mix_write_changes_test.go
 # gazelle:exclude mix_write_comments_test.go
 # gazelle:exclude mix_write_uploads_test.go
 # gazelle:exclude mix_writes_more_test.go
+# gazelle:exclude roster_authors_copy_test.go
+# gazelle:exclude search_accounting_test.go
+# gazelle:exclude search_kind_test.go
+# gazelle:exclude search_pool_file_test.go
+# gazelle:exclude search_prepare_test.go
+# gazelle:exclude search_replacement_test.go
+# gazelle:exclude search_replica_test.go
+# gazelle:exclude search_words_test.go
+# gazelle:exclude seed_test.go
 # gazelle:exclude sender_dispatch_test.go
 # gazelle:exclude sender_transport_test.go
-# gazelle:exclude seed_test.go
-# gazelle:exclude search_words_test.go
-# gazelle:exclude search_kind_test.go
-# gazelle:exclude search_accounting_test.go
-# gazelle:exclude search_prepare_test.go
-# gazelle:exclude search_replica_test.go
-# gazelle:exclude search_replacement_test.go
-# gazelle:exclude search_pool_file_test.go
 # gazelle:exclude server_routes_test.go
-# gazelle:exclude copy_lock_room_test.go
-# gazelle:exclude copy_marked_seed_test.go
-# gazelle:exclude failover_gates_test.go
-# gazelle:exclude failover_rules_test.go
-# gazelle:exclude failover_run_test.go
-# gazelle:exclude failover_test.go
-# gazelle:exclude copy_title_check_test.go
+# gazelle:exclude warm_test.go
 # keep
 go_test(
     name = "loadtest_mix_test",
@@ -3406,6 +3416,7 @@ go_test(
         "copy_test_target_test.go",
         "copy_title_check_test.go",
         "delivery_settings_test.go",
+        "edit_documents_test.go",
         "failover_gates_test.go",
         "failover_rules_test.go",
         "failover_run_test.go",
@@ -3464,6 +3475,7 @@ go_test(
         "stubembed_serve_test.go",
         "testmain_test.go",
         "version_delta_test.go",
+        "warm_test.go",
     ],
     args = [
         "-test.skip",
@@ -3483,6 +3495,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/core",

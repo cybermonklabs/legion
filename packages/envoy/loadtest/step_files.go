@@ -19,7 +19,7 @@ var stepFilesForLog = []string{
 	"prewarm.json", "prewarm-arm.json", "prewarm-end.json", shapePrewarmLogFile, "prewarm-rate.json", prewindowFile, processesWindowFile,
 	queueCountFile, "rank-*.json", "reconnects.json", relatedChecksFile, replayPreparedFile, rolloutFileName, routeAnswersFile, roundTripAfterFile, roundTripBeforeFile,
 	campaignMeasuredFile, searchPreparedPlanFile, searchReadFile, searchRecordsFile, serverSpeedFile, shapeInstanceFile, shapeRecordFile, shapeRunRecordFile,
-	standInsFileName, "stand-ins-served-before.json", "stand-ins-served-end.json", standInsServedStartFile, startTablesFile, summaryFileName, "swap-index.json", "verbs.json", webhooksFile,
+	standInsFileName, "stand-ins-served-before.json", "stand-ins-served-end.json", standInsServedStartFile, startTablesFile, summaryFileName, "swap-index.json", "verbs.json", "warmup-from", webhooksFile,
 }
 
 type stepFilesHeld struct {
@@ -38,7 +38,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 	{"the words of an error or of a refusal", []string{"accept-backlog.json", "cgroup.json", "cgroup.jsonl", githubFakeFile, mergesFile, "phase-probes", "samples.json", "step-failed.json"}},
 	{"a dump's private projects and its places", []string{restoreManifestFile}},
 	{"a process's profile", []string{cpuProfileFileName, "goroutines*.txt", "heap*.pprof", "heap*.txt"}},
-	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "MIX-WEEK-*.md", "mix-top-up-*", "phase-mix", "production-answers.json", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
+	{"an input of the run", []string{"graph-kinds.json", "hot-set-relations.txt", "mix-*.json", "mix-hour-*", "MIX-WEEK-*.md", "mix-top-up-*", "edit-documents-*", "phase-mix", "production-answers.json", "production-tables.json", "schedule", "schedule-*", "search-profile-*", "webhook-rates.json"}},
 	{"readings that a failed run's diagnosis does not need", []string{judgeProcessesFile, pgSizeFileName, probeFile, copyVectorsBeforeFile, copyVectorsAfterFile}},
 	{"what a judge wrote, from files that go to the log", []string{cloudsqlCPUFileName, cloudsqlIOFileName, connectionMemoryFile, reportFile, reportMarkdownFile, "route-cost.json", searchTimesFile}},
 	{"a mark that the run's parts leave each other", []string{"answer", "asked", "fix-room", "warmup-done", "window-end", "yield"}},

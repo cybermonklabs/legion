@@ -237,6 +237,9 @@ func TestTheCopysHubClaimsHoldARunAtTenTimes(t *testing.T) {
 		!strings.Contains(string(script), `-warmup "$warmup" ${warmup_end[@]+"${warmup_end[@]}"} -grace 20s`) {
 		t.Errorf("cluster.sh's HUB_WARMUP_SECONDS is %d, and replay-mix's loadgen run does not take it as -warmup where --warmup is not given", warm)
 	}
+	if lists := clusterShInt(t, script, "REPLAY_LISTS_SECONDS"); lists != int64(campaignReplayLists.Seconds()) {
+		t.Errorf("cluster.sh's REPLAY_LISTS_SECONDS is %d, and the campaign counts %s for each replay's lists", lists, campaignReplayLists)
+	}
 	writes := new(big.Rat).Mul(perSecond, big.NewRat(copyHubRunMultiple*copyHubRunSeconds, 1))
 	needGi := ceilGi(new(big.Rat).Quo(writes, copyHubStopShare))
 	store, claim, _ := copyHub(t)

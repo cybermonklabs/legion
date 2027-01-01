@@ -27,6 +27,7 @@ type mixTargetSpec struct {
 	hole           string
 	owns           string
 	what           string
+	writeKind      string
 	byKind         bool
 	once           bool
 	noRefusal      bool
@@ -68,22 +69,28 @@ const (
 
 var (
 	mixSharedTokenViewer    = access.ResolveArgumentSQL("'" + sharedTokenCredential + "'")
-	mixSharedTokenIssue     = access.ProjectClause("i.project_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("i.project_key")
-	mixSharedTokenAsk       = access.ItemOwnerClause("k.issue_key", "k.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("k")
-	mixSharedTokenComment   = access.ItemOwnerClause("c.issue_key", "c.artifact_id", mixSharedTokenViewer) + ` and ` + outsideProbeItems("c")
-	mixSharedTokenResult    = access.IssueProjectClause("r.issue_key", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + access.IssueProjectClause("r.check_issue_key", mixSharedTokenViewer) + `)`
-	mixLiveDocument         = liveDocumentSQL("a") + ` and a.session_id is null and ` + access.DocumentClause("a", mixSharedTokenViewer) + ` and ` + outsideProbeProjects("a.project_key")
+	mixSharedTokenIssue     = `i.project_key in ` + mixReadable + ` and ` + outsideProbeProjects("i.project_key")
+	mixSharedTokenAsk       = mixSharedTokenItem("k")
+	mixSharedTokenComment   = mixSharedTokenItem("c")
+	mixSharedTokenResult    = mixIssueReadable("r.issue_key") + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + mixIssueReadable("r.check_issue_key") + `)`
+	mixLiveDocument         = mixVisibleDocument("a")
 	mixNodesOpenIssue       = mixLookUp("issues", "i", `i.key = n.attributes->>'issue' and i.closed_at is null and `+mixSharedTokenIssue)
 	mixPlanDocument         = mixRoleDocument("plan")
 	mixVerificationDocument = mixRoleDocument("verification")
-	mixRecordedChecks       = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', a.issue_key, 'document', a.slug,
+	mixRecordedChecks       = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', checked.owner, 'document', checked.slug,
 			'commit', r.commit_sha, 'negative_control', r.negative_control, 'verdict', r.verdict, 'failed', r.failed, 'skipped', r.skipped,
 			'excluded', r.excluded) order by r.created_at, r.id)::text
-		from public.check_results r join public.artifacts a on a.id = r.check_artifact_id
-		where r.session <> '' and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
-			and (a.issue_key = r.issue_key or a.issue_key in (select unnest(` + refs.IssueAncestorsTerm(`(select parent_key from public.issues where key = r.issue_key)`) + `)))
-			and exists (select 1 from public.document_blocks d where d.artifact_id = a.id and d.block_id = r.check_block_id and d.type = 'check')
-			and not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
+		from (select r.issue_key, r.check_artifact_id, r.check_issue_key, a.issue_key as owner, a.slug
+			from (select distinct issue_key, check_artifact_id, check_issue_key from public.check_results where session <> '') r
+			join public.artifacts a on a.id = r.check_artifact_id
+			where not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
+				and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
+				and (a.issue_key = r.issue_key or a.issue_key in (select unnest(` + refs.IssueAncestorsTerm(`(select parent_key from public.issues where key = r.issue_key)`) + `)))
+			offset 0) checked
+		join public.check_results r on r.issue_key = checked.issue_key and r.check_artifact_id = checked.check_artifact_id
+			and r.check_issue_key is not distinct from checked.check_issue_key
+		where r.session <> ''
+			and exists (select 1 from public.document_blocks d where d.artifact_id = r.check_artifact_id and d.block_id = r.check_block_id and d.type = 'check')
 		group by r.issue_key`
 	mixResultSpec = mixTargetSpec{hole: "key", what: "an open issue with a check of a Verification document a session's result recorded",
 		next: nextResult, held: mixRecordedChecks, decode: decodeChecks}
@@ -98,10 +105,18 @@ func mixWithin(column string, from, to time.Time) string {
 	return column + ` >= ` + quote(from) + ` and ` + column + ` < ` + quote(to)
 }
 
-func mixEditedDocuments(within string) string {
-	return `select a.id::text, '', '', '' from public.artifacts a where ` + mixLiveDocument + `
+func mixLaterVersions(within string) string {
+	return `exists (select 1 from public.artifact_versions v where v.artifact_id = a.id and v.number > 1` + within + `)`
+}
+
+func mixEditable(within string) string {
+	return mixLiveDocument + `
 			and (a.issue_key is null or ` + mixOpenIssueDocument + `)
-			and exists (select 1 from public.artifact_versions v where v.artifact_id = a.id and v.number > 1` + within + `)`
+			and ` + mixLaterVersions(within)
+}
+
+func mixEditedDocuments(within string) string {
+	return `select a.id::text, '', '', '' from public.artifacts a where ` + mixEditable(within)
 }
 
 var mixTargetSpecs = map[string]mixTargetSpec{
@@ -507,6 +522,7 @@ const (
 )
 
 func loadMixSpecs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
+	done := s.listing("the issues' specs")
 	form, err := versionForm(ctx, conn)
 	if err != nil {
 		return err
@@ -528,5 +544,9 @@ func loadMixSpecs(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup)
 		return nil
 	})
 	p.specNext, p.lineSpecNext = new(atomic.Uint64), new(atomic.Uint64)
-	return err
+	if err != nil {
+		return err
+	}
+	done(len(p.specs))
+	return nil
 }
