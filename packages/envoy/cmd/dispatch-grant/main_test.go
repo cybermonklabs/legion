@@ -189,3 +189,27 @@ func TestTheAuthServiceGrantsADispatchEntryTheStagedDocument(t *testing.T) {
 		require.NotContains(t, decision.Grant.SubscribeDeny, entry)
 	}
 }
+
+// TestAStagedDocumentHoldsNoDenyAndAnEmptiedOneHoldsEmptyLists: dispatch-grant-staged.json writes
+// empty deny lists for any grant, and the staged grant that a release leaves once it moves each entry
+// into Dispatch renders as four empty lists.
+func TestAStagedDocumentHoldsNoDenyAndAnEmptiedOneHoldsEmptyLists(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name               string
+		grant              natsgrant.Permissions
+		publish, subscribe []string
+	}{
+		{"emptied", natsgrant.Permissions{}, []string{}, []string{}},
+		{"with denies", natsgrant.Permissions{Publish: []string{"a"}, Subscribe: []string{"b"}, PublishDeny: []string{"c"}, SubscribeDeny: []string{"d"}}, []string{"a"}, []string{"b"}},
+	} {
+		document, err := renderStaged(row.grant)
+		require.NoError(t, err, row.name)
+		var staged grantDocument
+		require.NoError(t, json.Unmarshal(document, &staged), row.name)
+		require.Equal(t, row.publish, staged.Publish.Allow, row.name)
+		require.Equal(t, row.subscribe, staged.Subscribe.Allow, row.name)
+		require.Equal(t, []string{}, staged.Publish.Deny, row.name)
+		require.Equal(t, []string{}, staged.Subscribe.Deny, row.name)
+	}
+}

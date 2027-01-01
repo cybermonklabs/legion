@@ -759,11 +759,12 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // Dispatch publishes no such request: the ControllerCutoverOperator grant alone does. cmd/dispatch-grant
 // renders it apart (dispatch-grant-staged.json) and leaves it out of dispatch-grant.json, so a
 // deployment's pin rule counts it on the broker's side alone. A later release moves each entry into
-// Dispatch.
+// Dispatch. It holds allows alone: the auth service joins no deny of it, and built would add denies to
+// the empty lists that such a later release leaves.
 func DispatchStaged() Permissions {
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
-	return built(Permissions{
-		Publish: []string{
+	return staged(
+		[]string{
 			jsAPI + "CONSUMER.INFO." + bus.Stream + ".*",
 			jsAPI + "STREAM.MSG.GET." + kvStream + consumernames.SessionBucket,
 			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
@@ -775,12 +776,16 @@ func DispatchStaged() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
 			jsAck + markedConsumer + ".>",
 		},
-		Subscribe: []string{
+		[]string{
 			bus.ControllerDeliveryServicePrefix + "* " + bus.ControllerDeliveryServiceQueue,
 			bus.ControllerDeliveryReplyPrefix + "*",
 			bus.ControllerProjectionOperatorPrefix + "*",
 		},
-	})
+	)
+}
+
+func staged(publish, subscribe []string) Permissions {
+	return Permissions{Publish: publish, Subscribe: subscribe}
 }
 
 // DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
