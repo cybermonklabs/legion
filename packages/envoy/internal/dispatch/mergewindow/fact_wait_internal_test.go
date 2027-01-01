@@ -42,7 +42,7 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 			s := Snapshot{Repo: "o/r", RequiredChecks: row.required}
 			now := start.Add(GitHubReadBound)
 			v := Evaluation{Heads: []HeadVerdict{{Head: "other", Conclusion: "action_required", PullRequests: []PullRequestVerdict{lacks(old)}}, row.head}}
-			wake := v.waitForFacts(s, missingSince(s, v, map[string]time.Time{old: start}, now), now, GitHubReadBound)
+			wake := v.waitForFacts(missingSince(s, v, map[string]time.Time{old: start}, now), now, GitHubReadBound)
 			var want time.Time
 			if row.wake > 0 {
 				want = now.Add(row.wake)
