@@ -2170,7 +2170,7 @@ this test decides is checked by a reviewer.
   While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
-  release line writes that cut's record,
+  release line, or lists a build that no `replace` names, writes that cut's record,
   `packages/envoy/internal/testnats/testdata/hooked/cuts/<the cut's 7-character commit>`, with two
   statements, both of which the cut's reviewer checks: whether the cut carries the fix's member, a
   statement that matches the knives series' member list, and whether its base carries the fix, a
@@ -2187,6 +2187,8 @@ this test decides is checked by a reviewer.
   or completes the answered ask's record in `asks` and the rule's hold, both naming each service
   whose declarations on build (2) the answered ask covers. A listed patched build checks no
   service by itself (`HubRule.SetFor`), so without the hold the listing holds no service on it.
+  A listing can go without the record and the hold: it then only tells a reader which fixes a
+  build carries (`HubRule.Carries`).
   The hold stays until `General` or the minimum is set, and no release drops it before then; a
   service whose rows land on `main` later declares its harm on build (2), and its declaring pull
   request adds that service to the record and to the hold.
