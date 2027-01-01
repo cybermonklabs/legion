@@ -1,0 +1,143 @@
+package pmdoc
+
+import (
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+var footnotedLabels = []string{"one", "Two", "3", "x-y"}
+
+func footnotedMarkdown(random *rand.Rand) string {
+	const blocks = 30
+	var text strings.Builder
+	label := func() string { return footnotedLabels[random.IntN(len(footnotedLabels))] }
+	defined := 0
+	for index := range blocks {
+		if left := len(footnotedLabels) - defined; random.IntN(blocks-index) < left {
+			fmt.Fprintf(&text, "[^%s]: The note %d stands here", footnotedLabels[defined], index)
+			if random.IntN(2) == 0 {
+				fmt.Fprintf(&text, ", and it names another[^%s].\n\n    Its second paragraph", label())
+			}
+			text.WriteString(".\n\n")
+			defined++
+			continue
+		}
+		switch random.IntN(7) {
+		case 0:
+			fmt.Fprintf(&text, "Paragraph %d refers to a note[^%s], and *it says[^%s]* so twice.\n\n", index, label(), strings.ToUpper(label()))
+		case 1:
+			fmt.Fprintf(&text, "- item %d[^%s]\n- the item after it\n\n", index, label())
+		case 2:
+			fmt.Fprintf(&text, "Paragraph %d holds \\[^%s] as text, and [^other] refers to nothing.\n\n", index, label())
+		case 3:
+			fmt.Fprintf(&text, "| Row %d | Note |\n| --- | --- |\n| first | [^%s] |\n| second | none |\n\n", index, label())
+		case 4:
+			fmt.Fprintf(&text, ":::callout{kind=\"note\" title=\"Block %d\"}\nIt refers to a note[^%s].\n:::\n\n", index, label())
+		default:
+			fmt.Fprintf(&text, "Paragraph %d refers to no note, and no other block needs it.\n\n", index)
+		}
+	}
+	return text.String()
+}
+
+func editFootnotes(editor *blockEditor, before *Node) (*Node, string) {
+	if editor.random.IntN(2) == 0 {
+		after, kinds := editor.edit(before, 1+editor.random.IntN(2))
+		return after, strings.Join(kinds, ", ")
+	}
+	after := cloneNode(before)
+	var texts, references []*Node
+	Walk(after, func(node *Node) bool {
+		switch node.Type {
+		case "text":
+			texts = append(texts, node)
+		case "footnote_reference":
+			references = append(references, node)
+		}
+		return true
+	})
+	label := footnotedLabels[editor.random.IntN(len(footnotedLabels))]
+	if len(references) > 0 && editor.random.IntN(2) == 0 {
+		references[editor.random.IntN(len(references))].Attrs.Core = FootnoteAttrs{Label: Some(label)}
+		return after, "another reference"
+	}
+	texts[editor.random.IntN(len(texts))].Text += " [^" + label + "] as text"
+	return after, "a label as text"
+}
+
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
+func TestTheChangedBlocksAnswerForADocumentWithFootnotes(t *testing.T) {
+	logtest.SetDefault(t, &logtest.Recorder{})
+	refused, taken, operations, whole, known := 0, 0, 0, 0, 0
+	for seed := range uint64(250) {
+		random := rand.New(rand.NewPCG(7430, seed))
+		editor := &blockEditor{t: t, random: random}
+		doc, err := ParseWithBlockIDs(footnotedMarkdown(random), editor.mint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, ok := readWhole(t, fmt.Sprintf("seed %d", seed), doc)
+		if !ok || !before.Layout.reading.Known() {
+			t.Fatalf("seed %d: the document does not read back as written", seed)
+		}
+		for step := range 6 {
+			edited, kinds := editFootnotes(editor, before.Tree)
+			after := sharingUnchangedBlocks(before.Tree, edited)
+			if after.Validate() != nil {
+				continue
+			}
+			name := fmt.Sprintf("seed %d, step %d, %s", seed, step, kinds)
+			kept := readsBlocksOfAnyLengthOf(before.Tree, before)
+			got, want := RefuseMisreadWrite(before.Tree, after, kept), RefuseMisreadWrite(before.Tree, after, nil)
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Errorf("%s: the changed blocks answer %v for the operation, the whole document %v", name, got, want)
+			}
+			if want != nil {
+				refused++
+				continue
+			}
+			taken++
+			if kept.Tree == nil {
+				operations++
+			}
+			next, rendered := readWhole(t, name, after)
+			if !rendered || !next.Layout.reading.Known() {
+				continue
+			}
+			whole++
+			if reading := before.ReadChanges(next, before.RunsTo(after), nil); reading.Known() {
+				known++
+				if reading != next.Layout.reading {
+					t.Errorf("%s: the changed blocks count %+v, the whole document %+v", name, reading.counts, next.Layout.reading.counts)
+				}
+			}
+			before = next
+		}
+	}
+	t.Logf("%d operations taken, %d of them by their changed blocks, and %d refused; %d documents read back as written, %d of them by their changed blocks", taken, operations, refused, whole, known)
+	if taken < 500 || 2*operations < taken || 2*known < whole || refused < 10 {
+		t.Error("too few operations, refusals or answers by the changed blocks to compare")
+	}
+}
+
+func TestAPartReadsItsReferencesAsTheDocumentDoes(t *testing.T) {
+	t.Parallel()
+	labels := []string{"a", "b-c"}
+	text := "See[^a] and [^B-C], not [^d].\n"
+	back, _, err := readPart(WithStandInDefinitions(text, labels), false, labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := parsedDoc(t, text+"\n[^a]: There.\n\n[^b-c]: Here.\n")
+	if want := doc.Children[:1]; !slices.EqualFunc(back.Children, want, (*Node).Equal) {
+		t.Errorf("the part reads back as %d blocks, %q; want the document's first block alone", len(back.Children), TextContent(back))
+	}
+	if _, _, err := readPart("```\nAn open fence.\n\n[^a]: x", false, []string{"a"}); err == nil {
+		t.Error("a part whose open block takes the definition into it reads back")
+	}
+}
