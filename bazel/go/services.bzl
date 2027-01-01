@@ -4,6 +4,12 @@ the files it adds to the test's data for them.
 Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
 bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
 their test in a rules_itest service_test.
+
+postgres_dispatch_disk is postgres_dispatch without its reservation of 2,048 MiB for a medium test,
+so it keeps a medium test's files in the test's directory: name it for a medium test whose
+databases can pass twice 2,048 MiB, as those of dispatch_full_margin_memory_test do.
+clickhouse_migrated_in_memory uses //bazel/clickhouse:state_change_base: despite its name, its
+store always lacks at least one migration.
 """
 
 load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
