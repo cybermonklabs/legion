@@ -80,6 +80,7 @@
 ["TestProjectPlansListsTwoIssuesClosedAtOneMomentWhole"]	900
 ["TestProjectPlansTakesTheNewestPlanAndEveryRating"]	900
 ["TestProjectPlansTakesThePlanMadeLastThenTheGreatestID"]	900
+["TestTaskLifecycleSnapshot"]	60
 ["TestTheEndWriteKeepsTheStart"]	900
 ["TestTheProjectReadCountsFixes"]	900
 ["TestTheReadOrdersAnUnknownStartFirstThenTheStartThenTheID"]	900

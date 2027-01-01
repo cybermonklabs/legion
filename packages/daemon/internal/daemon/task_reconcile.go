@@ -336,7 +336,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			}
 		}
 		before := snapshot.Revision
-		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
+		if hint.Revision > 0 && hint.Revision <= snapshot.Revision && (hint.Event > 0 || snapshot.Lifecycle == nil) {
 			before = hint.Revision - 1
 		}
 		scan := missedStopScan{parentNotice: hint}
@@ -1892,6 +1892,10 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
+	if lifecycle := snapshot.Lifecycle; lifecycle != nil && local.ClosedOnChecksAt == nil &&
+		(snapshot.Parent == nil || lifecycle.CloseSeq <= local.LastDispatchSeq) {
+		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
+	}
 	from := local.LastDispatchSeq
 	if start == fromScanEnd || start == fromScanEndIfUnchanged && reflect.DeepEqual(scan.seen, local) {
 		from = max(from, scan.through)
@@ -1996,6 +2000,13 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 	if err != nil {
 		return false, err
 	}
+	if snapshotLifecycleNamesEvent(snapshot.Lifecycle, hint.Event) {
+		id := intake.DispatchEventID(hint.Event)
+		applied, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+		if err != nil || applied[id] {
+			return false, err
+		}
+	}
 	return q.applyLifecycleEvent(ctx, snapshot, hint, change, fact)
 }
 
@@ -2071,9 +2082,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 }
 
 type taskLifecycleApply struct {
-	after       func(context.Context, pgx.Tx) error
-	stop        *taskLifecycleStop
-	finishLater *[]func(context.Context) error
+	after        func(context.Context, pgx.Tx) error
+	stop         *taskLifecycleStop
+	finishLater  *[]func(context.Context) error
+	fromSnapshot bool
+	hold         provenHold
 }
 
 type taskLifecycleStop struct {
@@ -2137,7 +2150,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		return false, nil
 	}
 	todoSuperseded := false
-	if !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
+	if !options.fromSnapshot && !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
 		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision, intake.IssueHint{})
 		if err != nil {
 			return false, err
@@ -2179,7 +2192,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 	event := intake.DispatchEventID(hint.Event)
 	preparedStop := options.stop
 	var resumedSources []string
-	var existing provenHold
+	existing := options.hold
 	var laterStop int64
 	// stopAt and move are the sequence and the event of the stop's own move: the event applied here,
 	// or an earlier park it carries, whose event the walk reads Dispatch's subtree at.
@@ -2189,7 +2202,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		if err != nil {
 			return false, err
 		}
-		if preparedStop == nil && current != nil && !workflow.ClosedHere(*current) && !fact.ExplicitStop {
+		if !options.fromSnapshot && preparedStop == nil && current != nil && !workflow.ClosedHere(*current) && !fact.ExplicitStop {
 			var parkEvent int64
 			if stopAt, parkEvent, err = q.parkProof(ctx, *current, &change, &fact); err != nil {
 				return false, err
@@ -2212,11 +2225,13 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 		if err != nil {
 			return false, err
 		}
-		if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
-			return false, err
-		}
-		if laterStop, err = q.ownStopAfterTodo(ctx, hint.Issue, fact.Seq, snapshot.Revision); err != nil {
-			return false, err
+		if !options.fromSnapshot {
+			if existing, err = q.existingHoldOf(ctx, hint.Issue); err != nil {
+				return false, err
+			}
+			if laterStop, err = q.ownStopAfterTodo(ctx, hint.Issue, fact.Seq, snapshot.Revision); err != nil {
+				return false, err
+			}
 		}
 	}
 	if recovered {

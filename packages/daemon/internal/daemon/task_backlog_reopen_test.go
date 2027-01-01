@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -131,9 +132,16 @@ func TestReplacementTaskStartsAfterARecordedWorkerExit(t *testing.T) {
 	}
 }
 
+type unavailableStopHistory struct{ *dispatch.HTTPClient }
+
+func (unavailableStopHistory) EventsPage(context.Context, string, int64) (dispatch.EventPage, error) {
+	return dispatch.EventPage{}, errors.New("event pages are unavailable")
+}
+
 func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T) {
 	t.Parallel()
 	r := newBacklogReopenRigOn(t, false, scratchDispatchOptions{github: blockersGitHubWithDelivery(t, true)})
+	r.w.dispatch = unavailableStopHistory{r.client}
 	r.patch(map[string]string{"repo": "acme/widgets"})
 	st, sup := r.w.bootStore, r.w.outbox.supervisor
 	sup.deps.TaskClaim = st.HasTaskClaim
@@ -177,8 +185,19 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 		t.Fatal(err)
 	}
 
+	originalIsStale := func(status string) {
+		t.Helper()
+		if allowed, err := r.client.TaskLaunchEligible(r.ctx, old.TaskLaunch, oldSession, old.TaskLaunchProof); allowed || !dispatch.ReportConflict(err) {
+			t.Fatalf("Dispatch authorizes the original launch at %s: eligible %t, error %v", status, allowed, err)
+		}
+	}
 	stop := r.move("backlog")
+	originalIsStale("backlog")
 	todo := r.move("todo")
+	if _, selected := r.read(); selected.Attempt != old.Attempt {
+		t.Fatalf("the original attempt changed before the roster read: %s, want %s", selected.Attempt, old.Attempt)
+	}
+	originalIsStale("todo")
 	events := []string{intake.DispatchEventID(stop.Event), intake.DispatchEventID(todo.Event)}
 	applied, err := intake.Applied(r.ctx, st.Pool(), "dispatch", events)
 	if err != nil || stop.Revision <= before.Revision || todo.Revision <= stop.Revision ||
@@ -282,6 +301,32 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	replacementSession := replacementMachine.Claim().Session
 	if allowed, err := r.client.TaskLaunchEligible(r.ctx, replacement.TaskLaunch, replacementSession, replacement.TaskLaunchProof); err != nil || !allowed {
 		t.Fatalf("Dispatch did not authorize the replacement launch: eligible %t, error %v", allowed, err)
+	}
+	endRequests := func() (ids []int64) {
+		t.Helper()
+		if err := st.Pool().QueryRow(r.ctx, `select coalesce(array_agg(id order by id), '{}') from outbox
+			where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session'`, r.issue).Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	beforeNotices := endRequests()
+	stops := len(r.rt.CallsOf("Stop"))
+	r.receive(stop)
+	r.receive(todo)
+	if len(starts()) != 2 || len(r.rt.CallsOf("Stop")) != stops || r.stoppedBy() != "" {
+		t.Fatal("the late stop or Todo changed the replacement's state")
+	}
+	observed, err = r.rt.Probe(r.ctx, *replacement.ProcessLocator)
+	if err != nil || observed.Kind == runtime.Gone {
+		t.Fatalf("the replacement process after late notices = %+v, error %v", observed, err)
+	}
+	kept, err := st.ReadTaskLaunch(r.ctx, replacement.TaskLaunch, replacement.TeamRun)
+	if err != nil || kept.EndedAt != nil {
+		t.Fatalf("the replacement launch after late notices = %+v, error %v", kept, err)
+	}
+	if afterNotices := endRequests(); !slices.Equal(beforeNotices, afterNotices) {
+		t.Fatalf("late notices changed the pending end-session requests from %v to %v", beforeNotices, afterNotices)
 	}
 }
 

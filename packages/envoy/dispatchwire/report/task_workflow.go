@@ -95,6 +95,39 @@ type WorkflowIssueFacts struct {
 	Parent    *WorkflowParentTask     `json:"parent"`
 	Children  []WorkflowChildSnapshot `json:"children" nullable:"false"`
 	Admission WorkflowAdmissionFacts  `json:"admission"`
+	Lifecycle *TaskLifecycle          `json:"lifecycle,omitempty"`
+}
+
+// TaskLifecycle shows the stop boundary and whether that stop still holds the issue.
+type TaskLifecycle struct {
+	Last     *TaskLifecycleEvent `json:"last"`
+	Holding  *TaskLifecycleEvent `json:"holding"`
+	Resumed  *TaskLifecycleEvent `json:"resumed"`
+	HoldSeq  int64               `json:"hold_sequence,omitempty"`
+	CloseSeq int64               `json:"close_sequence,omitempty"`
+}
+
+// TaskLifecycleEvent identifies the committed stop or Todo in the issue's own sequence.
+type TaskLifecycleEvent struct {
+	ID           int64              `json:"event_id"`
+	Seq          int64              `json:"sequence"`
+	Cause        string             `json:"cause,omitempty"`
+	By           string             `json:"by,omitempty"`
+	BySeq        int64              `json:"by_seq,omitempty"`
+	Actor        TaskLifecycleActor `json:"actor"`
+	WriterRole   string             `json:"writer_role,omitempty"`
+	Status       string             `json:"status,omitempty"`
+	Parent       string             `json:"parent,omitempty"`
+	Labeled      bool               `json:"labeled"`
+	StopProof    int64              `json:"todo_after_stop,omitempty"`
+	ExplicitStop bool               `json:"explicit_stop,omitempty"`
+	ClearsSeq    int64              `json:"clears_sequence,omitempty"`
+}
+
+// TaskLifecycleActor identifies the person or session that wrote a stop or Todo.
+type TaskLifecycleActor struct {
+	Kind string `json:"kind,omitempty"`
+	ID   string `json:"id,omitempty"`
 }
 
 // WorkflowParentTask identifies the task that owns this issue.
