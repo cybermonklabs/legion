@@ -211,6 +211,27 @@ func (l *Ledger) stampingCommit(commit func(context.Context) error) func(context
 	}
 }
 
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
+	}
+}
+
 func (l *Ledger) noteAppended() {
 	for _, artifactID := range l.order {
 		if versions := l.live[artifactID].versions; len(versions) > 0 {

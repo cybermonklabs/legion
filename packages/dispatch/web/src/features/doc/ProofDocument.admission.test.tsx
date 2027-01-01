@@ -2140,7 +2140,7 @@ for (const opening of [
     client.setQueryData(["references", "questions", "ask", card.id], map);
     client.setQueryData(["references", "questions", "artifact", artifact.id], map);
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     let replies = ["First reply on the card."];
     const reads = spyOn(api, "getReferenceReads").mockImplementation(
       async (paths) =>

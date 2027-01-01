@@ -61,6 +61,31 @@ func (p *PgVersioned) RefuseGuardedForTest(ctx context.Context, room string, ite
 	return stored.won, err
 }
 
+// WriteBrowserMarkForTest puts mark over quote in the caller's transaction. A browser's editor writes
+// marks that MarkQuote never makes: a suggestion to insert or to delete, and an author of any length.
+func (s *Service) WriteBrowserMarkForTest(ctx context.Context, artifactID string, mark pmdoc.Mark, quote string) error {
+	if mark.Type == string(MarkComment) {
+		ctx = commentMarkOperation(ctx)
+	}
+	return s.applyLive(ctx, artifactID, model.Actor{}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+		valid, err := startTree(current, doc)
+		if err != nil {
+			return err
+		}
+		at, err := valid.QuoteFinder().FindPlain(quote, nil)
+		if err != nil {
+			return err
+		}
+		// A transaction holds the document's lock, which GetXmlFragment takes.
+		fragment := doc.GetXmlFragment(fragmentName)
+		var markErr error
+		transact(func(txn *crdt.Transaction) {
+			markErr = pmdoc.MarkRange(txn, fragment, at, mark)
+		})
+		return markErr
+	})
+}
+
 // HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
 func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
 	if err := s.warmLiveDocument(ctx, room); err != nil {
@@ -357,6 +382,11 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.afterSettleLock = hook
 }
+
+// SetSettlementHoldForTest sets how long a settlement keeps its document's owner lock before its
+// first change, so that a test can hold one there (AfterSettleLockForTest) for longer than the limit.
+// It is set before the service settles anything, since a settlement reads it unlocked.
+func (s *Service) SetSettlementHoldForTest(hold time.Duration) { s.settlementLimits.hold = hold }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
 // pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
