@@ -17,7 +17,13 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
-import { armAcceptedPress, focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
+import {
+  armAcceptedPress,
+  focusNoScroll,
+  pressOfWrite,
+  pressWriteOut,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -78,6 +84,11 @@ const ISSUE_VIEWS: SegmentedControlProps<IssueView>["parts"] = [
 
 const TABLE_TABS = "project-issue-view";
 
+function LoadingIssues({ view }: { view: IssuesView }): ReactNode {
+  useLayoutEffect(() => (view === "done" ? pressWriteOut(pressOfWrite()) : undefined), [view]);
+  return <p className={textMutedOnCanvas}>Loading issues…</p>;
+}
+
 function ProjectIssues({
   onNotReadable,
   onOpen,
@@ -129,7 +140,7 @@ function ProjectIssues({
         id={`${TABLE_TABS}-${view}-panel`}
         role="tabpanel"
       >
-        <Suspense fallback={<p className={textMutedOnCanvas}>Loading issues…</p>}>
+        <Suspense fallback={<LoadingIssues view={view} />}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
             issuesView={view}

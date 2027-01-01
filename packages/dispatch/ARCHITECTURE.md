@@ -290,7 +290,6 @@ Each concern goes through one module (paths under `web/src/`):
   Only a refusal takes the page away, since the reader may have lost access: a 4xx but for 408 and 429 (`isReadRefusal` in `api/client.ts`).
   A lost live connection and an event that names a change of access are no refusal, so neither takes a drawn page away.
   After such an event, and when Dispatch cannot say that the replay after a lost connection is complete, the reads of `accessSensitiveReads` that nothing observes lose their answers at once; the others keep theirs until they are answered or refused.
-  While the Pinned tab of the margin is open, the reads that its items are drawn from are among them (`useReadsOfPins`), since a pin shows words whose own list may not be on screen.
   The issue query that a document draws is the exception (`discardData`): its rows go at once, drawn or not, since an access change can take single rows out of it.
   At a change of access and after an incomplete replay, the references of an issue and their counts go at once for the same reason (`accessChangeReads`).
   A read that loses its answer so forgets that it failed, but not that it was refused.
