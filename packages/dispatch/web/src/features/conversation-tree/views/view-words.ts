@@ -32,7 +32,7 @@ export const VIEW_WORDS = {
   noCheck: "No check yet",
   noDecisions: "No answered questions yet.",
   noneReads: (state: string) => `No statement reads ${state}.`,
-  noRequirements: "No requirements yet.",
+  noRequirements: "No statements yet.",
   noStep: "No step yet",
   open: (words: string) => `Open in the conversation: ${words}`,
   openStep: (words: string) => `Open in the plan: ${words}`,
