@@ -5,6 +5,7 @@ body: |-
   to check the document before and after the write, to find the questions that it added, changed or
   removed, and to read the document again after it took a comment's mark off a copied text. Each
   answer, each refusal and each stored text stay the same.
+  An edit in a table with merged cells reads back only the rows that it changed.
 time: 2027-01-01T19:54:09Z
 custom:
     Issue: edit-checks-its-changed-blocks

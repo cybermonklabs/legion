@@ -12,11 +12,47 @@ import (
 
 func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 	t.Parallel()
+	requireRowsReadAsTheWholeTable(t, 3, func(*pmdoctest.Tables, *pmdoc.Node) {})
+}
+
+func TestTheChangedRowsOfATableWithMergedCellsReadBackAsTheWholeTable(t *testing.T) {
+	t.Parallel()
+	requireRowsReadAsTheWholeTable(t, 4, (*pmdoctest.Tables).Merge)
+}
+
+func TestATableWithTooManyPlacesToFillReadsBackWhole(t *testing.T) {
+	t.Parallel()
+	cells := func(kind, id string, count int) *pmdoc.Node {
+		row := &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id)}}
+		cell := "table_cell"
+		if kind == "table_header_row" {
+			cell = "table_header"
+		}
+		for range count {
+			row.Children = append(row.Children, &pmdoc.Node{Type: cell, Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{}}, Children: []*pmdoc.Node{{Type: "paragraph"}}})
+		}
+		return row
+	}
+	before := &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{cells("table_header_row", "header", 400)}}
+	for row := range 300 {
+		before.Children = append(before.Children, cells("table_row", fmt.Sprintf("row-%d", row), 1))
+	}
+	after := &pmdoc.Node{Type: "table", Children: slices.Clone(before.Children)}
+	after.Children[7] = cells("table_row", "another", 1)
+	readBefore, readAfter := pmdoc.ReadBackBlockPair(before, after, pmdoc.ReadBackBlock)
+	if !errors.Is(readBefore.Read, pmdoc.ErrTablePadding) || !errors.Is(readAfter.Read, pmdoc.ErrTablePadding) {
+		t.Errorf("the pair reads back with %v and %v, want the whole table's refusal", readBefore.Read, readAfter.Read)
+	}
+}
+
+func requireRowsReadAsTheWholeTable(t *testing.T, least int, draw func(*pmdoctest.Tables, *pmdoc.Node)) {
+	t.Helper()
 	const pairs = 500
 	short, refusals, settles := 0, 0, 0
 	for seed := range uint64(pairs) {
 		tables := pmdoctest.NewTables(seed)
 		before := tables.Table()
+		draw(tables, before)
 		after, edit := tables.Edit(before)
 		name := fmt.Sprintf("seed %d, %s", seed, edit)
 
@@ -56,8 +92,8 @@ func TestATablesChangedRowsReadBackAsTheWholeTable(t *testing.T) {
 		}
 	}
 	t.Logf("%d pairs of tables: %d read back by their changed rows, %d refusals, %d settled", pairs, short, refusals, settles)
-	if 3*short < pairs {
-		t.Errorf("%d of %d pairs were read back by their changed rows, want at least a third", short, pairs)
+	if least*short < pairs {
+		t.Errorf("%d of %d pairs were read back by their changed rows, want at least one in %d", short, pairs, least)
 	}
 	if refusals == 0 || settles < pairs/10 {
 		t.Errorf("the pairs hold %d refusals and %d edits that settle an alignment, want some and at least %d", refusals, settles, pairs/10)
