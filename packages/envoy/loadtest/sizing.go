@@ -34,18 +34,16 @@ func parseMemoryQuantity(q string) (float64, error) {
 }
 
 const (
-	sizingCPUShare    = 0.6
-	sizingMaxSurge    = 1
-	sizingAPIMaxSurge = 2
+	sizingCPUShare = 0.6
+	sizingMaxSurge = 1
 )
 
 const (
-	instanceMaxConnections = 2000
-	otherDatabasesReserve  = 544
+	instanceMaxConnections = 800
+	otherDatabasesReserve  = 165
 	postgresReservedConns  = 3
-	otherDispatchProcConns = 14
-	migrateJobsConns       = 162
-	instanceDispatchBudget = instanceMaxConnections - otherDatabasesReserve - postgresReservedConns - otherDispatchProcConns - migrateJobsConns
+	otherDispatchProcConns = 4
+	instanceDispatchBudget = instanceMaxConnections - otherDatabasesReserve - postgresReservedConns - otherDispatchProcConns
 )
 
 const cgroupDispatchContainer = "envoy-dispatch"
@@ -69,13 +67,12 @@ var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold 
 	"the run met the API families' limits or did not, as the families say. Connections: a role's pods at its worst roll times the "+
 	"connections each opens, its boot line's count, which holds its pools and every connection outside them. Worst roll (INFRA-7287): "+
 	"each role at its autoscaler maximum N rolls with 2N + %d pods holding connections (N new, %d surge, N old in their grace period), "+
-	"the role api with 2N + %d (%d surge), and the roles' connections together are at most max_connections %d less the other databases' %d, "+
-	"PostgreSQL's %d reserved, the other Dispatch processes' %d and the %d of the roll's two migrate Jobs: %d. These numbers and the surges are "+
-	"production's, from agent-infra's dispatch/roles.go as read on 2027-01-01. The counts are for production only from a run of R21's: the data at ten times, the planned load of "+
+	"and the roles' connections together are at most max_connections %d less the other databases' %d, PostgreSQL's %d reserved and the "+
+	"other Dispatch processes' %d: %d. The counts are for production only from a run of R21's: the data at ten times, the planned load of "+
 	"%d agents, one peak hour, and the background work at ten times.",
 	sizingCPUShare*100, sizingCPUShare, sizingCPUShare*100, sizingMemoryShare*100, sizingMemoryStep>>20, sizingMemoryShare*100,
-	rolesBootMessage, sizingMaxSurge, sizingMaxSurge, sizingAPIMaxSurge, sizingAPIMaxSurge,
-	instanceMaxConnections, otherDatabasesReserve, postgresReservedConns, otherDispatchProcConns, migrateJobsConns, instanceDispatchBudget, tenfoldLiveSessions)
+	rolesBootMessage, sizingMaxSurge, sizingMaxSurge,
+	instanceMaxConnections, otherDatabasesReserve, postgresReservedConns, otherDispatchProcConns, instanceDispatchBudget, tenfoldLiveSessions)
 
 type sizingReadings struct {
 	Roles                  []sizingRoleReading `json:"roles"`
@@ -607,11 +604,7 @@ func sizeRole(r sizingRoleReading) reportSizingRole {
 	}
 	sizeMemory(&out)
 	if out.AutoscalerMax != nil && r.ConnectionsPerPod != nil {
-		surge := sizingMaxSurge
-		if slices.Contains(r.Roles, "api") {
-			surge = sizingAPIMaxSurge
-		}
-		out.RollPods = new(2**out.AutoscalerMax + surge)
+		out.RollPods = new(2**out.AutoscalerMax + sizingMaxSurge)
 		out.RollConnections = new(*out.RollPods * *r.ConnectionsPerPod)
 	}
 	return out
