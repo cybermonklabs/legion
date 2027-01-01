@@ -92,7 +92,6 @@ sign_in() {
   as=https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$account
   access=$(jq -n '{scope: ["https://www.googleapis.com/auth/cloud-platform"]}' | post "$as:generateAccessToken" "$federated" | jq -er .accessToken)
   mask "$access"
-  install -d -m 700 "$dir"
   for name in buildbarn-endpoint audience ca-certificate; do
     curl -fsS --retry 3 --max-time 30 -H @<(printf 'Authorization: Bearer %s' "$access") \
       "https://secretmanager.googleapis.com/v1/projects/$project/secrets/build-service-$name/versions/latest:access" |
