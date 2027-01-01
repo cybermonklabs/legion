@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { utimesSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { FOLLOW_NOT_SAVED } from "@legion/envoy-client/delivery-ledger"
 import {
@@ -990,6 +990,80 @@ describe("a topic that one process leaves and the other one is asked for", () =>
     })
   })
 
+  test.each([
+    ["before the first stays", 0, true],
+    ["between the two ends", 1, false],
+    ["after the second ends", 2, false],
+  ] as const)(
+    "counts from the first of two follows since the unsubscribe, which both came while its process read the saved list, so at the next start a topic with a removal from %s",
+    async (_when, place, isKept) => {
+      const world = await twoProcesses()
+      const { scheduler, start, kill, open, first, one, second, two } = world
+      const { begin, pass, holdReads, follow, isOnRow } = world
+      await follow(ISSUE)
+      await pass(HEARTBEAT_MS, second)
+      await acted(scheduler, first, "unfollow", () => one.unfollow([ISSUE]))
+      const release = holdReads(second)
+      await pass(HEARTBEAT_MS, second)
+      const removedAt: number[] = []
+      const waitAndNote = async () => {
+        await scheduler.advance(5_000)
+        removedAt.push(second.process.now())
+        await scheduler.advance(5_000)
+      }
+      await waitAndNote()
+      const followed = await begin(second, "follow", () => two.follow([ISSUE]))
+      await waitAndNote()
+      const followedAgain = await begin(second, "follow-again", () => two.follow([ISSUE]))
+      await waitAndNote()
+      release()
+      await followed()
+      await followedAgain()
+      await pass(HEARTBEAT_MS, first, second)
+      kill(first)
+      await scheduler.settle()
+      kill(second)
+      await scheduler.settle()
+      const third = start("p3", { offset: 3_000 })
+      const three = await open(third, new FakeNotifier())
+      const atStart = three.topics().includes(ISSUE)
+      dispatchRemoval(third, SESSION, "two-follows", removedAt[place] ?? 0, [ISSUE], 9)
+      await takeFrame(scheduler, third)
+      await scheduler.settle()
+      expect({ atStart, row: isOnRow(ISSUE), followed: three.topics().includes(ISSUE) }).toEqual({
+        atStart: true,
+        row: isKept,
+        followed: isKept,
+      })
+    },
+  )
+
+  test("counts from the follow after its process's own unsubscribe where all came while that one read the saved list, so an older message that comes late is not shown", async () => {
+    const world = await bothFollow()
+    const { scheduler, first, one, second, two, begin, pass, holdReads, notifier, bring } = world
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    const release = holdReads(second)
+    await scheduler.advance(5_000)
+    const followed = await begin(second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    const unfollowed = await begin(second, "unfollow", () => two.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    const storedAt = second.process.now()
+    await scheduler.advance(5_000)
+    const followedAgain = await begin(second, "follow-again", () => two.follow([TEAM]))
+    release()
+    await followed()
+    await unfollowed()
+    await followedAgain()
+    await pass(HEARTBEAT_MS, first, second)
+    await bring(second, storedAt, "older")
+    await bring(second, undefined, "newer", 2)
+    expect({
+      followed: [one, two].map((session) => session.topics().includes(TEAM)),
+      shown: ["older", "newer"].map((label) => shownBy(notifier, label)),
+    }).toEqual({ followed: [true, true], shown: [0, 1] })
+  })
+
   test.each(["was asked for it before that", "has it from its start"] as const)(
     "ends in both where the other one %s",
     async (what) => {
@@ -1060,6 +1134,11 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     let askedAt = 0
     return {
       ...world,
+      third,
+      dateFile() {
+        const at = first.process.now() / 1_000
+        utimesSync(askedFile, at, at)
+      },
       ask() {
         askedAt = first.process.now()
         return begin(first, "follow-team", () => one.follow([TEAM]))
@@ -1142,6 +1221,91 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
       shown: shownBy(world.firstNotifier, "since-the-follow"),
     }).toEqual({ ...STAYS, shown: 1 })
   })
+
+  test("leaves the topic in the running process, back on the listener's row and with its messages, where the row lacked it and the saved list has the time of a lost role for it", async () => {
+    const world = await startAfterEnvoyAgent()
+    const { scheduler, first, one, third, ask, reachRow, pass, records, saved } = world
+    await (await ask())()
+    const position = records(SESSION).findLast(({ kind }) => kind === "relay-position")
+    if (position?.kind !== "relay-position") throw new Error("no position is saved")
+    await scheduler.advance(5_000)
+    const lostAt = first.process.now()
+    records(SESSION).push({
+      ...position,
+      id: `${position.id}-role-lost`,
+      recordedAt: lostAt,
+      payload: { ...position.payload, ended: { [TEAM]: lostAt } },
+    })
+    await acted(scheduler, first, "take off the row", () =>
+      first.client.unsubscribe({ sessionID: SESSION, topics: [TEAM] }),
+    )
+    await (await reachRow())()
+    const { state, position: made } = saved(SESSION)
+    expect({ topics: state?.topics, ended: made?.ended }).toEqual({
+      topics: [OTHER_TEAM],
+      ended: { [TEAM]: lostAt },
+    })
+    const storedAt = first.process.now()
+    await pass(HEARTBEAT_MS, third, first)
+    await world.bring(first, storedAt)
+    expect({
+      row: world.isOnRow(TEAM),
+      followed: one.topics().includes(TEAM),
+      shown: shownBy(world.firstNotifier),
+    }).toEqual({ row: true, followed: true, shown: 1 })
+  })
+
+  test("leaves the topic in the running process, with its messages, where that one was asked for it again after the start read the list, and the new list copies its older unsubscribe, which the listener refused", async () => {
+    const world = await startAfterEnvoyAgent()
+    const { scheduler, listener, first, one, third, ask, dateFile, reachRow, pass, records } = world
+    await (await ask())()
+    await scheduler.advance(5_000)
+    const refused = listener.holdNext(
+      ({ process, op }) => process === "p1" && op === "unsubscribe",
+      "before-apply",
+    )
+    const unfollowed = await world.begin(first, "unfollow", () => one.unfollow([TEAM]))
+    await refused.reached
+    refused.fail(400)
+    await unfollowed()
+    await scheduler.advance(5_000)
+    dateFile()
+    await scheduler.advance(5_000)
+    const answerRow = await reachRow()
+    await acted(scheduler, first, "follow-again", () => one.follow([TEAM]))
+    await answerRow()
+    const made = records(SESSION).find(
+      ({ kind, payload }) =>
+        kind === "follow-change" && "takenFrom" in payload && payload.takenFrom !== undefined,
+    )
+    expect(made?.payload).toMatchObject({ topics: [OTHER_TEAM], unfollowed: [TEAM] })
+    const storedAt = first.process.now()
+    await pass(HEARTBEAT_MS, third, first)
+    await world.bring(first, storedAt)
+    expect({
+      row: world.isOnRow(TEAM),
+      followed: one.topics().includes(TEAM),
+      shown: shownBy(world.firstNotifier),
+    }).toEqual({ row: true, followed: true, shown: 1 })
+  })
+
+  test.each([
+    ["ends the topic in both where the agent left it there after", true, ENDS],
+    ["leaves the topic in both where the agent left it there before", false, STAYS],
+  ])(
+    "%s the other process was asked for it, and the start comes after both",
+    async (_what, isAskedBefore, ends) => {
+      const { scheduler, ask, dateFile, reachRow, end } = await startAfterEnvoyAgent([TEAM])
+      if (isAskedBefore) await (await ask())()
+      await scheduler.advance(5_000)
+      dateFile()
+      await scheduler.advance(5_000)
+      if (!isAskedBefore) await (await ask())()
+      await scheduler.advance(5_000)
+      const three = await (await reachRow())()
+      expect(await end(three)).toEqual(ends)
+    },
+  )
 
   test.each([
     ["ends the topic in both where the agent left it there after", true, ENDS],

@@ -3774,19 +3774,17 @@ function installRelay(
       if (vars.stateWriter !== stateWriter || vars.ledgerBound !== identity.id)
         return { topics: [] }
       const relay = vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined
+      const leaveOf = (topic: string) => leftAt.get(topic) ?? Number.NEGATIVE_INFINITY
+      const askOf = (topic: string) => topicTurns.ownAskAt(topic, leaveOf(topic))
       const again = gone.filter(
         (topic) =>
           userTopics.has(topic) &&
           (topicTurns.isFollowedAgain(topic, began) ||
-            (topicTurns.ownAskAt(topic) ?? Number.NEGATIVE_INFINITY) >=
-              (leftAt.get(topic) ?? Number.NEGATIVE_INFINITY)),
+            (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
-      for (const topic of left) {
-        const [leave, ask] = [leftAt.get(topic), topicTurns.ownAskAt(topic)]
-        relay?.adoptFollows([topic], Math.min(leave ?? askedAt, ask ?? askedAt, askedAt))
-      }
+      for (const topic of left) relay?.adoptFollows([topic], askOf(topic) ?? askedAt)
       endFollows(gone.filter((topic) => !again.includes(topic)))
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
