@@ -77,7 +77,7 @@ var (
 		"each server that logged at its start that requests run as the tables' owner has started again since, and did not log it",
 	}
 	byHandBeforeALimitedPerson = []string{
-		"every route has met its time limits for 24 hours with row security on",
+		"with row security on, one complete pass of the check that reads every table with rules as a request reported in production the row that was planted for it, and no other, and the times of one busy hour stood beside those of the same hour before",
 	}
 	byHandBeforeAPrivateProject = []string{
 		"the test that reads every route as a person outside a project has passed",
