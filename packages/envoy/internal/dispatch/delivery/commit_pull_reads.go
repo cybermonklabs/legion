@@ -20,14 +20,14 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 const CommitPullSettledFor = time.Hour
 
 // CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
-// commit: each hold ends between half of it and all of it after its claim, spread by the commit
-// and the claim (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results
-// sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
-// 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
-// installation (INFRA-3663). A head stored at the commit ends the hold at once
-// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
-// pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
-// change at every push to the repository.
+// commit, but for an answer whose pull requests are all merged (CommitPullMergedHeldMost): each hold
+// ends between half of it and all of it after its claim, spread by the commit and the claim
+// (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results sweep finds such a
+// commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep 15 h or more after
+// the last asked about most result commits again, 5,599 to 7,240 calls on one installation. A head
+// stored at the commit ends the hold at once (upsertPullRequestHeadInTx's endCommitPullReads). A
+// stored ETag cannot replace the hold: each pull request in GitHub's answer embeds its repository's
+// pushed_at, so the answer and its ETag change at every push to the repository.
 const CommitPullHeldMost = 72 * time.Hour
 
 // CommitPullMergedHeldMost bounds the hold of an answer whose pull requests are all merged
@@ -44,7 +44,6 @@ func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
 	return commitPullHeldUntil(sha, claimed, CommitPullHeldMost)
 }
 
-// CommitPullMergedHeldUntil is CommitPullHeldUntil under CommitPullMergedHeldMost.
 func CommitPullMergedHeldUntil(sha string, claimed time.Time) time.Time {
 	return commitPullHeldUntil(sha, claimed, CommitPullMergedHeldMost)
 }
@@ -206,7 +205,10 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 
 // RecordCommitPullAnswered records, for every process, that GitHub's answer for the pull requests
 // of repoFull's commit sha stands until notBefore. SweepCommitPullReads removes the record after that.
-func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
+// Where nameMoved, repoFull is a fork or an old name, for neither of which an answer is held past
+// CommitPullSettledFor. A record that lasts longer is then of the repository that had the name
+// before, and this one replaces it.
+func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, nameMoved bool) error {
 	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
@@ -214,7 +216,7 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
 				else greatest(commit_pull_reads.not_before, excluded.not_before)
 			end, answered = true
-	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
+	`, repoFull, sha, notBefore, nameMoved, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
 	return nil
@@ -235,8 +237,15 @@ func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) 
 }
 
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	_, err := duty.ExecFenced(store.AsideFromRequest(ctx), pool, sql, args...)
-	return err
+	ctx = store.AsideFromRequest(ctx)
+	if store.FenceStepOf(ctx) == nil {
+		_, err := duty.ExecFenced(ctx, pool, sql, args...)
+		return err
+	}
+	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, sql, args...)
+		return err
+	})
 }
 
 func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) error {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -209,8 +210,12 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice").WithContext(ctx)
 			response := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); response <- answer }()
-			for range 8 {
-				testwait.Receive(t, "eight independent fetches to arrive together", arrived)
+			atOnce := checkkit.CommitPullReadConcurrencyForTest
+			if branch {
+				atOnce = 8
+			}
+			for range atOnce {
+				testwait.Receive(t, fmt.Sprintf("%d independent fetches to arrive together", atOnce), arrived)
 			}
 			cancel()
 			free()

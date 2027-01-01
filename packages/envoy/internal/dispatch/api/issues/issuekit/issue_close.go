@@ -492,11 +492,9 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 		return nil, err
 	}
 	reader.Learn(ctx, checks)
-	reader.HeadCI, err = checkkit.Of(s.Server).DeriveCIResults(ctx, reader, issueKey, checks, nil)
-	if err != nil {
+	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
 		return nil, err
 	}
-	reader.PrefetchBranchComparisons(ctx, checks)
 	for i := range checks {
 		check := &checks[i]
 		if _, err := reader.Answer(ctx, check); err != nil {

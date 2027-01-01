@@ -2,4 +2,4 @@ package checkkit
 
 const resultsReadConcurrency = ciHeadReadConcurrency
 
-const commitPullReadConcurrency = 2 * resultsReadConcurrency
+const commitPullReadConcurrency = 16

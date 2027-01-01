@@ -225,10 +225,21 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	return compared, nil
 }
 
-// PrefetchBranchComparisons asks GitHub side by side whether the default branch carries the commits
-// that the answers to checks (Answer) still ask it about, so that checks of few results each do
-// not ask one after another.
-func (c *ComparisonReader) PrefetchBranchComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
+// PrepareAnswers asks GitHub side by side whether the default branch carries the commits that the
+// answers to checks (Answer) still ask it about, and then reads what CI says of the checks that CI
+// proves. The comparisons go first, because choosing them can learn that a merged pull request is
+// another issue's, which moves the heads that CI is read at.
+func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
+	c.prefetchBranchComparisons(ctx, checks)
+	headCI, err := Of(c.server).DeriveCIResults(ctx, c, issueKey, checks, gate)
+	if err != nil {
+		return err
+	}
+	c.HeadCI = headCI
+	return nil
+}
+
+func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
 	if c.at != NoCommitNamed {
 		return
 	}
@@ -255,7 +266,7 @@ func (c *ComparisonReader) PrefetchBranchComparisons(ctx context.Context, checks
 		}
 		for _, result := range check.Results {
 			key := [3]string{repo, basis.Branch, result.CommitSHA}
-			if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] ||
+			if result.CommitRepo != nil || planned[key] ||
 				compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
 				continue
 			}
@@ -732,7 +743,12 @@ func (c *ComparisonReader) answeredElsewhereHolds(repo, sha string) bool {
 	if !answered {
 		return false
 	}
-	return !held || !c.server.Branches.RepositoryFacts(c.branchCarry(), repo).Renamed
+	return !held || !c.nameMoved(repo)
+}
+
+func (c *ComparisonReader) nameMoved(repo string) bool {
+	facts := c.server.Branches.RepositoryFacts(c.branchCarry(), repo)
+	return facts.Fork || facts.Renamed
 }
 
 func (c *ComparisonReader) branchCarry() *delivery.BranchCarry {
@@ -1065,10 +1081,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 }
 
 func (c *ComparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
-	if pulls.OtherBase {
-		return false
-	}
-	if facts := c.server.Branches.RepositoryFacts(c.branchCarry(), repo); facts.Fork || facts.Renamed {
+	if pulls.OtherBase || c.nameMoved(repo) {
 		return false
 	}
 	if c.eventsArrive == nil {
@@ -1093,8 +1106,7 @@ func (c *ComparisonReader) recordAnswered(ctx, recordOn context.Context, repo, s
 		defer cancel()
 	}
 	c.recordedAnswer = true
-	renamed := c.server.Branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.Deps.Store.Pool, repo, sha, notBefore, Of(c.server).ResultsNow(), renamed); err != nil {
+	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.Deps.Store.Pool, repo, sha, notBefore, Of(c.server).ResultsNow(), c.nameMoved(repo)); err != nil {
 		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
 			append([]any{"repo", repo, "commit", sha}, apirefusal.LogFields(err)...)...)
 	}

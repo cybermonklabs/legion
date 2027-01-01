@@ -197,12 +197,13 @@ func TestANoPullRequestAnswerIsHeldPastTheNextDailySweep(t *testing.T) {
 func TestOnlyAnAnswerOfMergedPullRequestsIsHeldForWeeks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, project              string
-		none, commitsUnread        bool
-		asksAfterSeventyThreeHours int
+		name, project                     string
+		none, closedBeside, commitsUnread bool
+		asksAfterSeventyThreeHours        int
 	}{
 		{name: "merged pull requests", project: "MRGD"},
 		{name: "a merged pull request whose commits were not read", project: "MRGU", commitsUnread: true, asksAfterSeventyThreeHours: 1},
+		{name: "a merged pull request beside a closed one", project: "MRGC", closedBeside: true, asksAfterSeventyThreeHours: 1},
 		{name: "no pull request", project: "NONE", none: true, asksAfterSeventyThreeHours: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -215,6 +216,11 @@ func TestOnlyAnAnswerOfMergedPullRequestsIsHeldForWeeks(t *testing.T) {
 			}
 			merged := strings.Replace(behindPullAt(97, named, apitest.NewHeadCommit, "")("acme/widgets", ""),
 				`"state":"open"`, `"state":"closed","merged_at":"2026-11-05T07:15:08Z"`, 1)
+			if row.closedBeside {
+				closed := strings.Replace(behindPullAt(96, named, apitest.NewHeadCommit, "")("acme/widgets", ""),
+					`"state":"open"`, `"state":"closed","merged_at":null`, 1)
+				merged = strings.TrimSuffix(merged, "]") + "," + strings.TrimPrefix(closed, "[")
+			}
 			if row.none {
 				merged = "[]"
 			}
@@ -321,6 +327,20 @@ func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
 	rig.stamps.Advance(max(delivery.CommitPullReadStaleAfter, delivery.BranchCommitStaleAfter))
 	apitest.StandsAt(t, rig.requireAsks(t, rig.handler, "the read once the rename is read", 1), "k1", rig.recorded.Result.ID,
 		"the result at the head of a pull request opened after the rename", model.CommitAtBasis, false)
+}
+
+func TestAForkThatTookTheNameEndsAHoldRecordedBeforeIt(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "FRKT", true)
+	held := delivery.CommitPullHeldUntil(apitest.HeadCommit, rig.stamps.Now())
+	rig.requireAsks(t, rig.handler, "the first read", 1)
+	requireHeldUntil(t, rig.database, apitest.HeadCommit, "after the first read", held)
+
+	rig.standIn.Fake.Fork("acme/widgets")
+	rig.stamps.Advance(max(delivery.CommitPullReadStaleAfter, delivery.BranchCommitStaleAfter))
+	short := rig.stamps.Now().Add(delivery.CommitPullReadStaleAfter)
+	rig.requireAsks(t, rig.handler, "the read once a fork has the name", 1)
+	requireHeldUntil(t, rig.database, apitest.HeadCommit, "after that read", short)
 }
 
 func TestARenamedWritersShortRecordReplacesAHoldForEveryProcess(t *testing.T) {
