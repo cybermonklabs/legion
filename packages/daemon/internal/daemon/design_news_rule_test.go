@@ -150,12 +150,18 @@ func (r *newsRuleRig) anErrorThatCannotClearFailsIt() {
 	}
 }
 
-// aPersonStartsItAgain starts the failed architect, lets its session answer and say that it is ready, and lets each
-// typed task it then holds become a turn.
+// aPersonStartsItAgain starts the failed architect.
 func (r *newsRuleRig) aPersonStartsItAgain() {
 	r.t.Helper()
 	r.sup.deps.Clock.(*hourClock).pass(2 * time.Hour)
-	if err := r.machine.Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
+	r.comesBackBy(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
+}
+
+// comesBackBy gives the architect's machine the request of a person, lets the session that it starts answer and say that
+// it is ready, and lets each typed task it then holds become a turn.
+func (r *newsRuleRig) comesBackBy(request supervise.Event) {
+	r.t.Helper()
+	if err := r.machine.Handle(r.ctx, request); err != nil {
 		r.t.Fatal(err)
 	}
 	r.connect(pathRoot, claim.RoleArchitect)
@@ -242,5 +248,48 @@ func TestNewsRuleAFailedArchitectAndANewerVersion(t *testing.T) {
 			r.aPersonStartsItAgain()
 			r.wantsTold(before, 6)
 		})
+	}
+}
+
+// TestNewsRuleAPersonsStopAndStart: a version is approved and the look queues the start of news. A person stops the
+// architect before that start runs, so the start finishes without acting. Then a person starts the architect again. That
+// lifts the stop, and has to look again. By command the dropped start queues its message, which the next session gets,
+// so there the case holds on main too.
+func TestNewsRuleAPersonsStopAndStart(t *testing.T) {
+	t.Parallel()
+	for _, byCommand := range []bool{false, true} {
+		for name, request := range map[string]func(claim.Token) supervise.Event{
+			"a retry": func(token claim.Token) supervise.Event {
+				return supervise.RequestAskedRetry{Claim: token, By: supervise.AskedByOperator}
+			},
+			"a fresh session": func(token claim.Token) supervise.Event {
+				return supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}
+			},
+		} {
+			t.Run(fmt.Sprintf("%s, by command=%t", name, byCommand), func(t *testing.T) {
+				t.Parallel()
+				r := newNewsRuleRig(t, byCommand)
+				before := len(r.sent)
+				r.approves(5)
+				r.runs(record.OutboxKindDesignChanges)
+				if _, starts, _ := r.left(); starts != 1 {
+					t.Fatalf("UNKNOWN: %d starts of news are queued, want one", starts)
+				}
+				if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+				r.runs(record.OutboxKindSupervise, record.OutboxKindDesignChanges)
+				looks, starts, messages := r.left()
+				held := r.machine.Claim()
+				t.Logf("OBSERVED: under the stop %d looks, %d starts, %d messages wait", looks, starts, messages)
+				if !held.StopHolds() || looks+starts != 0 || r.architectTook() != 4 {
+					t.Fatalf("UNKNOWN: the stop holds: %t, %d looks and %d starts wait, and it was told of version %d; want the stop to hold, nothing to wait and version 4",
+						held.StopHolds(), looks, starts, r.architectTook())
+				}
+				r.comesBackBy(request(r.token))
+				r.wantsTold(before, 5)
+			})
+		}
 	}
 }
