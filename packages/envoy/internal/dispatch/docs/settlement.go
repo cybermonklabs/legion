@@ -232,9 +232,7 @@ func (st *settlement) run() (settleStep, settleOutcome) {
 
 func lockSettlementFence(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), `
-		select 1 from document_block_versions where artifact_id = $1 for no key update
-	`, artifactID)
+		b.QueueLockWait(fmt.Sprintf("take the revision fence of document %s", artifactID), refs.RevisionFenceLock, artifactID)
 		return nil
 	})
 }
