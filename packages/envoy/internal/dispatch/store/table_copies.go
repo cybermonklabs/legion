@@ -76,7 +76,10 @@ const TableCopyDiffers = "differs"
 // TableCopyToBuild or TableCopyDiffers. Detail names columns or the code of an error, and holds no word
 // of a text.
 type OpenTableCopyItem struct {
-	Kind, ID, Why, Detail string
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Why    string `json:"why"`
+	Detail string `json:"detail"`
 }
 
 // MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
@@ -84,6 +87,11 @@ type OpenTableCopyItem struct {
 // same reason takes the new detail, and one that says TableCopyToBuild becomes TableCopyFailed, so that
 // the code of its error stands somewhere. One that stands there for another reason stays as it is. The
 // triggers of a copy write the table themselves.
+//
+// A transaction that does not hold the lock that a save of the items takes marks one item, and holds
+// nothing that a save can wait for. An insert waits for the mark that a save has not committed yet, so a
+// transaction that holds another mark by then can deadlock with that save, and PostgreSQL may end the
+// save.
 func MarkTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, items []OpenTableCopyItem) error {
 	kinds, ids := make([]string, len(items)), make([]string, len(items))
 	whys, details := make([]string, len(items)), make([]string, len(items))

@@ -269,6 +269,61 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	}
 }
 
+// A save marks two texts that the comparison finds different, in the other order than the comparison
+// found them, and holds its first mark until the job waits for it.
+//
+// Control: a job that marks both in one transaction holds the mark that the save needs next, and
+// PostgreSQL ends one of the two with 40P01.
+func TestAComparisonAndASaveThatMarkTheSameTextsBothGoOn(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	probe := newTableCopyProbe(t)
+	probe.exec(`update table_copies set copied_at = now()`)
+	first, second := OpenTableCopyItem{Kind: "comment", ID: "c1", Detail: "words"}, OpenTableCopyItem{Kind: "comment", ID: "c2", Detail: "words"}
+	probe.compare = func(string) (TableCopyCompared, error) {
+		return TableCopyCompared{Differs: []OpenTableCopyItem{first, second}, Done: true}, nil
+	}
+	probe.equal = func(context.Context, pgx.Tx, OpenTableCopyItem) (bool, error) { return false, nil }
+	save, err := probe.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer save.Rollback(context.Background())
+	mark := func(item OpenTableCopyItem) {
+		t.Helper()
+		item.Why, item.Detail = TableCopyFailed, "23514"
+		if err := MarkTableCopyOpen(ctx, save, "probe", []OpenTableCopyItem{item}); err != nil {
+			t.Fatalf("the save marks %s: %v", item.ID, err)
+		}
+	}
+	mark(second)
+	ended := make(chan error, 1)
+	go func() {
+		for {
+			if more, err := probe.job.Step(ctx); err != nil || !more {
+				ended <- err
+				return
+			}
+		}
+	}()
+	testwait.Eventually(t, "the job to wait for the mark of the save", func() bool {
+		var waits bool
+		if err := probe.database.Pool.QueryRow(ctx, `
+			select exists (select from pg_stat_activity where datname = current_database() and cardinality(pg_blocking_pids(pid)) > 0)`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	})
+	mark(first)
+	if err := save.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the job after the save", ended); err != nil {
+		t.Errorf("the job after the save: %v", err)
+	}
+	probe.row(`(select string_agg(concat_ws(' ', id, why, detail), ', ' order by id) from table_copy_open)`, "c1 differs words, c2 failed 23514")
+}
+
 func TestATableCopyThatCannotRunWaits(t *testing.T) {
 	t.Parallel()
 	t.Run("another process runs a step", func(t *testing.T) {
