@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -1296,7 +1297,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	target := c.base + "/graphql"
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
 	sending, notes := githubreads.Hold(ctx)
-	body, status, header, err := c.send(sending, installation, target, c.bearer(as), payload, limit, &times)
+	body, status, header, err := c.send(sending, installation, scopes, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
 	if err != nil {
 		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
@@ -1657,6 +1658,66 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
+// RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
+// client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
+// observations even at 0 used. A client without a Counter keeps nothing.
+func (c *Client) RateReading(installationID int64, resource string, bucket githubrate.Bucket) {
+	if c == nil || c.rate == nil {
+		return
+	}
+	c.rate.ObserveReading(strconv.FormatInt(installationID, 10), resource, bucket)
+}
+
+// RateAdmit admits one wire attempt of the CI repair against installation id's counter of
+// resource on the client's Counter (githubrate.Counter.Admit): under the Counter's lock it compares
+// the highest live count and the repair's charges with ceiling, and charges an admitted attempt to
+// the Ticket it answers. A client without a Counter admits nothing and answers NeedProbe.
+func (c *Client) RateAdmit(installationID int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration,
+	probed bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+	if c == nil || c.rate == nil {
+		return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+	}
+	return c.rate.Admit(strconv.FormatInt(installationID, 10), resource, ceiling, freshFor, probed)
+}
+
+// RateRepairCount answers installation id's highest live count of resource and the CI repair's
+// open and pending charges of that counter, the sum RateAdmit compares, without charging anything
+// (githubrate.Counter.RepairCount). ok is false where no count is live or the client has no Counter.
+func (c *Client) RateRepairCount(installationID int64, resource string) (w githubrate.Window, charges int64, ok bool) {
+	if c == nil || c.rate == nil {
+		return githubrate.Window{}, 0, false
+	}
+	return c.rate.RepairCount(strconv.FormatInt(installationID, 10), resource)
+}
+
+// ReadRateLimit asks GitHub for installation id's REST core and GraphQL counters with the
+// installation's own token (GET /rate_limit, which GitHub charges to neither), gives both to the
+// client's Counter (RateReading), and returns them as GitHub named them, each with GitHub's reset.
+// A reading whose reset conflicts with the window the Counter holds leaves that window as it was
+// and still enters the Counter's live observations, which RateAdmit compares.
+func (c *Client) ReadRateLimit(ctx context.Context, installationID int64) (core, graphql githubrate.Bucket, err error) {
+	if c == nil {
+		return core, graphql, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return core, graphql, fmt.Errorf("mint a token of installation %d: %w", installationID, err)
+	}
+	body, status, header, err := c.Read(ctx, token, "/rate_limit")
+	if err == nil {
+		err = CheckResponse(status, header, body)
+	}
+	if err != nil {
+		return core, graphql, fmt.Errorf("GET /rate_limit of installation %d: %w", installationID, err)
+	}
+	if core, graphql, err = githubrate.RateLimitBuckets(body); err != nil {
+		return core, graphql, err
+	}
+	c.RateReading(installationID, githubrate.Core, core)
+	c.RateReading(installationID, githubrate.GraphQL, graphql)
+	return core, graphql, nil
+}
+
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
 // caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
 // the whole process's. It is empty, never nil, for a client built without a Counter.
@@ -1702,17 +1763,29 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	})
 }
 
-func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
 	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
-	if err := githubreads.Spend(ctx); err != nil {
-		return nil, 0, nil, err
+	held := func() error {
+		if held := c.heldGraphQL(ctx, graphQLScopes); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, held.Scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		if held, _ := c.heldLimit(ctx, scope, true); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		return nil
 	}
 	const method = http.MethodPost
-	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	var admitted atomic.Bool
+	sendCtx := context.WithValue(context.WithValue(ctx, admittedKey{}, &admitted), graphQLHeldKey{}, held)
+	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), sendCtx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1724,14 +1797,15 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
 	began := c.RateLimitClock.Now()
 	response, err := c.http.Do(request)
+	times.Sent = admitted.Load()
 	if err != nil {
 		times.GitHub = c.RateLimitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
+		if times.Sent {
+			noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
+		}
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()

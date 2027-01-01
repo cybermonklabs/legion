@@ -1470,7 +1470,7 @@ func droppedAskBlocks(before, after *pmdoc.Node) map[string]struct{} {
 }
 
 func (s *Service) Text(ctx context.Context, artifactID string) (string, error) {
-	text, err := s.renderedRead(ctx, artifactID, readRendered, func(tree *pmdoc.Node) (renderedDocument, error) {
+	text, err := s.renderedRead(ctx, artifactID, readCommitted, func(tree *pmdoc.Node) (renderedDocument, error) {
 		markdown, err := documentMarkdown(tree)
 		return renderedDocument{markdown: markdown}, err
 	})

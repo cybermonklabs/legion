@@ -225,7 +225,7 @@ func (StatusChangePoint) Finish(ctx context.Context, tx pgx.Tx, issue model.Issu
 
 func (StatusChangePoint) QueueStep(
 	b *store.WriteBatch, step *IssueWriteCallStep, entries []StatusChangeEntry, moved *StatusChangeMove, namedLastSeq int,
-	holdsNamed bool, withdrawn []string, events *[]int64,
+	holdsNamed bool, events *[]int64,
 ) error {
 	encoded, err := json.Marshal(entries)
 	if err != nil {
@@ -244,19 +244,18 @@ func (StatusChangePoint) QueueStep(
 			where $4 and issue_key = $5 and seq > $6
 		), head as (
 			update request_keys set recovery = jsonb_build_object(
-				'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids),
-				'`+pointWithdrawn+`', coalesce(recovery -> '`+pointWithdrawn+`', '[]') || coalesce(to_jsonb($8::text[]), '[]'))
+				'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids))
 			from named
-			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $10 and status is null
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
 			returning named.ids
 		), step as (
 			insert into request_key_steps (login, idempotency_key, entry, moved)
-			select $1, $2, e.entry, case when e.ord = 1 then $9::jsonb end
+			select $1, $2, e.entry, case when e.ord = 1 then $8::jsonb end
 			from head, jsonb_array_elements($7::jsonb) with ordinality as e(entry, ord)
 			order by e.ord
 		)
 		select ids from head
-	`, claim.Login, claim.Key, claim.Attempt, holdsNamed, step.Named, namedLastSeq, encoded, withdrawn, encodedMove, claim.CreatedAt,
+	`, claim.Login, claim.Key, claim.Attempt, holdsNamed, step.Named, namedLastSeq, encoded, encodedMove, claim.CreatedAt,
 	).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(events)
 		if errors.Is(err, pgx.ErrNoRows) {

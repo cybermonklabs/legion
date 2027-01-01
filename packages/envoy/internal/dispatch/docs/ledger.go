@@ -106,6 +106,20 @@ func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.N
 
 func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }
 
+func (l *Ledger) changedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.live)), maps.Keys(l.owedRows))
+}
+
+func (l *Ledger) versionedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.latest)), maps.Keys(l.reviews))
+}
+
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes.Holds(tx) {
 		return ledger

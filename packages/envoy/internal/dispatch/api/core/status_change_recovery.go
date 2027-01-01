@@ -9,24 +9,25 @@ import (
 )
 
 const (
-	pointChanged   = "changed"
-	pointEvents    = "events"
-	pointWithdrawn = "withdrawn"
-	pointMoved     = "moved"
-	PointFinished  = "finished"
-	pointIssue     = "issue"
+	pointChanged  = "changed"
+	pointEvents   = "events"
+	pointMoved    = "moved"
+	PointFinished = "finished"
+	pointIssue    = "issue"
 )
 
+// StatusChangeRecovery is what a keyed status change has done so far, for a repeat of the call to
+// finish or to answer from.
 type StatusChangeRecovery struct {
-	Changed   []StatusChangeEntry `json:"changed"`
-	Events    []int64             `json:"events"`
-	Withdrawn []string            `json:"withdrawn"`
-	Moved     []StatusChangeMove  `json:"moved"`
-	Finished  bool                `json:"finished"`
-	Issue     *model.Issue        `json:"issue,omitempty"`
+	Changed  []StatusChangeEntry `json:"changed"`
+	Events   []int64             `json:"events"`
+	Moved    []StatusChangeMove  `json:"moved"`
+	Finished bool                `json:"finished"`
+	Issue    *model.Issue        `json:"issue,omitempty"`
 }
 
-// UnmarshalJSON reads a point whose issues an earlier build may have stored with blocked_by alone.
+// UnmarshalJSON fills the dependency lists that a stored issue lacks: a repeat answers them as arrays,
+// as the first run does, and never as null.
 func (point *StatusChangeRecovery) UnmarshalJSON(data []byte) error {
 	type stored StatusChangeRecovery
 	if err := json.Unmarshal(data, (*stored)(point)); err != nil {
@@ -45,12 +46,6 @@ func (point *StatusChangeRecovery) UnmarshalJSON(data []byte) error {
 
 func (point *StatusChangeRecovery) Holds(key string) bool {
 	return point != nil && slices.ContainsFunc(point.Changed, func(entry StatusChangeEntry) bool { return entry.Key == key })
-}
-
-func (point *StatusChangeRecovery) Closes(named string) bool {
-	return point != nil && slices.ContainsFunc(point.Changed, func(entry StatusChangeEntry) bool {
-		return entry.Key == named && entry.Status == "done"
-	})
 }
 
 func (point *StatusChangeRecovery) Fence(sequence int64) *IssueWriteFence {
