@@ -3,9 +3,11 @@ the cases a declaration requires of it.
 
 Its executable runs //bazel/go:required-cases-check.sh over the test's own test.xml with the
 declaration `cases`, a JSON object that maps each target's label to its required cases, and the
-variables `refuse_test_env` names. The check's name, the target's name with - for _, begins each
-line it writes. One check can serve several targets: the declaration holds each target's cases
-under its label, and a target it does not name fails as one the check cannot judge.
+variables `refuse_test_env` names. The script hands the report and the declaration to
+//bazel/go/internal/requiredcases, a Go program in the check's runfiles, so the check needs no
+interpreter on the machine that runs the test. The check's name, the target's name with - for _,
+begins each line it writes. One check can serve several targets: the declaration holds each
+target's cases under its label, and a target it does not name fails as one the check cannot judge.
 """
 
 def _quote(value):
@@ -27,6 +29,8 @@ def _required_cases_check_impl(ctx):
         _quote(ctx.label.name.replace("_", "-")),
         "--cases",
         _runfile(ctx, ctx.file.cases),
+        "--judge",
+        _runfile(ctx, ctx.executable._judge),
     ]
     for variable in ctx.attr.refuse_test_env:
         command += ["--refuse-env", variable]
@@ -39,7 +43,7 @@ def _required_cases_check_impl(ctx):
     return [DefaultInfo(
         executable = launcher,
         files = depset([launcher]),
-        runfiles = ctx.runfiles(files = [ctx.file._check, ctx.file.cases]),
+        runfiles = ctx.runfiles(files = [ctx.file._check, ctx.file.cases]).merge(ctx.attr._judge[DefaultInfo].default_runfiles),
     )]
 
 required_cases_check = rule(
@@ -58,6 +62,11 @@ required_cases_check = rule(
         "_check": attr.label(
             default = "//bazel/go:required-cases-check.sh",
             allow_single_file = True,
+        ),
+        "_judge": attr.label(
+            default = "//bazel/go/internal/requiredcases",
+            executable = True,
+            cfg = "target",
         ),
     },
     doc = "A Go test's check that its declared cases passed, in a run narrowed by no " +

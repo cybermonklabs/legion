@@ -7,11 +7,11 @@ import { apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl } from "../../components/ShowMore";
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
@@ -265,7 +265,6 @@ export function IssueMarginPanel({
     attribute: "data-issue-line",
     holder: blocksValue,
     readingAgain: blocking.isPending,
-    rows: blocksValue,
   });
   const firstWaiting = () => blocksValue.current?.querySelector<HTMLElement>("a[href]");
   const blockingRetry = useRetryHandOff(() => firstWaiting() ?? blocksNone.current);
