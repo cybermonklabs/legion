@@ -575,7 +575,10 @@ for (const { beside, header, inDetails, key, properties, query, requests, widths
           if (held !== "") {
             expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
           }
-          expect(drawn.heights, where).toEqual(Array.from({ length: 2 + 2 * requests }, () => 28));
+          const face = inDetails && width < 1280 ? 44 : 28;
+          expect(drawn.heights, where).toEqual(
+            Array.from({ length: 2 + 2 * requests }, () => face)
+          );
           expect.soft(drawn.wrong, where).toEqual([]);
         }
       }
