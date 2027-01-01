@@ -14,7 +14,6 @@ import (
 type ServerResultsState struct {
 	SpecReads           specresults.Reads                                               `json:"-" dispatch:"private"`
 	ResultRolesNamed    *metrics.Counter                                                `json:"-" dispatch:"private"`
-	ProcessLiveWindow   time.Duration                                                   `json:"-" dispatch:"private"`
 	ResultsClock        func() time.Time                                                `json:"-" dispatch:"private"`
 	CiReadHold          func(ctx context.Context) (context.Context, context.CancelFunc) `json:"-" dispatch:"private"`
 	Branches            delivery.Branches                                               `json:"-" dispatch:"private"`

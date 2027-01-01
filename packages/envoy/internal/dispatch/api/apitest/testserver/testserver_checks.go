@@ -3,9 +3,6 @@
 package testserver
 
 import (
-	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -14,7 +11,6 @@ import (
 )
 
 type checksTestOptions struct {
-	ProcessLiveWindow            time.Duration
 	CiRecords                    delivery.CIRecords
 	checkStatesCurrentHeadExpiry bool
 	CiRecord                     *apitest.CiRecordRig
@@ -37,8 +33,4 @@ func checksTestInput(options checksTestOptions) checks.ChecksDepsInput {
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 		DispatchChecks:               options.DispatchChecks,
 	}
-}
-
-func checksTestServed(options checksTestOptions, served *api.ServerForTest) {
-	(*api.ServerProcessLiveWindowForTest(served)) = options.ProcessLiveWindow
 }

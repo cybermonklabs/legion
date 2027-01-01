@@ -2,11 +2,8 @@ package core
 
 import (
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-var ServiceCallerRefusal = apicode.Refusal{Condition: apicode.CallerProvesNoService, Code: apicode.ServiceCallerRequired}
 
 // ExclusionRosterPattern is the one route that a project's exclusion roster service reads, and
 // ExclusionRosterPath the value of it that names the project.
