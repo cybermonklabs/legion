@@ -1,29 +1,37 @@
 # go-step-reads-before-gate: TransactionStep reads the fence in a statement it sends before the one that takes the gate, so the read's snapshot is taken before it waits for the gate, and a write queued behind a raise compares its epoch with the fence the raise replaced, which violates fenceCodeAgrees.
 --- a/packages/envoy/internal/dispatch/legion/fence.go
 +++ b/packages/envoy/internal/dispatch/legion/fence.go
-@@ -207,6 +207,12 @@
+@@ -205,6 +205,16 @@
  		var isolation string
  		var fence int64
  		batch := &pgx.Batch{}
-+		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
-+			if err := row.Scan(&wrote, &isolation, &fence); err != nil {
-+				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
-+			}
-+			return nil
-+		})
++		if err := store.QueueReadAsOwner(ctx, tx, batch, OwnerReadsFence, func(batch *pgx.Batch) {
++			batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
++				if err := row.Scan(&wrote, &isolation, &fence); err != nil {
++					return fmt.Errorf("read the Legion fence of %s: %w", project, err)
++				}
++				return nil
++			})
++		}); err != nil {
++			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
++		}
  		gate := advisorystore.LockLegionFenceGateIfWrote(project)
  		sql, args := gate.SQL()
  		taken := batch.Queue(sql, args...)
-@@ -220,12 +226,6 @@
+@@ -218,16 +228,6 @@
  		}
  		var locks advisorystore.Batch
  		locks.Track(taken, gate)
--		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
--			if err := row.Scan(&wrote, &isolation, &fence); err != nil {
--				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
--			}
--			return nil
--		})
+-		if err := store.QueueReadAsOwner(ctx, tx, batch, OwnerReadsFence, func(batch *pgx.Batch) {
+-			batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
+-				if err := row.Scan(&wrote, &isolation, &fence); err != nil {
+-					return fmt.Errorf("read the Legion fence of %s: %w", project, err)
+-				}
+-				return nil
+-			})
+-		}); err != nil {
+-			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
+-		}
  		if err := locks.Send(ctx, tx, batch).Close(); err != nil {
  			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
  		}

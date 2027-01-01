@@ -1361,7 +1361,7 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 		rows, err := database.Pool.Query(ctx, `
 			select id, created_at, concat_ws(' ', coalesce(issue_key, '-'), artifact_id is not null, coalesce(project_key, '-'),
 				seq, type, actor, payload, notify, published_at is not null)
-			from events where id > $1 order by id
+			from event_delivery where id > $1 order by id
 		`, before)
 		if err != nil {
 			t.Fatalf("read events: %v", err)
@@ -1551,14 +1551,14 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 		var isPending bool
 		if err := database.Pool.QueryRow(ctx, `
 			select published_at is null and (payload ->> 'pending') is distinct from 'true'
-			from events where id = $1
+			from event_delivery where id = $1
 		`, id).Scan(&isPending); err != nil {
 			t.Fatalf("read published_at for event %d: %v", id, err)
 		}
 		return isPending
 	}
 	if pending(report.ID) {
-		t.Fatalf("report event %d is pending for the outbox, want published_at set in the insert", report.ID)
+		t.Fatalf("report event %d is pending for the outbox, want it stored as published", report.ID)
 	}
 	for _, id := range []int64{plain.ID, withRequestID.ID, notReported.ID} {
 		if !pending(id) {

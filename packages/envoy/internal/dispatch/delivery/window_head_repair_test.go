@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -47,7 +46,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
-	seedWriterApproval(t, ctx, pool, number, "alice", head)
+	seedWindowObservation(t, ctx, pool, number, head)
 	recordGreenChecks(t, ctx, pool, number, head)
 }
 
@@ -61,10 +60,16 @@ func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, h
 
 func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{})
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r.WithEventFeed(caughtUpFeed())
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
-	recordWindowApproval(t, r, "bob", 40, 70)
+	if _, err := r.pool.Exec(ctx, `update merge_window_repositories set complete_read_at = read_at where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := oweWindowRepair(ctx, r.pool, "acme/widgets", 40, windowRepairMarker); err != nil {
+		t.Fatal(err)
+	}
 	entered, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	defer resume()
@@ -78,14 +83,14 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	fake.mu.Unlock()
 	conn := listenConn(t, ctx, r.pool, mergewindow.MergeWindowChannel)
 	done := make(chan error, 1)
-	go func() { done <- r.Refresh(ctx) }()
+	go func() { done <- r.Repair(ctx) }()
 	testwait.Receive(t, "GitHub REST repair after the partial window write", entered)
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40" {
 		t.Fatalf("the window at its first wake reads head %s, want the old head-40", got.Head.HeadSHA)
 	}
 	notificationsBeforeMarker(t, ctx, r.pool, conn, mergewindow.MergeWindowChannel)
 	resume()
-	if err := testwait.Receive(t, "completed refresh", done); err != nil {
+	if err := testwait.Receive(t, "completed repair", done); err != nil {
 		t.Fatal(err)
 	}
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40b" {

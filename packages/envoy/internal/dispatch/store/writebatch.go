@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -23,7 +24,7 @@ type WriteBatch struct {
 	keys   advisorystore.Batch
 	waits  []namedKeyWait
 
-	ownerRules []OwnerRule
+	ownerRules []ownerrule.Rule
 	switches   []ownerSwitches
 	asOwner    bool
 }

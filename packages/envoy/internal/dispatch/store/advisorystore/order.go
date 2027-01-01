@@ -544,7 +544,6 @@ var Order = []string{
 	CILoss.Name,
 	GitHubSendAllowances.Name,
 	MergeWindowBase.Name,
-	MergeWindowReadinessPolicy.Name,
 	MergeWindowReadinessCheck.Name,
 	PushWaits.Name,
 	BacklinkCountsExpansion.Name,
