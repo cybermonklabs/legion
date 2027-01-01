@@ -10,29 +10,49 @@
 -- item and neither its row nor its node, and the isolation that it requires.
 --
 -- A document:
--- - The newest fact about each address counts, and only if it is asserted. Two addresses for one
---   relation, or an address that no document has, give the id of zeros, so that the guard refuses them
---   also where the row names no document.
+-- - The newest fact about each address counts, and only if it is asserted: item_addresses gives these
+--   addresses, to the derivation and to the lock alike. Two addresses for one relation, or an address that
+--   no document has, give the id of zeros, so that the guard refuses them also where the row names no
+--   document.
 -- - to_kind || '' keeps PostgreSQL from the indexes by the far end of a fact. Where its statistics know
 --   no document, it would take one of them and read every fact about the document for each comment.
 -- - anchor_artifact_id is the one part of the column anchor that the graph states.
 -- - For a question in a block that quotes nothing, the server states the block's document as the quoted
 --   one too. So there the guard takes that document for none, and refuses every other one.
 -- - Every address is looked up in artifacts, so a changed id, a changed address and a removal of a document
---   start the guard of each item whose facts name the old or the new address. The index by the far end of a fact finds them, and
---   from_kind || '' keeps PostgreSQL from the indexes by the item.
--- - The guard of an item locks the rows of the documents that its facts name before it compares. So it
---   waits for a transaction that changes the id or the address of such a document or removes it, and that
---   transaction waits for it: of the two, the second sees what the first left. Only a change of id or of
---   ref_key, which unique indexes hold, and a removal wait for the lock, and no save of a document does.
+--   start the guard of each item that names the old or the new address by such a fact. The index by the far
+--   end of a fact finds them, and from_kind || '' keeps PostgreSQL from the indexes by the item.
+-- - The guard of an item locks the rows of these documents before it compares. So it waits for a transaction
+--   that changes the id or the address of such a document or removes it, and that transaction waits for it:
+--   of the two, the second sees what the first left. Only a change of id or of ref_key, which unique indexes
+--   hold, and a removal wait for the lock, and no save of a document does. An item that named a document
+--   once neither locks it nor is compared when it changes, so neither writer waits for the other.
 -- - A word that is no id can stand in the anchor of a question in a block. An index casts every other
 --   anchor, so there the cast cannot fail.
+--
+-- A row names its node in node_kind and node_address, and the server finds the facts of an answer and the
+-- edges of an item by them. The foreign key lets a row name no node or the node of another item, so the
+-- guards refuse both. A server can write the two columns later than the row, in the same transaction.
 --
 -- ask_copies gives the state too, which nothing here compares.
 --
 -- The views read with the rights of whoever asks. A role that reads them needs to read asks.id, the
 -- columns kind and id of graph_nodes, and seq, from_kind, from_id, kind, to_kind, to_id, at and
 -- asserted of graph_tuples.
+create function public.item_addresses(item_kind text, item text)
+returns table (relation text, address text)
+language sql stable parallel safe as $$
+  select newest.kind, newest.to_id
+  from (
+    select distinct on (fact.kind, fact.to_id) fact.kind, fact.to_id, fact.asserted
+    from public.graph_tuples fact
+    where fact.from_kind = $1 and fact.from_id = $2 and fact.to_kind || '' = 'artifact'
+      and fact.kind in ('anchored_to', 'owned_by', 'part_of')
+    order by fact.kind, fact.to_id, fact.seq desc
+  ) newest
+  where newest.asserted
+$$;
+
 create function public.item_documents(item_kind text, item text)
 returns table (owned_by uuid, part_of uuid, anchored_to uuid)
 language sql stable parallel safe as $$
@@ -40,19 +60,12 @@ language sql stable parallel safe as $$
     (max(stated.document) filter (where stated.relation = 'part_of'))::uuid,
     (max(stated.document) filter (where stated.relation = 'anchored_to'))::uuid
   from (
-    select newest.kind as relation,
+    select named.relation,
       case when count(*) = 1 then coalesce(max(document.id::text), '00000000-0000-0000-0000-000000000000')
         else '00000000-0000-0000-0000-000000000000' end as document
-    from (
-      select distinct on (fact.kind, fact.to_id) fact.kind, fact.to_id, fact.asserted
-      from public.graph_tuples fact
-      where fact.from_kind = $1 and fact.from_id = $2 and fact.to_kind || '' = 'artifact'
-        and fact.kind in ('anchored_to', 'owned_by', 'part_of')
-      order by fact.kind, fact.to_id, fact.seq desc
-    ) newest
-    left join public.artifacts document on document.ref_key = newest.to_id
-    where newest.asserted
-    group by newest.kind
+    from public.item_addresses($1, $2) named
+    left join public.artifacts document on document.ref_key = named.address
+    group by named.relation
   ) stated
 $$;
 
@@ -120,11 +133,7 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtextextended(item_kind || ':' || item, 0));
   perform 1 from public.artifacts document
-  where document.ref_key = any (array(
-    select fact.to_id from public.graph_tuples fact
-    where fact.from_kind = item_kind and fact.from_id = item::text and fact.to_kind || '' = 'artifact'
-      and fact.kind in ('anchored_to', 'owned_by', 'part_of')
-  ))
+  where document.ref_key = any (array(select named.address from public.item_addresses(item_kind, item::text) named))
   order by document.id for key share;
 end
 $$;
@@ -137,7 +146,7 @@ declare
   copies record;
 begin
   perform public.item_copies_lock('comment', comment);
-  select c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid as anchor_artifact_id into held
+  select c.node_kind, c.node_address, c.author, c.created_at, c.artifact_id, (c.anchor ->> 'artifact_id')::uuid as anchor_artifact_id into held
   from public.comments c where c.id = comment;
   if not found then
     return;
@@ -147,10 +156,12 @@ begin
     raise exception 'comments_follow_graph: comment % has no node', comment
       using errcode = 'check_violation', table = 'comments', constraint = 'comments_follow_graph';
   end if;
-  if (held.author, held.created_at, held.artifact_id, held.anchor_artifact_id)
-    is distinct from (copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id) then
+  if (held.node_kind, held.node_address, held.author, held.created_at, held.artifact_id, held.anchor_artifact_id)
+    is distinct from ('comment', comment::text, copies.author, copies.created_at, copies.artifact_id, copies.anchor_artifact_id) then
     raise exception 'comments_follow_graph: comment % differs from the graph: %', comment,
-      concat_ws(', ', case when held.author is distinct from copies.author then 'author' end,
+      concat_ws(', ', case when held.node_kind is distinct from 'comment' then 'node_kind' end,
+        case when held.node_address is distinct from comment::text then 'node_address' end,
+        case when held.author is distinct from copies.author then 'author' end,
         case when held.created_at is distinct from copies.created_at then 'created_at' end,
         case when held.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
         case when held.anchor_artifact_id is distinct from copies.anchor_artifact_id then 'anchor' end)
@@ -167,7 +178,7 @@ declare
   copies record;
 begin
   perform public.item_copies_lock('ask', ask);
-  select a.author, a.created_at, a.artifact_id, a.block_artifact_id,
+  select a.node_kind, a.node_address, a.author, a.created_at, a.artifact_id, a.block_artifact_id,
     case when pg_input_is_valid(a.anchor ->> 'artifact_id', 'uuid') then (a.anchor ->> 'artifact_id')::uuid::text
       else a.anchor ->> 'artifact_id' end as anchor into held
   from public.asks a where a.id = ask;
@@ -183,10 +194,12 @@ begin
   if held.anchor is null and copies.anchor = held.block_artifact_id::text then
     copies.anchor := null;
   end if;
-  if (held.author, held.created_at, held.artifact_id, held.block_artifact_id, held.anchor)
-    is distinct from (copies.author, copies.created_at, copies.artifact_id, copies.block_artifact_id, copies.anchor) then
+  if (held.node_kind, held.node_address, held.author, held.created_at, held.artifact_id, held.block_artifact_id, held.anchor)
+    is distinct from ('ask', ask::text, copies.author, copies.created_at, copies.artifact_id, copies.block_artifact_id, copies.anchor) then
     raise exception 'asks_follow_graph: question % differs from the graph: %', ask,
-      concat_ws(', ', case when held.author is distinct from copies.author then 'author' end,
+      concat_ws(', ', case when held.node_kind is distinct from 'ask' then 'node_kind' end,
+        case when held.node_address is distinct from ask::text then 'node_address' end,
+        case when held.author is distinct from copies.author then 'author' end,
         case when held.created_at is distinct from copies.created_at then 'created_at' end,
         case when held.artifact_id is distinct from copies.artifact_id then 'artifact_id' end,
         case when held.block_artifact_id is distinct from copies.block_artifact_id then 'block_artifact_id' end,
@@ -268,11 +281,16 @@ begin
     addresses := addresses || new.ref_key;
   end if;
   for item in
-    select distinct fact.from_kind, fact.from_id
-    from public.graph_tuples fact
-    where fact.to_kind = 'artifact' and fact.to_id = any (addresses)
-      and fact.kind in ('anchored_to', 'owned_by', 'part_of') and fact.from_kind || '' in ('ask', 'comment')
-    order by fact.from_kind, fact.from_id
+    select distinct newest.from_kind, newest.from_id
+    from (
+      select distinct on (fact.from_kind, fact.from_id, fact.kind, fact.to_id) fact.from_kind, fact.from_id, fact.asserted
+      from public.graph_tuples fact
+      where fact.to_kind = 'artifact' and fact.to_id = any (addresses)
+        and fact.kind in ('anchored_to', 'owned_by', 'part_of') and fact.from_kind || '' in ('ask', 'comment')
+      order by fact.from_kind, fact.from_id, fact.kind, fact.to_id, fact.seq desc
+    ) newest
+    where newest.asserted
+    order by newest.from_kind, newest.from_id
   loop
     perform public.item_guard(item.from_kind, item.from_id);
   end loop;

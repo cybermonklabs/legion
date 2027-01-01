@@ -1837,8 +1837,6 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 	}
 }
 
-const beforeEveryItemNeedsANode = 20261231232218
-
 func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1846,7 +1844,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	seedGraphAt0007(t, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.MigrateThrough(ctx, beforeEveryItemNeedsANode); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, itemsFactsCorrected)); err != nil {
 		t.Fatalf("migrate through 0009: %v", err)
 	}
 	for _, check := range []struct {
@@ -1881,7 +1879,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 9`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read 0009 migration record: %v", err)
 	}
-	if err := store.MigrateThrough(ctx, beforeEveryItemNeedsANode); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, itemsFactsCorrected)); err != nil {
 		t.Fatalf("migrate through 0009 again: %v", err)
 	}
 	var appliedAgain time.Time
@@ -1907,7 +1905,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.MigrateThrough(ctx, beforeEveryItemNeedsANode); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, itemsFactsCorrected)); err != nil {
 		t.Fatalf("migrate malformed artifact reference: %v", err)
 	}
 	var count int
@@ -2037,7 +2035,7 @@ func TestMigrate0031RewritesNullAskOptionsToEmptyArrays(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.MigrateThrough(ctx, beforeEveryItemNeedsANode); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, itemsFactsCorrected)); err != nil {
 		t.Fatalf("migrate through 0031: %v", err)
 	}
 	var rowOptions, openedOptions, previousOptions string
@@ -2085,7 +2083,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.MigrateThrough(ctx, beforeEveryItemNeedsANode); err != nil {
+	if err := store.MigrateThrough(ctx, migrationBefore(t, itemsFactsCorrected)); err != nil {
 		t.Fatalf("migrate through 0035: %v", err)
 	}
 	var kind, options, answer string

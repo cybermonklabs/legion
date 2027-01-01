@@ -2,8 +2,9 @@ kind: Changed
 body: |-
   PostgreSQL now keeps the author, the time and the documents of each comment and question equal to
   the graph. It fills these columns from the graph when `comments` or `asks` gets a row, and it
-  refuses a transaction that leaves such a row different from the graph or without a node there. The
-  refusal's text starts with `comments_follow_graph` or `asks_follow_graph` and names the row.
+  refuses a transaction that leaves such a row different from the graph, without a node there, or
+  without the name of its own node in `node_kind` and `node_address`. The refusal's text starts with
+  `comments_follow_graph` or `asks_follow_graph` and names the row.
   So SQL that an operator writes by hand against `comments`, `asks`, `graph_nodes`, `graph_tuples`
   or the address of a document (`artifacts.ref_key`) has to change both sides in one transaction.
   `graph_nodes` and `graph_tuples` refuse `TRUNCATE`.

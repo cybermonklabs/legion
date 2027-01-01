@@ -2477,9 +2477,10 @@ linters:
             - "!**/internal/dispatch/textversions/filltest/*.go"
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
-          # store/sqlstate stands in store's folder and imports nothing of Dispatch.
+          # store/sqlstate and store/storetest/facts stand in store's folder and import nothing of Dispatch.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/store/sqlstate$"
+            - "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts$"
           deny: &every-subject
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest/", desc: "a package of no subject stands below platform"}

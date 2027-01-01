@@ -6,19 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
-
-func clearAnswersOfRows(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		alter table asks drop constraint if exists asks_answer_state_check, drop constraint if exists asks_resolution_state_check;
-		alter table asks disable trigger user;
-		update asks set answer = null, resolution = null;
-		alter table asks enable trigger user`); err != nil {
-		t.Fatalf("clear the answers of the rows: %v", err)
-	}
-}
 
 func TestApproverAnswerFromTheGraph(t *testing.T) {
 	t.Parallel()
@@ -51,7 +40,7 @@ func TestApproverAnswerFromTheGraph(t *testing.T) {
 
 			answerActAsk(t, service, artifactID, "wave", model.AskAnswer{User: "alice", Selected: []string{"One"}, At: approvedAt.Add(time.Second),
 				Act: &model.ActorAct{Session: "session-agent", TokenID: "token-1", TokenName: "planner", Scopes: test.scopes}})
-			clearAnswersOfRows(t, database)
+			facts.EmptyAnswers(t, database.Pool)
 			settleCurrentGeneration(t, service, artifactID)
 
 			if reviews, approvals := carriedReviews(t, database, artifactID); (reviews == 2) != test.carries || (approvals == 1) != test.carries {

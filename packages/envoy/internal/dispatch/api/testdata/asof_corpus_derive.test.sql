@@ -373,7 +373,6 @@ begin
   end loop;
 end $$;
 
--- The server reads the answer and the resolution of an ask in the graph.
 do $$
 begin
   perform by_hand.write('ask', ended.id::text, ended.created_at, ended.author, array[('ask', ended.id::text, null, null)::by_hand.node], '{}'),
