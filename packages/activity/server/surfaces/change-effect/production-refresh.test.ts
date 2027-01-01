@@ -22,7 +22,7 @@ import { compare } from "./method";
 import { type MirrorSnapshot, mirrorPath } from "./mirror";
 import { type ChangePoint, classifyAttempt, placeHead, readEvidence } from "./source";
 import { type MirrorView, mirrorReader, mirrorStep, writeMirror } from "./storage";
-import { origin } from "./test-origin";
+import { origins } from "./test-origin";
 
 // These rows run the surface's own refresh, as the server registers it: the settings come from
 // the environment, git is the production wrapper around the git binary, and the remote is the
@@ -30,6 +30,7 @@ import { origin } from "./test-origin";
 const temp = temporaryDirectories("activity-change-effect-refresh", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
+const origin = origins();
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {
@@ -74,7 +75,7 @@ const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false
 };
 
 async function productionRefresh(
-  repo: { root: string; remote: string },
+  repo: { root: string; remote: string; path: string },
   database: string,
   answers: Answers
 ) {
@@ -86,8 +87,10 @@ async function productionRefresh(
     `[url "${repo.remote}"]\n\tinsteadOf = https://github.com/example/project.git\n` +
       `[protocol "https"]\n\tallow = never\n[protocol "http"]\n\tallow = never\n`
   );
+  // PATH names the same git as the tests' own git processes.
   const settings: Record<string, string | undefined> = {
     ...versionControlEnvironment(join(repo.root, "refresh-home")),
+    PATH: repo.path,
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_COUNT: undefined,
     ACTIVITY_DB_PATH: database,
@@ -224,9 +227,10 @@ test(
     (await productionRefresh(repo, join(data, "first.sqlite"), refreshAnswers([]))).close();
     // The pull request is force-pushed: the mirror keeps the old head's commit, and after the
     // next fetch no ref reaches it.
-    await repo.run("switch", "-q", "-c", "repush", repo.merged);
-    await repo.run("update-ref", "refs/pull/7/head", await repo.commit("pull request head, again"));
-    await repo.run("switch", "-q", "main");
+    const [repush = ""] = await repo.importCommits(
+      [{ ref: "refs/heads/repush", message: "pull request head, again", from: repo.merged }],
+      { refs: { "refs/pull/7/head": ":1" }, force: true }
+    );
     const model = await productionRefresh(
       repo,
       join(data, "second.sqlite"),
@@ -253,7 +257,7 @@ test(
     // The refresh stores each branch's tip at the fetch; a read gets the asked branches only.
     expect([...(view?.tips ?? [])].toSorted()).toEqual([
       ["main", repo.merged],
-      ["repush", await repo.run("rev-parse", "repush")],
+      ["repush", repush],
     ]);
     // They are stored with the time the fetch began, before the mirror's own stamp.
     expect(view?.tipsAt).toBeLessThanOrEqual(view?.fetchedAt ?? 0);
@@ -277,10 +281,9 @@ test(
         ref: rewritten,
         message,
       })),
-      [rewritten]
+      { refs: { "refs/heads/main": ":4" }, discard: [rewritten], force: true }
     );
     if (!newSecond || !newTip) throw new Error("Missing revisions in the rewritten history.");
-    await repo.run("update-ref", "refs/heads/main", newTip, repo.merged);
     const change: ChangePoint = {
       revision: newSecond,
       branch: "main",
@@ -319,7 +322,7 @@ async function releaseHistory() {
       { ref: release, message: "merge fix into release", from: ":1", merge: ":2" },
       { ref: release, message: "later release work" },
     ],
-    [fix]
+    { discard: [fix] }
   );
   if (!merge || !later) throw new Error("Missing revisions in the release history.");
   const change: ChangePoint = {
@@ -472,17 +475,20 @@ test(
     const minute = 60_000;
     const at = (offset: number) => String(changeMs + offset);
     // Pull request #24 merges into release at 00:00; main takes release at 01:30.
-    await repo.run("switch", "-q", "-c", "release", repo.merged);
-    await repo.commit("release work");
-    await repo.run("switch", "-q", "-c", "fix");
-    await repo.commit("fix");
-    await repo.run("switch", "-q", "release");
-    await repo.run("merge", "-q", "--no-ff", "-m", "merge fix into release", "fix");
-    const change = await repo.run("rev-parse", "HEAD");
-    await repo.run("switch", "-q", "main");
-    await repo.run("merge", "-q", "--no-ff", "-m", "merge release into main", "release");
-    const mainTip = await repo.run("rev-parse", "HEAD");
-    await repo.run("branch", "-q", "-D", "fix");
+    const [, , change = "", mainTip = ""] = await repo.importCommits(
+      [
+        { ref: "refs/heads/release", message: "release work", from: repo.merged },
+        { ref: "refs/heads/fix", message: "fix", from: ":1" },
+        { ref: "refs/heads/release", message: "merge fix into release", from: ":1", merge: ":2" },
+        {
+          ref: "refs/heads/main",
+          message: "merge release into main",
+          from: repo.merged,
+          merge: ":3",
+        },
+      ],
+      { discard: ["refs/heads/fix"] }
+    );
     // Pull request #30 targets main; its head, `pull`, never took the change. The reader asks
     // about the change on main, where it arrived in `mainTip`.
     const comparisonRuns = (created: number) =>

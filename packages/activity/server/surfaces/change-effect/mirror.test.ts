@@ -15,15 +15,15 @@ import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } f
 import { changeEffectRoutes } from "./route";
 import { readEvidence } from "./source";
 import { migrations, mirrorReader, mirrorStep, type Window, writeMirror } from "./storage";
-import { origin as makeOrigin } from "./test-origin";
+import { origins } from "./test-origin";
 
 // Each row clones and fetches a small repository and publishes a SQLite file.
 const temp = temporaryDirectories("activity-change-effect-mirror", {
   root: memoryRoot({ need: 16 * 1024 * 1024 }),
 });
-// A row that builds a repository and refreshes its mirror starts dozens of Git processes; on a
-// loaded machine that took several times the command's 5 s guard, so the guard is twice the
-// slowest time seen.
+// A row that refreshes a mirror starts about ten git processes for each refresh; on a loaded
+// machine that took several times the command's 5 s guard, so the guard is twice the slowest
+// time seen.
 const gitRowGuardMs = 40_000;
 const signal = new AbortController().signal;
 const empty: Sources = {
@@ -40,6 +40,7 @@ const empty: Sources = {
   },
 };
 
+const makeOrigin = origins();
 const origin = async () => makeOrigin(await temp());
 
 test(
@@ -81,7 +82,9 @@ test(
     );
     expect(filter.stdout.trim()).toBe("tree:0");
 
-    const third = await repo.commit("third");
+    const [third = ""] = await repo.importCommits([
+      { ref: "refs/heads/main", message: "third", from: repo.merged },
+    ]);
     const again = await refreshMirror(
       repo.git,
       {
@@ -117,22 +120,27 @@ test(
       calls.push({ args, started, ended: Date.now() });
       return result;
     };
-    const snapshot = await refreshMirror(
-      git,
-      {
-        root: join(repo.root, "data", "change-effect-mirrors"),
-        repository: "example/project",
-        remote: repo.remote,
-        heads: [repo.merged],
-      },
-      signal
-    );
-    const fetch = calls.find(({ args }) => args.includes("fetch"));
-    const graph = calls.find(({ args }) => args.includes("commit-graph"));
-    expect(fetch && graph).toBeTruthy();
-    expect(snapshot.tipsAt).toBeLessThanOrEqual(fetch?.started ?? 0);
-    expect(snapshot.fetchedAt).toBeGreaterThanOrEqual(graph?.ended ?? Number.POSITIVE_INFINITY);
-    expect(snapshot.tips).toContainEqual({ branch: "main", tip: repo.merged });
+    // The first refresh clones the mirror and the second fetches into it; each reads the remote
+    // in that one call.
+    for (const reader of ["clone", "fetch"]) {
+      calls.length = 0;
+      const snapshot = await refreshMirror(
+        git,
+        {
+          root: join(repo.root, "data", "change-effect-mirrors"),
+          repository: "example/project",
+          remote: repo.remote,
+          heads: [repo.merged],
+        },
+        signal
+      );
+      const read = calls.find(({ args }) => args.includes(reader));
+      const graph = calls.find(({ args }) => args.includes("commit-graph"));
+      expect(read && graph).toBeTruthy();
+      expect(snapshot.tipsAt).toBeLessThanOrEqual(read?.started ?? 0);
+      expect(snapshot.fetchedAt).toBeGreaterThanOrEqual(graph?.ended ?? Number.POSITIVE_INFINITY);
+      expect(snapshot.tips).toContainEqual({ branch: "main", tip: repo.merged });
+    }
   },
   gitRowGuardMs
 );
@@ -313,7 +321,7 @@ test(
     expect(result.comparison).toMatchObject({ total: 2, measured: 2, median: 400_000 });
     expect(result.coverage[0]).toMatchObject({ source: "Git mirror", state: "observed" });
     expect(queries).toContain("heads");
-    expect(gitCalls.some((args) => args.includes("fetch"))).toBe(true);
+    expect(gitCalls.some((args) => args.includes("clone"))).toBe(true);
     expect(gitCalls.length).toBe(gitCallsAtPublish);
     expect(githubCalls).toEqual([]);
   },
@@ -345,9 +353,10 @@ test(
   async () => {
     useRowGuard(gitRowGuardMs);
     const repo = await origin();
-    await repo.run("switch", "-q", "-c", "topic");
-    const topic = await repo.commit("topic work");
-    await repo.run("switch", "-q", "main");
+    const topicRef = "refs/heads/topic";
+    const [topic = ""] = await repo.importCommits([
+      { ref: topicRef, message: "topic work", from: repo.merged },
+    ]);
     const data = await temp();
     const model = openModel(join(data, "activity.sqlite"), migrations);
     const step = mirrorStep({
@@ -363,8 +372,9 @@ test(
     await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
     expect(read()).toMatchObject({ contained: 3, checked: 3, current: true, present: true });
 
-    await repo.run("branch", "-q", "-D", "topic");
-    await repo.commit("fourth");
+    await repo.importCommits([{ ref: "refs/heads/main", message: "fourth", from: repo.merged }], {
+      discard: [topicRef],
+    });
     await model.refresh(empty, { from: 1, to: 2, observedAt: 4 }, signal, [step]);
     const refs = await repo.git(
       ["-C", mirrorPath(join(data, "change-effect-mirrors"), "example/project"), "for-each-ref"],
@@ -602,7 +612,7 @@ function askingGit() {
       await mkdir(args.at(-1) ?? "", { recursive: true });
       return answer("");
     }
-    if (args.includes("symbolic-ref")) return answer("main\n");
+    if (args.includes("for-each-ref")) return answer(`* ${"0".repeat(40)} refs/heads/main\n`);
     if (args.includes("cat-file")) {
       asked.push({ heads: [], revisions: lines.toSorted() });
       return answer(lines.map((commit) => `${commit} commit\n`).join(""));
