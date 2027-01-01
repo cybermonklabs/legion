@@ -323,3 +323,39 @@ func TestABaseConflictTitleKeepsToTheLimit(t *testing.T) {
 		t.Fatalf("the title = %q (%d bytes); want the conflict of #1 within %d bytes", got, len(got), maxTitleBytes)
 	}
 }
+
+// TestASummaryKeepsEveryLineThatFits: where the lines of a head's pull requests fit in the summary,
+// the summary holds each of them, also a last line shorter than the note that counts lines left
+// out. Information then follows a line as far as the room left holds it: in full, else in brief,
+// else not at all.
+func TestASummaryKeepsEveryLineThatFits(t *testing.T) {
+	t.Parallel()
+	const short = "#2: short."
+	for fill := MaxSummaryBytes - len(settlementNotice) - 400; fill <= MaxSummaryBytes-len(settlementNotice); fill += 7 {
+		long := "#1 " + strings.Repeat("x", fill-len("#1 ")-len("\n\n")-len(short))
+		got := summary([]PullRequestVerdict{{Number: 1, Line: long}, {Number: 2, Line: short}})
+		if want := settlementNotice + long + "\n\n" + short; got != want {
+			t.Fatalf("lines of %d bytes in all: the summary of %d bytes ends %q; want both lines whole, %d bytes", fill, len(got), got[max(0, len(got)-200):], len(want))
+		}
+	}
+	info := PullRequestVerdict{Number: 3, Line: "#3: its line.", information: "As information only: " + strings.Repeat("i", 1000) + ".", informationBrief: "As information only: brief."}
+	for _, row := range []struct {
+		name string
+		room int
+		want string
+	}{
+		{"room for all of it", len(" ") + len(info.information), info.information},
+		{"room for the brief form only", len(info.information), info.informationBrief},
+		{"no room", len(info.informationBrief), ""},
+	} {
+		filler := "#4 " + strings.Repeat("x", MaxSummaryBytes-len(settlementNotice)-len(info.Line)-len("\n\n")-row.room-len("#4 "))
+		want := settlementNotice + info.Line
+		if row.want != "" {
+			want += " " + row.want
+		}
+		want += "\n\n" + filler
+		if got := summary([]PullRequestVerdict{info, {Number: 4, Line: filler}}); got != want {
+			t.Fatalf("%s: the summary of %d bytes starts %.200q; want %d bytes, starting %.200q", row.name, len(got), got[len(settlementNotice):], len(want), want[len(settlementNotice):])
+		}
+	}
+}
