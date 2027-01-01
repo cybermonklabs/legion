@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -185,9 +187,13 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 	}
 	if subject := m.cfg.wakeStore.projectSubject(project); subject != "" {
 		report := listenerwire.DeliveryReady{Kind: listenerwire.DeliveryReadyKind, At: m.cfg.now().UnixMilli(), Path: listenerwire.DeliveryReadyPathOld, Session: sessionID}
-		if back := change.Start.Back; back != nil && !back.UnreadSince.IsZero() {
-			since := back.UnreadSince.UnixMilli()
-			report.MissingSince = &since
+		since, err := m.missingInReturn(ctx, change.Start)
+		if err != nil {
+			return err
+		}
+		if !since.IsZero() {
+			millis := since.UnixMilli()
+			report.MissingSince = &millis
 		}
 		payload, err := json.Marshal(report)
 		if err != nil {
@@ -204,6 +210,25 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 		m.logger.Info("the listener told a project that the deliveries of its session reach it again", slog.String("session_id", sessionID), slog.String("topic", subject))
 	}
 	return m.noteReturn(ctx, sessionID, stay, func(done *session.KnownReturn) { done.Ready = true })
+}
+
+func (m *sessionRelays) missingInReturn(ctx context.Context, start *native.TransferStart) (since time.Time, err error) {
+	if start.Back != nil {
+		since = start.Back.UnreadSince
+	}
+	if start.Reason == "" {
+		return since, nil
+	}
+	first, err := m.cfg.client.NextStoredMessage(ctx, ">", start.Seq+1)
+	switch {
+	case errors.Is(err, natsgo.ErrMsgNotFound):
+		return since, nil
+	case err != nil:
+		return since, fmt.Errorf("read the first message that this path can bring: %w", err)
+	case since.IsZero() || first.Time.Before(since):
+		return first.Time, nil
+	}
+	return since, nil
 }
 
 func (m *sessionRelays) tellSessionOfReturn(ctx context.Context, sessionID string, change native.TransferChange, done session.KnownReturn) (waits bool, err error) {

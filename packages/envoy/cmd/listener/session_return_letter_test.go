@@ -1,0 +1,87 @@
+//go:build natslive
+
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func startAgain(t *testing.T, before *relayRig) *sessionRelays {
+	t.Helper()
+	rig := newRelayRigUnownedOn(t, relayRigClient(t, before.url), before.url, relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
+	rig.relays.cfg.handoff = before.relays.cfg.handoff
+	followMoves(t, rig.sessionConsumerRig).delivery.returned.ctx = nil
+	rig.relays.setOwned(endlessTerm())
+	return rig.relays
+}
+
+func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
+	t.Parallel()
+	const session = "ses_told_once"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	listener := rig.relays
+	lost := time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	back := native.TransferBack{Places: &native.TransferPlaces{Since: lost.Add(time.Hour), Until: time.Now().Add(time.Hour).UTC().Truncate(time.Second)}}
+	put := func() {
+		records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) {
+			s.Lost, s.Back = []native.TransferLoss{{Since: lost}}, nil
+			if back != (native.TransferBack{}) {
+				s.Back = &back
+			}
+		})
+	}
+	finish := func(when string, waits bool, letters, reports int) {
+		t.Helper()
+		got, err := listener.finishReturnOnce(testwait.Context(t), session)
+		if err != nil || got != waits {
+			t.Fatalf("%s: the listener waits %t, %v; want %t", when, got, err, waits)
+		}
+		if told, ready := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); told != letters || ready != reports {
+			t.Fatalf("%s: %d letters and %d reports are stored, want %d and %d", when, told, ready, letters, reports)
+		}
+	}
+	put()
+	finish("without a consumer of this stay", true, 0, 0)
+	rig.subscribe(t, consumerRegistration(session, "epoch-2"))
+	finish("while the comparison is owed", true, 0, 1)
+	back.Places = nil
+	put()
+	finish("once it is done", false, 1, 1)
+	rig.subscribe(t, consumerRegistration(session, "epoch-3"))
+	finish("after another registration", false, 1, 1)
+	back.WentTo = &native.TransferWentTo{SessionID: "ses_took_its_place", Since: lost.Add(-time.Hour)}
+	put()
+	finish("once an owed end names where mail went", false, 2, 1)
+	finish("after the second letter", false, 2, 1)
+	listener = startAgain(t, rig)
+	finish("after a restart of the listener", false, 2, 1)
+	letters := rig.storedLetters(t)
+	if letters[0].EventID == letters[1].EventID || strings.Contains(letters[0].Payload, back.WentTo.SessionID) || !strings.Contains(letters[1].Payload, back.WentTo.SessionID) {
+		t.Fatalf("the letters are %+v, want a second one of its own that names %s", letters, back.WentTo.SessionID)
+	}
+}
+
+func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {
+	t.Parallel()
+	const session = "ses_had_finished"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), session, nil)
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); waits || err != nil {
+		t.Fatalf("the listener waits %t, %v; want it done", waits, err)
+	}
+	reports := rig.storedReady(t, "infra")
+	if letters := rig.storedLetters(t); len(letters) != 0 || len(reports) != 1 || reports[0].MissingSince != nil {
+		t.Fatalf("the letters are %+v and the reports %+v; want no letter and one report with no time", letters, reports)
+	}
+}

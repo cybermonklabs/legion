@@ -260,6 +260,8 @@ func (r *Records) take(sessionID string, got found) {
 	}
 	if state, unsettled := got.unsettled(); unsettled {
 		r.logger.Info("the record of a session's moves holds the session back", "session", sessionID, "record", state, "since", got.since)
+	} else if !got.since.IsZero() {
+		r.logger.Info("a session came back, and the end of its list on the new path is still owed", "session", sessionID, "since", got.since)
 	}
 }
 
@@ -305,7 +307,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 	unfinished := got.read.Open
 	if change := record.Change; change != nil {
 		got.read.Change, got.read.Place = change.Side, change.Place
-		if change.Side == native.SideLegacy {
+		if tookBack(record, *change) {
 			got.wentBack = change.At
 		}
 		if start := change.Start; change.Side == native.SideLegacy && !got.read.Open && start != nil {
@@ -320,6 +322,16 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 		got.since = record.OpenedAt
 	}
 	return got
+}
+
+func tookBack(record native.Transfer, change native.TransferChange) bool {
+	switch {
+	case change.Side != native.SideLegacy:
+		return false
+	case change.TransferID == record.TransferID:
+		return record.To == native.SideNative
+	}
+	return change.Start == nil || change.Continues != 0
 }
 
 func failure(err error) Found {
