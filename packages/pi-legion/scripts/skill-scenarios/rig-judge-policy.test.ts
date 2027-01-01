@@ -130,9 +130,9 @@ describe("judge-omp command policy", () => {
     // The judge pins its image by digest: it must inspect and run that one reference.
     const inspected = docker.calls()[1]?.[2] ?? "";
     expect(inspected).toMatch(/^[^\s@]+@sha256:[0-9a-f]{64}$/);
-    const calls = docker.calls().map((args) =>
-      args[0] === "run" ? [...args.slice(0, 2), dockerRunImage(args)] : args
-    );
+    const calls = docker
+      .calls()
+      .map((args) => (args[0] === "run" ? [...args.slice(0, 2), dockerRunImage(args)] : args));
     expect(calls).toEqual([
       ["version", "--format", "{{.Server.Version}}"],
       ["image", "inspect", inspected],
@@ -172,9 +172,8 @@ describe("judge-omp command policy", () => {
   test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
     // The fixture's tag must end in the start of judge_image's digest, which rig.sh checks.
     const [, judgeImageRepository, judgeDigestStart] =
-      /^judge_image=([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56}$/m.exec(
-        readFileSync(rig, "utf8")
-      ) ?? [];
+      /^judge_image=([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56}$/m.exec(readFileSync(rig, "utf8")) ??
+      [];
     if (!judgeImageRepository || !judgeDigestStart) {
       throw new Error("rig.sh assigns judge_image no digest reference");
     }

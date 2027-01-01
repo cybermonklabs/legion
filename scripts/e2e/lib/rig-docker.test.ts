@@ -114,11 +114,7 @@ run_driver positive`,
   );
 });
 
-for (const driver of [
-  "claude-backend-tmux",
-  "multi-task-release",
-  "single-node-acceptance",
-]) {
+for (const driver of ["claude-backend-tmux", "multi-task-release", "single-node-acceptance"]) {
   test(`${driver} guards Docker in the driver and its scratch Dispatch child`, () => {
     const dir = scene("printf 'Docker stand-in reached\\n'");
     const state = path.join(dir, "state");
@@ -451,7 +447,7 @@ for (const [name, runStatus, composeStatus, imageStatus, exit, named] of [
   ["an earlier failure", 2, 1, 137, 2, ["Compose project dcc-test", "the Envoy image fixture-tag"]],
 ] as const) {
   test(`dispatch-compose-credential's cleanup exits ${exit} after ${name}`, () => {
-    const wanted: readonly string[] = named;
+    const wanted: string[] = [...named];
     const dir = scene("");
     const ran = run(
       dir,
@@ -1553,7 +1549,12 @@ done`
   );
   expect({ code: ran.code, lines: ran.lines }).toEqual({
     code: 0,
-    lines: ["docker ps", "stdout closed: 0 complete yes", "docker ps", "stderr closed: 0 complete yes"],
+    lines: [
+      "docker ps",
+      "stdout closed: 0 complete yes",
+      "docker ps",
+      "stderr closed: 0 complete yes",
+    ],
   });
 });
 
