@@ -79,6 +79,9 @@ func (w *writes) require(t *testing.T, step string, want ...write) []mergewindow
 	}
 	slices.Sort(gotLines)
 	slices.Sort(wantLines)
+	for _, p := range got {
+		t.Logf("DEBUG %s: %s %s %s %q:\n%s", step, p.Method, p.Head, p.Conclusion, p.Title, p.Summary)
+	}
 	if !slices.Equal(gotLines, wantLines) {
 		var summaries strings.Builder
 		for _, p := range got {
