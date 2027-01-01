@@ -40,6 +40,8 @@ Before Docker starts anything, `run` refuses:
 
 - an argument, to Docker or to the server, that holds that password.
 
+The server's password is 32 hexadecimal digits that the script generates and writes to an env file under `umask 077`, which it gives Docker with `--env-file`.
+So no command line holds the password, where another user of the machine could read it in `/proc`.
 It records the env file's mode and form in `env-file.txt`, and the env file's path in the arm's private directory, where the launcher's cleanup check reads it.
 It keeps a copy of the password in the arm's private directory, in a file of mode 0600.
 Just before its `docker run`, it writes the container's name to `intended-container` in the arm's private directory, so the launcher's final census knows each container that a `docker run` may have created, even one whose create lands after the run stopped.
@@ -64,6 +66,7 @@ The start fails by name unless:
 
 The wrapper records `MemorySwap` and does not check it.
 The script sets no `--memory-swap`, so Docker records twice the memory limit, 4294967296, where its daemon supports swap limits, and -1 where it does not.
+So, where its daemon supports swap limits, the server can use up to 2 GiB of swap on a host with swap.
 A Docker inspection that fails, or a container ID that is not 64 hexadecimal digits, fails the start as UNKNOWN and names what the wrapper could not read.
 
 ## Checks of the kernel inside the container
@@ -102,6 +105,7 @@ No root mount, two of them, or two mounts that could serve one step fail the che
 Last, the wrapper lists the arm's containers as `--list` does and records the result in `cleanup-control.txt`.
 The start fails unless that list is exactly this container, so the launcher's cleanup check is known to find a live container.
 Only then does the wrapper record the container as verified in the arm's private directory and print the container ID, as `docker run --detach` does.
+The script gives its `docker run` 900 s, since this wrapper checks the started container's limits before it returns, which can take 300 s of readiness probes and more.
 A failed write of `postgres-limits.txt` fails the start by that file name.
 When the start fails after Docker started the container, the script's cleanup removes it, and that `rm` reads no final evidence, because the wrapper did not verify the container.
 

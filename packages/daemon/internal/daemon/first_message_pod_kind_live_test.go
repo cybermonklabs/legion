@@ -38,6 +38,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// TestFirstMessageInIssuePod runs in the driver container of scripts/e2e/first-message-pod-kind.sh,
+// which gives that container 7200 seconds: the 90 minutes of its -test.timeout,
+// LIVE_RIG_TEST_TIMEOUT's default, which the script does not change, and 30 minutes for the
+// container to start and build the daemon's test driver. The attached Docker CLI does not stop on
+// TERM, so KILL ends it and the run fails with status 137; the cleanup then removes the driver
+// container by name.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")

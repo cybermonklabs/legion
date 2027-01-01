@@ -179,6 +179,12 @@ A command that a cleanup runs under `timeout` still stops on INT or TERM, since 
 An INT or TERM to the run's process ID alone, or to its process group, starts the cleanup at once, not at the deadline of the command that runs then.
 The script and [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) wait for each command under a deadline with `wait`, never in a command substitution, a pipeline or a subshell, where bash would hold the trap until the command ends.
 The cleanup first stops that command with `kind_sandbox_stop`, which sends TERM to its `timeout` and then KILL to the command's whole process group, so a child that ignores TERM ends too.
+`kind_sandbox_deadline` keeps `timeout`'s process ID, which is also its process group's ID, in one variable, `kind_sandbox_bounded`, from which `kind_sandbox_stop` takes both the process it sends TERM and the group it ends.
+bash sets `$!` in the step that starts `timeout`, before it can run a trap, and the call copies it to `kind_sandbox_bounded` in the next step.
+So that a trap between those steps finds the call, the call first notes in `kind_sandbox_launch` the `$!` it had before the start, and clears the note once it has copied the new one.
+When the call has started `timeout` but not yet copied its process ID, `kind_sandbox_bounded` is empty and `$!` differs from the call's note in `kind_sandbox_launch`, so the stop takes `$!`;
+when the call has not started it yet, `$!` is the noted one, and there is nothing to stop.
+The two cases look alike only if the new `timeout` got the process ID of the shell's previous background command, which Linux hands out again only after it has gone round all its other free process IDs.
 The cleanup first removes PostgreSQL's env file, before any step that can fail.
 It saves the pods at exit, deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
 A read of the pods that fails or passes its deadline writes its standard error to `pods-at-exit.error.txt`.
@@ -192,6 +198,7 @@ A step that fails makes a run that had passed exit 1, and a run that had failed,
 
 Each Docker, kind and kubectl command of the script and of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh) has a deadline, the cluster setup and its downloads included.
 Each runs through that library's `kind_sandbox_deadline`, `timeout -k 10 --verbose --` in a process group of its own, or its `kind_k_within` for `kubectl`.
+In `kind_sandbox_deadline LIMIT COMMAND…`, the `--` ends `timeout`'s options, so `timeout` and the source scan of `lib/start-settings.test.ts` both read `LIMIT` as the duration and `COMMAND` as the program, though `LIMIT` is not literal text.
 A command past its deadline gets TERM and, 10 seconds later, KILL; once the command itself has ended, KILL goes at once to any process of its group that still runs.
 It fails with a message that names the command and the deadline.
 The script's own deadlines are:

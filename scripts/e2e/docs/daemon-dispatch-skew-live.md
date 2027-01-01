@@ -44,6 +44,7 @@ The guard writes the reason and its readings to `memory-guard.txt` and sends SIG
 If it cannot write that file, it prints the reason on standard error and still sends SIGTERM.
 On SIGTERM, SIGINT or SIGHUP the launcher writes `interrupted.txt` and sends SIGTERM to the test's process group.
 It sends SIGKILL if a process of the group still runs when Bash's `SECONDS` has grown by 10, which is 9 to 10 s later.
+In the skew script, each call to Docker and to `psql` has a deadline, through `timeout --foreground`, so the signal that the launcher sends to its process group still reaches the call.
 A `memory-guard.txt` that the guard wrote fails the run at exit, and the launcher prints it.
 
 ## The two arms
@@ -59,6 +60,9 @@ It copies `daemon-dispatch-skew.sh` into that repository, so the script takes th
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.
 [`daemon-dispatch-skew-docker.sh`](daemon-dispatch-skew-docker.md) is first on `PATH` as `docker`, and `TMPDIR` is in the arm's private directory.
+When `CC` names a `zig-cc.sh`, as it does under a Bazel target with the `cc` tool, the script writes a `cc/zig-cc` in its scratch directory that sets `LEGION_ZIG` to the Zig binary and runs that `zig-cc.sh`, and gives go test that program as `CC`.
+The daemon test binary's `TestMain` runs `fixtureenv.Guard` (`packages/daemon/internal/fixtureenv/fixtureenv.go`), which unsets each `LEGION_` variable that is not `LEGION_TEST_*`, `LEGION_E2E*` or on its keep list, `LEGION_ZIG` among them.
+Without the program, `testbuild`'s own `go build` in the test process compiles `runtime/cgo` with a `zig-cc.sh` that cannot find its Zig binary.
 The launcher sets `DAEMON_DISPATCH_SKEW_PG_PREFIX` to `skew-live-<random>-<arm>`, where `<random>` is the 8 random characters of the launcher's scratch directory, so the arm's container is named `skew-live-<random>-<arm>-<8 hexadecimal digits>`.
 
 The pass arm runs `--run '^TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch$'`.
@@ -114,6 +118,7 @@ Each of those lines must be in the script's log exactly once.
 `<name>` must be the container that the wrapper verified, and `<address>` the `bridge_address` that the wrapper recorded for it in `postgres-limits.txt`, so the test DSN points at the limited container.
 In the pass arm, both WAL positions must be LSNs and the byte count must be above 0:
 the cluster wrote WAL while go test ran, which a test that never reached this server cannot cause.
+The WAL position covers every database of the server, so it also counts the writes of a test database that the test dropped before it ended.
 A reading that is UNKNOWN fails the pass arm.
 The failure arm's test matches nothing, so its WAL readings have no weight.
 
