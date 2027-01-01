@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  43 routes that neither the web page nor the `dispatch` command calls are served to full members only: a limited member, also with a personal token, gets 403 `RESTRICTED_MEMBER` before a row is read. Where the route's own caller rule refuses them first, that refusal stays. Among them are what Legion's daemon writes of steps, attestations, role holders, launches and releases, and `GET /api/v2/projects/{key}/legion/board`. Nothing changes for a full member, their agents and Legion's daemon.
+time: 2027-01-01T13:45:00Z
+custom:
+  Issue: INFRA-10018

@@ -12,10 +12,10 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodPut,
-	Pattern:    "/api/v1/issues/{key}/plans/{id}",
-	Caller:     routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
-	Sight:      routing.SightPath,
+	Method:  http.MethodPut,
+	Pattern: "/api/v1/issues/{key}/plans/{id}",
+	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
+	Sight:   routing.SightPath, FullMembersOnly: true,
 	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
 	Description: "Write the plan for one generation of the issue. " +
 		"The source is owner, with artifact_id and version, or default, with neither. " +
