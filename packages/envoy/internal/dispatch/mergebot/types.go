@@ -428,6 +428,17 @@ type StagingPush struct {
 	Cancelled    []string
 	CancelReason string
 	CancelNamed  []int
+	// CancelWorks is each lost work stored for the push, ordered by work, with the run it was lost
+	// from and when the bot stored it. Only the reads of a day's stagings fill it.
+	CancelWorks []StagingCancelWork
+}
+
+// StagingCancelWork is one row of merge_bot_staging_cancels: a work the bot stored as lost from
+// Run, a run of the push, at ObservedAt, the database time of that store.
+type StagingCancelWork struct {
+	Work       string
+	Run        int64
+	ObservedAt time.Time
 }
 
 func (p StagingPush) isKeyedRetry() bool {
