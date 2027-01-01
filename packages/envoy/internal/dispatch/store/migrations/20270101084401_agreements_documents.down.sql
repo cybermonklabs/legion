@@ -1,15 +1,6 @@
--- 20270101064501_agreements_documents.up.sql: an agreement with a decision goes with the document of that decision.
---
--- The foreign key deletes it with the document, and the function passes a change of the document's keys on to it. The
--- trigger that calls the function stands already.
---
--- This is a file of its own, because the foreign key locks artifacts too, and a migration that locks several tables takes
--- their locks in its first statement or is refused at once. Nothing writes an agreement with a decision before the file
--- after this one.
+-- Takes the document away from agreements: the foreign key goes, and the function of artifacts passes no keys on to the
+-- table. This deletes no row. 20270101084400 deletes the agreements with decisions.
 lock table agreements, artifacts in share row exclusive mode nowait;
--- No row names a document yet, and the table has two rows in production, so the check of the key takes no time.
--- squawk-ignore constraint-missing-not-valid, adding-foreign-key-constraint
-alter table agreements add constraint agreements_artifact_id_fkey foreign key (artifact_id) references artifacts(id) on delete cascade;
 
 create or replace function public.artifacts_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -73,7 +64,7 @@ else
   if not (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then return null; end if;
   if old.subject_project is null and old.owner is null and (new.subject_project is not null or new.owner is not null) then
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_request_sources', 'agreements', 'decision_keeps', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'doc_room_state', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
+    if not (started && array['artifact_versions', 'asks', 'comments', 'check_results', 'definitions', 'going_request_sources', 'embeddings', 'artifact_deletions', 'artifact_retirements', 'artifact_reviews', 'artifact_version_counts', 'check_state_sets', 'check_states', 'comment_list_marks', 'comment_watermarks', 'decision_keeps', 'doc_ask_block_authors', 'doc_closed_edit_sources', 'doc_conditional_edit_queue', 'doc_guarded_ranges', 'doc_pending_authors', 'doc_refused_clients', 'doc_retired_clients', 'doc_room_state', 'document_block_versions', 'document_blocks', 'document_edit_notices', 'document_search', 'embedding_window_states', 'file_text', 'going_events', 'question_document_revisions', 'question_owner_revisions', 'question_version_revisions', 'reference_excerpt_freshness', 'reference_excerpt_owed', 'search_items', 'user_document_reads', 'write_suggestions']) then return null; end if;
   end if;
   perform 1 from public.artifacts held where held.ctid = new.ctid for update;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'going_request_sources' = any(started)) then
@@ -198,34 +189,6 @@ update public.going_request_sources t set "project_key" = t."project_key" from (
 get diagnostics passed = row_count;
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_going_request_sources', (coalesce(nullif(current_setting('dispatch.keys_passed_going_request_sources', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'agreements' = any(started)) then
-update public.agreements t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_agreements', (coalesce(nullif(current_setting('dispatch.keys_passed_agreements', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'agreements' = any(started)) then
-update public.agreements t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_agreements', (coalesce(nullif(current_setting('dispatch.keys_passed_agreements', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'decision_keeps' = any(started)) then
-update public.decision_keeps t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_decision_keeps', (coalesce(nullif(current_setting('dispatch.keys_passed_decision_keeps', true), ''), '0')::bigint + passed)::text, true);
-end if;
-end if;
-if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'decision_keeps' = any(started)) then
-update public.decision_keeps t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
-get diagnostics passed = row_count;
-if current_setting('dispatch.key_fill', true) <> '' then
-  perform set_config('dispatch.keys_passed_decision_keeps', (coalesce(nullif(current_setting('dispatch.keys_passed_decision_keeps', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'embeddings' = any(started)) then
@@ -390,6 +353,20 @@ with given as (
 if current_setting('dispatch.key_fill', true) <> '' then
   perform set_config('dispatch.keys_passed_comment_watermarks', (coalesce(nullif(current_setting('dispatch.keys_passed_comment_watermarks', true), ''), '0')::bigint + passed)::text, true);
   if strayed > 0 then perform set_config('dispatch.keys_strayed_comment_watermarks', strayed::text, true); end if;
+end if;
+end if;
+if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'decision_keeps' = any(started)) then
+update public.decision_keeps t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_decision_keeps', (coalesce(nullif(current_setting('dispatch.keys_passed_decision_keeps', true), ''), '0')::bigint + passed)::text, true);
+end if;
+end if;
+if (new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id) and (started is null or 'decision_keeps' = any(started)) then
+update public.decision_keeps t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id and p.session_id is null and p.project_key is not null;
+get diagnostics passed = row_count;
+if current_setting('dispatch.key_fill', true) <> '' then
+  perform set_config('dispatch.keys_passed_decision_keeps', (coalesce(nullif(current_setting('dispatch.keys_passed_decision_keeps', true), ''), '0')::bigint + passed)::text, true);
 end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'doc_ask_block_authors' = any(started)) then
@@ -725,3 +702,6 @@ return null;
 end
 $$;
 revoke all on function public.artifacts_row_security_propagate() from public;
+
+alter table agreements drop constraint agreements_artifact_id_fkey;
+delete from schema_migrations where version = 20270101084401;

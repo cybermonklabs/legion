@@ -1,4 +1,4 @@
--- 20270101064502_agreements_decisions.up.sql: each agreement with a decision becomes a row of agreements, and the three old
+-- 20270101084402_agreements_decisions.up.sql: each agreement with a decision becomes a row of agreements, and the three old
 -- places go on for the builds that read and write them.
 --
 -- A build of the release before keeps one agreement for each decision: a row of decision_keeps, a link kept_by to the
