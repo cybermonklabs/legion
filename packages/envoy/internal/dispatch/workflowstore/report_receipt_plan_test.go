@@ -219,6 +219,8 @@ func TestADependencyBasisReadsFewEventsOfALargeLog(t *testing.T) {
 			t.Errorf("dependency basis after %s = %+v, want %+v", c.name, basis, want)
 		}
 	}
+	const ownEvents, partsOnOwnEvents, blockerEvents = 2, 3, 10
+	const limit = 2 * (partsOnOwnEvents*ownEvents + blockerEvents)
 	for _, mode := range explaintest.PlanCacheModes {
 		plan := explaintest.ExplainBuffered(t, ctx, pool, statement, mode, "json")
 		var rows float64
@@ -227,8 +229,9 @@ func TestADependencyBasisReadsFewEventsOfALargeLog(t *testing.T) {
 				rows += scan.RowsRead
 			}
 		}
-		if rows > 20 {
-			t.Errorf("%s read %.0f event rows, want at most 20:\n%s", mode, rows, explaintest.Outline(t, plan))
+		if rows > limit {
+			t.Errorf("%s read %.0f event rows, want at most %d, each event of the issue and its blocker once in the index and once in the table for each part that needs it:\n%s",
+				mode, rows, limit, explaintest.Outline(t, plan))
 		}
 	}
 }
