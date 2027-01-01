@@ -91,9 +91,7 @@ func TestEachVersionWithoutWordsGetsTheWordsOfItsSaveOldestFirst(t *testing.T) {
 	execFixture(t, t.Context(), database, "keep version 2 as a difference", versions.DemoteStatement,
 		versionID(t, database, document, 2), 3, string(versions.Encode(texts[2], texts[1])), sum[:], len(texts[1]))
 	takeVersionWordsOut(t, database, document)
-	for _, queue := range []string{"search_items_queue", "search_term_queue"} {
-		execFixture(t, t.Context(), database, "empty "+queue, `delete from `+queue)
-	}
+	execFixture(t, t.Context(), database, "empty the queue of the present search", `delete from search_items_queue`)
 
 	waiting, err := database.VersionsWithoutWords(t.Context(), versionID(t, database, document, 1))
 	if err != nil {
@@ -112,8 +110,8 @@ func TestEachVersionWithoutWordsGetsTheWordsOfItsSaveOldestFirst(t *testing.T) {
 	if got := storedVersionWords(t, database, document); !slices.Equal(got, saved) {
 		t.Errorf("the words made after the save are\n%q\nwant those of the save\n%q", got, saved)
 	}
-	if items, terms := queuedRows(t, database, "search_items_queue", "document"), queuedRows(t, database, "search_term_queue", "document"); items != 0 || terms != 1 {
-		t.Errorf("the words queue the document %d times for the present search and %d times for the word counts, want 0 and 1", items, terms)
+	if items := queuedRows(t, database, "search_items_queue", "document"); items != 0 {
+		t.Errorf("the words queue the document %d times for the present search, want 0", items)
 	}
 }
 
