@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -78,6 +79,15 @@ func (s *Server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 			echo := *proof
 			echo.At = echo.At.UTC().Truncate(time.Microsecond)
 			receipt.ScopeEnd = &echo
+		}
+		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
+		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
+		if input.EndedAt != nil || input.ScopeEnd != nil {
+			released, err := s.settleEndedMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, actor)
+			if err != nil {
+				return nil, err
+			}
+			write.events = append(write.events, released...)
 		}
 		if !changed {
 			return receipt, nil

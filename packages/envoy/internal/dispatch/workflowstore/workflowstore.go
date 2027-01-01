@@ -25,9 +25,10 @@
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
 // the experiment and the variant the step records of its newest run name, nil where they name
-// none. That read also counts each issue's runs against their set model. A node's write that
-// appends a tuple signals its issue on RunsChannel at its commit, and a write of an attempt's run
-// appends an event of its issue, so IssueRunsRevision rises with each such commit.
+// none. That read also counts each issue's runs against their set model. PlansOfIssues answers the
+// same of the issues it is given by key. A node's write that appends a tuple signals its issue on
+// RunsChannel at its commit, and a write of an attempt's run appends an event of its issue, so
+// IssueRunsRevision rises with each such commit.
 //
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
@@ -206,7 +207,7 @@ var (
 	ErrStepOtherIssue = errors.New("the step is a step of another issue")
 	// ErrStepOtherWriter is a write that may touch only a run its own writer made
 	// (PutOwnAcceptance), of an id whose node another writer made, or a write that would make the
-	// node of an attempt that the daemon of another project runs.
+	// node of an attempt, by any writer but the daemon of the project that runs the attempt.
 	ErrStepOtherWriter = errors.New("the step is a record another writer made")
 	// ErrAttestationInput is an attestation's value outside its form, or a write that leaves out a
 	// field every attestation write names. The error's text names the field and the rule.
@@ -369,9 +370,9 @@ type PlanWrite struct {
 	PassesOverOwner     bool
 }
 
-// IssuePlan is one finished issue of a project as the read of the project answers it
-// (ProjectPlans): its plan (the node of its newest run, nil where it has none), every selection its
-// plan nodes recorded (Plans, newest first, each version as it was written), the rating of each
+// IssuePlan is one issue as the read of its project (ProjectPlans, finished issues alone) and the
+// read by key (PlansOfIssues) answer it: its close, zero while it is open, its plan (the node of
+// its newest run, nil where it has none), every selection its plan nodes recorded (Plans, newest first, each version as it was written), the rating of each
 // retro of its runs (nil where no retro rated it; the route answers that as []), the earliest start
 // and the latest end its runs hold (each nil where none holds one), its count of step nodes of kind
 // step that failed (FailedSteps), its count of runs (Attempts: its step nodes and its task attempts,
@@ -393,7 +394,7 @@ type IssuePlan struct {
 	Fixes              int
 }
 
-// SetModelSteps counts the runs of one finished issue that name an agent, each run in one count.
+// SetModelSteps counts the runs of one issue that name an agent, each run in one count.
 // On holds a run that names its set model, knows its answers and names no other model, an empty
 // list included. Off holds a run that names its set model, knows its answers and names another
 // model. Unknown holds every other run. It has the fields of model.SetModelSteps, which the route

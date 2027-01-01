@@ -420,17 +420,14 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
-			if !held.OwnRefusal {
-				replayed = ReplayedBody(form.Names(), *held.Status, replayed)
-			}
-			replayed, err = held.Problem.Restore(*held.Status, replayed)
+			replayed, err = held.Problem.Restore(*held.Status, body)
 			if err != nil {
 				s.WriteHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
 				return
 			}
 			form = refusalform.V2Problem
 		} else if !held.OwnRefusal {
-			replayed = ReplayedBody(form, *held.Status, replayed)
+			replayed = ReplayedBody(form, *held.Status, body)
 		}
 		if !bytes.Equal(replayed, body) {
 			headers = headers.Clone()
@@ -640,7 +637,7 @@ func (a *KeyedAnswer) RefusalCode() string {
 }
 
 func keptRefusalCode(body []byte) string {
-	var refusal ErrorBody
+	var refusal apirefusal.ErrorBody
 	if json.Unmarshal(body, &refusal) != nil {
 		return ""
 	}

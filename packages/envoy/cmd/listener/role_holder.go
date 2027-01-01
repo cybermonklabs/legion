@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -177,6 +178,9 @@ func roleOwnSessionVerdict(ctx context.Context, registry *store.Registry, role s
 	}
 	if repairErr := registry.RoleClaimRepair().Err(); repairErr != nil {
 		return roleGrantGuarded, fmt.Errorf("role claim repair: %w", repairErr)
+	}
+	if registry.RoleClaimUnread(role) {
+		return roleGrantGuarded, fmt.Errorf("role claim view: role %s: %w", role, bus.ErrUnreadableSubject)
 	}
 	failure, failed, err := registry.RenewalFailedFor(ctx, role, claim.HolderSessionID, liveWindow)
 	switch {
