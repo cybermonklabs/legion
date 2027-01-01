@@ -95,6 +95,38 @@ func TestSessionCredentialValidatesConfigWithoutReads(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // t.Setenv of the settings that a missing getenv would read
+func TestAMissingGetenvIsRefusedBeforeAnyRead(t *testing.T) {
+	t.Run("NewSessionCredential", func(t *testing.T) {
+		broker := newStubBroker(t, credentialAnswer)
+		dir := t.TempDir()
+		t.Setenv(BrokerURLVar, broker.URL())
+		t.Setenv(IdentityVar, IdentityKubernetes)
+		t.Setenv(MachineTokenFileVar, filepath.Join(dir, "token"))
+		t.Setenv("XDG_RUNTIME_DIR", dir)
+		c, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test"})
+		if c != nil || err == nil || !strings.Contains(err.Error(), "Getenv") || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Fatalf("NewSessionCredential with no Getenv returned a credential %t and the error %v; want no credential and a one-line refusal that names Getenv", c != nil, err)
+		}
+		if got := len(broker.Requests()); got != 0 {
+			t.Errorf("the broker that the process environment names received %d requests, want none", got)
+		}
+	})
+	t.Run("DispatchTokenFiles", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("DISPATCH_BROKER_TOKEN_FILE", filepath.Join(dir, "token"))
+		t.Setenv("DISPATCH_BROKER_DPOP_KEY_FILE", filepath.Join(dir, "key.pem"))
+		t.Setenv("DISPATCH_URL", "https://dispatch.example")
+		for _, name := range []string{"DISPATCH_TOKEN_BROKER", "DISPATCH_TOKEN_BROKER_READ", "DISPATCH_TOKEN_BROKER_AS_OF", "DISPATCH_TOKEN", "DISPATCH_TOKEN_FILE", BrokerURLVar, IdentityVar} {
+			t.Setenv(name, "")
+		}
+		files, set, err := DispatchTokenFiles(nil)
+		if files != (TokenFiles{}) || set || err == nil || !strings.Contains(err.Error(), "getenv") || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Fatalf("DispatchTokenFiles(nil) = (%+v, %t, %v); want no files, false and a one-line refusal that names getenv", files, set, err)
+		}
+	})
+}
+
 func TestSessionCredentialRefusesForeignOriginBeforeTradeOrSend(t *testing.T) {
 	c := credentialFixture(t, SessionCredentialConfig{Origin: "https://example.test"})
 	c.newClient = func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error) {
