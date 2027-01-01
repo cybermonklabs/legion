@@ -12,7 +12,6 @@ type RefusedBy string
 const (
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
 	byCredentialRules RefusedBy = "the credential rules match it"
-	byMovedRef        RefusedBy = "the source ref moved during the checks"
 )
 
 type Refusal struct {

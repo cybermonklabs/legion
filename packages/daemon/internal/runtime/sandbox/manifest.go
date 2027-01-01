@@ -83,7 +83,7 @@ var runtimeOwned = func() map[string]bool {
 		"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 		"PATH": true, "PI_SHELL_PREFIX": true, "GIT_TERMINAL_PROMPT": true, leakguard.CheckVar: true, leakguard.CheckerVar: true,
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
-		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
+		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true, "CODEGRAPH_BUILD_LOCK": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
 		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
@@ -905,7 +905,7 @@ func issueRoleSecrets(l launch) corev1.Volume {
 	for _, role := range l.roles {
 		dir := string(role)
 		dirs := l.gitHubDirs[role]
-		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+2)
+		items := make([]corev1.KeyToPath, 1, 1+2*len(dirs)+1)
 		items[0] = corev1.KeyToPath{Key: LauncherTokenFile, Path: dir + "/" + launcher.RoleLauncherDir + "/" + LauncherTokenFile}
 		items = appendGhItems(items, dirs, dir+"/"+launcher.RoleGHDir+"/")
 		sources = append(sources, corev1.VolumeProjection{Secret: &corev1.SecretProjection{
@@ -925,15 +925,14 @@ func appendGhItems(items []corev1.KeyToPath, dirs []string, prefix string) []cor
 	if len(dirs) == 0 {
 		return items
 	}
-	items = slices.Grow(items, 2*len(dirs)+2)
+	items = slices.Grow(items, 2*len(dirs)+1)
 	for _, dir := range dirs {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: prefix + dir + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(dir), Path: prefix + dir + "/" + ghconfig.ConfigFile},
 		)
 	}
-	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile},
-		corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: prefix + ghconfig.PrepushRepositoriesFile})
+	return append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: prefix + ghconfig.PairsFile})
 }
 
 func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1.Volume {
