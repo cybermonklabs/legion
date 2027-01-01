@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -29,6 +30,7 @@ func openRankRequestStores(t *testing.T) (system, requests *store.Pool) {
 		alter table delivery_rank_project_revisions enable row level security`); err != nil {
 		t.Fatalf("store revisions that no request may read from their tables: %v", err)
 	}
+	storetest.TurnRowSecurityOn(t, database)
 	past, err := store.Open(t.Context(), database.Pool.Config().ConnString(), store.WithDecorator(asof.Decorate))
 	if err != nil {
 		t.Fatal(err)

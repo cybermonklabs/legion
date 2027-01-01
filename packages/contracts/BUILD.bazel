@@ -815,7 +815,6 @@ exports_files(
     ["fixtures/daemon-api/state-projection.json"],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
-        "//packages/envoy/internal/dispatch/legion/metrics:__pkg__",
     ],
 )
 

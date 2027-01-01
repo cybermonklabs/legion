@@ -584,8 +584,8 @@ func TestConcurrentCallersOfOneHeadEachReportTheirOwnChange(t *testing.T) {
 	newRun.ObservedAt = "2026-09-07T03:02:00Z"
 	newSuite := h.suite("9001", "completed", "success", "2026-09-07T03:02:05Z")
 	recordSuite := func() (bool, error) {
-		changed, _, err := writer.store.recordSuite(ctx, newSuite, byRead)
-		return changed, err
+		decision, err := writer.store.RecordSuite(ctx, newSuite)
+		return decision == DecisionNew, err
 	}
 
 	callers := []func() (bool, error){

@@ -34,6 +34,10 @@ export class ToolInputError extends Error {
   }
 }
 
+export function overCountMessage(path: string, count: number, limit: number | bigint): string {
+  return `${path} has ${count} items; the limit is ${limit}`;
+}
+
 function isDispatchTool(tool: string): boolean {
   return dispatchToolSpecs.some((spec) => spec.name === tool);
 }
@@ -171,7 +175,7 @@ export function formatZodIssues(
         ];
       case "too_big":
         if (issue.origin === "array" && Array.isArray(issue.input)) {
-          return [`${path} has ${issue.input.length} items; the limit is ${issue.maximum}`];
+          return [overCountMessage(path, issue.input.length, issue.maximum)];
         }
         return [`${path} ${issue.message}`];
       case "custom":

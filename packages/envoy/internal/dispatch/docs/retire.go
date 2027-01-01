@@ -207,8 +207,8 @@ func standingApproval(ctx context.Context, tx pgx.Tx, artifactID string) (*model
 	if err != nil || approval == nil {
 		return nil, err
 	}
-	var latest int
-	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, artifactID).Scan(&latest); err != nil {
+	latest, err := savedVersionNumber(ctx, tx, artifactID)
+	if err != nil {
 		return nil, fmt.Errorf("read the latest version of the document to retire: %w", err)
 	}
 	if approval.ApprovedVersion != latest {
