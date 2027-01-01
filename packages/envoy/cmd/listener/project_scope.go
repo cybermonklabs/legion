@@ -136,7 +136,11 @@ func (s *edgeScope) hidesNamed(sessions *session.SessionRegistry, known *session
 	records := known.Look()
 	record, recorded, _ := records.Lookup(sessionID)
 	scopes, held, err := stoppedScopes(records, entry, record, recorded)
-	return err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) })), err
+	hidden := err == nil && (!held || slices.ContainsFunc(scopes, func(scope sessionScope) bool { return !s.serves(scope.projects) }))
+	if err == nil && !hidden && records.Unread(sessionID) {
+		return false, errRecordUnread
+	}
+	return hidden, err
 }
 
 func (s *edgeScope) showsConfirmed(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (bool, error) {
@@ -168,6 +172,17 @@ func (s *edgeScope) hidesConfirmed(ctx context.Context, sessions *session.Sessio
 		return false, confErr
 	}
 	return !shown, nil
+}
+
+func (s *edgeScope) hidesRecipient(ctx context.Context, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry, err error, away nativeRecipient) (bool, error) {
+	if s != nil && away.entry.SessionID != "" {
+		return !s.shows(away.entry), nil
+	}
+	hidden, confErr := s.hidesConfirmed(ctx, sessions, sessionID, entry, err)
+	if hidden && away.path == pathNotKnown {
+		return false, away.err
+	}
+	return hidden, confErr
 }
 
 func (s *edgeScope) roles(roles []string) []string {

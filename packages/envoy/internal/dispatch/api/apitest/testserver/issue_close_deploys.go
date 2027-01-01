@@ -114,7 +114,7 @@ func NewCloseDeployRig(t *testing.T, program string, sampled, exact bool) CloseD
 			t.Fatalf("annotate the result: %d %s", response.Code, response.Body)
 		}
 	}
-	read, err := issuekit.Of(rig.Served.Server).ReadVerifiedCloseChecks(t.Context(), rig.Key)
+	read, err := issuekit.Of(rig.Served.Server).ReadCloseChecksWithVerification(t.Context(), rig.Key, "")
 	if err != nil {
 		t.Fatal(err)
 	}

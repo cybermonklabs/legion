@@ -51,7 +51,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			subject.Repository = attempt.Definition.Repository
 			addSubject(subject, false)
 		}
-		if slot != nil && !slot.Cancelled && PlanTask(attempt.Definition).ProducesWork() {
+		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]
@@ -114,7 +114,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			&p.HeadRepository, &p.OriginalAuthor, &p.OriginalBranch, &facts.applicabilityBranch, &facts.applicabilityRepository,
 			&facts.carriedReceipts, &facts.joinedReceipts, &facts.landedReceipts, &facts.keptReceipts, &facts.provedReceipts,
 			&readiness, &conflictInvalidatedAt, &configured, &baseCurrent, &rulesRefCurrent, &latestIdentity,
-			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly); err != nil {
+			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt, &facts.latest, &facts.namedObservationOnly,
+			&facts.identifiedBindingTask); err != nil {
 			return err
 		}
 		if facts.namedObservationOnly {
@@ -294,6 +295,7 @@ var taskPullEvidenceQuery = `
 		group by repo, number
 	), known_subjects as (
 		select b.repo, b.number, b.original_author, b.original_branch, true as bound,
+			case when b.original_repository_id > 0 and b.original_pull_request_id > 0 then b.task_key else '' end as identified_binding_task,
 			coalesce(b.original_repository_id, r.repository_id) as repository_id,
 			coalesce(b.original_pull_request_id, r.pull_id) as pull_id,
 			coalesce(r.reported, false) as reported
@@ -302,14 +304,14 @@ var taskPullEvidenceQuery = `
 		  and (b.original_repository_id is null or r.repository_id is null or r.repository_id = b.original_repository_id)
 		  and (b.original_pull_request_id is null or r.pull_id is null or r.pull_id = b.original_pull_request_id)
 		union all
-		select r.repo, r.number, null::text, null::text, false, r.repository_id, r.pull_id, r.reported
+		select r.repo, r.number, null::text, null::text, false, '', r.repository_id, r.pull_id, r.reported
 		from requested r
 		where not r.conflicting
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
 	), subjects as (
 		select known_subjects.*, false as needs_issue from known_subjects
 		union all
-		select distinct r.repo, r.number, null::text, null::text, false, null::bigint, null::bigint, false, true
+		select distinct r.repo, r.number, null::text, null::text, false, '', null::bigint, null::bigint, false, true
 		from unnest($4::text[], $5::integer[]) r(repo, number)
 		where not exists (select from requested s where s.repo = r.repo and s.number = r.number)
 		  and not exists (select from workflow_task_pull_requests b where b.repo = r.repo and b.number = r.number)
@@ -381,7 +383,7 @@ var taskPullEvidenceQuery = `
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end,
 	       h.repo = (select p.repo from pull_request_heads p where lower(p.repo) = lower(h.repo) and p.number = h.number
 	                 order by p.event_at desc nulls last, p.checked_at desc nulls last, p.repo collate "C" limit 1),
-	       observation.named_only
+	       observation.named_only, case when observation.named_only then '' else s.identified_binding_task end
 	from subjects s cross join lateral (
 		select p.* from pull_request_heads p
 		where p.number = s.number and p.pull_repository_id = s.repository_id and p.pull_request_id = s.pull_id

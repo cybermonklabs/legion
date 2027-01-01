@@ -59,8 +59,8 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	if pull := w.DeliveryPull(attempt); pull != nil {
 		return w.DeliveryMerge(pull)
 	}
-	if len(w.checkedPullDeliveryBasis(attempt)) != 0 {
-		return w.ReportedPull(attempt).Merge
+	if pull, _ := w.checkedPullDeliveryBasisAt(attempt, false); pull != nil {
+		return pull.Merge
 	}
 	return ""
 }
@@ -87,11 +87,11 @@ func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 // include the reports of its tasks. A verified close can record that itself, after it read the issue's checks.
 func (w *TaskWorkflow) ExpectedTaskCloseMerge(slot *TaskSlot) string {
 	attempt := w.TaskResultAttempt(slot)
-	if pull := w.DeliveryPull(attempt); pull != nil {
+	if pull := w.mergeDeliveryCandidate(attempt); pull != nil {
 		return w.DeliveryMerge(pull)
 	}
-	if len(w.checkedPullDeliveryBasisAt(attempt, true)) != 0 {
-		return w.ReportedPull(attempt).Merge
+	if pull, _ := w.checkedPullDeliveryBasisAt(attempt, true); pull != nil {
+		return pull.Merge
 	}
 	return ""
 }
@@ -237,29 +237,47 @@ func reviewsExistingPull(task PlanTask) bool {
 	return task.Role == "reviewer" || task.Role == "acceptance"
 }
 
-func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
-	return w.checkedPullDeliveryBasisAt(a, false)
-}
-
-func (w *TaskWorkflow) checkedPullDeliveryBasisAt(a *TaskAttempt, beforeInclusion bool) []*TaskAttempt {
-	if a == nil || a.Report == nil || !reviewsExistingPull(PlanTask(a.Definition)) || !a.PassStands || a.Report.Commit == "" {
-		return nil
+func (w *TaskWorkflow) assignedReviewDelivery(a *TaskAttempt) (*TaskPull, *PlanTask) {
+	if a == nil || a.Report == nil || !reviewsExistingPull(PlanTask(a.Definition)) {
+		return nil, nil
 	}
 	task := w.Plan.TaskByKey(a.TaskKey)
 	if task == nil || task.ChildIssue != "" || !reviewsExistingPull(*task) ||
 		task.Merges == nil || !*task.Merges || task.PullRequest <= 0 {
-		return nil
+		return nil, nil
 	}
-	pull := w.ReportedPull(a)
+	pull := w.DeliveryPull(a)
+	if pull == nil && w.legacyReceipt(a) {
+		repositoryID, pullID := launchAnchor(a)
+		if repositoryID == 0 && pullID == 0 {
+			observed := w.ReportedPull(a)
+			if observed != nil && w.pullFacts(observed).identifiedBindingTask == task.TaskKey() &&
+				ResultPullRequest(a).MatchesIdentity(observed.RepositoryID, observed.PullID) {
+				pull = observed
+			}
+		}
+	}
 	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" ||
-		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) ||
-		pull.Head != a.Report.Commit || w.JoinedDeliveryOwed(pull, a.Report) ||
-		!w.checkStandsAtPull(a, *task, pull, true, beforeInclusion) {
-		return nil
+		pull.Number != task.PullRequest || !w.taskBindsRepository(*task, pull.Repository) {
+		return nil, nil
+	}
+	return pull, task
+}
+
+func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
+	_, basis := w.checkedPullDeliveryBasisAt(a, false)
+	return basis
+}
+
+func (w *TaskWorkflow) checkedPullDeliveryBasisAt(a *TaskAttempt, beforeInclusion bool) (*TaskPull, []*TaskAttempt) {
+	pull, task := w.assignedReviewDelivery(a)
+	if pull == nil || !a.PassStands || a.Report.Commit == "" || pull.Head != a.Report.Commit ||
+		w.JoinedDeliveryOwed(pull, a.Report) || !w.checkStandsAtPull(a, *task, pull, true, beforeInclusion) {
+		return nil, nil
 	}
 	contributions, plannedChecks := mergePlanTasks(w.Plan, *task)
 	if slices.ContainsFunc(contributions, PlanTask.ProducesWork) {
-		return nil
+		return nil, nil
 	}
 	basis := []*TaskAttempt{a}
 	for _, other := range w.Plan.Tasks {
@@ -277,7 +295,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasisAt(a *TaskAttempt, beforeInclusio
 			bound = bound || ref != nil && ref.Number == pull.Number && strings.EqualFold(ref.Repository, pull.Repository)
 		}
 		if bound && w.SeparatelyMerges(other) {
-			return nil
+			return nil, nil
 		}
 		required := slices.ContainsFunc(plannedChecks, func(planned PlanTask) bool {
 			return planned.TaskKey() == other.TaskKey()
@@ -288,11 +306,11 @@ func (w *TaskWorkflow) checkedPullDeliveryBasisAt(a *TaskAttempt, beforeInclusio
 			continue
 		}
 		if !w.checkStandsAtPull(check, other, pull, false, beforeInclusion) {
-			return nil
+			return nil, nil
 		}
 		basis = append(basis, check)
 	}
-	return basis
+	return pull, basis
 }
 
 func (w *TaskWorkflow) acceptanceNeedsCheckedTask(task PlanTask, key string) bool {
@@ -347,7 +365,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task Plan
 			if selected == nil {
 				return false
 			}
-			if PlanTask(input.Definition).ProducesWork() {
+			if w.TaskForAttempt(input).ProducesWork() {
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}

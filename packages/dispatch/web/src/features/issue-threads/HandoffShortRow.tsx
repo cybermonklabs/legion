@@ -2,12 +2,12 @@ import type { HandoffSummary } from "@legion/contracts";
 import { Sign } from "@legion/design/forms";
 import type { MouseEvent, ReactNode } from "react";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
+import { isPlainClick } from "../../lib/plain-click";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";
 import { issuePriority } from "../issue/issue-priority";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import { isPlainClick } from "../refs/picture-lightbox";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { handoffRowId, handoffTitle } from "./handoff-rows";
 

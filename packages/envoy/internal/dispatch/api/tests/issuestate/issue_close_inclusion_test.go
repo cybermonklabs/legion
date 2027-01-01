@@ -303,6 +303,82 @@ func TestAVerifiedCloseChecksAReviewDeliveredByTheSameRequest(t *testing.T) {
 	}
 }
 
+func TestAVerifiedCloseRequiresTheAssignedReviewPull(t *testing.T) {
+	t.Parallel()
+	const (
+		reviewTask = "review"
+		reviewPull = inclusionPull + 1
+		head       = apitest.NewHeadCommit
+		merge      = apitest.IntegrationCommit
+		check      = "delivered"
+	)
+	for _, tc := range []struct {
+		name, evidence string
+		wantClose      bool
+	}{
+		{name: "report and launch identify the original", evidence: "report", wantClose: true},
+		{name: "the original binding identifies a retained report", evidence: "binding", wantClose: true},
+		{name: "replacement at the same name number and head", evidence: "replacement"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := testserver.NewCloseRigWithComparison(t, "VCREV", func(base, head string) (int, string) {
+				if base == "main" && head == merge {
+					return http.StatusOK, "behind"
+				}
+				return http.StatusOK, "diverged"
+			})
+			review := apitest.CloseTask(reviewTask, map[string]any{
+				"role": "reviewer", "merges": true, "repository": apitest.CloseRepo, "pull_request": reviewPull,
+			})
+			apitest.WriteHeadOnBase(t, rig.Database, apitest.CloseRepo, reviewPull, head, "open", rig.Issue, "main")
+			apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, reviewPull)
+			planID := uuid.NewString()
+			apitest.WantStatus(t, "register the separately merging review", rig.PutPlan(t, planID,
+				map[string]any{"tasks": []any{review}}), http.StatusOK)
+			rig.ProtectedMergeAt(t, reviewPull, head, merge)
+			rig.ApproveVerification(t, apitest.CiCheckBlock(check, `when="after_merge"`))
+			testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", merge)
+
+			attempt, receipt := uuid.NewString(), uuid.NewString()
+			rig.SeedAttemptAt(t, reviewTask, attempt, receipt, `null`, head)
+			apitest.SeedExec(t, rig.Database, "record the review definition at take", `update workflow_task_attempts
+				set plan_id = $3, task = $4::jsonb where issue_key = $1 and id = $2`, rig.Issue, attempt, planID, review)
+			repoID, pullID := apitest.TestPullIDs(apitest.CloseRepo, reviewPull)
+			placement := report.Placement{Workspace: "worktree", Repository: apitest.CloseRepo, PullRequest: reviewPull, Revision: head}
+			if tc.evidence == "report" {
+				placement.RepositoryID, placement.PullID = repoID, pullID
+			} else {
+				repoID, pullID = 0, 0
+			}
+			apitest.SeedExec(t, rig.Database, "record the review's launch placement", `update workflow_run_launches
+				set placement = $3::jsonb where issue_key = $1 and run_id = $2`, rig.Issue, attempt, placement)
+			apitest.SeedExec(t, rig.Database, "retain the accepted review pass", `update workflow_run_reports
+				set task_decision = 'pass', pull_identity_checked = ($2::bigint > 0),
+				    pull_repository_id = nullif($2, 0), pull_request_id = nullif($3::bigint, 0)
+				where id = $1`, receipt, repoID, pullID)
+			if tc.evidence == "replacement" {
+				apitest.SeedExec(t, rig.Database, "restore the plan binding from before it recorded pull identities",
+					`update workflow_task_pull_requests set original_repository_id = null, original_pull_request_id = null
+					where issue_key = $1 and task_key = $2`, rig.Issue, "default/"+reviewTask)
+				apitest.SeedExec(t, rig.Database, "replace the pull under its previous name and number",
+					`update pull_request_heads set pull_repository_id = pull_repository_id + 100, pull_request_id = pull_request_id + 100
+					where repo = $1 and number = $2`, apitest.CloseRepo, reviewPull)
+				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.CloseRepo, reviewPull)
+			}
+
+			response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
+			if tc.wantClose {
+				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+			} else {
+				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, reviewTask)
+				if got := rig.Status(t); got == "done" {
+					t.Fatal("Close marked the issue done with the replacement pull")
+				}
+			}
+		})
+	}
+}
+
 func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	rig := newInclusionCloseRigWithCompare(t, func(_, _ string) (int, string) {
@@ -331,14 +407,35 @@ func TestAVerifiedCloseWaitsForTheReportedCommitsInclusion(t *testing.T) {
 	}
 	rig.requireDelivered(t, attempt, false)
 	rig.requireCompares(t, 1)
-	rig.answer.Store("behind")
-	if replay := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(replay, first) {
-		t.Fatalf("replayed close = %d %s, want %d %s", replay.Code, replay.Body, first.Code, first.Body)
+	workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue)
+	if err != nil {
+		t.Fatal(err)
 	}
-	rig.requireCompares(t, 1)
-	testserver.WantClosed(t, rig.requestClose(t), core.CloseOutcomeClosedForTest)
+	key, _, known := workflow.ReportMergeInclusion(workflow.Attempt(attempt))
+	if known || !key.CanCompare() || key.Head != apitest.NearHeadCommit {
+		t.Fatalf("the refused delivery has inclusion %+v, known %t, want the unread finalized head", key, known)
+	}
+	apitest.SeedExec(t, rig.Database, "record a pass for the earlier pull head",
+		`insert into workflow_merge_inclusions
+			(repo, reported_sha, head_sha, merge_sha, accepted_attempt, repository_id, pull_number, accepted_report, pull_request_id, included)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, true)`,
+		key.Repository, key.Reported, apitest.HeadCommit, key.Merge, key.AcceptedAttempt,
+		key.RepositoryID, key.PullNumber, key.AcceptedReport, key.PullRequestID)
+	for range 2 {
+		if replay := rig.Close(t, rig.Daemon, requestID, revision); !sameCloseRecord(replay, first) {
+			t.Fatalf("a pass for the earlier head changed the close to %d %s, want %d %s",
+				replay.Code, replay.Body, first.Code, first.Body)
+		}
+		rig.requireDelivered(t, attempt, false)
+	}
+	if moved := rig.Revision(t); moved != revision {
+		t.Fatalf("the issue moved from revision %d to %d before the repeat", revision, moved)
+	}
+	rig.answer.Store("behind")
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, requestID, revision), core.CloseOutcomeClosedForTest)
 	rig.requireDelivered(t, attempt, true)
-	rig.requireCompares(t, 2)
+	rig.requireCompares(t, 4)
+	t.Log("the two repeats with only the earlier-head receipt stayed refused; the same request closed with the finalized-head answer")
 }
 
 //nolint:paralleltest // it swaps the default logger (CaptureLog).
