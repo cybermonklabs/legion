@@ -137,6 +137,7 @@ type taskPullState struct {
 	stateAt                                         *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
+	namedObservationOnly                            bool
 	reviewCheckPolicy                               *taskPullWindowReadiness
 	// unprovedReceipts, for a merged pull request only, are the carried receipts whose counting carry
 	// proves no joined input: the gate recorded it with no joined approval at its base, as while a
@@ -159,6 +160,7 @@ type TaskWorkflow struct {
 	pullState             map[taskPullID]taskPullState
 	positionalSteps       []StepRead
 	otherPullObservations []TaskPull
+	namedPullObservations []TaskPull
 	openingInIssueRepo    bool
 	closeOpenPulls        []TaskPull
 	dependencies          map[string]resolvedTaskDependencies
@@ -713,6 +715,11 @@ func (w *TaskWorkflow) ExposeOutsideLaunchBindings(ownsProject func(string) bool
 // through ExposeOutsideLaunchBindings.
 func (w *TaskWorkflow) launchBinding(attempt string, number int64) string {
 	return w.byAttempt[attempt].launchBindings[number]
+}
+
+// LaunchHasBinding compares an input with the saved binding without exposing it on the snapshot.
+func (w *TaskWorkflow) LaunchHasBinding(attempt string, number int64, binding string) bool {
+	return binding != "" && w.launchBinding(attempt, number) == binding
 }
 
 // Slot finds the custody slot by its stable task key, not its current slug.
@@ -1450,8 +1457,10 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 			serial = max(serial, set.Serial)
 		}
 		facts := w.checkFacts(set)
-		if usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
-			facts.scopePending = false
+		if set != nil && usePublishedScope && (number == 0 || pull != nil && pull.Head == head && (pull.State == "open" || pull.State == "merged")) {
+			published := *set
+			facts.scopePending, published.Current = false, !facts.basisOwed
+			set = &published
 		}
 		if !scopeCurrent(set, facts) || set.Serial == 0 {
 			scopeKnown, unownedOpen = false, unownedOpen || len(owners) == 0
@@ -1568,9 +1577,13 @@ func (w *TaskWorkflow) pullObservations() iter.Seq[*TaskPull] {
 // Pull returns the latest observation stored under the pull's lowercased name; PullRequests can hold
 // several spellings of one name, each its own observation.
 func (w *TaskWorkflow) Pull(repo string, number int) *TaskPull {
+	return w.pullByName(w.PullRequests, repo, number)
+}
+
+func (w *TaskWorkflow) pullByName(pulls []TaskPull, repo string, number int) *TaskPull {
 	var found *TaskPull
-	for i := range w.PullRequests {
-		p := &w.PullRequests[i]
+	for i := range pulls {
+		p := &pulls[i]
 		if strings.EqualFold(p.Repository, repo) && p.Number == number {
 			if w.pullFacts(p).latest {
 				return p
@@ -1597,6 +1610,10 @@ func (w *TaskWorkflow) addPull(pull TaskPull, facts taskPullState) {
 	}
 	pull.RepositoryID, pull.PullID = facts.repositoryID, facts.pullRequestID
 	w.pullState[taskPullID{pull.Repository, pull.Number}] = facts
+	if facts.namedObservationOnly {
+		w.namedPullObservations = append(w.namedPullObservations, pull)
+		return
+	}
 	w.PullRequests = append(w.PullRequests, pull)
 }
 
@@ -1606,6 +1623,40 @@ func (w *TaskWorkflow) ReportedPull(attempt *TaskAttempt) *TaskPull {
 		return nil
 	}
 	return w.Pull(pull.Repository, pull.Number)
+}
+
+func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {
+	pull := ResultPullRequest(attempt)
+	if pull == nil {
+		return nil
+	}
+	current := w.Pull(pull.Repository, pull.Number)
+	if w.pullFacts(current).latest {
+		return current
+	}
+	if observation := w.pullByName(w.namedPullObservations, pull.Repository, pull.Number); observation != nil {
+		return observation
+	}
+	return current
+}
+
+func (w *TaskWorkflow) ReportedPullMergeObserved(attempt *TaskAttempt) bool {
+	if attempt == nil {
+		return false
+	}
+	pull := w.ReportedPullObservation(attempt)
+	if pull != nil && w.DeliveryMerge(pull) != "" {
+		return true
+	}
+	if w.DeliveryPull(attempt) != nil {
+		return false
+	}
+	if pull == nil {
+		if reported := ResultPullRequest(attempt); reported != nil {
+			pull = w.pullByName(w.otherPullObservations, reported.Repository, reported.Number)
+		}
+	}
+	return pull != nil && pull.State == "merged" && pull.Merge != ""
 }
 
 func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {

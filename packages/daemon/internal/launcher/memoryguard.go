@@ -375,10 +375,20 @@ func protectAgent(t *memoryguard.Table, agent *memoryguard.Process, protected ma
 	}
 }
 
+// codegraphLockHelper is the program that the worker image's codegraph (packages/daemon/docker/codegraph) execs with
+// python3 -I for init and index; it runs CodeGraph's CLI as its child under the pod's build lock. So a warm-up whose
+// process ran /opt/codegraph/bin/codegraph is that helper once its build starts or waits for the lock.
+const codegraphLockHelper = "codegraph-build-lock.py"
+
 func codegraphWarmUp(p *memoryguard.Process) bool {
-	node := filepath.Base(argument(p, 0)) == "node"
+	program := filepath.Base(argument(p, 0))
+	if strings.HasPrefix(program, "python") && argument(p, 1) == "-I" && filepath.Base(argument(p, 2)) == codegraphLockHelper {
+		return true
+	}
+	node := program == "node"
 	for i, arg := range p.Args {
-		if base := filepath.Base(arg); (base == "codegraph" && i <= 1) || (base == "codegraph.js" && node) {
+		switch base := filepath.Base(arg); {
+		case base == "codegraph" && i <= 1, base == "codegraph.js" && node:
 			return true
 		}
 	}

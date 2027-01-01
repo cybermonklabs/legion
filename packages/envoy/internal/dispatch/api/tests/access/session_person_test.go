@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	gws "github.com/gorilla/websocket"
 
@@ -43,9 +44,9 @@ func newSessionPersonRig(t *testing.T) sessionPersonRig {
 	return newSessionPersonRigOn(t, testserver.TestServerOptions{})
 }
 
-func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions) sessionPersonRig {
+func newSessionPersonRigOn(t *testing.T, serving testserver.TestServerOptions, options ...func(*ciphertoken.Options)) sessionPersonRig {
 	t.Helper()
-	rig := testserver.NewBrokerTokenRigOn(t, serving)
+	rig := testserver.NewBrokerTokenRigOn(t, serving, options...)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "alices-session-broker-token"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -241,7 +242,7 @@ func TestAPersonsTokenChangesNoFollowOrSubscriptionOfAnotherPersonsSession(t *te
 		{"an unfollow of an ask in /api/v2", http.MethodDelete, "/api/v2/asks/" + asked + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread", http.MethodPut, "/api/v1/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusNoContent},
 		{"a follow of a comment thread in /api/v2", http.MethodPut, "/api/v2/comments/" + comment + "/followers/" + apitest.BrokerTestSession, http.StatusOK},
-		{"a request to remove an issue subscription", http.MethodDelete, "/api/v1/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
+		{"a request to remove an issue subscription", http.MethodDelete, "/api/v2/issues/" + p.key + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
 		{"a request to remove a document subscription", http.MethodDelete, "/api/v2/artifacts/" + document.ID + "/subscribers/" + apitest.BrokerTestSession, http.StatusAccepted},
 	} {
 		before, calls := testserver.ReadAskFollowers(t, handler, asked), unsubscribed()
@@ -279,15 +280,19 @@ func (p sessionPersonRig) brokerSays(token string, caller *testserver.BrokerCall
 	p.rig.Broker.Says(token, answer)
 }
 
-// TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson: a token names the person of the moment
-// it was made and lives on after the broker gives its session's name to another person. A request
-// with such a token leaves the session with the person who holds the name: where the answer Dispatch
-// kept for it is older than the handover, where the token was made after it, from a grant of before,
-// and where the session went back and forth. Alice and bob each get it with the first request after
-// the broker gave them the name, also where the answer kept for her token is older than that.
+// TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson: a token keeps the person that it, or
+// the grant it was made from, was given, also after the broker gives its session's name to another
+// person. A request with such a token leaves the session with the person who holds the name: where
+// the answer Dispatch kept for it is older than the handover, where the token was made after it,
+// from a grant of before, and where the session went back and forth. Alice and bob each get it with
+// the first request after the broker gave them the name, also where the answer kept for her token is
+// older than that.
 func TestAnEarlierPersonsTokenLeavesTheSessionWithItsNewPerson(t *testing.T) {
 	t.Parallel()
-	p := newSessionPersonRig(t)
+	started := time.Now()
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{}, func(options *ciphertoken.Options) {
+		options.Now = func() time.Time { return started }
+	})
 	bob, alice := p.tokens(t, []string{})
 	bobsCaller := testserver.NewBrokerCaller(t)
 	const bobs, fromGrant = "bobs-token-after-the-handover", "alices-token-from-a-grant-of-before-it"
@@ -342,12 +347,9 @@ func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T)
 	p.brokerSays(alices, p.caller, apitest.BrokerTestPerson, session, false)
 	p.proves(t, "alice", p.caller, alices)
 	p.proves(t, "bob", bobsCaller, bobs)
-	ties := func() (count int) {
+	ties := func() int64 {
 		t.Helper()
-		if err := p.rig.Database.Pool.QueryRow(t.Context(), `select count(*) from session_owners where session_id = $1`, session).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
+		return apitest.CountRows(t, p.rig.Database, `select count(*) from session_owners where session_id = $1`, session)
 	}
 	before := ties()
 	p.rig.Broker.Answers(alices, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })

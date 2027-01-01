@@ -33,12 +33,17 @@ var ErrChanging = errors.New("the listener is changing the session's consumer")
 // server can answer with an old state of the log, and only later answers tell that from a loss.
 var ErrOldEnd = errors.New("the hub names an end of the log before the session's place, and it takes about 2 minutes to tell whether the log lost messages")
 
+// ErrBadRow is a ListErr that stays until somebody repairs the session's row of topics: the store has no
+// such row, or what it holds does not decode.
+var ErrBadRow = errors.New("the store holds no row of topics that can be read")
+
 // Records is the store of the sessions' records. Read answers an Entry with the revision 0 where the
 // store lists none for the session, and Write stores a record in place of the one at revision, 0 for
-// none.
+// none. Writable says without a write whether the login may write the session's record.
 type Records interface {
 	Read(ctx context.Context, sessionID string) (Entry, error)
 	Write(ctx context.Context, record native.Transfer, revision uint64) (uint64, error)
+	Writable(ctx context.Context, sessionID string) error
 }
 
 // OldState is what the listener's path holds of a session. Log is the identity of the log, and First
