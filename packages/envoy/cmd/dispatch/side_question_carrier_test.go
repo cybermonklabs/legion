@@ -116,8 +116,8 @@ func newCarrierRig(t *testing.T) carrierRig {
 			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
 			values ('CARRY-1', 'CARRY', 'glossary', 'glossary.md', 'doc', '{"kind":"user","id":"alice"}') returning id
 		)
-		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
-		select gen_random_uuid(), 'alice', document.id, array['word 1'], $1, $2, true, now() - interval '10 seconds' from document
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, side_question_writer, side_question_text, created_at)
+		select gen_random_uuid(), 'alice', document.id, array['word 1'], $1, $2, true, $1, $2, now() - interval '10 seconds' from document
 		returning id::text`, carriedWriter, carriedQuestion).Scan(&id); err != nil {
 		t.Fatalf("seed the side question: %v", err)
 	}
@@ -238,17 +238,18 @@ func TestTheCarrierLeavesWhatThisReleasesForwardPathLeaves(t *testing.T) {
 	for _, row := range []struct {
 		name        string
 		unavailable bool
+		earlier     bool
 		age         time.Duration
 		refuse      int
 		code        int
 		summary     string
 		want        carriedRow
 	}{
-		{"control: its intent day has ended", true, model.IntentMaxRetryAge + time.Second, 0, 0,
+		{"control: its intent day has ended", true, false, model.IntentMaxRetryAge + time.Second, 0, 0,
 			"carry-side-questions: 0 side questions owed after the way back", carriedRow{Unavailable: true}},
-		{"control: no send of it failed for want of the routine route", false, core.SideQuestionWait + time.Second, 0, 0,
+		{"control: the earlier release wrote it, so it keeps no copy", false, true, core.SideQuestionWait + time.Second, 0, 0,
 			"carry-side-questions: 0 side questions owed after the way back", carriedRow{}},
-		{"control: a listener of this release refuses the classless send", true, time.Hour, http.StatusServiceUnavailable, 3,
+		{"control: a listener of this release refuses the classless send", true, false, time.Hour, http.StatusServiceUnavailable, 3,
 			"carry-side-questions: 1 side questions owed after the way back: delivered 0, kept 0, owed 1, unsent 0",
 			carriedRow{Owed: true, Unavailable: true, Writer: carriedWriter, Question: carriedQuestion}},
 	} {
@@ -260,6 +261,11 @@ func TestTheCarrierLeavesWhatThisReleasesForwardPathLeaves(t *testing.T) {
 			rig.listener.mu.Unlock()
 			if row.unavailable {
 				rig.sendAsThisRelease(t)
+			}
+			if row.earlier {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update definitions set side_question_writer = null, side_question_text = null where id = $1::uuid`, rig.id); err != nil {
+					t.Fatalf("write the question as the earlier release does: %v", err)
+				}
 			}
 			rig.age(t, row.age)
 			rig.lapseAsRelease82(t)
@@ -287,10 +293,10 @@ func TestTheCarrierReplaysNoSideQuestionWhoseDeliveryWasWitnessed(t *testing.T) 
 		want        carriedRow
 	}{
 		{"delivered while the dedicated endpoint served, with no send marked unavailable", false,
-			`update definitions set question_owed = false, side_question_claimed_at = null where id = $1::uuid`,
+			`update definitions set question_owed = false, side_question_claimed_at = null, side_question_writer = null, side_question_text = null where id = $1::uuid`,
 			carriedRow{Writer: carriedWriter, Question: carriedQuestion}},
 		{"delivered by this release's forward path after a send marked it unavailable", true,
-			`update definitions set question_owed = false, side_question_claimed_at = null, side_question_sent_at = now() where id = $1::uuid`,
+			`update definitions set question_owed = false, side_question_claimed_at = null, side_question_sent_at = now(), side_question_writer = null, side_question_text = null where id = $1::uuid`,
 			carriedRow{Unavailable: true, Sent: true, Writer: carriedWriter, Question: carriedQuestion}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -322,8 +328,8 @@ func (r carrierRig) another(t *testing.T) carrierRig {
 	t.Helper()
 	next := r
 	if err := r.database.Pool.QueryRow(t.Context(), `
-		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
-		select gen_random_uuid(), person, artifact_id, array['word 2'], $2, $3, true, now() from definitions where id = $1::uuid
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, side_question_writer, side_question_text, created_at)
+		select gen_random_uuid(), person, artifact_id, array['word 2'], $2, $3, true, $2, $3, now() from definitions where id = $1::uuid
 		returning id::text`, r.id, carriedWriter, carriedQuestion).Scan(&next.id); err != nil {
 		t.Fatalf("seed a second side question: %v", err)
 	}
@@ -463,16 +469,24 @@ func TestTheCarrierDeliversOnceAQuestionThatTCommittedAndNeverTried(t *testing.T
 		t.Fatalf("commit a question whose claimed send never returned: %v", err)
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `
-		update definitions set created_at = now() - interval '1 hour', question_owed = false where id = $1::uuid`, plain.id); err != nil {
+		update definitions set created_at = now() - interval '1 hour', question_owed = false,
+			side_question_writer = null, side_question_text = null where id = $1::uuid`, plain.id); err != nil {
 		t.Fatalf("deliver the plain-path question: %v", err)
+	}
+	var earlier string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
+		select gen_random_uuid(), person, artifact_id, array['word 3'], writer, agent_question, true, now() from definitions where id = $1::uuid
+		returning id::text`, plain.id).Scan(&earlier); err != nil {
+		t.Fatalf("write a question as the earlier release does: %v", err)
 	}
 	rig.lapseAsRelease82(t)
 	code, printed := rig.carry(t)
 	if code != 0 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": delivered\n") {
 		t.Fatalf("the first run exited %d, want 0 with the question T committed and never tried delivered\n%s", code, printed)
 	}
-	if strings.Contains(printed, plain.id) {
-		t.Fatalf("the carrier sent the question T delivered on the plain path\n%s", printed)
+	if strings.Contains(printed, plain.id) || strings.Contains(printed, earlier) {
+		t.Fatalf("the carrier sent the question T delivered on the plain path or the question the earlier release wrote and sends itself\n%s", printed)
 	}
 	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
 		t.Fatalf("the second run exited %d, want 0 with nothing owed: a delivered question is carried once\n%s", code, printed)
