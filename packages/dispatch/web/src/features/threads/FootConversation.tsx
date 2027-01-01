@@ -23,7 +23,9 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
+import { DeletedBody } from "../refs/PostMarks";
 import { PlainText } from "../refs/plain-text";
+import type { PostDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
 import { useFootReplySent } from "./held-foot-context";
@@ -34,6 +36,7 @@ export interface FootReply {
   readonly author: Actor;
   readonly body: string;
   readonly created_at: string;
+  readonly deleted?: PostDeletion | null;
   readonly id: string;
   readonly tree?: DisplayTree | undefined;
 }
@@ -267,14 +270,18 @@ export function FootConversation({
               <span className="font-medium">{mine ? "You" : names.label(newest.author)}</span>{" "}
               <span className={pageQuietText}>{compactAgeWords(newest.created_at)}</span>
               {": "}
-              <PlainText
-                markdown={newest.body}
-                max={240}
-                taskComments={EMPTY_CUT}
-                tree={newest.tree}
-              >
-                {(text) => <span className={fresh ? "font-medium" : ""}>{text ?? ""}</span>}
-              </PlainText>
+              {newest.deleted == null ? (
+                <PlainText
+                  markdown={newest.body}
+                  max={240}
+                  taskComments={EMPTY_CUT}
+                  tree={newest.tree}
+                >
+                  {(text) => <span className={fresh ? "font-medium" : ""}>{text ?? ""}</span>}
+                </PlainText>
+              ) : (
+                <DeletedBody deleted={newest.deleted} />
+              )}
             </span>
           )}
           {fresh ? <UnreadDot /> : null}

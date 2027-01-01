@@ -716,6 +716,32 @@ test("closed, the line reads the newest reply's author, age and start, the unrea
   view.unmount();
 });
 
+test("closed, the line of a deleted newest reply reads the words its turn draws, who deleted it and when, and counts it", () => {
+  sizes.item = 2000;
+  const view = render(
+    <Pane>
+      <FootConversation
+        count={14}
+        newest={{
+          ...NEWEST,
+          body: "",
+          deleted: { at: "2026-09-09T02:05:00Z", by: { id: "bob", kind: "user" } },
+        }}
+        order="oldest"
+        threadId="thread-1"
+        unread={false}
+      >
+        <p>The newest replies</p>
+      </FootConversation>
+    </Pane>
+  );
+  const line = screen.getByRole("button", { expanded: false });
+  expect(line).toHaveTextContent("planner");
+  expect(line.querySelector("[data-post-deleted]")).toHaveTextContent(/^Deleted by bob · /);
+  expect(line.querySelector("[data-foot-line-count] [aria-hidden]")).toHaveTextContent(/^14$/);
+  view.unmount();
+});
+
 function withReplyControls(): ReactNode {
   return (
     <Pane>

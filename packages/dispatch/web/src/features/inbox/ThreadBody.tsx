@@ -630,6 +630,7 @@ function ThreadTurns({
                   author: newest.author,
                   body: newest.body,
                   created_at: newest.created_at,
+                  deleted: newest.deleted,
                   id: newest.id,
                   tree: newest.tree,
                 }}

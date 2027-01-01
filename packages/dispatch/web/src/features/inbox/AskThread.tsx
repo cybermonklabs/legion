@@ -655,6 +655,7 @@ export function AskThread({
               author: newestReply.author,
               body: newestReply.body,
               created_at: newestReply.created_at,
+              deleted: postDeletion(newestReply),
               id: newestReply.id,
               tree: newestReply.body_tree,
             }}
