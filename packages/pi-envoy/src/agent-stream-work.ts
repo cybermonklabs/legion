@@ -463,14 +463,14 @@ export class SessionWork {
       this.#subagents.forget();
     }
     let read: readonly unknown[] | undefined;
-    const readOnce = () => (read ??= branch());
-    const { plan, followed } = this.#latest(readOnce);
+    const entries = () => (read ??= branch());
+    const { plan, followed } = this.#latest(entries);
     if (followed && finished(plan)) this.#clearedPlan = JSON.stringify(plan);
     this.#show(plan);
     const children = fork
       ? undefined
       : this.#attempt("read", () =>
-          this.#subagents.restore(childRecords(readOnce()), this.#deps.agents?.() ?? [])
+          this.#subagents.restore(childRecords(entries()), this.#deps.agents?.() ?? [])
         );
     this.publish(children);
   }
