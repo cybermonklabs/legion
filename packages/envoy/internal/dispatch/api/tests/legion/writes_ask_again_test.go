@@ -24,8 +24,9 @@ import (
 
 type eventfulListener struct {
 	envoy.Directory
-	lock             sync.Mutex
-	atList, atAnswer func()
+	lock                          sync.Mutex
+	unrecorded                    []envoy.Session
+	atList, atFollowers, atAnswer func()
 }
 
 func (listener *eventfulListener) run(event *func()) {
@@ -37,7 +38,13 @@ func (listener *eventfulListener) run(event *func()) {
 func (listener *eventfulListener) Sessions(ctx context.Context) ([]envoy.Session, error) {
 	sessions, err := listener.Directory.Sessions(ctx)
 	listener.run(&listener.atList)
-	return sessions, err
+	return append(sessions, listener.unrecorded...), err
+}
+
+func (listener *eventfulListener) ListInterests(ctx context.Context, subject string) ([]listenerwire.InterestRow, error) {
+	rows, err := listener.Directory.ListInterests(ctx, subject)
+	listener.run(&listener.atFollowers)
+	return rows, err
 }
 
 func (listener *eventfulListener) SessionIncludingStopped(ctx context.Context, session string) (envoy.Session, error) {
@@ -194,4 +201,33 @@ func TestARemovalOfASubscriberAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testi
 			}
 		})
 	}
+}
+
+func TestACheckInAsksForItsSessionAgainAfterTheAnswerOfTheListener(t *testing.T) {
+	t.Parallel()
+	const unrecorded = "session-without-a-record"
+	f, _, _ := newAgainRig(t, &eventfulPodReader{}, nil)
+	f.HiddenNoLonger(t)
+	listener := listenTo(f)
+	listener.unrecorded = []envoy.Session{{SessionID: unrecorded, State: envoy.StateLive}}
+	target := "/api/v2/issues/" + f.Seen.Issue
+	turnOn := func() *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, target,
+			map[string]any{"check_in": map[string]any{"thread_id": f.Seen.Comment, "session_id": unrecorded}}, apitest.SightOutsider)
+	}
+	happened := false
+	listener.atList = func() {
+		makePrivate(t, f, apitest.SightHidden)
+		happened = true
+	}
+	answer := turnOn()
+	if !happened {
+		t.Fatalf("UNKNOWN: PATCH %s did not ask the listener: %d %s", target, answer.Code, answer.Body)
+	}
+	next := turnOn()
+	if next.Code < http.StatusBadRequest || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+		t.Errorf("PATCH %s answers %d %s after the wait, want the refusal that the next one gets: %d %s", target, answer.Code, answer.Body, next.Code, next.Body)
+	}
+	f.HiddenNoLonger(t)
+	apitest.WantStatus(t, "the check-in that the change alone refused", turnOn(), http.StatusOK)
 }

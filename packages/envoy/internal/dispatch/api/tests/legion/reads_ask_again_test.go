@@ -106,7 +106,7 @@ func memberOfAnotherKind(t *testing.T, f *testserver.SightFixture) {
 
 func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
-	const list, bindings, series, replay = "the list of sessions", "the bindings", "the series", "the replay"
+	const list, followers, bindings, series, replay = "the list of sessions", "the followers", "the bindings", "the series", "the replay"
 	const otherKind, otherProject, twoProjects = "the kind", "the project", "two projects"
 	const session, conversation, workedIn, madeRun = "the session", "the project of a conversation", "a project that the session worked in", "the project that made a run"
 	each := "id=" + strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id=")
@@ -130,7 +130,9 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			read{version + "/agents/states?" + each, otherKind, list}, read{version + "/agents/states?" + each, otherProject, list},
 			read{version + "/agents/pods?" + each, otherKind, list}, read{version + "/agents/pods?" + each, otherProject, list},
 			read{version + "/issues/{key}/subscribers", otherKind, bindings}, read{version + "/issues/{key}/subscribers", twoProjects, bindings},
-			read{version + "/artifacts/{id}/subscribers", otherProject, bindings})
+			read{version + "/artifacts/{id}/subscribers", otherProject, bindings},
+			read{version + "/issues/{key}/subscribers", otherKind, followers}, read{version + "/issues/{key}/subscribers", otherProject, followers},
+			read{version + "/artifacts/{id}/subscribers", otherKind, followers}, read{version + "/artifacts/{id}/subscribers", otherProject, followers})
 	}
 	for _, asked := range reads {
 		t.Run(asked.target+", "+asked.change+", "+asked.during, func(t *testing.T) {
@@ -140,6 +142,8 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			source, listener := recordAgainRuns(t, f), listenTo(f)
 			if asked.during == list {
 				*core.RosterCacheTtlForTest(api.ServerRostersForTest(f.Rig.Served)) = 0
+			}
+			if asked.during == list || asked.during == followers {
 				reader.BindingsInMemory, reader.SeriesInMemory = true, true
 			}
 			change, ofSteps := turn, slices.Contains(readsOfConversations, asked.target)
@@ -197,6 +201,8 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			switch asked.during {
 			case list:
 				listener.atList = event
+			case followers:
+				listener.atFollowers = event
 			case bindings:
 				reader.atBindings = event
 			case series:
@@ -240,9 +246,9 @@ func (*ownerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDa
 
 func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 	t.Parallel()
-	for path, more := range map[string]int32{
-		"/api/v1/issues/{key}/subscribers": 1, "/api/v2/issues/{key}/subscribers": 1, "/api/v1/artifacts/{id}/subscribers": 1,
-		"/api/v2/artifacts/{id}/subscribers": 1, readsOfConversations[0]: 3, readsOfConversations[1]: 3,
+	for path, want := range map[string]struct{ always, afterAWait int32 }{
+		"/api/v1/issues/{key}/subscribers": {3, 0}, "/api/v2/issues/{key}/subscribers": {3, 0}, "/api/v1/artifacts/{id}/subscribers": {2, 0},
+		"/api/v2/artifacts/{id}/subscribers": {2, 0}, readsOfConversations[0]: {3, 3}, readsOfConversations[1]: {3, 3},
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
@@ -251,7 +257,6 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 			source := recordAgainRuns(t, f)
 			deps := api.ServerDepsForTest(f.Rig.Served)
 			get("/api/v2/agents")
-			var once int32
 			for _, from := range []struct{ bindingsInMemory, replays bool }{{true, false}, {false, false}, {true, true}, {false, true}} {
 				reader.BindingsInMemory, deps.AgentStream = from.bindingsInMemory, nil
 				if from.replays {
@@ -260,18 +265,15 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 				before := reads.count.Load()
 				get(ofSeen(f, path))
 				got := reads.count.Load() - before
-				if once == 0 {
-					once = got
-				}
-				want := once
+				asks := want.always
 				if !from.bindingsInMemory {
-					want += more
+					asks += want.afterAWait
 				}
-				if from.replays && slices.Contains(readsOfConversations, path) {
-					want += more
+				if from.replays {
+					asks += want.afterAWait
 				}
-				if got == 0 || got != want {
-					t.Errorf("GET %s, bindings from memory %t and a live view to ask %t, asks for its issue or document %d times, want %d", path, from.bindingsInMemory, from.replays, got, want)
+				if got != asks {
+					t.Errorf("GET %s, bindings from memory %t and a live view to ask %t, asks for its issue or document %d times, want %d", path, from.bindingsInMemory, from.replays, got, asks)
 				}
 			}
 		})
