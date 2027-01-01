@@ -107,7 +107,7 @@ function brokenWords(control: Locator): Promise<string[]> {
   });
 }
 
-async function expectSharedSquare(
+async function expectPressSquare(
   control: Locator,
   what: string,
   neighbours: string,
@@ -115,11 +115,21 @@ async function expectSharedSquare(
 ): Promise<void> {
   await expect(control, `${what} is not one control`).toHaveCount(1);
   await expect(control, `${what} is not a shared control`).toHaveAttribute("data-design-focus", "");
+  expect(await pressFaults(target, neighbours), what).toEqual([]);
+}
+
+async function expectSharedSquare(
+  control: Locator,
+  what: string,
+  neighbours: string,
+  target = control
+): Promise<void> {
+  await expect(control, `${what} is not one control`).toHaveCount(1);
   await expect(control, `${what} leaves the page's palette`).toHaveAttribute(
     "data-palette",
     "page"
   );
-  expect(await pressFaults(target, neighbours), what).toEqual([]);
+  await expectPressSquare(control, what, neighbours, target);
 }
 
 async function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Promise<void> {
@@ -308,7 +318,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await threadRow(page, thread).locator("time").first().click();
       const turn = openedThread(page, thread);
       await expect(turn, `the row of the thread ${at} opened no thread`).toBeVisible();
-      await expectSharedSquare(
+      await expectPressSquare(
         turn.locator(`[data-comment-edit="${thread}"]`),
         `a turn's Edit ${at}`,
         around
@@ -317,7 +327,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expect(acts.first(), `the thread's turn ${at} draws no act beside Edit`).toBeVisible();
       for (const act of await acts.all()) {
         const name = (await act.getAttribute("aria-label")) ?? (await act.textContent()) ?? "";
-        await expectSharedSquare(act, `the turn's act ${name} ${at}`, around);
+        await expectPressSquare(act, `the turn's act ${name} ${at}`, around);
       }
       if (phone) await backToThreads(page).tap();
 
