@@ -610,3 +610,31 @@ func LoadIssueForm(ctx context.Context, q core.Queryer, key string, form IssueRo
 	issue.ExternalLinks = links
 	return issue, progress, nil
 }
+
+var IssueRowAdvancesTermsAtCut = PrioritiesLiveAtCutTerm + `,
+		` + issueAdvancesTermsAtCut
+
+var IssueRowStatementsBeforeSharedAncestry = func() map[IssueRowForm]string {
+	const forms = 1 << 4
+	statements := make(map[IssueRowForm]string, forms)
+	for bits := range forms {
+		form := IssueRowForm{Progress: bits&1 != 0, AtCut: bits&2 != 0, Visible: bits&4 != 0, Eligibility: bits&8 != 0}
+		advances, components, progress := IssueAdvancesTerms, core.IssueComponentsTerms, IssueProgressLateral
+		if form.AtCut {
+			advances, components, progress = IssueRowAdvancesTermsAtCut, IssueComponentsTermsAtCut, IssueProgressLateralAtCut
+		}
+		if !form.Progress {
+			progress = ""
+		}
+		extra, viewerParam := "", ""
+		if form.Eligibility {
+			extra = `,
+		       ` + store.IssueUnmetBlockersOf("i.key")
+		}
+		if form.Visible {
+			viewerParam = "$2"
+		}
+		statements[form] = IssueRowSelectForViewer(`select $1::text as key`, extra, `i.key = $1`, advances, components, progress, form.AtCut, viewerParam)
+	}
+	return statements
+}()
