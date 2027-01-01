@@ -1274,8 +1274,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Static OpenAPI declares false; the served document takes the setting before encoding and validator generation.
   The deployment enables it only after every serving replica handles invocations.
 
-- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask or a check result, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
+- A write route that declares `HidesRow`, each one a change of a comment, a message, an ask, a check result or an issue's check-in, answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
   The gates before the handler and the kept answer of an `Idempotency-Key` read that declaration.
+  A repeat reads its caller's access again before it shows a kept answer, because the access the gates read can end before the key's answer is read.
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
@@ -2410,6 +2411,28 @@ The four share one module, which pins their dependency versions, and one image; 
 - Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; the fields it takes are listed in `packages/contracts/scripts/gen-go-daemon-state.ts`, and observations retain their own conversions.
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 
+- A check-in (`internal/dispatch/checkins`) makes its own prompt due to one agent session in one comment thread of an issue, once in each interval it names, after a person turns it on for that thread; nothing turns one on by itself.
+  An issue has at most one check-in that is not removed (`check_ins_one_per_issue`), and any reader of the issue reads it, and a person turns it on, changes it and removes it, at `/api/v2/issues/{key}/check-in`.
+  A move to another thread of the issue removes the old check-in and starts a new one in one write, so the old thread's reminders count for no silence in the new one.
+  A thread whose first comment is deleted takes no answer, so it takes no check-in, and the delete of that comment removes the check-in of its thread in the same write.
+  An older server deletes the comment and leaves the check-in, so after the next upgrade a thread deleted during a rollback keeps its check-in in the state it had, active or paused, until its owner removes it.
+  The session reads its check-ins (`GET /api/v2/agents/{session_id}/check-ins`) and records each due reminder (`POST /api/v2/issues/{key}/check-in/reminders` with its `check_in_id`), which starts the next interval.
+  The session must be able to read the issue to list its check-in or record its reminder.
+  No plugin in this release makes these calls, so no session is reminded by itself.
+  Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
+  Any reader of the issue can read the newest 200 reminders at `GET /api/v2/issues/{key}/check-in/reminders`, where each reminder's `text` holds the person's prompt.
+  The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
+  A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
+  `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
+  A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.
+  A change of a check-in (`check_in.changed`) is quiet: it passes no Notify gate and goes on no subject of the issue, so the issue's route, claimant and subscribers do not get it.
+  The outbox sends it as a direct copy to the session that the check-in names and to the session that it named before, whoever made the change, and the session's plugin starts no turn for it.
+  Two clocks judge a check-in.
+  The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).
+  That offset lives in one Dispatch process, so a test stack that moves it runs one API process.
+  The database's clock orders a reminder against the posts of the thread: a reminder's `inserted_at` and a comment's `created_at` both come from `clock_timestamp()`, so which posts answer a reminder never depends on the check-in clock.
+  The check-in clock gives the length of a silence, which starts at the first unanswered reminder's `recorded_at`, and decides when a check-in is not reminded, a mark that wins over a silence.
+
 ### The NATS account layout
 
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
@@ -3338,7 +3361,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A check that gets no answer keeps the answer of the check before it.
 
 - An events view sends an event only to a reader who sees the event's project and that of its second issue (`contracts.DispatchSecondIssueField`), which needs no statement.
-  A `step.recorded` and a `plan.recorded` need one, also while everything is public, because they go by the record that they name, and a step goes also by the projects that its writers name.
+  A `step.recorded`, a `plan.recorded` and a `check_in.reminded` need one, also while everything is public, because they go by the record that they name.
+  A step goes also by the projects that its writers name.
   An event of a direct conversation goes by all parties of its post, a message or a comment, as the stored post does (`access.PartyClause`), so a post whose parties are not stored reaches nobody while a project is private.
   Only `message.created`, `message.answered`, `message.edited` and `message.deleted` say what the message is; every other event of a message says what became of it and also has to pass by the parties of its conversation (`access.DirectEventClause`), so an agent that wrote to an agent it may not see learns nothing of what became of its message.
   One that says what became of a delivery to a role (`contracts.DispatchReceiptEventTypes`) needs a reader who sees each project that the role's name gives (`access.ReadsDelivery`), because it tells whether anybody holds the role; the session that the delivery reached reads its own.

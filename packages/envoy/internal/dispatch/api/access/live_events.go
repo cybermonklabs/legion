@@ -358,7 +358,8 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		switch {
 		case sight == eventHidden:
 			hidden = append(hidden, event.ID)
-		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && core.DirectConversationEvent(event):
+		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), event.Type == model.CheckInReminded,
+			personJudged && core.DirectConversationEvent(event):
 			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
 		}
 	}
