@@ -42,7 +42,8 @@ with recursive threads (id, head, session) as (
   union all
   select sent.id, threads.head, threads.session from threads join public.messages sent on sent.in_reply_to = threads.id
 ), posts as (
-  select rule.place, rule.reason, array_agg(sent.id) filter (where rule.differs) as ids
+  select rule.place, rule.reason, array_agg(sent.id) filter (where rule.differs) as ids,
+    rule.reason <> 'facts' or coalesce(bool_and(state.has_facts), true) as sees
   from public.messages sent
   left join public.comments post on post.id = sent.id
   left join threads on threads.id = sent.id
@@ -50,8 +51,10 @@ with recursive threads (id, head, session) as (
     coalesce(post.edited_at > coalesce(sent.edited_at, '-infinity'), false) as edited_later,
     post.deleted_at is not null and sent.deleted_at is null as deleted_later,
     sent.in_reply_to is not null and sent.author ->> 'kind' = 'session' as is_answer,
-    sent.project_key is null and sent.owner is null or sent.target_project_keys is null as waits
+    sent.project_key is null and sent.owner is null or sent.target_project_keys is null as waits,
+    (select exists (select from pg_attribute where attrelid = 'public.comments'::regclass and attname = 'writer_recorded')) as has_facts
   ) state
+  cross join lateral jsonb_populate_record(null::public.messages, case when post.direct_session_id is not null then to_jsonb(post) end) fact
   cross join lateral (values
     (1, 'no comment', post.id is null),
     (2, 'author', post.author is distinct from sent.author),
@@ -71,20 +74,20 @@ with recursive threads (id, head, session) as (
         or not state.is_answer and sent.target is distinct from 'session:' || post.direct_session_id)),
     (10, 'broadcast', (post.broadcast_id, post.broadcast_position) is distinct from (sent.broadcast_id, sent.broadcast_position)),
     (11, 'quote', (post.replies_to_quote, post.replies_to_occurrence) is distinct from (sent.replies_to_quote, sent.replies_to_occurrence)),
-    (12, 'facts', post.direct_session_id is not null and case when state.waits then
+    (12, 'facts', state.has_facts and post.direct_session_id is not null and case when state.waits then
         sent.writer_project_known is not null
-          and (post.writer_project, post.writer_person, post.writer_project_known)
+          and (fact.writer_project, fact.writer_person, fact.writer_project_known)
             is distinct from (sent.writer_project, sent.writer_person, sent.writer_project_known)
-        or sent.writer_recorded is not null and post.writer_recorded is distinct from sent.writer_recorded
+        or sent.writer_recorded is not null and fact.writer_recorded is distinct from sent.writer_recorded
         or (sent.writer_origin in ('unseen-session', 'absent-session')
             or sent.writer_origin in ('conversation', 'missing-project') and sent.writer_project is not null)
-          and post.writer_origin is distinct from sent.writer_origin
+          and fact.writer_origin is distinct from sent.writer_origin
         or sent.recipient_decided is not null
-          and (post.recipient_project, post.recipient_person, post.recipient_decided)
+          and (fact.recipient_project, fact.recipient_person, fact.recipient_decided)
             is distinct from (sent.recipient_project, sent.recipient_person, sent.recipient_decided)
       else
-        (post.writer_project, post.writer_person, post.writer_recorded, post.writer_project_known, post.writer_origin,
-            post.recipient_project, post.recipient_person, post.recipient_decided)
+        (fact.writer_project, fact.writer_person, fact.writer_recorded, fact.writer_project_known, fact.writer_origin,
+            fact.recipient_project, fact.recipient_person, fact.recipient_decided)
           is distinct from (sent.writer_project, sent.writer_person, sent.writer_recorded, sent.writer_project_known, sent.writer_origin,
             sent.recipient_project, sent.recipient_person, sent.recipient_decided)
       end)
@@ -94,7 +97,7 @@ with recursive threads (id, head, session) as (
 )
 select line.name, line.value
 from posts cross join lateral (
-  select 'differences, ' || posts.reason as name, coalesce(cardinality(posts.ids), 0)::text as value, 0 as part
+  select 'differences, ' || posts.reason as name, case when posts.sees then coalesce(cardinality(posts.ids), 0)::text else 'not seen' end as value, 0 as part
   union all
   select 'difference, ' || posts.reason, unnest(posts.ids)::text, 1
 ) line

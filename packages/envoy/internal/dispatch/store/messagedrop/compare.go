@@ -17,8 +17,9 @@ import (
 //
 // It begins no transaction and sets no limit. So whoever runs the file with psql gives it one transaction, at repeatable read and
 // read only, sets a statement_timeout, runs refusals.sql before it, and sets VERBOSITY to sqlstate, since an error of Postgres can
-// quote a row. The first statement fails where a read rule hides a row of a table that the script reads from the login. Two things a
-// login can lack without that: the rows of going_request_posts, and the column send_request_key. Their lines then say "not seen".
+// quote a row. The first statement fails where a read rule hides a row of a table that the script reads from the login. Three things
+// can be out of its sight without that, and their lines then say "not seen": the rows of going_request_posts, the column
+// send_request_key, and the facts about writers and recipients on a database whose comments have no columns for them yet.
 //
 // The lines up to "compared" are the comparison. What follows is what else the message tables wait for, up to the line "ended".
 //
@@ -55,7 +56,7 @@ func Compare(ctx context.Context, tx pgx.Tx) (Comparison, error) {
 				return read, nil
 			}
 			if line.Value == notSeen {
-				return Comparison{}, fmt.Errorf("statement %d of the comparison of the messages: this login does not see what it reads (%s)", index+1, line.Name)
+				return Comparison{}, fmt.Errorf("statement %d of the comparison of the messages: %s: %s", index+1, line.Name, line.Value)
 			}
 			if reason, differs := strings.CutPrefix(line.Name, differenceLine); differs {
 				read.Differences = append(read.Differences, Difference{Message: line.Value, Reason: reason})
