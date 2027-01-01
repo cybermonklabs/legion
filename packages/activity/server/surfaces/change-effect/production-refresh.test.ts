@@ -62,13 +62,14 @@ function store(answers: Answers): StoreReader {
   };
 }
 
-const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false): Answers => {
+// Each delivery is received at the refresh's own cut, so it is in that refresh's heads window.
+const refreshAnswers = (heads: string[], targets: string[] = []): Answers => {
   const rows = (revisions: string[]) => (params: Params) =>
     revisions.map((revision) => ({
       repository: "example/project",
       fact: `delivery-${revision}`,
       revision,
-      received_ms: String(leaving ? params.recentFrom : params.to),
+      received_ms: String(params.to),
       windowed: 0,
     }));
   return { heads: rows(heads), "run-heads": [], targets: rows(targets) };
@@ -77,7 +78,8 @@ const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false
 async function productionRefresh(
   repo: { root: string; remote: string; path: string },
   database: string,
-  answers: Answers
+  answers: Answers,
+  observedAt = 3
 ) {
   const gitconfig = join(repo.root, "redirect.gitconfig");
   // insteadOf sends the GitHub address to the local repository; with it missing, HTTPS is
@@ -109,7 +111,7 @@ async function productionRefresh(
   try {
     const model = openModel(database, migrations);
     const steps = refresh(store(answers));
-    await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, steps);
+    await model.refresh(empty, { from: 1, to: 2, observedAt }, signal, steps);
     return model;
   } finally {
     apply(saved);
@@ -273,7 +275,13 @@ test(
     useRowGuard(gitRowGuardMs);
     const repo = await origin(await temp());
     const database = join(await temp(), "activity.sqlite");
-    (await productionRefresh(repo, database, refreshAnswers([repo.merged], [], true))).close();
+    // The first refresh stores the old head's position. The later refreshes cut more than sixteen
+    // days after its delivery, so they ask about it only when it is delivered again.
+    const later = 17 * 24 * 3_600_000;
+    let model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
+    let view = mirrorReader(model.db)("example/project", repo.second, [repo.merged]);
+    expect(view?.heads.get(repo.merged)).toMatchObject({ contained: 3, checked: 3, current: true });
+    model.close();
     // main is rewritten to a history that shares no commit with the old one.
     const rewritten = "refs/heads/rewritten";
     const [, newSecond, , newTip] = await repo.importCommits(
@@ -292,14 +300,16 @@ test(
       landed: null,
     };
 
-    let model = await productionRefresh(repo, database, refreshAnswers([newTip]));
-    let view = mirrorReader(model.db)("example/project", newSecond, [repo.merged, newTip]);
+    model = await productionRefresh(repo, database, refreshAnswers([newTip]), later);
+    view = mirrorReader(model.db)("example/project", newSecond, [repo.merged, newTip]);
+    // The stored position no longer names the same commits.
+    expect(view?.heads.get(repo.merged)).toMatchObject({ contained: 3, current: false });
     expect(place(repo.merged, change, view)).toBe("unknown");
     expect(place(newTip, change, view)).toBe("contains");
     model.close();
 
     // Asked again, the old head is placed against the new history.
-    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
+    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]), later + 1);
     view = mirrorReader(model.db)("example/project", newSecond, [repo.merged]);
     expect(place(repo.merged, change, view)).toBe("lacks");
     model.close();
