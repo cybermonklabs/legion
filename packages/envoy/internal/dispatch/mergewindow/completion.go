@@ -44,6 +44,7 @@ type completionIndex struct {
 	firstSeats []bool
 	underCap   bool
 	unplaced   []int
+	open       map[landingChange][]question
 }
 
 func (w *window) stackFact(i int) bool {
@@ -330,7 +331,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 		}
 	}
 	addHead = func(head string) {
-		if visited[head] {
+		if visited[head] || len(facts) > maxCompletionFacts {
 			return
 		}
 		visited[head] = true
@@ -341,6 +342,15 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	}
 	for _, i := range members {
 		addRun(i)
+		below := ""
+		for _, layer := range w.chain[i] {
+			head := w.prs[layer].Head
+			for _, q := range x.open[landingChange{below, head}] {
+				name := fmt.Sprintf("the conflict of #%d with #%d", w.prs[q.x].Number, w.prs[q.q].Number)
+				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", q.x)
+			}
+			below = head
+		}
 	}
 	if w.s.QueueCap > 0 {
 		for _, i := range members {
@@ -629,7 +639,8 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 		}
 	}
 	touched := func(i int) bool {
-		return changed[i] || slices.ContainsFunc(x.lenders[i], func(l int) bool { return changed[l] })
+		return changed[i] || slices.ContainsFunc(x.lenders[i], func(l int) bool { return changed[l] }) ||
+			slices.ContainsFunc(w.sources[i].holds, func(s int) bool { return changed[s] })
 	}
 	affected := func(i int) bool {
 		if touched(i) || slices.ContainsFunc(w.chain[i], touched) ||
@@ -877,12 +888,31 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	}
 	passIncomplete := false
 	for _, qs := range x.questions {
-		if slices.ContainsFunc(qs, func(q question) bool { return !q.noHead && !answered(a[q.key]) }) {
+		for _, q := range qs {
+			if q.noHead || answered(a[q.key]) {
+				continue
+			}
 			passIncomplete = true
-			break
+			if staleStack(a[q.key]) {
+				continue
+			}
+			if x.open == nil {
+				x.open = make(map[landingChange][]question)
+			}
+			landing := landingChange{q.key.Below, q.key.Head}
+			if !slices.ContainsFunc(x.open[landing], func(o question) bool { return o.key == q.key }) {
+				x.open[landing] = append(x.open[landing], q)
+			}
 		}
 	}
+	unstable := false
+	for i := range w.prs {
+		unstable = unstable || w.unstable(i)
+	}
 	for k := range judged {
+		if !passIncomplete && !unstable {
+			break
+		}
 		h := &judged[k]
 		if h.queued >= 0 || h.kept {
 			continue
@@ -952,7 +982,8 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 					asked = w.replayAsked(x, i, inputs, worlds, held[:len(worlds)])
 					for _, name := range original.unread.names {
 						number, possible := original.asked[name]
-						if possible && !slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
+						if q := w.byNumber(number); possible && q >= 0 && w.prs[q].Head == "" &&
+							!slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
 							asked = recordAsked(asked, number, name)
 							note := original.unread.notes[name]
 							unread.add(name, note.cause, note.pull)

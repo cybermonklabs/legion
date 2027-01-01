@@ -233,6 +233,7 @@ So an unread fact that decides whether the cap frees a layer also decides the ve
 The replay tries the facts of each pull request at a head that may take a place before this one, those of the layers below them, and the unread rank of a queued layer that lends such a head its rank.
 While places are short, the cap ranks a head where no pull request has priority after the heads with one that can enter: its success would let it in as soon as it turns ready, ahead of a ready one that waits.
 One check frees every pull request at its head, so a head needs a place for each one that the check would free, unless no place is taken yet.
+A pull request whose trunk is another branch takes no place, since it does not enter the default branch's merge queue.
 A passing verdict for another pull request at the same head does not show that a pull request's own stack is current, or that its queue place was read under strict head checks.
 A pull request missing either can keep its own verdict.
 While that verdict fails the head's check, the cap usually gives the head no place, since the cap cannot free a head that its own check holds.
@@ -260,6 +261,7 @@ The title shows a changed file's path in double quotes, escaped as Go quotes a s
 
 GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved.
 When the window confirms that conflict but still lacks facts about a peer, it can describe the base conflict in the check title.
+The worker's answer that a landing conflicts with the default branch counts for each pull request with that landing, whichever pull request's question carried it, so while that answer is missing the replay of unread facts tries it for each of them.
 The check reports `action_required` for the unread judgment, which the queue cap and the replay of unread facts also treat as unread.
 On a public repository, issue-link advice must read the same for a pull request of a private project's issue whose rank is read as for one with no issue, because the check is public.
 
