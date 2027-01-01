@@ -1004,6 +1004,7 @@ It ends the other tries of its read all the same, so the page of an older one co
 The host gets these gaps also before the first page, and the receipt for the saved ones names nothing beside them, under the mailbox and the log of that page.
 The place of a handled copy still waits for the first page, or the service could not see that it passes a copy which was hidden until then.
 An ordinary page shows itself which gaps are left, so from then on they go with the other receipts.
+Where such a page has come before the full one, only a gap that no receipt has named yet goes alone, and its repeat goes with the others: a gap that is saved meanwhile would else wait for the pause of that repeat.
 Once another mailbox is the present one they wait for its first page, and then go with its receipts.
 An own loss on a flagged page has `followsSlept` unless this connection's sign-in is stored and no recovery is open: until then the topics of the host's record may have collected no mail.
 After a recovery one read is owed until its page has come, also where nothing is unread: that page alone can show that no gap is left, and a quiet session gets no other occasion for it.
