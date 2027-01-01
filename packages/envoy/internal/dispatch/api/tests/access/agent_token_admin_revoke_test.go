@@ -198,14 +198,6 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 			apitest.WantAccess(t, "the token's next request", whoami(t, own.Token), http.StatusUnauthorized, apicode.TokenRevoked)
 		})
 	}
-	t.Run("a token that lists a project revokes none of its owner's that lists no project", func(t *testing.T) {
-		for _, person := range []string{apitest.AccessFull, apitest.AccessAdmin} {
-			wider := mint(t, person, nil, model.ScopePerson)
-			apitest.WantAccess(t, person+"'s revoke", personToken(person, []string{"LISTED"}, model.ScopePerson, model.ScopeApprove)(t, wider.ID),
-				http.StatusNotFound, apicode.AgentTokenNotFound)
-			apitest.WantAccess(t, "the wider token after it", whoami(t, wider.Token), http.StatusOK, apicode.Code{})
-		}
-	})
 
 	t.Run("a saved revoke is authorized on each server", func(t *testing.T) {
 		other, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: f.Database, Admins: []string{apitest.AccessOwner}})
@@ -356,6 +348,48 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 		f.MakeRestricted(t, apitest.AccessAdmin)
 		refuses(t, atABrowser, http.StatusNotFound, apicode.AgentTokenNotFound)
 	})
+}
+
+func TestATokenRevokesItsPersonsTokensWithinItsReach(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Admins: []string{apitest.AccessAdmin}})
+	f := testserver.PersonalTokenRig{AccessFixture: testserver.AccessFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}}
+	people := []string{apitest.AccessFull, apitest.AccessAdmin}
+	for _, person := range append([]string{apitest.AccessOwner}, people...) {
+		testserver.SeedMember(t, f.Database, f.Deps, person, "full", "")
+	}
+	f.Project(t, "LISTED")
+	f.Project(t, "HIDDEN")
+	f.MakePrivate(t, "HIDDEN")
+	for _, person := range people {
+		f.Admit(t, "HIDDEN", person)
+	}
+	for _, person := range people {
+		t.Run(person, func(t *testing.T) {
+			mint := func(name string, projects ...string) apitest.AgentTokenResponse {
+				t.Helper()
+				body := map[string]any{"name": name, "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": projects}
+				minted := f.Send(t, http.MethodPost, "/api/v2/me/agent-tokens", body, person)
+				apitest.RequireTaken(t, person+" mints "+name, minted, http.StatusCreated)
+				return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
+			}
+			ends := func(id string) string { return "/api/v2/tokens/" + id }
+			uses := func(token string) *httptest.ResponseRecorder {
+				return apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			}
+			listing := mint("lists LISTED", "LISTED")
+			for _, within := range []apitest.AgentTokenResponse{mint("lists LISTED too", "LISTED"), mint("lists no project")} {
+				apitest.WantAccess(t, "the revoke of the token that "+within.Name,
+					apitest.AgentRequest(t, f.Handler, http.MethodDelete, ends(within.ID), nil, listing.Token), http.StatusNoContent, apicode.Code{})
+				apitest.WantAccess(t, "the token that "+within.Name+" after it", uses(within.Token), http.StatusUnauthorized, apicode.TokenRevoked)
+			}
+			beyond := mint("lists HIDDEN", "HIDDEN")
+			apitest.WantAccess(t, "the revoke of the token that lists a private project",
+				apitest.AgentRequest(t, f.Handler, http.MethodDelete, ends(beyond.ID), nil, listing.Token), http.StatusNotFound, apicode.AgentTokenNotFound)
+			apitest.WantAccess(t, "that token after it", uses(beyond.Token), http.StatusOK, apicode.Code{})
+			apitest.WantAccess(t, "its person's revoke of it at a browser", f.Send(t, http.MethodDelete, ends(beyond.ID), nil, person), http.StatusNoContent, apicode.Code{})
+		})
+	}
 }
 
 func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testing.T) {
