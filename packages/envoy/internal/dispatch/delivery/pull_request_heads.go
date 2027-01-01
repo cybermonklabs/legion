@@ -989,12 +989,17 @@ var followHeadIssue = `
 		` + followedHeadJoin("stored") + `
 		where lower(stored.repo) = lower($1) and stored.number = $2 and h.repo = $1
 			and stored.issue_key is distinct from $3::text
-	)` + rowsAheadOfDeliveries + `
+	)` + rowsAheadOfDeliveries + `, held as materialized (
+		select d.repo, d.number from delivery_pull_requests d
+		join moved on d.repo = moved.repo and d.number = moved.number
+		where (select count(*) from runs) is not null
+		order by d.repo collate "C", d.number for no key update of d
+	)
 	update delivery_pull_requests pr
 	set issue_key = $3::text, attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
 		updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
-	from moved, (select count(*) from runs) held
-	where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`
+	from held
+	where pr.repo = held.repo and pr.number = held.number and pr.issue_key is distinct from $3::text`
 
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
