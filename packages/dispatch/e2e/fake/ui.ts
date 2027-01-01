@@ -156,7 +156,7 @@ process.stdout.write(
     "",
     `ui: ready in ${seconds(began)} (API types ${typesAt})`,
     `ui: open ${pageUrl}${start}`,
-    `ui: what the fake could not answer, or answered off the API contract: ${fakeUrl}/__fake/report`,
+    `ui: what the fake could not answer, answered off the API contract, or hides behind another endpoint: ${fakeUrl}/__fake/report`,
     `ui: make answers wait or refuse them: curl -X POST -H 'content-type: application/json' ${fakeUrl}${ANSWER_RULES_PATH} -d '${RULE_EXAMPLE}'`,
     `    ("refuse": {"status": 409, "code": "CONFLICT", "error": "..."} refuses; DELETE removes every rule)`,
     "",

@@ -180,6 +180,7 @@ export function SendToAgentSaid({ issue, state }: SendToAgentSaidProps): ReactNo
       <p className={barNoteClassName} data-testid="search-send-to-agent-said" role="alert">
         {stoppedWriteNote(`your message to the agent on ${issue}`, "sent", {
           anew: "Pressing Send this to the agent again sends it as a new message.",
+          stopped: state.stopped,
         })}
       </p>
     );

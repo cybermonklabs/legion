@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  After `ci-lane serve`, Dispatch's reads write only its own CI record. The merge window's
+  readiness reader now compares GitHub's rollup with that record too: a required check run it
+  holds that the rollup does not show yet keeps the head's checks unread, as a run in the
+  listener's record already did. A write of Dispatch's record while the reader stores an
+  observation keeps that observation from counting as read.
+time: 2026-12-31T03:17:41Z
+custom:
+    Issue: INFRA-7964

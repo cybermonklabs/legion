@@ -35,9 +35,11 @@ import {
   segmentsOf,
   taken,
 } from "./endpoint";
+import { hiddenEndpoints } from "./hidden";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo } from "./live";
 import { fingerprint, keyOf, mountedRoute, RequestKeys, storedAnswer } from "./request-keys";
+import { missingHeader } from "./required-headers";
 import { canonicalLogin, person, type World } from "./world";
 
 export interface FakeOptions {
@@ -48,11 +50,13 @@ export interface FakeOptions {
   readonly log?: (line: string) => void;
   readonly token?: string;
   readonly sleep?: (ms: number) => Promise<void>;
+  readonly scenario?: string;
 }
 
 export interface Fake {
   readonly url: string;
   readonly unanswered: readonly string[];
+  readonly hidden: readonly string[];
   readonly offContract: readonly string[];
   readonly checked: () => number;
   stop(): Promise<void>;
@@ -346,6 +350,8 @@ export function startFake(options: FakeOptions): Fake {
   const unanswered: string[] = [];
   const offContractAnswers: string[] = [];
   let checked = 0;
+  const hidden = hiddenEndpoints(options.endpoints, options.scenario);
+  for (const line of hidden) log(`fake: hidden endpoint ${line}`);
   const worlds = new Map<string, World>();
   const rules = new AnswerRules();
   const keys = new RequestKeys<Sending>((kept) => storedAnswer(kept.status, codeOf(kept.body)));
@@ -423,6 +429,8 @@ export function startFake(options: FakeOptions): Fake {
       );
       if (off !== undefined) note(offContractAnswers, "off contract", off);
     }
+    const lacking = missingHeader(request.method, path, sending.status, response.headers);
+    if (lacking !== undefined) note(offContractAnswers, "off contract", lacking);
     return response;
   }
 
@@ -577,7 +585,10 @@ export function startFake(options: FakeOptions): Fake {
       if (request.method === "GET" && url.pathname === "/__fake/report") {
         const headers =
           options.token === undefined ? undefined : { [FAKE_TOKEN_HEADER]: options.token };
-        return Response.json({ checked, offContract: offContractAnswers, unanswered }, { headers });
+        return Response.json(
+          { checked, hidden, offContract: offContractAnswers, unanswered },
+          { headers }
+        );
       }
       const method = endpointMethod(request, path);
       const body = Object.hasOwn(SAFE_METHODS, request.method)
@@ -657,6 +668,7 @@ export function startFake(options: FakeOptions): Fake {
 
   return {
     checked: () => checked,
+    hidden,
     offContract: offContractAnswers,
     unanswered,
     url: `http://${hostname}:${server.port}`,

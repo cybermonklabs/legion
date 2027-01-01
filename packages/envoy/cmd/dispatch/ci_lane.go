@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -39,8 +40,9 @@ serve switches CI evidence and stops the legacy CI reconcile, once the full back
 has read the head of every open pull request.
 Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
 loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
-repair reader. Keep ENVOY_CI_VERIFY on at every listener, and turn it on where it is off: the loop
-that answers it runs in both modes. Before a roll back to an older release, run legacy.
+repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
+Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
+modes. Before a roll back to an older release, run legacy.
 legacy restores the legacy readers and the CI reconcile without suspending copying or intake.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
@@ -52,10 +54,10 @@ const ciLaneWait = 2 * time.Minute
 const ciLanePoll = 200 * time.Millisecond
 
 func ciLane(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCILane(ctx, args, env, os.Stdin, out, errOut, ciLaneHooks{})
+	return runCILane(ctx, args, env, os.Stdin, out, errOut, ciLaneHooks{}, nil)
 }
 
-func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks) int {
+func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks, natsLog *slog.Logger) int {
 	if len(args) == 0 {
 		fmt.Fprint(errOut, ciLaneUsage)
 		return 2
@@ -64,7 +66,7 @@ func runCILane(ctx context.Context, args []string, env settingValues, stdin io.R
 	case "status":
 		return ciLaneStatus(ctx, args[1:], env, out, errOut)
 	case contracts.LaneSuspend, contracts.LaneActivate:
-		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, hooks)
+		return ciLaneControl(ctx, args[0], args[1:], env, stdin, out, errOut, hooks, natsLog)
 	case "serve", "legacy":
 		return ciLaneServing(ctx, args[0], args[1:], env, out, errOut)
 	}
@@ -196,7 +198,7 @@ func (r laneReport) done(code int, format string, args ...any) int {
 	return code
 }
 
-func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks) int {
+func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
@@ -270,7 +272,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch-ci-lane"))
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch-ci-lane"), bus.WithLogger(natsLog))
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: connect NATS: %v\n", op, err)
 		return 1

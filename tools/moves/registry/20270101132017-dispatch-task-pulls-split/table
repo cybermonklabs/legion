@@ -1,0 +1,44 @@
+# The parts of packages/envoy/internal/dispatch/workflowstore/task_pull_evidence.go: one line per declaration
+# and per spec of a parenthesized var or const block, in file order: <part file> <start>.
+# - stays in the file: the reads of an issue's pull requests and their queries.
+task_pull_head.go TaskPullHead
+task_pull_head.go TaskPullHead.Identified
+task_pull_head.go TaskPullBinding
+task_pull_head.go TaskBoundPullIdentity
+task_pull_head.go ReadTaskPullHead
+task_pull_head.go ReadTaskPullHeadForPull
+task_pull_head.go readIdentifiedTaskPullHead
+task_pull_head.go taskPullSupersededByIncomplete
+task_pull_head.go taskPullHeadFields
+task_pull_head.go taskPullHeadIdentityFields
+task_pull_head.go scanTaskPullHead
+task_opening_reference.go ReadOpeningGitHubReference
+task_opening_reference.go readOpeningGitHubReference
+task_opening_reference.go nativeGitHubOpening
+task_opening_reference.go TaskWorkflow.taskOpeningReference
+task_opening_reference.go TaskWorkflow.TaskOpeningPull
+task_opening_reference.go TaskWorkflow.checkOnlyDefaultPlan
+task_opening_reference.go TaskWorkflow.OpeningTaskPull
+- TaskWorkflow.readTaskPulls
+- TaskWorkflow.readOtherPullObservations
+- TaskWorkflow.readOpenPullsForClose
+- openPullsForCloseQuery
+task_pull_readiness.go taskPullWindowReadiness
+task_pull_readiness.go taskPullReviewPolicy
+task_pull_readiness.go taskPullCheck
+task_pull_readiness.go taskPullWindowReadiness.forPull
+task_pull_readiness.go taskPullWindowReadiness.reviewPolicyMet
+task_pull_readiness.go taskPullWindowReadiness.requiredChecksEnded
+task_pull_readiness.go taskPullWindowReadiness.unfinishedRequiredChecks
+task_pull_readiness.go requiredCheckEnded
+- taskPullUnownedJoin
+- taskPullApprovalHeldAtMerge
+- taskPullEvidenceQuery
+- taskPullOtherObservationsQuery
+- TaskWorkflow.HasJoinedApproval
+- TaskWorkflow.JoinedDeliveryOwed
+task_legacy_pulls.go TaskWorkflow.readLegacyTaskPulls
+task_legacy_pulls.go TaskWorkflow.UndeliveredPositionalMerges
+task_legacy_pulls.go LegacyMergedPull
+task_legacy_pulls.go TaskWorkflow.ReadLegacyMergedPulls
+task_legacy_pulls.go mergeTaskPullIdentity

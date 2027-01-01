@@ -27,6 +27,7 @@ try {
   fake = startFake({
     endpoints: scenario.endpoints,
     port: Number(values.port),
+    scenario: values.scenario,
     token: process.env[FAKE_TOKEN_ENV],
     world: scenario.world,
   });

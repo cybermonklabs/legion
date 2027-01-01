@@ -196,7 +196,7 @@ func (stream *IssueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	}
 	size = min(size, len(stream.keys))
 	clear(stream.issues[:cap(stream.issues)])
-	stream.keyed, stream.read, stream.keys = newIssueRun(stream.keys[:size:size]), 0, stream.keys[size:]
+	stream.keyed, stream.read, stream.keys = newIssueRun(ctx, stream.keys[:size:size]), 0, stream.keys[size:]
 	return nil
 }
 
