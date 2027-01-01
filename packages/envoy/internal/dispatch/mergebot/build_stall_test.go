@@ -352,3 +352,20 @@ func TestMergeBotBuildStallLetsAHealthyReplicaClaimTheStagingStep(t *testing.T) 
 		})
 	}
 }
+
+// The longer wait for the staging step belongs to the build staging that the bot could not read: a
+// bot whose failed passes ended its staging stalled claims the next step at the staging interval.
+func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	store := r.sentStall()
+	b := r.replica(store, nil)
+	r.stallPasses(StagingStallAfter-2*time.Minute, []*Bot{b}, b)
+	r.now = r.now.Add(2 * time.Minute)
+	requireOneBuildStall(t, store, r.stallPass(b), "30 minutes after the send")
+	store.claimedAt = r.now
+	r.now = r.now.Add(StagingInterval)
+	if claimed, err := b.claimStagingStep(t.Context(), r.s.Repo); err != nil || !claimed {
+		t.Fatalf("the staging interval after the stall, the bot's claim gave %t, %v; want the step", claimed, err)
+	}
+}

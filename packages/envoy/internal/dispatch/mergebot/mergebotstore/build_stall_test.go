@@ -201,6 +201,22 @@ func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 	}
 }
 
+// stalledEnd is what a stalled end gave.
+type stalledEnd struct {
+	ended bool
+	err   error
+}
+
+// endStalled ends g stalled from judged in a goroutine, and gives what the end gave.
+func endStalled(ctx context.Context, s *mergebotstore.Store, g, judged mergebot.Staging) <-chan stalledEnd {
+	ends := make(chan stalledEnd, 1)
+	go func() {
+		ended, err := s.EndStalledStaging(ctx, g.Repo, g.ID, judged.Progress(), buildStallReason, mergebot.ModeLand, nil)
+		ends <- stalledEnd{ended, err}
+	}()
+	return ends
+}
+
 // returnsOrWaits waits until done gives a value, or a backend of the test's database waits for a
 // lock in a statement that starts like statement, and gives done's value and whether it gave one.
 func returnsOrWaits[T any](t *testing.T, p *store.Pool, done <-chan T, statement string) (T, bool) {
@@ -305,15 +321,7 @@ func TestAJobStartHoldsTheStagingRowUntilItsWriteCommits(t *testing.T) {
 			if err, returned := returnsOrWaits(t, p, appended, "insert into merge_bot_build_journal"); returned {
 				t.Fatalf("while the journal was locked, the %s's write returned (%v); want a wait", tc.kind, err)
 			}
-			type end struct {
-				ended bool
-				err   error
-			}
-			ends := make(chan end, 1)
-			go func() {
-				ended, err := s.EndStalledStaging(ctx, g.Repo, g.ID, judged.Progress(), buildStallReason, mergebot.ModeLand, nil)
-				ends <- end{ended, err}
-			}()
+			ends := endStalled(ctx, s, g, judged)
 			got, returned := returnsOrWaits(t, p, ends, "select ended_at from merge_bot_stagings")
 			if returned == tc.holds {
 				t.Fatalf("while the %s's write waited, the stalled end returned %t (%+v); want a wait %t", tc.kind, returned, got, tc.holds)
@@ -331,5 +339,70 @@ func TestAJobStartHoldsTheStagingRowUntilItsWriteCommits(t *testing.T) {
 				t.Fatalf("the stalled end gave %+v after the %s's write; want ended %t", got, tc.kind, !tc.holds)
 			}
 		})
+	}
+}
+
+// A good read's stamp holds the staging's row until its write commits, so a stalled end that comes
+// between the stamp's wait for the row and its write waits for the write, and then refuses.
+//
+//nolint:paralleltest // it asks pg_stat_activity for the backend that waits, which a parallel test's waits would blur.
+func TestAStalledEndWaitsForAStampThatHoldsTheStagingRow(t *testing.T) {
+	s, p, g := sentBuildStaging(t)
+	ctx := t.Context()
+	judged := inFlight(t, s, g.Repo)
+	// A lock of the pushes holds the stamp's write after the stamp took the staging's row.
+	pushes, err := p.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pushes.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := pushes.Exec(ctx, `lock table merge_bot_staging_pushes in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	stamped := make(chan error, 1)
+	go func() { stamped <- s.RecordBuildRead(ctx, g.Repo, g.ID, 1) }()
+	if err, returned := returnsOrWaits(t, p, stamped, "update merge_bot_staging_pushes"); returned {
+		t.Fatalf("while the pushes were locked, the stamp's write returned (%v); want a wait", err)
+	}
+	ends := endStalled(ctx, s, g, judged)
+	if got, returned := returnsOrWaits(t, p, ends, "select ended_at from merge_bot_stagings"); returned {
+		t.Fatalf("while the stamp's write waited, the stalled end returned %+v; want a wait", got)
+	}
+	if err := pushes.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stamped; err != nil {
+		t.Fatalf("the stamp gave %v once the pushes were free", err)
+	}
+	if got := <-ends; got.err != nil || got.ended {
+		t.Fatalf("the stalled end gave %+v after the stamp's write; want a refusal", got)
+	}
+}
+
+// A push is stamped at most once a minute, also where two bots' passes read the same stamp: a stamp
+// within a minute of the push's last one keeps it, and a later one renews it.
+func TestABuildReadStampKeepsTheLastStampForAMinute(t *testing.T) {
+	t.Parallel()
+	s, p, g := sentBuildStaging(t)
+	stamp := func() time.Time {
+		t.Helper()
+		if err := s.RecordBuildRead(t.Context(), g.Repo, g.ID, 1); err != nil {
+			t.Fatal(err)
+		}
+		var read *time.Time
+		if err := p.QueryRow(t.Context(), `select build_read_at from merge_bot_staging_pushes where repo=$1 and staging=$2 and n=1`, g.Repo, g.ID).Scan(&read); err != nil || read == nil {
+			t.Fatalf("the push's stamp is %v, %v; want one", read, err)
+		}
+		return *read
+	}
+	first := stamp()
+	if second := stamp(); !second.Equal(first) {
+		t.Fatalf("a second stamp at once moved the stamp from %v to %v; want it kept", first, second)
+	}
+	if _, err := p.Exec(t.Context(), `update merge_bot_staging_pushes set build_read_at=build_read_at-interval '61 seconds' where repo=$1 and staging=$2 and n=1`, g.Repo, g.ID); err != nil {
+		t.Fatal(err)
+	}
+	if renewed := stamp(); !renewed.After(first) {
+		t.Fatalf("a stamp 61 seconds after the last one gave %v; want one after %v", renewed, first)
 	}
 }
