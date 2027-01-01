@@ -819,9 +819,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			}
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx)))
 		}
-		if got != nil && after != nil && owner != nil {
-			owner.beforeDefiniteSettleForTest(ctx)
-		}
 		switch {
 		case got == nil || after == nil:
 		case publishRefused:
