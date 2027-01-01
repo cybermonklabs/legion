@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -200,8 +201,7 @@ func (w *carriedHoldWatch) read(t *testing.T, start time.Time, dispatch *project
 	var cutAt time.Time
 	var commandAnswer called
 	if cut != nil {
-		// The watch selects the cause, but the caller must also receive the coded refusal.
-		commandAnswer = testwait.Receive(t, "the caller to receive the hold cut", w.call.done)
+		commandAnswer = testwait.Receive(t, "the caller's carried request to end", w.call.done)
 		awaitCalls(t, w.registry, 0)
 		cutAt = w.clock.Now()
 	}
@@ -219,18 +219,49 @@ func (w *carriedHoldWatch) read(t *testing.T, start time.Time, dispatch *project
 		t.Fatalf("whole-reading premise broken: reading at %v from the origin took %v, want at most 2s including the hold check, values and cut", start.Sub(w.origin), elapsed)
 	}
 	if cut != nil {
-		if commandAnswer.err != nil || commandAnswer.answer == nil {
-			t.Fatalf("carried call ended with %v and HTTP response %v, want 403 MEMBERSHIP_HELD", commandAnswer.err, commandAnswer.answer)
-		}
-		got := commandAnswer.answer
-		if code := got.Header.Get(codeHeader); got.StatusCode != http.StatusForbidden || code != "MEMBERSHIP_HELD" || !strings.Contains(commandAnswer.body, adaHeld) {
-			t.Fatalf("carried call answered %d %s %q, want 403 MEMBERSHIP_HELD for %s", got.StatusCode, code, commandAnswer.body, holdPerson)
-		}
+		w.requireHoldCut(t, cut, commandAnswer)
 	}
 	if cut == nil {
 		stillOpen(t, "after a whole reading without a hold cut", []*heldCall{w.call})
 	}
 	return cutAt
+}
+
+func (w *carriedHoldWatch) requireHoldCut(t *testing.T, cut *cutCall, got called) {
+	t.Helper()
+	if cut.status != http.StatusForbidden || cut.code != "MEMBERSHIP_HELD" || cut.why != adaHeld {
+		t.Fatalf("watch cut = %d %s %q, want 403 MEMBERSHIP_HELD for %s", cut.status, cut.code, cut.why, holdPerson)
+	}
+	if cause := context.Cause(w.member.r.Context()); cause != cut {
+		t.Fatalf("carried request's cancellation cause = %v, want the watch's membership hold cut", cause)
+	}
+	if lines := w.logs.cuts(); len(lines) != 1 || lines[0].fields["answer_id"] != w.member.id ||
+		lines[0].fields["grant"] != testGrantID || lines[0].fields["status"] != int64(http.StatusForbidden) ||
+		lines[0].fields["reason"] != adaHeld {
+		t.Fatalf("watch cut logs = %+v, want one 403 membership hold log for answer %s", lines, w.member.id)
+	}
+	if got.answer != nil {
+		code := got.answer.Header.Get(codeHeader)
+		if got.err != nil || got.answer.StatusCode != http.StatusForbidden || code != "MEMBERSHIP_HELD" || !strings.Contains(got.body, adaHeld) {
+			t.Fatalf("carried call answered %d %s %q (%v), want 403 MEMBERSHIP_HELD for %s", got.answer.StatusCode, code, got.body, got.err, holdPerson)
+		}
+		return
+	}
+	// The cut can close the HTTP/1.1 connection or reset the HTTP/2 stream before the
+	// refusal reaches the caller. The typed cause and matching log above identify that cut.
+	if w.protocol == protocolHTTP1 && (errors.Is(got.err, io.EOF) || errors.Is(got.err, io.ErrUnexpectedEOF)) {
+		return
+	}
+	var reqErr *url.Error
+	if w.protocol == protocolH2 && errors.As(got.err, &reqErr) {
+		// net/http's bundled HTTP/2 transport does not export its stream error type.
+		message := reqErr.Err.Error()
+		if strings.HasPrefix(message, "stream error: stream ID ") &&
+			(strings.HasSuffix(message, "; CANCEL; received from peer") || strings.HasSuffix(message, "; INTERNAL_ERROR; received from peer")) {
+			return
+		}
+	}
+	t.Fatalf("carried %s call ended with %v, want the hold refusal or its transport teardown", w.protocol, got.err)
 }
 
 func carriedHoldAccess(t *testing.T, clk *clocktest.Fake, dispatch *projectaccesstest.Server, transport http.RoundTripper) (*projectaccess.Client, *hold.Gate, *store.Store) {
