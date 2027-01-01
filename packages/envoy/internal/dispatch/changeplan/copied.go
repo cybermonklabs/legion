@@ -44,17 +44,19 @@ func (f *filler) copyRecord(held map[string]bool, fields []field, found answers)
 	if err != nil {
 		return err
 	}
-	raw, readable, err := f.source.Read(f.ctx, at, nil)
-	if err != nil {
+	var raw json.RawMessage
+	readable := false
+	if err := reading(f.ctx, f.writes, "Read "+at, func() (string, error) {
+		var err error
+		raw, readable, err = f.source.Read(f.ctx, at, nil)
+		return "", err
+	}); err != nil {
 		return err
 	}
 	name := lastPlaceholder(read.Pattern)
 	var record map[string]any
 	if !readable || json.Unmarshal(raw, &record) != nil {
 		return ask("I could not read %s. Which one do you mean?", f.shownOr(name, "it"))
-	}
-	if err := f.note("Read " + at); err != nil {
-		return err
 	}
 	for _, member := range slices.Sorted(maps.Keys(copied.Members)) {
 		if held[member] {

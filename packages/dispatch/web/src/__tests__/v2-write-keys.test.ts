@@ -195,7 +195,7 @@ const CHANGES: Readonly<Record<string, Send>> = {
         "put",
         "/api/v2/going-runs/{id}/plan-review",
         { id: "run-1" },
-        { decision: "discard", plan: 1, version: "v1" }
+        { decision: "reject", plan: 1, version: "v1" }
       ),
       bounds
     ),

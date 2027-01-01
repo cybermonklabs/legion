@@ -104,12 +104,13 @@ func (p *planner) draftSaid() string {
 func (p *planner) readTexts() error {
 	p.texts = map[string]string{}
 	for _, key := range p.targets[:min(len(p.targets), 5)] {
-		text, err := p.source.Text(p.ctx, key)
-		if err != nil {
-			return err
-		}
-		p.texts[key] = text
-		if err := p.source.Note(p.ctx, "Read the spec and comments of "+key); err != nil {
+		if err := reading(p.ctx, p.source, "Read the spec and comments of "+key, func() (string, error) {
+			text, err := p.source.Text(p.ctx, key)
+			if err == nil {
+				p.texts[key] = text
+			}
+			return "", err
+		}); err != nil {
 			return err
 		}
 	}

@@ -26,6 +26,7 @@ var stepLabelFields = map[string]string{"StepData": "Label", "heldRead": "label"
 var coveredLabels = map[string]string{
 	"catalogueLabel": "the catalogue's label opens with the past of one of labelVerbs, or with Read (TestTheCatalogueLabelsOpenWithAStepVerb)",
 	"RunningLabel":   "the running form of a label that the walk reads where the label is made",
+	"endedLabel":     "the label a plan's read ends with, which a closure answers (changeplan's TestEachReadOfAPlanStartsBeforeItEnds)",
 }
 
 func TestEveryStepLabelTheCodeCanSendHasARunningForm(t *testing.T) {

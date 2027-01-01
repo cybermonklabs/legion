@@ -202,7 +202,7 @@ func (f *filler) readList(found *finding, read listRead) error {
 		}
 		found.entries = append(found.entries, describedEntry(id, item, read.list, read.parent))
 	}
-	return f.note("Read " + at)
+	return nil
 }
 
 func lastPlaceholder(pattern string) string {

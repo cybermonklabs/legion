@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -49,7 +50,6 @@ const (
 	codeOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 
 	replyFrame = "reply"
-	callFrame  = "call"
 	savedNote  = "Noted what was read"
 )
 
@@ -69,6 +69,7 @@ type Work struct {
 	a       *Agent
 	run     agentwire.ClaimedRun
 	step    int
+	open    int
 	tokens  atomic.Int64
 	model   atomic.Int64
 	pace    atomic.Int64
@@ -419,9 +420,28 @@ func (w *Work) Reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", replyFrame, map[string]string{"text": words})
 }
 
-// Note shows the person one line about what the run just did, and saves it as a step.
+// Starts shows the person the line of a read of the plan as it begins, in the present tense, as
+// the reads of a question show theirs; the Note that follows ends the line.
+func (w *Work) Starts(ctx context.Context, label string) error {
+	step, err := questionWork{w}.starts(ctx, label)
+	if err == nil {
+		w.open = step
+	}
+	return err
+}
+
+// Note shows the person one line about what the run just did, in the past tense, and saves it as a
+// step. It ends the line of the read that Starts began, where one is open.
 func (w *Work) Note(ctx context.Context, label string) error {
-	return w.show(ctx, label, callFrame, map[string]string{"label": label})
+	ended := question.EndedStep(label, 0, 0, question.Read{Status: http.StatusOK})
+	if w.open != 0 {
+		ended.Step, ended.Call, w.open = w.open, 1, 0
+	}
+	encoded, err := json.Marshal(ended)
+	if err != nil {
+		return err
+	}
+	return w.modelStep(ctx, label, agentwire.Frame{Name: question.FrameStep, Data: encoded})
 }
 
 func (w *Work) show(ctx context.Context, note, frame string, data map[string]string) error {
