@@ -787,6 +787,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
   The last steps of a `replace` by blocks (`settleBlockReplacement` in `docs/edits.go`) alone are given a tree that shares blocks with the one before it.
   They write only into blocks that the replacement made anew, and into copies of the blocks that hold an id which they look up, since a document can hold an id twice.
+  A check of what an edit changed reads only the top-level blocks that are not one node before and after it (`pmdoc.DifferingBlocks`).
+  It also reads each other block with a typed block whose id one of those holds too, so it answers as it would for the whole document, provided the document after the edit holds each id once.
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
@@ -1206,6 +1208,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The broadcast of those rows outlives the edit's request, because the open document holds them by then, and a client that leaves must not fail the document for every page on it.
 
 - Before its version is stored, an edit asks the open document whether each block and text around what it wrote still stands there under the same block id (`lossCheck.standsIn`).
+  It finds what it wrote in the top-level blocks that hold an item which it made (`pmdoc.AuthoredTextSince`).
   A page cannot know that text yet, so it removes it only with one of those.
   It asks the same of the changes that the document's owner, another process, has not stored yet (`lossCheck.standsAfter`): it applies them to its own copy, looks, and takes them back, so the copy is afterwards what it was before.
   Where one is gone, or where a change waits for a missing one, the edit merges the documents and compares the text, and a write that lost text is refused.

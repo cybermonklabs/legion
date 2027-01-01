@@ -21,7 +21,10 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, heldInFragment(frag), nil, nil)
+	if err := refuseUncreatable(want.Children, heldInFragment(frag)); err != nil {
+		return err
+	}
+	return updateChildren(txn, frag, want.Children, &writeBuffers{})
 }
 
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
@@ -31,14 +34,20 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, func() *Node { return held }, nil, nil)
+	if err := refuseUncreatableEdit(held, want); err != nil {
+		return err
+	}
+	return updateChildren(txn, frag, want.Children, &writeBuffers{})
 }
 
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil, nil)
+	if err := refuseUncreatableEdit(held, want.doc); err != nil {
+		return err
+	}
+	return updateChildren(txn, frag, want.doc.Children, &writeBuffers{})
 }
 
 // UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
@@ -54,8 +63,12 @@ func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return ValidDocument{}, err
 	}
+	if err := refuseUncreatableEdit(held, want.doc); err != nil {
+		return ValidDocument{}, err
+	}
 	edited := &editedElements{}
-	if err := writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc), edited); err != nil {
+	buffers := writeBuffers{unchanged: unchangedElements(frag, before, runs, want.doc), edited: edited}
+	if err := updateChildren(txn, frag, want.doc.Children, &buffers); err != nil {
 		return ValidDocument{}, err
 	}
 	return edited.read(txn, frag, before), nil
@@ -69,14 +82,6 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 		return fmt.Errorf("%w: Update wants a doc, got %q", ErrSchema, want.Type)
 	}
 	return nil
-}
-
-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, unchanged map[*Node]*crdt.YXmlElement, edited *editedElements) error {
-	if err := refuseUncreatable(want.Children, held); err != nil {
-		return err
-	}
-	buffers := writeBuffers{unchanged: unchanged, edited: edited}
-	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
 func unchangedElements(frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want *Node) map[*Node]*crdt.YXmlElement {
