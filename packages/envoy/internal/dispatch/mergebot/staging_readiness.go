@@ -126,10 +126,14 @@ func memberAdmission(s mergewindow.Snapshot, e mergewindow.Evaluation, pr mergew
 	return awaitingStackAdmission(s, e, pr, base)
 }
 
-func awaitingStackAdmission(s mergewindow.Snapshot, e mergewindow.Evaluation, pr mergewindow.PullRequest, base string) (mergewindow.Admission, bool) {
+func awaitsGitHubStack(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) bool {
 	producer := CheckProducer()
 	producer.DispatchApp = s.Producer.DispatchApp
-	if !mergewindow.GitHubAdmission(pr, base, producer, mergewindow.RequireHeadCIOK).AwaitsGitHubStack {
+	return mergewindow.GitHubAdmission(pr, base, producer, mergewindow.RequireHeadCIOK).AwaitsGitHubStack
+}
+
+func awaitingStackAdmission(s mergewindow.Snapshot, e mergewindow.Evaluation, pr mergewindow.PullRequest, base string) (mergewindow.Admission, bool) {
+	if !awaitsGitHubStack(s, pr, base) {
 		return mergewindow.Admission{}, false
 	}
 	for _, h := range e.Heads {
@@ -157,6 +161,66 @@ func windowAdmissions(s mergewindow.Snapshot, e mergewindow.Evaluation) []mergew
 		}
 	}
 	return admissions
+}
+
+func headVerdicts(s mergewindow.Snapshot, e mergewindow.Evaluation) map[int]mergewindow.PullRequestVerdict {
+	heads := make(map[int]string, len(s.PullRequests))
+	for _, p := range s.PullRequests {
+		heads[p.Number] = p.Head
+	}
+	verdicts := map[int]mergewindow.PullRequestVerdict{}
+	for _, h := range e.Heads {
+		for _, v := range h.PullRequests {
+			if heads[v.Number] == h.Head {
+				verdicts[v.Number] = v
+			}
+		}
+	}
+	return verdicts
+}
+
+func heldOnlyFor(verdicts map[int]mergewindow.PullRequestVerdict, number int, awaiting []int) bool {
+	v := verdicts[number]
+	if v.Kind != mergewindow.Held || len(v.Holders) == 0 {
+		return false
+	}
+	for _, h := range v.Holders {
+		holder, judged := verdicts[h.Number]
+		if !judged || holder.Kind != mergewindow.NotJudged || len(holder.Unread) == 0 {
+			return false
+		}
+		for _, fact := range holder.Unread {
+			if !slices.Contains(awaiting, holder.UnreadOf(fact)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func heldForItsChain(s mergewindow.Snapshot, e mergewindow.Evaluation) []mergewindow.PullRequest {
+	verdicts := headVerdicts(s, e)
+	trunks := mergewindow.Trunks(s)
+	bases := mergewindow.BaseHeads(s)
+	var awaiting []int
+	for _, p := range s.PullRequests {
+		if awaitsGitHubStack(s, p, bases[p.BaseRef]) {
+			awaiting = append(awaiting, p.Number)
+		}
+	}
+	var held []mergewindow.PullRequest
+	for _, pr := range s.PullRequests {
+		if verdicts[pr.Number].Kind != mergewindow.Held {
+			continue
+		}
+		above := slices.DeleteFunc(slices.Clone(awaiting), func(n int) bool {
+			return n == pr.Number || !slices.Contains(trunks[n].Run, pr.Number)
+		})
+		if len(above) > 0 && heldOnlyFor(verdicts, pr.Number, above) {
+			held = append(held, pr)
+		}
+	}
+	return held
 }
 
 var errNoWindowAdmission = errors.New("no merge window admission at this head")

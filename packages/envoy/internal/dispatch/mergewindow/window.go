@@ -171,6 +171,12 @@ func (v PullRequestVerdict) hasConfirmedHold() bool {
 	return v.Kind == Held || len(v.confirmed) > 0
 }
 
+// UnreadOf is the number of the pull request whose fact of Unread fact is, and 0 where the window
+// names none.
+func (v PullRequestVerdict) UnreadOf(fact string) int {
+	return v.pulls[fact]
+}
+
 // CapWait is what a pull request that waits for the queue cap (WaitsForCap) waits on when judged.
 // Length is the queue's length and Cap is its cap. Length may reach or pass Cap.
 //

@@ -185,7 +185,11 @@ review, the layer's checks decide.
 
 In land mode the bot makes such a chain a GitHub stack as soon as a judgment of the window shows
 that its layers wait only for that decision: the unit below them is ready and each of those layers
-passes every other fact, its issue's gates included. The bot makes the stack in a staging step
+passes every other fact, its issue's gates included. It also makes the stack where the unit below
+passes its own facts and the window holds it only for pull requests that the window judges Not
+judged for those layers' decisions alone: such a pull request waits for the stack, and the unit
+waits for that pull request, so the bot makes the stack before the chain is sure to merge. Where
+anything else holds the unit, the bot makes no stack. The bot makes the stack in a staging step
 with no staging in flight, under the merge-window lease, with the checks of step 3 of the landing
 below: each layer open at the head the window judged, on the branch and commit of the layer below.
 It makes a stack of at most 30 layers, and stops below a layer that fails another fact. It starts

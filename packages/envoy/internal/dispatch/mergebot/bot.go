@@ -519,20 +519,29 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	for _, admission := range windowAdmissions(judged, seen.evaluation) {
-		pr, held := prs[admission.Number]
-		if !held {
-			continue
+	read := func(pr mergewindow.PullRequest, admission mergewindow.Admission) {
+		if _, done := results[pr.Number]; done {
+			return
 		}
 		if r := readyBeforeIssue(pr, &admission, seen.snapshot.DefaultBranch, bases[pr.BaseRef], seen.snapshot.Producer.DispatchApp); !r.Ready && !r.awaitsStack {
-			continue
+			return
 		}
-		read, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])
+		issue, err := b.readIssue(ctx, repo, seen.snapshot.EventCIEvidence, pr, pr.Head, bases[pr.BaseRef])
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
-			continue
+			return
 		}
-		results[pr.Number] = read
+		results[pr.Number] = issue
+	}
+	for _, admission := range windowAdmissions(judged, seen.evaluation) {
+		if pr, held := prs[admission.Number]; held {
+			read(pr, admission)
+		}
+	}
+	if b.Modes.Of(repo) == ModeLand {
+		for _, pr := range heldForItsChain(judged, seen.evaluation) {
+			read(pr, mergewindow.Admission{Number: pr.Number, Head: pr.Head, Kind: mergewindow.Free})
+		}
 	}
 	return results
 }

@@ -32,7 +32,9 @@ type Input struct {
 // (mergewindow.HandChains), which the landing makes a GitHub stack in a step before it merges it.
 // In land mode, a unit below layers made by hand that wait only for the review decision GitHub
 // gives a layer of a GitHub stack is also a chain the bot makes a GitHub stack of before any group
-// holds those layers (convertChains).
+// holds those layers (convertChains). So is such a unit whose own facts pass and that the window
+// holds only for pull requests it judges Not judged for facts of those layers: no read gives those
+// facts before the stack is made, so the bot makes it before the chain is sure to merge.
 func Build(in Input) Group {
 	in.Snapshot = mergewindow.HandChains(in.Snapshot)
 	size := in.Size
@@ -123,26 +125,35 @@ func Build(in Input) Group {
 			left(number, LeftOut{Reason: LeftOutBeyondSize, NamesKnown: true})
 		}
 	}
-	convertAbove := func(unit []int) {
-		if in.Mode != ModeLand || group.Waits != "" {
-			return
-		}
+	chainAbove := func(unit []int) []int {
 		chain := slices.Clone(unit)
 		for top := unit[len(unit)-1]; len(uppers[top]) == 1 && len(chain) < stackLayers; top = uppers[top][0] {
 			above := uppers[top][0]
+			if _, judged := ready[above]; !judged && decided[above] {
+				break
+			}
 			if own(admitted[above]); !awaits[above] {
 				break
 			}
 			chain = append(chain, above)
 		}
-		if len(chain) == len(unit) {
-			return
-		}
+		return chain
+	}
+	convert := func(chain []int) {
 		members := make([]Member, len(chain))
 		for i, number := range chain {
 			members[i] = Member{Number: number, Head: prs[number].Head}
 		}
 		group.conversions = append(group.conversions, members)
+	}
+	converts := in.Mode == ModeLand && group.Waits == ""
+	convertAbove := func(unit []int) {
+		if !converts {
+			return
+		}
+		if chain := chainAbove(unit); len(chain) > len(unit) {
+			convert(chain)
+		}
 	}
 	for _, admission := range ordered {
 		if decided[admission.Number] || !own(admission) {
@@ -172,6 +183,31 @@ func Build(in Input) Group {
 		}
 		convertAbove(unit)
 		place(unit)
+	}
+	if converts {
+		verdicts := headVerdicts(in.Snapshot, in.Evaluation)
+		heldReady := func(number int) bool {
+			pr, t := prs[number], trunks[number]
+			if _, listed := admitted[number]; listed || decided[number] || !t.Known || t.Run == nil ||
+				in.Snapshot.DefaultBranch != "" && t.Branch != in.Snapshot.DefaultBranch ||
+				len(t.Run) > 1 && len(uppers[t.Run[len(t.Run)-2]]) > 1 ||
+				slices.Contains(in.Excluded[number], pr.Head) || slices.Contains(in.CoolingDown[number], pr.Head) {
+				return false
+			}
+			free := mergewindow.Admission{Number: number, Head: pr.Head, Kind: mergewindow.Free}
+			return Ready(pr, free, in.Results[number], in.Snapshot.DefaultBranch, bases[pr.BaseRef], in.Snapshot.Producer.DispatchApp).Ready
+		}
+		for _, p := range in.Snapshot.PullRequests {
+			unit := trunks[p.Number].Run
+			if len(unit) == 0 || unit[len(unit)-1] != p.Number || verdicts[p.Number].Kind != mergewindow.Held || !heldReady(p.Number) {
+				continue
+			}
+			chain := chainAbove(unit)
+			awaiting := chain[len(unit):]
+			if len(awaiting) > 0 && !slices.ContainsFunc(unit, func(n int) bool { return !heldReady(n) || !heldOnlyFor(verdicts, n, awaiting) }) {
+				convert(chain)
+			}
+		}
 	}
 	group.Verdicts = omittedVerdicts(in, group, trunks)
 	return group

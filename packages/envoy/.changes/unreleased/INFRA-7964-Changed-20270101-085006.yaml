@@ -6,8 +6,15 @@ body: |-
   trunk's rules require a review, whose decision GitHub gives a layer only in a
   stack, the bot makes the stack as soon as the layers wait only for that
   decision, and stages the chain once the window reads the stack; otherwise it
-  makes the stack right before the merge. Stage, drain and print mode make no
-  stack. After a person unstacks a chain the bot made a stack of, the bot makes
+  makes the stack right before the merge. It also makes the stack where the
+  window holds the ready unit below those layers only for pull requests it
+  cannot judge until GitHub gives those decisions, so such a stack can be made
+  before the chain is sure to merge. A layer that waits for that decision lends
+  no rank to the window's verdicts on its own chain, and the window still judges
+  a pull request outside the chain with the rank the layer may lend; the bot
+  reads the window's Not judged verdict at such a layer's head as its admission.
+  Stage, drain and print mode make no stack. After a person unstacks a chain
+  the bot made a stack of, the bot makes
   none again until a head of the chain changes; the new table
   `merge_bot_stack_conversions` records those chains, so a restart keeps that.
   Where a person unstacks the stack a landing made while that landing runs, the
