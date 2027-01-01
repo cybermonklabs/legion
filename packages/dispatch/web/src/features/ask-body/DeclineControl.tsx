@@ -34,7 +34,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
-import { ReadWaitLine, useCardReadHold, useReadWait } from "../inbox/ask-read-copy";
+import { ReadWaitLine, useReadWait } from "../inbox/ask-read-copy";
 import type { AskPress } from "../inbox/ask-writes";
 import {
   AskDeclineWritesContext,
@@ -192,9 +192,8 @@ function DeclineDialog({
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   const stop = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
-  const readHeld = useCardReadHold();
   const send = () => {
-    if (!held && left >= 0 && !readHeld()) onSubmit(note.trim());
+    if (!held && left >= 0) onSubmit(note.trim());
   };
   const failure =
     refused === undefined

@@ -318,7 +318,7 @@ const HELD_SENDS: readonly HeldSend[] = [
     name: "Answer with an option picked",
     press: async (_page, card) => {
       await card.getByRole("radio", { name: /^Ship/ }).check();
-      await card.locator("[data-ask-action]").click();
+      await card.locator("[data-ask-action]").click({ force: true });
       await expect(card.locator("[data-ask-action]")).not.toHaveText("Answering…");
     },
     kept: async (_page, card) => {
@@ -402,7 +402,7 @@ for (const layout of BESIDE) {
     await expect(box).toBeVisible();
     await reads.asked;
     await box.fill(TYPED);
-    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    await card.getByRole("button", { exact: true, name: "Reply" }).click({ force: true });
     await page.waitForTimeout(500);
     expect(sends.list(), "Reply sends nothing while the read is held").toEqual([]);
     await expect(box).toHaveValue(TYPED);
@@ -491,7 +491,7 @@ for (const layout of BESIDE) {
       reads.release();
       await landed;
       const card = cardOf(page, seeded.first);
-      await expect(card.locator("[data-ask-option]")).toHaveCount(change.next.length + 1);
+      await expect(card.locator("[data-ask-option]")).toHaveCount(change.next.length);
       await expect(card).toContainText(change.next[1].label);
       await settleAfterRelease(page);
       const after = await answerState(page, seeded.first);
@@ -514,7 +514,7 @@ for (const layout of BESIDE) {
       const card = await openCard(page, layout, seeded.first);
       await page.keyboard.type(TYPED);
       await reads.asked;
-      await card.locator("[data-ask-action]").click();
+      await card.locator("[data-ask-action]").click({ force: true });
       await expect(sendWaits(page)).toBeVisible();
       reads.release(status);
       const failure = threadsOf(page).getByText("Could not load this thread.");

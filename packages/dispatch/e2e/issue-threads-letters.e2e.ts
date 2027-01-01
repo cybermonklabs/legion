@@ -1023,7 +1023,7 @@ for (const answer of LIST_ANSWERS) {
 for (const surface of SURFACES) {
   const atOnce = surface.name === "the Threads tab";
   // SLOW(>=2s): one question with a reply seeded, its read held past r.
-  test(`on ${surface.name}, ${atOnce ? "a question's card comes from the list with its reply box, which takes the letters typed after r at once, while Reply waits for the read and says why" : "a question's thread still draws no reply box while its read is held, and draws it with the question's card"}`, async ({
+  test(`on ${surface.name}, ${atOnce ? "a question's card comes from the list with its reply box while its read is held, the box takes letters at once, and Reply waits for the read and says why" : "a question's thread still draws no reply box while its read is held, and draws it with the question's card"}`, async ({
     page,
   }) => {
     await setLiveSessions([THREAD_SESSION, OTHER_SESSION]);
@@ -1052,13 +1052,15 @@ for (const surface of SURFACES) {
     const box = region.getByRole("textbox", { exact: true, name: "Reply" });
     const reply = region.getByRole("button", { exact: true, name: "Reply" });
     const waits = region.locator("p").filter({ hasText: SEND_WAITS });
+    await expect(box, "the box is there while the read is held").toBeVisible();
+    await box.click();
     await page.keyboard.type("half a reply", { delay: 60 });
-    await expect(box, "the box is there while the read is held").toHaveValue("half a reply");
+    await expect(box).toHaveValue("half a reply");
     await expect(box).toBeFocused();
     await expect(reply).toHaveAttribute("aria-disabled", "true");
     await expect(reply).toHaveAccessibleDescription(SEND_WAITS);
     await page.keyboard.press("Control+Enter");
-    await reply.click();
+    await reply.click({ force: true });
     await page.waitForTimeout(300);
     expect(sent(), "nothing is sent while the read is held").toBe(0);
     await expect(waits, "the held Reply says why").toBeVisible();

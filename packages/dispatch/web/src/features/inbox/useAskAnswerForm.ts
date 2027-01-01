@@ -100,7 +100,7 @@ import {
 } from "./answer-failure";
 import { formPlaceAtPress } from "./answer-form-press";
 import { askCommentRequest } from "./ask-comment";
-import { askReadHeld, useReadWait } from "./ask-read-copy";
+import { useReadWait } from "./ask-read-copy";
 import type { AskPress } from "./ask-writes";
 import { clarificationSubject, keptClarificationText } from "./clarification-write";
 import { DRAFT_KEPT_UNITS, emptyDraftRefusal } from "./draft-store";
@@ -819,10 +819,6 @@ export function useAskAnswerForm({
     submitHint ??
     (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
     readWait;
-  const stops = (refusal: string | null) => {
-    if (refusal !== null && refusal === readWait) askReadHeld(queryClient, ask.id);
-    return refusal !== null;
-  };
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
     : isApproval && selected.includes("Approve")
@@ -831,7 +827,7 @@ export function useAskAnswerForm({
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string, event?: Event) => {
-    if (stops(answerRefusal)) return;
+    if (answerRefusal !== null) return;
     submitGuard.guard("answer", () => {
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
@@ -885,7 +881,7 @@ export function useAskAnswerForm({
 
   const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
     event.preventDefault();
-    if (stops(answerRefusal)) return;
+    if (answerRefusal !== null) return;
     const text = words.read();
     if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
       choiceFocus.grant();
@@ -895,7 +891,7 @@ export function useAskAnswerForm({
     sendAnswer(text, press);
   };
   const sendClarification = () => {
-    if (stops(clarificationRefusal)) return;
+    if (clarificationRefusal !== null) return;
     const text = words.read();
     submitGuard.guard("ask back", () => {
       markAnswerQuestionBack(ask.id, text);
