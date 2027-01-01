@@ -1966,7 +1966,8 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
 		pull := w.DeliveryPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && w.TaskForAttempt(a).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
+		a.Delivered = !generated && pull != nil && w.DeliveryMerge(pull) != "" &&
+			(w.TaskForAttempt(a).ProducesWork() || legacyProtectedProducer(a, pull)) &&
 			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
 	w.holdJoinedDeliveries()
@@ -2018,6 +2019,15 @@ func (w *TaskWorkflow) deriveAttempts() {
 			}
 		}
 	}
+}
+
+func legacyProtectedProducer(attempt *TaskAttempt, pull *TaskPull) bool {
+	if pull == nil || !pull.Protected || pull.State != "merged" || pull.Merge == "" || attempt.Report.PullRequest == nil {
+		return false
+	}
+	launch := reportingTaskLaunch(attempt)
+	return launch != nil && launch.RoleType == "" &&
+		report.IsProducerTask(attempt.Definition.Role, attempt.Definition.Type, nil)
 }
 
 func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
@@ -2494,12 +2504,18 @@ func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {
 
 // EffectiveSeparatelyMerges reports the selected task's merge duty after applying its saved attestation result.
 func (w *TaskWorkflow) EffectiveSeparatelyMerges(task PlanTask) bool {
-	if len(task.Attests) != 0 {
+	legacyDelivery := func(task PlanTask) bool {
+		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
+		return attempt != nil && attempt.Delivered && legacyProtectedProducer(attempt, w.DeliveryPull(attempt))
+	}
+	if len(task.Attests) != 0 && !legacyDelivery(task) {
 		if attempt := w.TaskResultAttempt(w.Slot(task.TaskKey())); attempt != nil && attempt.Report != nil {
 			return w.sourceSeparatelyMerges(task)
 		}
 	}
-	return w.SeparatelyMerges(task)
+	return w.Plan.separatelyMerges(task, func(task PlanTask) bool {
+		return task.ProducesWork() || len(task.Attests) != 0 && legacyDelivery(task)
+	})
 }
 
 func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
