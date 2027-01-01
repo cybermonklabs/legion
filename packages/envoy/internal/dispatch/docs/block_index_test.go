@@ -34,6 +34,12 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 
 func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	t.Helper()
+	seedBlockIndexProject(t, database)
+	return blockIndexProcess(t, database, "")
+}
+
+func seedBlockIndexProject(t *testing.T, database *store.Store) {
+	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -42,7 +48,6 @@ func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return blockIndexProcess(t, database, "")
 }
 
 func blockIndexProcess(t *testing.T, database *store.Store, commit string) *Service {
@@ -134,6 +139,14 @@ func holderOf(t *testing.T, service *Service, artifactID, reference string) stri
 	return blocks[holder].ID
 }
 
+func blockOffsetsOf(blocks []model.ArtifactBlock) []pmdoc.BlockOffset {
+	offsets := make([]pmdoc.BlockOffset, len(blocks))
+	for index, block := range blocks {
+		offsets[index] = pmdoc.BlockOffset{ID: block.ID, Type: block.Type, From: block.From, To: block.To, Attributes: block.Attributes}
+	}
+	return offsets
+}
+
 type blockPair struct {
 	BlockID, ToKind, ToID string
 	CreatedVersion        int
@@ -196,6 +209,9 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", shipItSpec, "")
 	settle(t, database, spec)
 	written := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set created_at = $2 where artifact_id = $1`, spec, written.Add(-time.Hour)); err != nil {
+		t.Fatalf("date the version before its reference: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq) values ('artifact', $1, 'issue', 'CORE-2', $2, 7)
 	`, spec, written); err != nil {
@@ -1112,7 +1128,9 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 func windowsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[string][]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, covers from embeddings where kind = $1 and split_part(id, '#', 1) = $2
+		select id, case when q.id is null then e.covers else q.covers end
+		from embeddings e full join embedding_queue q using (kind, id)
+		where kind = $1 and split_part(id, '#', 1) = $2
 	`, kind, ownerKey)
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, ownerKey, err)
@@ -1136,7 +1154,9 @@ func windowsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[s
 func windowTextsOf(t *testing.T, database *store.Store, kind, ownerKey string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id, text_snapshot from embeddings where kind = $1 and split_part(id, '#', 1) = $2
+		select id, coalesce(q.text_snapshot, e.text_snapshot)
+		from embeddings e full join embedding_queue q using (kind, id)
+		where kind = $1 and split_part(id, '#', 1) = $2
 	`, kind, ownerKey)
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, ownerKey, err)
@@ -1338,8 +1358,10 @@ func TestAWindowWriteMatchesBeforeItTakesTheLock(t *testing.T) {
 				model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("edit the document past its latest version: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, `delete from embeddings where kind = $1`, refs.DocumentWindowKind); err != nil {
-				t.Fatalf("delete the document's windows: %v", err)
+			for _, table := range []string{"embeddings", "embedding_queue"} {
+				if _, err := database.Pool.Exec(ctx, `delete from `+table+` where kind = $1`, refs.DocumentWindowKind); err != nil {
+					t.Fatalf("delete the document's windows from %s: %v", table, err)
+				}
 			}
 			if _, err := database.Pool.Exec(ctx, `update document_block_versions set windows_owed_at = now() where artifact_id = $1`, document); err != nil {
 				t.Fatalf("mark the document owed its windows: %v", err)
@@ -1936,8 +1958,10 @@ func explainPlan(t *testing.T, database *store.Store, statement string, argument
 		t.Fatalf("begin the explain transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
-		t.Fatalf("set local enable_seqscan = off: %v", err)
+	for _, setting := range []string{"enable_seqscan", "enable_sort"} {
+		if _, err := tx.Exec(ctx, "set local "+setting+" = off"); err != nil {
+			t.Fatalf("set local %s = off: %v", setting, err)
+		}
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {

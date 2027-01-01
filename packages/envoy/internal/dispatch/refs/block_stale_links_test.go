@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -33,7 +34,7 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	requirement := "Every read is cached for a minute.\n"
 	versionOf := func(paragraph string) blockDoc {
 		markdown := requirement + paragraph
-		return blockDoc{markdown: markdown, blocks: []model.ArtifactBlock{
+		return blockDoc{markdown: markdown, blocks: []pmdoc.BlockOffset{
 			{ID: "r1", Type: "requirement", From: 0, To: len(requirement)},
 			{ID: "p1", Type: "paragraph", From: len(requirement), To: len(markdown)},
 		}}
@@ -122,11 +123,11 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 
 func citingDocument(from, to int, extra ...string) blockDoc {
 	var markdown strings.Builder
-	var blocks []model.ArtifactBlock
+	var blocks []pmdoc.BlockOffset
 	add := func(id, target string) {
 		start := markdown.Len()
 		fmt.Fprintf(&markdown, "See dispatch://%s now.\n", target)
-		blocks = append(blocks, model.ArtifactBlock{ID: id, Type: "paragraph", From: start, To: markdown.Len()})
+		blocks = append(blocks, pmdoc.BlockOffset{ID: id, Type: "paragraph", From: start, To: markdown.Len()})
 		markdown.WriteString("\n")
 	}
 	for position, target := range extra {
@@ -221,7 +222,7 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 		columns       []string
 	}{
 		{"delete from block_refs", "block_refs_pkey", []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"}},
-		{"delete from refs\n", "refs_pkey", []string{"from_kind", "from_id", "to_kind", "to_id"}},
+		{"delete from refs r", "refs_pkey", []string{"from_kind", "from_id", "to_kind", "to_id"}},
 	} {
 		deletes := 0
 		for _, statement := range sent.Sent {
@@ -249,7 +250,7 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 		t.Errorf("version 2 left %d block links and %d references, want %d of each", blockLinks, references, links/2)
 	}
 	for _, statement := range index(3, later, true).Sent {
-		if strings.Contains(statement.SQL, "delete from block_refs") || strings.Contains(statement.SQL, "delete from refs\n") {
+		if strings.Contains(statement.SQL, "delete from block_refs") || strings.Contains(statement.SQL, "delete from refs r") {
 			t.Errorf("a version that drops no link sends:\n%s", statement.SQL)
 		}
 	}

@@ -1,39 +1,39 @@
-{"Time":"2026-11-16T16:19:19.911259891Z","Action":"start","Package":"example.com/acme/gotest/killfirst"}
-{"Time":"2026-11-16T16:19:19.97492119Z","Action":"run","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout"}
-{"Time":"2026-11-16T16:19:19.975015996Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"=== RUN   TestSleepsPastTheTimeout\n","OutputType":"frame"}
-{"Time":"2026-11-16T16:19:19.975050751Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"    killfirst_test.go:11: sleeps for 5 s under -timeout 1s\n"}
-{"Time":"2026-11-16T16:19:20.976727266Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"panic: test timed out after 1s\n"}
-{"Time":"2026-11-16T16:19:20.976779719Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\trunning tests:\n"}
-{"Time":"2026-11-16T16:19:20.976784775Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\t\tTestSleepsPastTheTimeout (1s)\n"}
-{"Time":"2026-11-16T16:19:20.976789372Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\n"}
-{"Time":"2026-11-16T16:19:20.976793621Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"goroutine 311 [running]:\n"}
-{"Time":"2026-11-16T16:19:20.976805088Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.(*M).startAlarm.func1()\n"}
-{"Time":"2026-11-16T16:19:20.976807894Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2961 +0x34a\n"}
-{"Time":"2026-11-16T16:19:20.97681035Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"created by time.goFunc\n"}
-{"Time":"2026-11-16T16:19:20.9768128Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttime/sleep.go:182 +0x2d\n"}
-{"Time":"2026-11-16T16:19:20.976815716Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\n"}
-{"Time":"2026-11-16T16:19:20.976818771Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"goroutine 1 [chan receive]:\n"}
-{"Time":"2026-11-16T16:19:20.976821751Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.(*T).Run(0x37b929a28008, {0x55a968?, 0x37b929824aa0?}, 0x6d3da8)\n"}
-{"Time":"2026-11-16T16:19:20.97682529Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2268 +0x4f2\n"}
-{"Time":"2026-11-16T16:19:20.976827201Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.runTests.func1(0x37b929a28008)\n"}
-{"Time":"2026-11-16T16:19:20.976829978Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2744 +0x37\n"}
-{"Time":"2026-11-16T16:19:20.976832081Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.tRunner(0x37b929a28008, 0x37b929824bc8)\n"}
-{"Time":"2026-11-16T16:19:20.976834731Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2195 +0xea\n"}
-{"Time":"2026-11-16T16:19:20.976836938Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.runTests({0x55a449, 0x17}, {0x55d535, 0x21}, 0x37b92931a090, {0x6f2d20, 0x3, 0x3}, {0xc2b6e9223a106934, 0x3babe034, ...})\n"}
-{"Time":"2026-11-16T16:19:20.976842066Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2742 +0x510\n"}
-{"Time":"2026-11-16T16:19:20.97688791Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.(*M).Run(0x37b92a38c140)\n"}
-{"Time":"2026-11-16T16:19:20.97689375Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2602 +0x6af\n"}
-{"Time":"2026-11-16T16:19:20.97689662Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"main.main()\n"}
-{"Time":"2026-11-16T16:19:20.976899909Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\t_testmain.go:50 +0x9b\n"}
-{"Time":"2026-11-16T16:19:20.976906738Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\n"}
-{"Time":"2026-11-16T16:19:20.976912672Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"goroutine 310 [sleep]:\n"}
-{"Time":"2026-11-16T16:19:20.976916152Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"time.Sleep(0x12a05f200)\n"}
-{"Time":"2026-11-16T16:19:20.976918714Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\truntime/time.go:368 +0x165\n"}
-{"Time":"2026-11-16T16:19:20.97692088Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"example.com/acme/gotest/killfirst.TestSleepsPastTheTimeout(0x37b929a28248?)\n"}
-{"Time":"2026-11-16T16:19:20.976922872Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\texample.com/acme/gotest/killfirst/killfirst_test.go:12 +0x48\n"}
-{"Time":"2026-11-16T16:19:20.976926749Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.tRunner(0x37b929a28248, 0x6d3da8)\n"}
-{"Time":"2026-11-16T16:19:20.97692945Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2195 +0xea\n"}
-{"Time":"2026-11-16T16:19:20.976931333Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"created by testing.(*T).Run in goroutine 1\n"}
-{"Time":"2026-11-16T16:19:20.976933556Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2260 +0x4d4\n"}
-{"Time":"2026-11-16T16:19:20.986916781Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Output":"FAIL\texample.com/acme/gotest/killfirst\t1.075s\n","OutputType":"frame"}
-{"Time":"2026-11-16T16:19:20.986955845Z","Action":"fail","Package":"example.com/acme/gotest/killfirst","Elapsed":1.076}
+{"Time":"2026-12-31T03:15:51.198790164Z","Action":"start","Package":"example.com/acme/gotest/killfirst"}
+{"Time":"2026-12-31T03:15:51.202047704Z","Action":"run","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout"}
+{"Time":"2026-12-31T03:15:51.202089304Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"=== RUN   TestSleepsPastTheTimeout\n","OutputType":"frame"}
+{"Time":"2026-12-31T03:15:51.202111164Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"    killfirst_test.go:11: sleeps for 5 s under -timeout 1s\n"}
+{"Time":"2026-12-31T03:15:52.205992737Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"panic: test timed out after 1s\n"}
+{"Time":"2026-12-31T03:15:52.206036268Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\trunning tests:\n"}
+{"Time":"2026-12-31T03:15:52.206043968Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\t\tTestSleepsPastTheTimeout (1s)\n"}
+{"Time":"2026-12-31T03:15:52.206049537Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\n"}
+{"Time":"2026-12-31T03:15:52.206056388Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"goroutine 33 [running]:\n"}
+{"Time":"2026-12-31T03:15:52.206082777Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.(*M).startAlarm.func1()\n"}
+{"Time":"2026-12-31T03:15:52.206093257Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2961 +0x34a\n"}
+{"Time":"2026-12-31T03:15:52.206102028Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"created by time.goFunc\n"}
+{"Time":"2026-12-31T03:15:52.206230497Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttime/sleep.go:182 +0x2d\n"}
+{"Time":"2026-12-31T03:15:52.206249217Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\n"}
+{"Time":"2026-12-31T03:15:52.206261108Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"goroutine 1 [chan receive]:\n"}
+{"Time":"2026-12-31T03:15:52.206271168Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.(*T).Run(0x2772edbe2008, {0x55a984?, 0x2772edba0aa0?}, 0x6d3e70)\n"}
+{"Time":"2026-12-31T03:15:52.206387837Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2268 +0x4f2\n"}
+{"Time":"2026-12-31T03:15:52.206399408Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.runTests.func1(0x2772edbe2008)\n"}
+{"Time":"2026-12-31T03:15:52.206405288Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2744 +0x37\n"}
+{"Time":"2026-12-31T03:15:52.206410877Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.tRunner(0x2772edbe2008, 0x2772edba0bc8)\n"}
+{"Time":"2026-12-31T03:15:52.206436608Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2195 +0xea\n"}
+{"Time":"2026-12-31T03:15:52.206443028Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.runTests({0x55a465, 0x17}, {0x55d551, 0x21}, 0x2772edbbc0a8, {0x6f2d20, 0x3, 0x3}, {0xc2c5901a0c093244, 0x3b9ce453, ...})\n"}
+{"Time":"2026-12-31T03:15:52.206461997Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2742 +0x510\n"}
+{"Time":"2026-12-31T03:15:52.206472468Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.(*M).Run(0x2772edbac140)\n"}
+{"Time":"2026-12-31T03:15:52.206481517Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2602 +0x6af\n"}
+{"Time":"2026-12-31T03:15:52.206487268Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"main.main()\n"}
+{"Time":"2026-12-31T03:15:52.206501577Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\t_testmain.go:50 +0x9b\n"}
+{"Time":"2026-12-31T03:15:52.206518128Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\n"}
+{"Time":"2026-12-31T03:15:52.206523608Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"goroutine 20 [sleep]:\n"}
+{"Time":"2026-12-31T03:15:52.206533557Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"time.Sleep(0x12a05f200)\n"}
+{"Time":"2026-12-31T03:15:52.206542648Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\truntime/time.go:368 +0x165\n"}
+{"Time":"2026-12-31T03:15:52.206558648Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"example.com/acme/gotest/killfirst.TestSleepsPastTheTimeout(0x2772edbe2248?)\n"}
+{"Time":"2026-12-31T03:15:52.206597137Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\texample.com/acme/gotest/killfirst/killfirst_test.go:12 +0x48\n"}
+{"Time":"2026-12-31T03:15:52.206618887Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"testing.tRunner(0x2772edbe2248, 0x6d3e70)\n"}
+{"Time":"2026-12-31T03:15:52.206644687Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2195 +0xea\n"}
+{"Time":"2026-12-31T03:15:52.206666867Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-31T03:15:52.206697307Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Test":"TestSleepsPastTheTimeout","Output":"\ttesting/testing.go:2260 +0x4d4\n"}
+{"Time":"2026-12-31T03:15:52.207258317Z","Action":"output","Package":"example.com/acme/gotest/killfirst","Output":"FAIL\texample.com/acme/gotest/killfirst\t1.008s\n","OutputType":"frame"}
+{"Time":"2026-12-31T03:15:52.207282087Z","Action":"fail","Package":"example.com/acme/gotest/killfirst","Elapsed":1.008}

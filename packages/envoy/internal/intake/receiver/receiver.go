@@ -12,13 +12,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nuid"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/verify"
 )
@@ -38,7 +37,6 @@ func Routes() []Route {
 type Reason string
 
 const (
-	FullStore       Reason = "full_store"
 	StoreTimeout    Reason = "store_timeout"
 	StoreError      Reason = "store_error"
 	NoRoom          Reason = "no_room"
@@ -53,7 +51,7 @@ const (
 const NoRoute delivery.Route = "none"
 
 func Reasons() []Reason {
-	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method, HeadersTooLarge, Malformed}
+	return []Reason{StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method, HeadersTooLarge, Malformed}
 }
 
 const loggedUnverified = 128
@@ -75,20 +73,10 @@ const (
 
 const UnverifiedHook = "unverified"
 
-var ErrStoreFull = errors.New("intake receiver: the store is full")
-
-var ErrRefused = errors.New("intake receiver: the store refused the write")
-
-type Store interface {
-	PutBody(ctx context.Context, name string, body []byte) error
-	DeleteBody(ctx context.Context, name string) error
-	Publish(ctx context.Context, msg *nats.Msg) (duplicate bool, err error)
-}
-
 type Config struct {
 	GitHubSecret string
 	SlackSecret  string
-	Store        Store
+	CI, Other    queue.Queue
 	BodyBudget   int64
 	RoomWait     time.Duration
 	GitHubBound  time.Duration
@@ -96,6 +84,7 @@ type Config struct {
 	Clock        clock.Clock
 	Logger       *slog.Logger
 	Metrics      *metrics.Registry
+	Backlog      backlog.Report
 }
 
 type Receiver struct {
@@ -105,9 +94,11 @@ type Receiver struct {
 	answers              *metrics.Histogram
 }
 
+const responseBudget = 200 * time.Millisecond
+
 func New(config Config) (*Receiver, error) {
-	if config.Store == nil {
-		return nil, errors.New("intake receiver: no store")
+	if config.CI == nil || config.Other == nil {
+		return nil, errors.New("intake receiver: both intake queues are required")
 	}
 	if config.BodyBudget < 0 || config.RoomWait < 0 || config.GitHubBound < 0 || config.SlackBound < 0 {
 		return nil, errors.New("intake receiver: budgets and waits must be non-negative")
@@ -119,10 +110,10 @@ func New(config Config) (*Receiver, error) {
 		config.RoomWait = time.Second
 	}
 	if config.GitHubBound == 0 {
-		config.GitHubBound = 7 * time.Second
+		config.GitHubBound = 8*time.Second - responseBudget
 	}
 	if config.SlackBound == 0 {
-		config.SlackBound = 2 * time.Second
+		config.SlackBound = 2500*time.Millisecond - responseBudget
 	}
 	if config.Clock == nil {
 		config.Clock = clock.Real()
@@ -215,7 +206,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			refuse(BadSignature, nil)
 			return
 		}
-		sender, hook = request.Header.Get("X-GitHub-Delivery"), delivery.HookLabel(request.Header.Get("X-GitHub-Hook-ID"))
+		sender, hook = request.Header.Get("X-GitHub-Delivery"), request.Header.Get("X-GitHub-Hook-ID")
 		kind, action = request.Header.Get("X-GitHub-Event"), githubAction(body)
 	} else if !verify.Slack(r.config.SlackSecret, body, request.Header.Get("X-Slack-Request-Timestamp"), request.Header.Get("X-Slack-Signature"), r.config.Clock.Now()) {
 		refuse(BadSignature, nil)
@@ -224,22 +215,17 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		hook = ""
 	}
 	signed, size = true, len(body)
-	event := request.Header.Get("X-GitHub-Event")
-	sum := sha256.Sum256(body)
-	digest := hex.EncodeToString(sum[:])
 	if route == delivery.Slack {
 		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
 		kind = slackKind(payload)
 		if err != nil || payload == nil {
-			identity, _ := (delivery.Delivery{Route: route, Digest: digest}).Identity()
-			sender = identity.Token()
+			sender = bodyToken(body)
 			refuse(BadRequest, errors.New("the signed Slack body is not a JSON object"))
 			return
 		}
-		event = stringField(payload, "type")
-		if event == "url_verification" {
-			if ctx.Err() != nil {
+		if stringField(payload, "type") == "url_verification" {
+			if ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound {
 				refuse(StoreTimeout, ctx.Err())
 				return
 			}
@@ -250,99 +236,59 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		sender = stringField(payload, "event_id")
 	}
-	if !delivery.HeaderKeeps(event) {
-		event = ""
-	}
-	d := delivery.Delivery{Route: route, Attempt: nuid.Next(), SenderID: sender, Hook: hook,
-		Event: event, Received: start, Digest: digest, Size: int64(len(body)), Body: body}
-	var targetAppID string
-	if route == delivery.GitHub {
-		d.TargetType = request.Header.Get("X-GitHub-Hook-Installation-Target-Type")
-		targetAppID = request.Header.Get("X-GitHub-Hook-Installation-Target-ID")
-		d.SetTargetAppID(targetAppID)
-	}
+	d := delivery.Stored{Route: route, Header: request.Header.Clone(), Body: body, Received: start}
 	if sender == "" {
-		identity, err := d.Identity()
-		if err != nil {
-			refuse(StoreError, err)
-			return
-		}
-		sender = identity.Token()
+		sender = bodyToken(body)
 	}
-	msg, err := d.PrepareMessage()
-	if errors.Is(err, delivery.ErrHeaderBlock) && d.Event != "" && d.TargetAppID == "" {
-		d.Event = ""
-		msg, err = d.Message()
+	lane := delivery.LaneOf(route, kind)
+	out := r.config.Other
+	if lane == delivery.LaneCI {
+		out = r.config.CI
 	}
-	if err != nil {
-		refuse(StoreError, err)
-		return
-	}
-	if d.Object == "" {
-		body, d.Body = nil, nil
-	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound {
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
-	type result struct {
-		duplicate  bool
-		err        error
-		unanswered bool
-	}
-	stored := make(chan result, 1)
+	stored := make(chan error, 1)
 	owned = false
 	go func() {
 		defer release()
-		if d.Object != "" {
-			if err := r.config.Store.PutBody(ctx, d.Object, body); err != nil {
-				if refused(err) && ctx.Err() == nil {
-					r.deleteObject(ctx, d.Object)
-				}
-				stored <- result{err: err, unanswered: !refused(err)}
-				return
-			}
-		}
-		duplicate, err := r.config.Store.Publish(ctx, msg)
-		unanswered := err != nil && !refused(err)
-		if d.Object != "" && ctx.Err() == nil && (duplicate || (err != nil && !unanswered)) {
-			r.deleteObject(ctx, d.Object)
-		}
-		stored <- result{duplicate: duplicate, err: err, unanswered: unanswered}
+		stored <- r.put(ctx, out, lane, d.Message())
 	}()
-	var answer result
 	select {
-	case answer = <-stored:
+	case err = <-stored:
 	case <-ctx.Done():
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
-	if answer.unanswered || ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound {
-		refuse(StoreTimeout, answer.err)
+	switch {
+	case errors.Is(err, queue.ErrTooLarge):
+		refuse(TooLarge, queue.ErrTooLarge)
+		return
+	case err != nil:
+		refuse(StoreTimeout, err)
+		return
+	case ctx.Err() != nil || r.config.Clock.Now().Sub(start) >= bound:
+		refuse(StoreTimeout, ctx.Err())
 		return
 	}
-	if answer.err != nil {
-		if errors.Is(answer.err, ErrStoreFull) {
-			refuse(FullStore, answer.err)
-		} else {
-			refuse(StoreError, answer.err)
-		}
-		return
-	}
-	outcome, lineResult := "stored", eventline.WebhookStored
-	if answer.duplicate {
-		outcome, lineResult = "duplicate", eventline.WebhookDuplicate
-	}
-	r.count(route, hook, outcome)
-	webhook(lineResult)
+	r.count(route, hook, "stored")
+	webhook(eventline.WebhookStored)
 	if route == delivery.GitHub {
-		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
+		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", "stored",
 			"X-GitHub-Hook-ID", hook,
-			"X-GitHub-Hook-Installation-Target-Type", d.TargetType,
-			"X-GitHub-Hook-Installation-Target-ID", targetAppID)
+			"X-GitHub-Hook-Installation-Target-Type", d.Header.Get("X-GitHub-Hook-Installation-Target-Type"),
+			"X-GitHub-Hook-Installation-Target-ID", d.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
+	} else {
+		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", "stored")
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
+}
+
+func bodyToken(body []byte) string {
+	sum := sha256.Sum256(body)
+	return "body" + hex.EncodeToString(sum[:14])
 }
 
 func stringField(payload map[string]json.RawMessage, key string) string {
@@ -364,19 +310,40 @@ func githubAction(body []byte) string {
 }
 
 func slackKind(payload map[string]json.RawMessage) string {
-	var event struct {
-		Type string `json:"type"`
-	}
+	var event map[string]json.RawMessage
 	_ = json.Unmarshal(payload["event"], &event)
-	return eventline.SlackKind(event.Type)
+	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }
-
-func (r *Receiver) deleteObject(ctx context.Context, name string) {
-	if err := r.config.Store.DeleteBody(ctx, name); err != nil {
-		r.config.Logger.Warn("intake object cleanup failed", "object", name, "error", err)
+func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message) error {
+	var err error
+	mayBeStored := false
+	backoff, replyRoom := 50*time.Millisecond, 200*time.Millisecond
+	deadline, bounded := ctx.Deadline()
+	for ctx.Err() == nil {
+		attemptedAt := r.config.Clock.Now()
+		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
+			return err
+		}
+		err = queue.PutWork(ctx, out, msg, lane, r.config.Backlog)
+		if err == nil || errors.Is(err, queue.ErrTooLarge) {
+			return err
+		}
+		mayBeStored = mayBeStored || !queue.DefinitelyNotStored(err)
+		if !mayBeStored && bounded {
+			now := r.config.Clock.Now()
+			replyRoom = max(replyRoom, now.Sub(attemptedAt))
+			// Keep a definite refusal if another publish would start too late to hear its answer.
+			if deadline.Sub(now) < backoff+replyRoom {
+				return err
+			}
+		}
+		if pauseErr := r.config.Clock.Sleep(ctx, backoff); pauseErr != nil {
+			return pauseErr
+		}
+		backoff = min(2*backoff, 500*time.Millisecond)
 	}
+	return ctx.Err()
 }
 
 func (r *Receiver) count(route delivery.Route, hook, outcome string) {

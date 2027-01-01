@@ -114,6 +114,11 @@ func connectToNewerBuildsStream(t *testing.T, extra ...string) *bus.Client {
 
 func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	t.Helper()
+	deployNewerBuildsStreamOf(t, url, append(bus.StreamCarriedSubjects(), extra...))
+}
+
+func deployNewerBuildsStreamOf(t *testing.T, url string, subjects []string) {
+	t.Helper()
 	conn := testnats.Connect(t, url)
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -122,7 +127,7 @@ func deployNewerBuildsStream(t *testing.T, url string, extra ...string) {
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{
 		Name:      bus.Stream,
-		Subjects:  append(bus.StreamCarriedSubjects(), extra...),
+		Subjects:  subjects,
 		Retention: natsgo.LimitsPolicy,
 		Discard:   natsgo.DiscardNew,
 		Storage:   natsgo.FileStorage,

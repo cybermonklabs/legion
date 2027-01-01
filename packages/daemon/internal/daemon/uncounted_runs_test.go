@@ -29,14 +29,18 @@ const (
 func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForItsStream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		starts int
+		name        string
+		starts      int
+		runState    string
+		runID       string
+		wantAttempt string
 	}{
-		{name: "the release recorded a counted run", starts: 1},
-		{name: "the release left an uncounted open entry"},
+		{name: "the release recorded a counted run", starts: 1, runState: "open", runID: predecessorRunID, wantAttempt: predecessorRunID},
+		{name: "an earlier boot opened the run at count zero", runState: "open", runID: predecessorRunID, wantAttempt: predecessorRunID},
+		{name: "the release left an uncounted entry", runState: "uncounted", wantAttempt: "9a5d2fbe-af03-5013-bfbc-dd5abd7147b2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, _ := seedPredecessorRunImport(t, tc.starts)
+			pool, _ := seedPredecessorRunImport(t, tc.starts, tc.runState, tc.runID)
 			ctx := t.Context()
 			stage, err := store.ReadTaskWorkflowImport(ctx, pool, predecessorRunIssue)
 			if err != nil || stage.ID == "" || stage.Imported {
@@ -46,23 +50,21 @@ func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForIts
 			if err := json.Unmarshal(stage.Legacy, &source); err != nil || len(source.Runs) != 1 {
 				t.Fatalf("read the old entry, including uncounted entries: %+v, %v", source.Runs, err)
 			}
-			if run := source.Runs[0]; run.ID(predecessorRunIssue) != predecessorRunID || run.Starts != int64(tc.starts) || run.State != "open" {
-				t.Fatalf("staged entry = %+v, want the predecessor's open entry with count %d", run, tc.starts)
+			if run := source.Runs[0]; run.Record.ID != tc.runID || run.Starts != int64(tc.starts) || run.State != tc.runState {
+				t.Fatalf("staged entry = %+v, want state %q at count %d with record %q", run, tc.runState, tc.starts, tc.runID)
 			}
 			facts := report.Facts{Summary: "The predecessor finished planning.", Body: "{}"}
 			matched, err := store.StageLegacyTaskWorkflowReport(ctx, pool, predecessorRunIssue, predecessorRunClaim, predecessorRunSession, 3, facts)
-			if err != nil || matched != (tc.starts > 0) {
-				t.Fatalf("retain predecessor report at count %d = %t, %v", tc.starts, matched, err)
+			if err != nil || !matched {
+				t.Fatalf("retain predecessor report = %t, %v", matched, err)
 			}
 			queued, err := store.ReadTaskWorkflowReports(ctx, pool, predecessorRunIssue)
-			if err != nil || len(queued) != tc.starts {
-				t.Fatalf("the retained reports at count %d = %+v, %v", tc.starts, queued, err)
+			if err != nil || len(queued) != 1 {
+				t.Fatalf("retained reports = %+v, %v, want one", queued, err)
 			}
-			if matched {
-				got := queued[0]
-				if got.Attempt != predecessorRunID || got.Launch != 3 || got.Session != predecessorRunSession || !got.Facts.SameAs(facts) {
-					t.Fatalf("retained predecessor report lost its run, launch, session or content: %+v", got)
-				}
+			got := queued[0]
+			if got.Attempt != tc.wantAttempt || got.Launch != 3 || got.Session != predecessorRunSession || !got.Facts.SameAs(facts) {
+				t.Fatalf("retained report = %+v, want attempt %s, launch 3, session %s and original facts", got, tc.wantAttempt, predecessorRunSession)
 			}
 		})
 	}
@@ -70,7 +72,7 @@ func TestABootOpensTheRunTheReleaseBeforeStartedSoItsAgentsCompletionWaitsForIts
 
 func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	t.Parallel()
-	pool, at := seedPredecessorRunImport(t, 1)
+	pool, at := seedPredecessorRunImport(t, 1, "open", predecessorRunID)
 	var mu sync.Mutex
 	var held dispatch.WorkflowSnapshot
 	var writes, readbacks atomic.Int32
@@ -140,7 +142,7 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	}
 }
 
-func seedPredecessorRunImport(t *testing.T, starts int) (*store.Pool, time.Time) {
+func seedPredecessorRunImport(t *testing.T, starts int, runState, runID string) (*store.Pool, time.Time) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -149,16 +151,32 @@ func seedPredecessorRunImport(t *testing.T, starts int) (*store.Pool, time.Time)
 		values ($1, 'LEGION', $1, 'Planning at the previous release', 'planning', 1, 'in_progress', 'A', 1)`, predecessorRunIssue); err != nil {
 		t.Fatalf("seed the predecessor's issue: %v", err)
 	}
+	servedEntry := 0
+	if runState == "open" {
+		servedEntry = 1
+	}
+	if _, err := pool.Exec(t.Context(), `
+		insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		  launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, served_entry)
+		values ($1, 'LEGION', $2, $2, 'planner', 3, $3, '', 'working', 0, 0, 0, 0, 1, $4)`,
+		predecessorRunClaim, predecessorRunIssue, predecessorRunSession, servedEntry); err != nil {
+		t.Fatalf("seed the predecessor's live planner claim: %v", err)
+	}
 	if _, err := pool.Exec(t.Context(), `
 		insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
 		values ($1, 'LEGION', '4c54696b-24bb-44ac-94ae-aeeb4b55da4f', 1,
 		  '[{"id":"default","role":"planner","generation":1,"legacy_task":"default","legacy_place":1,"merges":false}]',
 		  jsonb_build_object(
-		    'claims', jsonb_build_array(jsonb_build_object('token', $2::text, 'session', $3::text, 'generation', 3)),
+		    'claims', jsonb_build_array(jsonb_build_object('token', $2::text, 'session', $3::text, 'generation', 3,
+		      'role', 'planner', 'state', 'working', 'serving_generation', 1, 'served_entry', $8::int)),
+		    'tasks', '[{"task":"default","generation":1,"state":"running","running_kind":"step","position":1}]'::jsonb,
+		    'phases', jsonb_build_array(jsonb_build_object('role', 'planner', 'claim', $2::text, 'entry', 1,
+		      'step_task', 'default', 'step_place', 1, 'entry_raised_at', $5::timestamptz)),
 		    'runs', jsonb_build_array(jsonb_build_object('task', 'default', 'kind', 'step', 'place', 1,
-		      'starts', $4::int, 'generation', 1, 'run', 'open', 'role', 'planner', 'claim', $2::text,
-		      'started_at', $5::timestamptz, 'record', jsonb_build_object('id', $6::text)))));
-	`, predecessorRunIssue, predecessorRunClaim, predecessorRunSession, starts, at, predecessorRunID); err != nil {
+		      'starts', $4::int, 'generation', 1, 'run', $6::text, 'role', 'planner', 'claim', $2::text,
+		      'entry', 1, 'started_at', $5::timestamptz,
+		      'record', case when $7::text = '' then '{}'::jsonb else jsonb_build_object('id', $7::text) end))));
+	`, predecessorRunIssue, predecessorRunClaim, predecessorRunSession, starts, at, runState, runID, servedEntry); err != nil {
 		t.Fatalf("seed the predecessor's stored proof: %v", err)
 	}
 	return pool, at

@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -30,15 +33,18 @@ type BlockBatch struct {
 }
 
 // blockChoice is what one early batch writes: the rows of the blocks in rows, the links in pairs,
-// and the deletion of the blocks in deleted and of the links in dropped. nodes and fits are all
-// blocks of the version, since a block's parent and position depend on the others.
+// and the deletion of the blocks in deleted and of the links in dropped. nodes are those of the
+// whole version, since a block's parent and position depend on the others.
 type blockChoice struct {
-	nodes   []model.ArtifactBlock
-	fits    []bool
+	nodes   versionNodes
 	rows    map[string]struct{}
 	pairs   []blockPair
 	deleted map[string]struct{}
 	dropped map[blockPairKey]struct{}
+}
+
+func (v VersionBlocks) nodes() versionNodes {
+	return versionNodes{blocks: v.Blocks, refKey: v.Record.RefKey, repeated: repeatedBlockIDs(v.Blocks)}
 }
 
 func (c *blockChoice) writes(blockID string) bool {
@@ -86,14 +92,21 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	var recorded map[string]int
 	if older {
 		var missing []string
-		nodes, _, _ := uniqueBlocks(version.Blocks)
-		for _, node := range nodes {
-			if _, held := index.blocks[node.ID]; !held {
+		nodes := version.nodes()
+		for position, node := range nodes.blocks {
+			if _, held := index.blocks[node.ID]; !held && nodes.node(position) {
 				missing = append(missing, node.ID)
 			}
 		}
 		if recorded, err = newestRecordedTexts(ctx, q, version.ArtifactID, missing); err != nil {
 			return BlockIndexing{}, false, err
+		}
+		typed, err := liveTypedBlocks(ctx, q, version.Record.RefKey, missing)
+		if err != nil {
+			return BlockIndexing{}, false, err
+		}
+		for _, id := range typed {
+			recorded[id] = batch.Newest
 		}
 	}
 	choice, due := chooseBatch(index, version, cited, recorded, batch)
@@ -106,7 +119,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		form: form, rule: rule, publicationSeq: version.PublicationSeq,
 		won: true, part: true, batch: &choice, namesSurvivingRows: index.stand.owed || index.stand.stale(),
 	}
-	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, choice.fits, now)
+	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, now)
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
 		return BlockIndexing{}, false, err
 	}
@@ -119,7 +132,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		return BlockIndexing{}, false, err
 	}
 	writer := version.Record.Writer
-	parents, placed, err := indexing.planBlockParents(ctx, q, index, choice.nodes, choice.fits, version.Typed.askParents, choice.rows, writer)
+	parents, placed, err := indexing.planBlockParents(ctx, q, index, choice.nodes, version.Typed.askParents, choice.rows, writer)
 	if err != nil {
 		return BlockIndexing{}, false, err
 	}
@@ -135,8 +148,8 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 
 // chooseBatch chooses what the next early batch of version writes, and answers false where none is
 // due. It reads nothing. cited is what refs holds of the document's targets (documentRefs), and
-// recorded the newest version at which a text of each missing block is recorded, for a version older
-// than the newest.
+// recorded the newest version that states each missing block, by its text or by its node, for a version
+// older than the newest.
 //
 // The last batch alone writes:
 //   - each block that the issue tree lists, by its stored or its new type, with its links;
@@ -148,15 +161,16 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 //     take the target's old position in refs, and a reader who asks for later links would miss it.
 func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]citedRef, recorded map[string]int, batch BlockBatch) (blockChoice, bool) {
 	refKey, older := version.Record.RefKey, version.Number < batch.Newest
-	nodes, _, _ := uniqueBlocks(version.Blocks)
-	fits, _ := blockFits(refKey, nodes)
+	nodes := version.nodes()
 	choice := blockChoice{
-		nodes: nodes, fits: fits,
-		rows: map[string]struct{}{}, deleted: map[string]struct{}{}, dropped: map[blockPairKey]struct{}{},
+		nodes: nodes,
+		rows:  map[string]struct{}{}, deleted: map[string]struct{}{}, dropped: map[blockPairKey]struct{}{},
 	}
-	types := make(map[string]string, len(nodes))
-	for _, node := range nodes {
-		types[node.ID] = node.Type
+	types := make(map[string]string, len(nodes.blocks))
+	for position, node := range nodes.blocks {
+		if nodes.node(position) {
+			types[node.ID] = node.Type
+		}
 	}
 	listed := func(blockID string) bool {
 		return slices.Contains(IssueTreeBlockTypes, types[blockID]) ||
@@ -168,9 +182,12 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 	// all counts every write that the pass still owes, and early those that an early batch may make.
 	all, early := links.owed, 0
 	room := max(batch.Most, 1)
-	parents := storedParents(nodes, fits)
-	for position, node := range nodes {
-		row := index.blocks[node.ID].differs(node, version.Markdown, fits[position], parents[position])
+	parents := storedParents(nodes)
+	for position, node := range nodes.blocks {
+		if !nodes.node(position) {
+			continue
+		}
+		row := index.blocks[node.ID].differs(node, version.Markdown, nodes.fits(position), parents[position])
 		if row {
 			all++
 		}
@@ -226,22 +243,20 @@ func chooseBatch(index BlockIndex, version VersionBlocks, cited map[Target]cited
 
 // differs says that a pass writes the row of node: the index lacks it, its text or its parent is
 // another one, or it names no node although its address fits.
-func (s storedBlock) differs(node model.ArtifactBlock, markdown string, fits bool, parent string) bool {
+func (s storedBlock) differs(node pmdoc.BlockOffset, markdown string, fits bool, parent string) bool {
 	if s.sum == "" || fits && (s.node == "" || s.parent != parent) {
 		return true
 	}
-	var sum blockSumHex
-	blockTextSum(&sum, markdown[node.From:node.To])
-	return s.sum != string(sum[:])
+	return !HoldsBlockText(s.sum, markdown, node)
 }
 
-// storedParents is the parent that the index stores for each of nodes, "" for none.
-func storedParents(nodes []model.ArtifactBlock, fits []bool) []string {
-	stored := make([]string, len(nodes))
-	placed, parents := placeBlocks(nodes, fits)
+// storedParents is the parent that the index of this version holds for each of nodes.blocks, "" for none.
+func storedParents(nodes versionNodes) []string {
+	stored := make([]string, len(nodes.blocks))
+	placed, parents, _ := placeBlocks(nodes)
 	for position, block := range placed {
 		if parents[position] >= 0 {
-			stored[block] = nodes[parents[position]].ID
+			stored[block] = nodes.id(parents[position])
 		}
 	}
 	return stored
@@ -393,6 +408,42 @@ func newestRecordedTexts(ctx context.Context, q store.Queryer, artifactID string
 	return recorded, nil
 }
 
+// liveTypedBlocks is which of blocks the store holds as a decision or a reading that is not gone. A
+// write that leaves the index to a pass states these by their node alone, with no row and no text.
+// The lowest and the highest address bound the read, since no bound made of the document's own address
+// is right in every collation.
+func liveTypedBlocks(ctx context.Context, q store.Queryer, refKey string, blocks []string) ([]string, error) {
+	if len(blocks) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		with span as (
+			select min($2::text || '#' || b.id) as low, max($2::text || '#' || b.id) as high from unnest($1::text[]) as b (id)
+		)
+		select node.id from span
+		cross join unnest($3::text[]) as typed (supertag)
+		cross join lateral (
+			select g.id from graph_nodes g
+			where g.supertag = typed.supertag and g.kind = $4 and g.id between span.low and span.high and g.state <> $5
+			offset 0
+		) node
+	`, blocks, refKey, []string{DecisionSupertag, ReadingSupertag}, BlockNodeKind, graphstore.StateGone)
+	if err != nil {
+		return nil, fmt.Errorf("read the decisions and readings among the blocks of %s: %w", refKey, err)
+	}
+	addresses, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the decisions and readings among the blocks of %s: %w", refKey, err)
+	}
+	var typed []string
+	for _, address := range addresses {
+		if id, own := strings.CutPrefix(address, refKey+"#"); own {
+			typed = append(typed, id)
+		}
+	}
+	return typed, nil
+}
+
 // Unpositioned says that a link the indexing plans has no position yet: it takes that of the event
 // that the caller appends.
 func (b BlockIndexing) Unpositioned() bool {
@@ -421,6 +472,6 @@ func (b BlockIndexing) QueueStampPlanned(batch *store.WriteBatch) {
 		`+namedLinks("", "")+`
 		update block_refs r set source_seq = `+store.LatestEventID+`
 		from p
-		where `+isNamedLink+` and r.source_seq is null
+		where `+isNamedLink+` and num_nulls(r.source_seq, p.block_id) = 1
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs)
 }

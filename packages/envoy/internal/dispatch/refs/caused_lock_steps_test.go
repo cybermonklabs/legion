@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -23,12 +24,12 @@ import (
 )
 
 var (
-	causedFirstVersion = blockDoc{markdown: "aa\nbb\ncc\n", blocks: []model.ArtifactBlock{
+	causedFirstVersion = blockDoc{markdown: "aa\nbb\ncc\n", blocks: []pmdoc.BlockOffset{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
 		{ID: "b", Type: "paragraph", From: 3, To: 6},
 		{ID: "c", Type: "paragraph", From: 6, To: 9},
 	}}
-	causedSecondVersion = blockDoc{markdown: "aa\nBB\n", blocks: []model.ArtifactBlock{
+	causedSecondVersion = blockDoc{markdown: "aa\nBB\n", blocks: []pmdoc.BlockOffset{
 		{ID: "a", Type: "paragraph", From: 0, To: 3},
 		{ID: "b", Type: "paragraph", From: 3, To: 6},
 	}}
@@ -197,7 +198,7 @@ func beginCausedPass(t *testing.T, database *store.Store, document parentDocumen
 		IssueKey: &document.issue,
 		Type:     "artifact.version",
 		Actor:    causedWriter,
-		Payload:  map[string]any{"artifact_id": document.artifact, "version": map[string]any{"number": 2}},
+		Payload:  model.ArtifactVersionEventPayload{ArtifactID: document.artifact, Version: model.Version{Number: 2}},
 	})
 	if err != nil {
 		t.Fatalf("append the version's event: %v", err)

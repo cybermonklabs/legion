@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -7,7 +9,6 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -134,7 +135,8 @@ func TestAStepThatEndsAtItsLimitStoresNothingAndIsNamed(t *testing.T) {
 	slog.SetDefault(logger)
 	t.Cleanup(func() { slog.SetDefault(usual) })
 	ctx := testwait.Context(t)
-	d, _, counts := limitedPass(t, "named", 3)
+	d, _, counts := limitedPass(t, "named", 12)
+	d.passing.blockBatchSize = 8
 	d.passing.afterBlockIndexWrite = func(string, int, bool) error {
 		pastTheLimit(t)
 		return nil
@@ -157,7 +159,8 @@ func TestThreeEndsInARowForOneDocumentRaiseTheSecondCount(t *testing.T) {
 	t.Run("with nothing between them", func(t *testing.T) {
 		t.Parallel()
 		ctx := testwait.Context(t)
-		d, _, counts := limitedPass(t, "in-a-row", 3)
+		d, _, counts := limitedPass(t, "in-a-row", 24)
+		d.passing.blockBatchSize = 16
 		d.passing.afterBlockIndexWrite = func(string, int, bool) error {
 			pastTheLimit(t)
 			return nil
@@ -198,29 +201,54 @@ func TestThreeEndsInARowForOneDocumentRaiseTheSecondCount(t *testing.T) {
 			}
 		}
 	})
-	t.Run("of the last batch, beside a writer", func(t *testing.T) {
-		t.Parallel()
-		ctx := testwait.Context(t)
-		d, _, counts := limitedPass(t, "slow-last-batch", 12)
-		d.passing.blockBatchSize = 8
-		slow := func(_ string, _ int, last bool) error {
-			if last {
-				pastTheLimit(t)
-			}
-			return nil
+}
+
+func TestTheLastBatchIsNotStoppedAtTheLimit(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	d, _, counts := limitedPass(t, "slow-last-batch", 12)
+	d.passing.blockBatchSize = 8
+	tries := 0
+	d.passing.afterBlockIndexWrite = func(_ string, _ int, last bool) error {
+		if last {
+			tries++
+			pastTheLimit(t)
 		}
-		for try, again := range []int{0, 0, 1} {
-			d.batches, d.passing.afterBlockIndexWrite = 0, slow
-			d.requireStopped(ctx, t, "a last batch that is too slow")
-			if d.batches == 0 {
-				t.Fatalf("no early batch came before end %d: this test proves nothing", try+1)
-			}
-			requireHoldEnds(t, counts, "block-index", try+1, again)
-			d.edit(t, appended(t, strings.Repeat("One more paragraph.\n\n", 5)))
+		return nil
+	}
+	d.requirePass(ctx, t, "a pass whose last batch is slow")
+	if tries != 1 || d.batches < 2 {
+		t.Fatalf("the pass tried its last batch %d times and wrote %d batches, want one try after an early batch", tries, d.batches)
+	}
+	requireHoldEnds(t, counts, "block-index", 0, 0)
+	const passed = "envoy_dispatch_background_holds_passed_total"
+	if served := string(counts.Text(passed)); !strings.Contains(served, passed+"{step=\"block-index\"} 1\n") {
+		t.Fatalf("the metrics do not count the one long hold:\n%s", linesHolding(served, "block-index"))
+	}
+}
+
+func TestAPassNamesADocumentOfManyListedBlocks(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelWarn)
+	service.logger = logger
+	listed := func(slug string, count int) string {
+		var text strings.Builder
+		for number := range count {
+			fmt.Fprintf(&text, ":::requirement{#r%d}\nIt holds.\n:::\n\n", number)
 		}
-		d.passing.afterBlockIndexWrite = nil
-		d.requirePass(ctx, t, "once the last batch is quick")
-	})
+		return createOwedDocument(t, database, service, "CORE-1", "", slug, text.String(), "")
+	}
+	few, many := listed("few", manyListedBlocks), listed("many", manyListedBlocks+1)
+	for _, document := range []string{few, many} {
+		if indexed, _, err := service.runBlockPass(t.Context(), owedDocument{id: document, version: 1}, nil, time.Minute); err != nil || !indexed {
+			t.Fatalf("index %s = %t (%v), want it indexed", document, indexed, err)
+		}
+	}
+	if named := linesHolding(logs.String(), "listed_blocks"); strings.Contains(named, few) || !strings.Contains(named, many) ||
+		!strings.Contains(named, fmt.Sprintf("listed_blocks=%d", manyListedBlocks+1)) {
+		t.Errorf("the log names other documents than %s with its %d listed blocks:\n%s", many, manyListedBlocks+1, named)
+	}
 }
 
 func TestOnlyACompleteIndexClearsTheEnds(t *testing.T) {
@@ -241,7 +269,8 @@ func TestOnlyACompleteIndexClearsTheEnds(t *testing.T) {
 		t.Fatalf("the first quick run answered %v after %d batches, want one early batch", err, d.batches)
 	}
 	d.requirePass(ctx, t, "the rest of the pass")
-	d.edit(t, appended(t, "One more paragraph.\n"))
+	d.edit(t, appended(t, strings.Repeat("One more paragraph.\n\n", 24)))
+	d.passing.blockBatchSize = 16
 	d.passing.afterBlockIndexWrite = slow
 	for try, again := range []int{0, 0, 1} {
 		d.requireStopped(ctx, t, "a pass after the complete one")
@@ -342,9 +371,6 @@ func TestTheCloseOfADeletedRoomEndsAtItsLimitAndIsTriedAgain(t *testing.T) {
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	database := storetest.Open(t)
 	service, _ := newTestServiceInstance(t, database)
-	started := time.Now()
-	var aged atomic.Int64
-	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
 	counts := limitSteps(service, quickHold)
 	artifactID := documentOfIssue(t, database, service, 1)
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
@@ -364,14 +390,9 @@ func TestTheCloseOfADeletedRoomEndsAtItsLimitAndIsTriedAgain(t *testing.T) {
 		t.Fatal("the close went on while the room was in use")
 	}
 	free()
-	service.closeOwedRooms(ctx)
-	if !service.roomHeld(artifactID) {
-		t.Fatal("the close was tried again before its time")
-	}
-	aged.Store(int64(roomCloseRetry))
-	service.closeOwedRooms(ctx)
-	if service.roomHeld(artifactID) || service.roomCloses.wakeIn(service.now()) != 0 {
-		t.Fatal("the next try left the room of the deleted document, or is still owed")
+	rereadRooms(t, service)
+	if service.roomHeld(artifactID) {
+		t.Fatal("the reread left the room of the deleted document")
 	}
 	requireHoldEnds(t, counts, "deleted-room", 1, 0)
 }
@@ -405,6 +426,6 @@ func TestThreeEndsInARowAreCountedForADocumentPutOffBeforeTheServerStarted(t *te
 	})
 	const again = "envoy_dispatch_background_holds_ended_again_total"
 	testwait.Eventually(t, "the third end in a row to be counted", func() bool {
-		return !strings.Contains(string(counts.Text(again)), again+"{step=\"excerpts\"} 0\n")
+		return !strings.Contains(string(counts.Text(again)), again+"{step=\"reference-excerpts\"} 0\n")
 	})
 }

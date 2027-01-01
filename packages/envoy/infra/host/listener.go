@@ -21,8 +21,14 @@ const listenerType = "envoy-infra:host:Listener"
 const (
 	defaultContainerName = "envoy-listener"
 	waitTimeout          = 90
+	stopTimeout          = 30
 )
 
+// ListenerArgs are the inputs of an envoy-infra:host:Listener. HostUser is true only for a listener
+// that signs in as the user its host's sessions share. That user may publish on no lane that only
+// listeners write. Its listener keeps no role message, takes over no role and reports no wake, no
+// undelivered message and no expiry of a kept role message. It counts a stopped session as
+// connected. Prefer a NATS user of the listener's own.
 type ListenerArgs struct {
 	MachineID               string                  `pulumi:"machineId"`
 	NatsUrls                pulumi.StringArrayInput `pulumi:"natsUrls"`
@@ -190,7 +196,7 @@ func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...p
 		Image:               image.ImageId,
 		Command:             pulumi.StringArray{pulumi.String("/usr/local/bin/envoy-listener")},
 		Restart:             pulumi.String("unless-stopped"),
-		StopTimeout:         pulumi.Int(30),
+		StopTimeout:         pulumi.Int(stopTimeout),
 		DestroyGraceSeconds: pulumi.Int(30),
 		NetworkMode:         pulumi.String("host"),
 		LogOpts:             pulumi.StringMap{"max-file": pulumi.String("5"), "max-size": pulumi.String("20m")},

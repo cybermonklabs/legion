@@ -229,7 +229,7 @@ func (p *versionedPage) respellVersion(on *Service) {
 
 type blockText struct{ id, kind, text string }
 
-func blockTexts(markdown string, blocks []model.ArtifactBlock) []blockText {
+func blockTexts(markdown string, blocks []pmdoc.BlockOffset) []blockText {
 	texts := make([]blockText, len(blocks))
 	for index, block := range blocks {
 		texts[index] = blockText{id: block.ID, kind: block.Type, text: markdown[block.From:block.To]}
@@ -244,7 +244,7 @@ func (p *versionedPage) requireTheEditsGiveTheVersion(on *Service, way string) {
 	if err != nil {
 		p.t.Fatalf("after %s: read the page: %v", way, err)
 	}
-	want := blockTexts(markdown, blocks)
+	want := blockTexts(markdown, blockOffsetsOf(blocks))
 	withoutID := pmdoc.BlockIDRepairCount(liveTree(p.t, on, p.artifactID)) > 0
 	number := savedVersion(p.t, p.database, p.artifactID)
 	if withoutID && p.dropIndexedVersion(number) {
@@ -260,7 +260,7 @@ func (p *versionedPage) requireTheEditsGiveTheVersion(on *Service, way string) {
 	if stored := latestVersionMarkdown(p.t, on, p.artifactID); way != "another renderer's spelling" && document.markdown != stored {
 		p.t.Fatalf("after %s: the edits give\n%s\nwant the version's text\n%s", way, document.markdown, stored)
 	}
-	if got := blockTexts(document.markdown, offsetBlocks(document.blocks)); !slices.Equal(got, want) {
+	if got := blockTexts(document.markdown, document.blocks); !slices.Equal(got, want) {
 		p.t.Fatalf("after %s: the edits give the blocks\n%q\nwant those of the page\n%q", way, got, want)
 	}
 	if !withoutID {

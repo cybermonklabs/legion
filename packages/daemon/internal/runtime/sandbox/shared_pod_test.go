@@ -49,8 +49,8 @@ func TestReplacingADriftedPodResumesItsOtherLiveRoleOnItsSessionUncharged(t *tes
 	g.connectRunning(rootToken, architectLoc.Sandbox.Generation)
 	g.connectRunning(implementerToken, implementerLoc.Sandbox.Generation)
 	g.eventually("both launchers to report their child to the restarted daemon", func() bool {
-		architectState, architectConnected := r2.launchers.state(rootToken, architectLoc.Sandbox.PodUID)
-		implementerState, implementerConnected := r2.launchers.state(implementerToken, implementerLoc.Sandbox.PodUID)
+		architectState, architectConnected := r2.launchers.State(rootToken, architectLoc.Sandbox.PodUID)
+		implementerState, implementerConnected := r2.launchers.State(implementerToken, implementerLoc.Sandbox.PodUID)
 		return architectConnected && architectState.Child != nil && implementerConnected && implementerState.Child != nil
 	})
 	machine, _, _ := restoredSandboxMachine(t, g, architect, before.Claim())

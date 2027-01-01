@@ -146,7 +146,7 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	if code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
 	data, err := os.ReadFile(record)
@@ -170,6 +170,39 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				t.Fatalf("record lost %s's invocation %d: %+v, want %+v", name, i, got.Invocations[i], want.Invocations[i])
 			}
 		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestStagingLiveRecordingKeepsTheSharedCacheSetting(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	for _, cache := range fixture.Caches {
+		for _, invocation := range cache.Invocations {
+			delete(invocation.Options, "remote_cache")
+			delete(invocation.Options, "remote_upload_local_results")
+		}
+	}
+	server := httptest.NewServer(stagingLiveHandler(t, fixture))
+	defer server.Close()
+	record := filepath.Join(t.TempDir(), "live.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"staging", "--shared-cache", "none", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collected stagingRecord
+	if err := json.Unmarshal(data, &collected); err != nil {
+		t.Fatal(err)
+	}
+	if collected.SharedCache != "none" {
+		t.Fatalf("record names shared cache %q, want none", collected.SharedCache)
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -265,7 +298,7 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			var stdout, stderr bytes.Buffer
-			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
 				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
 			}
@@ -298,6 +331,11 @@ func TestLiveReadFailureIsUnknownAndItsRecordingReplaysUnknown(t *testing.T) {
 
 func writerRepo(t *testing.T, times ...string) (string, []string) {
 	t.Helper()
+	return writerRepoFormat(t, "sha1", times...)
+}
+
+func writerRepoFormat(t *testing.T, format string, times ...string) (string, []string) {
+	t.Helper()
 	dir := t.TempDir()
 	git := func(at string, args ...string) string {
 		t.Helper()
@@ -309,7 +347,7 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	git("", "init", "-q", "-b", "main")
+	git("", "init", "-q", "-b", "main", "--object-format="+format)
 	var commits []string
 	for _, at := range times {
 		git(at, "commit", "-q", "--allow-empty", "-m", "merge at "+at)
@@ -319,7 +357,17 @@ func writerRepo(t *testing.T, times ...string) (string, []string) {
 }
 
 func TestWriterLiveRecordsWhatItReads(t *testing.T) {
-	dir, commits := writerRepo(t, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
+	writerLiveRecordsWhatItReads(t, "sha1", 40)
+}
+
+func TestWriterLiveRecordsWhatItReadsOfASHA256Repository(t *testing.T) {
+	writerLiveRecordsWhatItReads(t, "sha256", 64)
+}
+
+func writerLiveRecordsWhatItReads(t *testing.T, format string, digits int) {
+	t.Helper()
+	sha := func(prefix string) string { return strings.Repeat(prefix, digits/len(prefix)) }
+	dir, commits := writerRepoFormat(t, format, "2026-12-07T10:00:00Z", "2026-12-08T22:00:00Z", "2026-12-08T23:30:00Z", "2026-12-09T01:00:05Z", "2026-12-10T00:30:00Z")
 	older, boundary, queued, merge, tip := commits[0], commits[1], commits[2], commits[3], commits[4]
 	head6, head7, head8, head10 := sha("a006"), sha("a007"), sha("a008"), sha("a010")
 	t.Setenv("BUILD_WORKSPACE_DIRECTORY", dir)
@@ -433,7 +481,7 @@ func TestWriterLiveRecordsWhatItReads(t *testing.T) {
 						w.Header().Set("Link", link)
 						second := map[string]any{"id": 2, "before": older, "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "pr_merge", "actor": bot}
 						if tc.name == "main-created" {
-							second = map[string]any{"id": 2, "before": strings.Repeat("0", 40), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
+							second = map[string]any{"id": 2, "before": sha("0"), "after": boundary, "timestamp": "2026-12-08T23:00:00Z", "activity_type": "branch_creation", "actor": bot}
 						}
 						_ = json.NewEncoder(w).Encode([]any{
 							map[string]any{"id": 3, "before": boundary, "after": queued, "timestamp": "2026-12-09T00:30:00Z", "activity_type": "pr_merge", "actor": bot},
@@ -672,7 +720,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("default staging SHA exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
 			}
@@ -724,7 +772,7 @@ func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 	if output := stdout.String() + stderr.String(); code != 0 || !strings.Contains(output, "PASS: staging") {
 		t.Errorf("exit %d, want 0 with PASS: %s", code, output)
 	}

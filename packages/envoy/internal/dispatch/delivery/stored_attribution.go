@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,16 +21,12 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		Name:    "stored-attribution",
 		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
-			batch := limit
-			if most > 0 {
-				batch = min(batch, most)
-			}
-			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-				return err
-			}
-			judged, err := a.judgeStoredPullRequests(ctx, tx, batch)
+			judged, err := a.judgeStoredPullRequests(ctx, tx, limit)
 			if err != nil {
 				return err
+			}
+			if most > 0 {
+				judged = upToMoves(judged, most)
 			}
 			if err := lockStoredPullRequests(ctx, tx, judged); err != nil {
 				return err
@@ -87,6 +82,20 @@ func writeStoredAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broke
 	})
 }
 
+func upToMoves(judged []storedJudgement, most int) []storedJudgement {
+	issues := map[string]bool{}
+	for index := range judged {
+		before := len(issues)
+		for _, event := range judged[index].moveEvents() {
+			issues[*event.IssueKey] = true
+		}
+		if before > 0 && len(issues) > max(most, before) {
+			return judged[:index]
+		}
+	}
+	return judged
+}
+
 func moveEventsOf(judged []storedJudgement) []model.Event {
 	var moved []model.Event
 	for i := range judged {
@@ -120,6 +129,15 @@ type storedJudgement struct {
 	write          storedWrite
 	followed       *string
 	mover          int
+	unidentified   bool
+	outdated       bool
+}
+
+// keepsIssue answers whether the row keeps the issue it stores because a GitHub repository id was
+// unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
+// recorded after it cannot give an old verdict the standing of one that knew both ids.
+func (j storedJudgement) keepsIssue() bool {
+	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
 }
 
 type followedHead struct {
@@ -127,6 +145,7 @@ type followedHead struct {
 	issue            *string
 	complete         bool
 	source           attributionSource
+	ids              string
 }
 
 type ownerRow struct {
@@ -169,9 +188,10 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var pickedRank, pickedN, passedRank, passedN *int
 		var headIssue *string
 		var headComplete *bool
+		var headIDs string
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &headIDs, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -181,7 +201,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 			j.passed = &attributionCandidate{key: *passedKey, rank: *passedRank, n: *passedN}
 		}
 		if headRepo != nil {
-			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete}
+			j.head = &followedHead{repo: *headRepo, state: *headState, ref: *headRef, issue: headIssue, complete: *headComplete, ids: headIDs}
 		}
 		j.write, j.followed = j.wants()
 		judged = append(judged, j)
@@ -215,7 +235,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	if len(repos) == 0 {
 		return nil
 	}
-	if err := lockRepositoryHeadWrites(ctx, tx, repos); err != nil {
+	if err := LockRepositoryHeadWrites(ctx, tx, repos); err != nil {
 		return fmt.Errorf("serialize finalization of the stored pull requests the pass writes: %w", err)
 	}
 	if err := lockStoredPullRequestHeads(ctx, tx, repos, numbers); err != nil {
@@ -223,25 +243,17 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 	}
 	heads := map[pullRequestKey]followedHead{}
 	if len(headRepos) > 0 {
-		rows, err := tx.Query(ctx, `
-			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source from pull_request_heads h
-			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
-			order by h.repo collate "C", h.number
-			for no key update of h`, headRepos, headNumbers)
-		if err != nil {
-			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
-		}
-		for rows.Next() {
+		if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 			var k pullRequestKey
 			var head followedHead
-			if err := rows.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source); err != nil {
-				rows.Close()
-				return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
-			}
+			err := row.Scan(&k.repo, &k.number, &head.issue, &head.state, &head.complete, &head.source, &head.ids)
 			heads[k] = head
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+			return err
+		}, `
+			select h.repo, h.number, h.issue_key, h.state, h.attribution_complete, h.attribution_source, `+headRowIDs+` from pull_request_heads h
+			join unnest($1::text[], $2::int[]) as locked(repo, number) on h.repo = locked.repo and h.number = locked.number
+			order by h.repo collate "C", h.number
+			for no key update of h`, headRepos, headNumbers); err != nil {
 			return fmt.Errorf("lock the head rows stored pull requests follow: %w", err)
 		}
 	}
@@ -294,6 +306,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
+			j.outdated = !sameText(j.head.issue, head.issue) || j.head.ids != head.ids
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
 			if head.source == sourceTaskBinding && head.issue != nil {
 				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
@@ -349,25 +362,17 @@ func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudg
 		return nil
 	}
 	readAt := map[pullRequestKey]time.Time{}
-	rows, err := tx.Query(ctx, `
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
+		var k pullRequestKey
+		var at time.Time
+		err := row.Scan(&k.repo, &k.number, &at)
+		readAt[k] = at
+		return err
+	}, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
 		join unnest($1::text[], $2::int[]) as written(repo, number) on pr.repo = written.repo and pr.number = written.number
 		order by pr.repo collate "C", pr.number
-		for no key update of pr`, repos, numbers)
-	if err != nil {
-		return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
-	}
-	for rows.Next() {
-		var k pullRequestKey
-		var at time.Time
-		if err := rows.Scan(&k.repo, &k.number, &at); err != nil {
-			rows.Close()
-			return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
-		}
-		readAt[k] = at
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		for no key update of pr`, repos, numbers); err != nil {
 		return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
 	}
 	for i := range judged {
@@ -398,10 +403,10 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 			return writeFollow, j.owner.issue
 		}
 	case j.head == nil:
-		if !sameText(j.issue, to) {
+		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to):
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue
@@ -553,7 +558,7 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
 	args := make([]string, len(repos))
 	for index, repo := range repos {
-		args[index] = refs.PullRequestHeadLockArg(repo, numbers[index])
+		args[index] = store.PullRequestHeadLockArg(repo, numbers[index])
 	}
-	return store.LockAdvisories(ctx, tx, refs.PullRequestHeadAdvisoryKey, args)
+	return store.LockAdvisories(ctx, tx, store.PullRequestHeadAdvisoryKey, args)
 }

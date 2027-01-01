@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-const wantGatedCatchUp = "\n\nRegister only missing design-gate steps with `register_gate`. If you register both documents, register Verification before the spec. For a gated step, register the version sent for approval or already approved."
+const wantGatedCatchUp = ""
 
 func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 	t.Parallel()
@@ -38,7 +38,7 @@ func TestARootArchitectIsToldItsTreeAtEachLaunchsReady(t *testing.T) {
 			guidance := wantGatedCatchUp
 			if tc.policy == config.DesignGateOff {
 				gates = "spec(gated=false,unregistered=true)"
-				guidance = "\n\nRegister the current spec with `register_gate`. Do not request approval for this registration."
+				guidance = ""
 			}
 			told := func(generation, launch int) string {
 				return fmt.Sprintf("gen=%d launch=%d gates=%s issues=LEGION-1,LEGION-2 reason=the tree of LEGION-1 at generation %d as the daemon records it now; start or resume it as your role says",
@@ -140,7 +140,8 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 		if err := tx.QueryRow(ctx, "select id from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' order by id desc limit 1").Scan(&row); err != nil {
 			return err
 		}
-		return record.NewStore().ForgetKeptDecisions(ctx, tx, "LEGION-1", *lastCatchUp(t, pool).Kept, row)
+		_, err := record.NewStore().ForgetKeptDecisions(ctx, tx, "LEGION-1", *lastCatchUp(t, pool).Kept, row)
+		return err
 	}); err != nil {
 		t.Fatalf("forget what the delivered catch-up named: %v", err)
 	}

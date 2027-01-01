@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import type { WorkerReply, WorkerRequest, WorkerTask } from "../test/envoy-session-worker";
+import type { WorkerTask } from "../test/envoy-session-worker";
+import { startWorkerThread, type WorkerThread } from "../test/worker-thread";
 import {
   createWorkerDirectReplyLink,
   type HostAgentRef,
@@ -89,7 +89,7 @@ function writeTranscript(file: string, id: string, parentSession?: string): void
   writeFileSync(file, `${JSON.stringify({ ...header, cwd: root, parentSession })}\n`);
 }
 
-let worker: Worker;
+let worker: WorkerThread;
 
 beforeAll(() => {
   for (const session of [A, B, C, movedA]) writeTranscript(session.file, session.id);
@@ -104,11 +104,11 @@ beforeAll(() => {
   writeTranscript(fixer.file, fixer.id, lane.file);
   writeTranscript(lane2.file, lane2.id, lane.file);
   writeTranscript(other.file, other.id, A.file);
-  worker = new Worker(path.join(import.meta.dir, "..", "test", "envoy-session-worker.ts"));
+  worker = startWorkerThread();
 });
 
 afterAll(async () => {
-  await worker.terminate();
+  await worker.stop();
   resetEnvoySessionsForTests();
 });
 
@@ -182,29 +182,8 @@ function recordOnMainThread(
   }
 }
 
-let sentToWorker = 0;
-
 function onWorkerThread(task: WorkerTask): Promise<string> {
-  const request: WorkerRequest = { ...task, id: ++sentToWorker };
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const answered = (message: WorkerReply): void => {
-    if (message.id !== request.id) return;
-    stop();
-    if ("error" in message) reject(new Error(message.error));
-    else resolve(message.address);
-  };
-  const failed = (error: Error): void => {
-    stop();
-    reject(error);
-  };
-  const stop = (): void => {
-    worker.off("message", answered);
-    worker.off("error", failed);
-  };
-  worker.on("message", answered);
-  worker.on("error", failed);
-  worker.postMessage(request);
-  return settled(`the worker thread's reply to ${task.kind}`, promise);
+  return settled(`the worker thread's reply to ${task.kind}`, worker.ask(task));
 }
 
 interface Case {
@@ -591,4 +570,47 @@ test("a worker claims its own reply address and waits for its own transcript wri
     await onWorkerThread({ kind: "direct-close" }).finally(resetEnvoySessionsForTests);
   }
   expect(directTarget).toBeUndefined();
+});
+
+test("a worker that closes its link as it settles a write still tells the parent that it wrote the message", async () => {
+  resetEnvoySessionsForTests();
+  const attached = Promise.withResolvers<SubagentTopicTarget>();
+  recordEnvoySession({
+    previousKey: undefined,
+    sessionFile: A.file,
+    sessionID: A.id,
+    topicRelay: {
+      subscribe: () => Promise.reject(new Error("unexpected topic subscription")),
+      unsubscribe: () => Promise.reject(new Error("unexpected topic unsubscription")),
+      attachDirect: attached.resolve,
+      directAddress: () => Promise.reject(new Error("unexpected address request")),
+      detachDirect: async () => undefined,
+    },
+    hostRoster: () => [],
+    owner: {},
+  });
+  try {
+    await onWorkerThread({ kind: "direct-start", transcript: scout.file, sessionID: scout.id });
+    const target = await settled("the worker's attachment", attached.promise);
+    const delivery = Promise.resolve(
+      target.deliver(
+        {
+          data: "{}",
+          subject: "notifications.agent.private-scout-address",
+          streamID: "epoch",
+          streamSeq: 1,
+        },
+        { skip: false, content: "card", envelope: { source: "agent" } }
+      )
+    ).then(
+      () => "written",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    await onWorkerThread({ kind: "direct-received" });
+    await onWorkerThread({ kind: "direct-written-close" });
+    expect(await settled("the parent's delivery", delivery)).toBe("written");
+    expect(target.open()).toBe(false);
+  } finally {
+    await onWorkerThread({ kind: "direct-close" }).finally(resetEnvoySessionsForTests);
+  }
 });

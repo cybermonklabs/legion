@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -18,7 +19,9 @@ import (
 // so two passes may read it at once.
 type TextAges struct {
 	Before, Version int
-	since           map[[sha256.Size]byte]textAge
+	// Schema is the block schema that spelled the texts.
+	Schema pmdoc.Schema
+	since  map[[sha256.Size]byte]textAge
 }
 
 type textAge struct {
@@ -42,14 +45,14 @@ func LatestIndexedBelow(ctx context.Context, q store.Queryer, artifactID string,
 }
 
 // ReadTextAges answers what textSince answers of the same versions, read from the lowest up, so
-// that a later pass goes on from the ages of an earlier one. Ages of another Before, or of a later
-// version than the one asked for, say nothing of it, and it reads from before again. It reads one
+// that a later pass goes on from the ages of an earlier one. Ages of another Before or Schema, or of a
+// later version than the one asked for, say nothing of it, and it reads from before again. It reads one
 // version for each statement, because the time to parse one would count toward the bound of a
 // statement that streams them.
 func ReadTextAges(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, before, version int, earlier TextAges) (TextAges, error) {
-	ages := TextAges{Before: before, Version: version}
+	ages := TextAges{Before: before, Version: version, Schema: pmdoc.ServedSchema()}
 	last := before
-	if earlier.Before == before && earlier.Version > before && earlier.Version <= version {
+	if earlier.Schema == ages.Schema && earlier.Before == before && earlier.Version > before && earlier.Version <= version {
 		ages.since, last = earlier.since, earlier.Version-1
 	}
 	read := `

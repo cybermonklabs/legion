@@ -31,7 +31,7 @@ type turnMetrics struct {
 }
 
 // RegisterTurnMetrics serves on registry how the writers of p wait for their turn (BeginInTurn),
-// each by writer: a request that has committed nothing, a request that has, and the server's own.
+// each by writer: a request that has committed no write of its own, a request that has, and the server's own.
 func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 	writers := metrics.Label{Name: "writer", Values: []string{turnOfRequest, turnOfCommitted, turnOfServer}}
 	if p.TurnLimits().Wait > 0 {
@@ -42,7 +42,7 @@ func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 	steps := metrics.Label{Name: "step", Values: BackgroundStepNames}
 	served := &turnMetrics{
 		waits: registry.NewFixedHistogram("envoy_dispatch_owner_turn_wait_seconds",
-			"The time from a write's start to its turn, or to the end of its wait, by writer and outcome.",
+			"The time from a write's start to its turn, or to the end of its wait, without the load of an edit's document, by writer and outcome.",
 			metrics.LimitBuckets, writers,
 			metrics.Label{Name: "outcome", Values: []string{turnGranted, turnExpired, turnFull, turnFailed}}),
 		held: registry.NewFixedHistogram("envoy_dispatch_owner_turn_held_seconds",
@@ -56,7 +56,7 @@ func (p *Pool) RegisterTurnMetrics(registry *metrics.Registry) {
 		holdsEnded: registry.NewFixedCounter("envoy_dispatch_background_holds_ended_total",
 			"Steps of the server that were stopped because they kept their locks for as long as they may, by step.", steps),
 		holdsEndedAgain: registry.NewFixedCounter("envoy_dispatch_background_holds_ended_again_total",
-			"The third such end in a row for one document or issue, and each one after it, by step.", steps),
+			"The third such end in a row for one item of the step's work, or for a step that works on a batch, and each one after it, by step.", steps),
 		// A collector can drop the first sample of a counter and count from there, so an end before
 		// the first scrape of a process shows only in a gauge.
 		lastEndedAgain: registry.NewFixedGauge("envoy_dispatch_background_last_hold_ended_again_timestamp_seconds",

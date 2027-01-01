@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,7 +23,6 @@ type Pool interface {
 
 // Background runs the server's own steps that lock owners (store.Pool.InBackground).
 type Background interface {
-	store.Queryer
 	InBackground(ctx context.Context, step store.BackgroundStep) error
 }
 
@@ -500,7 +498,7 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, pool Background, source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(ctx context.Context, steps Background, source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
@@ -513,18 +511,15 @@ func ReindexOwed(ctx context.Context, pool Background, source Owed, origins text
 	var writtenAt time.Time
 	var author []byte
 	var found, owes bool
-	err = pool.InBackground(ctx, store.BackgroundStep{
+	err = steps.InBackground(ctx, store.BackgroundStep{
 		Name: "references", Subject: source.Kind + " " + source.ID,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			found, err = readSourceUnderOwner(ctx, tx, source.Kind, source.ID, read, &body, &author, &writtenAt)
 			return err
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
-			if owes, err = StillOwed(ctx, tx, source); err != nil {
+			if owes, err = StillOwed(ctx, tx, source); err != nil || !owes {
 				return err
-			}
-			if !owes {
-				return tx.Rollback(ctx)
 			}
 			plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
 			if err != nil {
@@ -611,9 +606,9 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
-func ReindexScopeSource(ctx context.Context, pool Background, kind, id string, origins text.Origins) (bool, error) {
-	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
-	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
+func ReindexScopeSource(ctx context.Context, pool store.Queryer, steps Background, kind, id string, origins text.Origins, change ScopeChange) (bool, error) {
+	reached, err := change.Reaches(ctx, pool, kind, id, origins)
+	if err != nil || !reached {
 		return false, err
 	}
 	read, err := sourceRead(kind, id)
@@ -623,16 +618,25 @@ func ReindexScopeSource(ctx context.Context, pool Background, kind, id string, o
 	var body string
 	var writtenAt time.Time
 	var author []byte
-	asks := false
-	err = pool.InBackground(ctx, store.BackgroundStep{
+	var found bool
+	err = steps.InBackground(ctx, store.BackgroundStep{
 		Name: "references", Subject: kind + " " + id,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			found, err = readSourceUnderOwner(ctx, tx, kind, id, read, &body, &author, &writtenAt)
 			return err
 		},
-		Work: func(ctx context.Context, tx pgx.Tx) error {
-			if asks = found && HoldsQuestionCandidate(body, origins); !asks {
-				return tx.Rollback(ctx)
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if reached = found; !found {
+				return nil
+			}
+			texts := []string{body}
+			if kind == string(ItemAsk) {
+				if texts, err = askLinkTexts(ctx, tx, id); err != nil {
+					return err
+				}
+			}
+			if reached = change.reachesAny(texts, origins); !reached {
+				return nil
 			}
 			plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
 			if err != nil {
@@ -647,14 +651,10 @@ func ReindexScopeSource(ctx context.Context, pool Background, kind, id string, o
 			return nil
 		},
 	})
-	return asks && err == nil, err
+	return reached && err == nil, err
 }
 
-func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body string, writtenAt time.Time, found bool, err error) {
-	return sourceText(ctx, q, kind, id)
-}
-
-func HoldsQuestionCandidate(body string, origins text.Origins) bool {
+func holdsQuestionCandidate(body string, origins text.Origins) bool {
 	probe := &questionProbe{}
 	_, _ = mentions.Mentions(body, origins, probe)
 	return probe.asked
@@ -664,37 +664,11 @@ type questionProbe struct {
 	asked bool
 }
 
-func (p *questionProbe) Issues(keys []string) (map[string]bool, error) { return nil, nil }
+func (p *questionProbe) Issues([]string) (map[string]bool, error) { return nil, nil }
 
-func (p *questionProbe) Questions() (map[string]text.Ref, error) {
+func (p *questionProbe) Questions() (mentions.Questions, error) {
 	p.asked = true
-	return nil, nil
+	return mentions.Questions{}, nil
 }
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
-
-func CitesQuestions(body string, origins text.Origins, blocks []string) bool {
-	if len(blocks) == 0 {
-		return false
-	}
-	probe := citedQuestions{named: make(map[string]text.Ref, len(blocks))}
-	for _, block := range blocks {
-		probe.named[block] = text.Ref{Kind: citedQuestionKind, ID: block}
-	}
-	located, _ := mentions.Mentions(body, origins, probe)
-	return slices.ContainsFunc(located, func(mention text.Located) bool {
-		return mention.Kind == citedQuestionKind && !mention.InCode
-	})
-}
-
-const citedQuestionKind = "cited question"
-
-type citedQuestions struct {
-	named map[string]text.Ref
-}
-
-func (c citedQuestions) Issues([]string) (map[string]bool, error) { return nil, nil }
-
-func (c citedQuestions) Questions() (map[string]text.Ref, error) { return c.named, nil }
-
-func (c citedQuestions) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }

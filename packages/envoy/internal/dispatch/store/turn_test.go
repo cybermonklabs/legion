@@ -1,10 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -12,11 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -26,7 +34,7 @@ type turnProcess struct {
 	pool *Pool
 }
 
-type turnCounts struct{ inMemory, inLine, working int }
+type turnCounts struct{ inMemory, inLine, loading, working, kept int }
 
 type turnWriteResult struct {
 	what string
@@ -40,7 +48,15 @@ var refusingTurnLimits = TurnLimits{Wait: 10 * time.Second, Requests: 32, Places
 
 func newTurnProcess(t *testing.T, database *Store, name string, limits TurnLimits) *turnProcess {
 	t.Helper()
+	return newTracedTurnProcess(t, database, name, limits, nil)
+}
+
+func newTracedTurnProcess(t *testing.T, database *Store, name string, limits TurnLimits, tracer pgx.QueryTracer) *turnProcess {
+	t.Helper()
 	config := database.Pool.Config()
+	if tracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
+	}
 	config.MaxConns, config.MinConns, config.MinIdleConns = turnTestPool, 0, 0
 	config.ConnConfig.RuntimeParams["application_name"] = name
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
@@ -68,11 +84,18 @@ func (p *turnProcess) counts() turnCounts {
 			seen[writer] = true
 			switch writer.state {
 			case turnWaiting:
-				counts.inMemory++
+				switch {
+				case writer.kept:
+					counts.kept++
+				case writer.step || len(writer.waits) == len(writer.order):
+					counts.inMemory++
+				}
 			case turnInLine:
 				counts.inLine++
 			case turnWorking:
 				counts.working++
+			case turnLoading:
+				counts.loading++
 			case turnTrying:
 			}
 		}
@@ -95,7 +118,7 @@ func (p *turnProcess) requireNobodyLeft() {
 	testwait.Eventually(p.t, "every writer of "+p.name+" to leave the queue", func() bool {
 		p.pool.turns.mu.Lock()
 		defer p.pool.turns.mu.Unlock()
-		return len(p.pool.turns.byLock) == 0 && p.pool.turns.places == 0
+		return len(p.pool.turns.byLock) == 0 && len(p.pool.turns.loads) == 0 && p.pool.turns.places == 0
 	})
 }
 
@@ -113,6 +136,13 @@ func lockEach(owners ...Owner) func(context.Context, pgx.Tx) error {
 			}
 		}
 		return nil
+	}
+}
+
+func writeAndLockEach(owners ...Owner) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update issues set title = title where false`)
+		return errors.Join(err, lockEach(owners...)(ctx, tx))
 	}
 }
 
@@ -225,7 +255,7 @@ func backendsAtAnAdvisoryLock(t *testing.T, database *Store, name string) int {
 	t.Helper()
 	var waiting int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-		where application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory'`, name).Scan(&waiting); err != nil {
+		where datname = current_database() and application_name = $1 and `+lockwaittest.WaitingOn("advisory"), name).Scan(&waiting); err != nil {
 		t.Fatalf("count the backends at a lock: %v", err)
 	}
 	return waiting
@@ -383,6 +413,45 @@ func TestTheNextWriterGoesHoweverATurnEnds(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestAWriterInLineEndsWithItsClientAndTheNextGoes(t *testing.T) {
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-client-leaves", defaultTurnLimits)
+	release := holdOutside(t, database, issues[0])
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		tx, err := process.pool.BeginInTurn(WithTurnRequest(ctx), lockEach(issues[0]))
+		if err == nil {
+			err = errors.Join(errors.New("the writer got its turn"), tx.Rollback(context.Background()))
+		}
+		return err
+	})
+	testwait.Eventually(t, "Postgres to hold the writer's statement at the lock", func() bool {
+		return backendsAtAnAdvisoryLock(t, database, process.name) == 1
+	})
+	next := process.start(turnRequestContext(t), "the next writer", lockEach(issues[0]))
+	process.awaitCounts("the next writer behind the one in line", turnCounts{inMemory: 1, inLine: 1})
+	request.End()
+	if err := request.Answer(t, "the writer whose client left"); !cancelRequested(err) {
+		t.Errorf("the writer whose client left the line answered %v, want the cancel of its statement", err)
+	}
+	release()
+	requireTurnCommit(t, process.granted(next, "the next writer"))
+	process.requireNobodyLeft()
+}
+
+func TestTheRanksOfTheOwnersFollowThePublishedLockOrder(t *testing.T) {
+	t.Parallel()
+	kinds := slices.Collect(maps.Keys(turnRanks))
+	place := func(kind OwnerKind) int { return slices.Index(advisorystore.Order, "owner-lock/"+string(kind)) }
+	slices.SortFunc(kinds, func(a, b OwnerKind) int { return cmp.Compare(turnRanks[a], turnRanks[b]) })
+	if len(kinds) != 3 || slices.Contains([]int{place(kinds[0]), place(kinds[1]), place(kinds[2])}, -1) {
+		t.Fatalf("the ranks are of %v, want the three kinds of owner of the published order", kinds)
+	}
+	if !slices.IsSortedFunc(kinds, func(a, b OwnerKind) int { return cmp.Compare(place(a), place(b)) }) {
+		t.Errorf("a writer takes its owners in the order %v, and the published lock order is another", kinds)
+	}
+}
+
 func TestWritersOfSeveralLocksNeverStopEachOther(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(3)
@@ -434,6 +503,127 @@ func TestWritersOfSeveralLocksNeverStopEachOther(t *testing.T) {
 	}
 }
 
+const cancelTurnWait = `select xact_start, pg_cancel_backend(pid) from pg_stat_activity
+	where datname = current_database() and application_name = $1 and wait_event_type = 'Lock' and wait_event = 'advisory' and xact_start > $2`
+
+func (p *turnProcess) cancelWait(database *Store, after time.Time) (began time.Time, cancelled bool) {
+	p.t.Helper()
+	err := database.Pool.QueryRow(context.Background(), cancelTurnWait, p.name, after).Scan(&began, &cancelled)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		p.t.Fatalf("cancel the statement of the waiting writer: %v", err)
+	}
+	return began, cancelled
+}
+
+func (p *turnProcess) cancelWaitAfter(database *Store, writer <-chan turnWriteResult, before time.Time) (began time.Time) {
+	p.t.Helper()
+	return testwait.Until(p.t, "the writer to stand in PostgreSQL's line in a new transaction", func() (time.Time, bool) {
+		select {
+		case got := <-writer:
+			p.t.Fatalf("the writer ended while another process held its lock: %v", got.err)
+		default:
+		}
+		return p.cancelWait(database, before)
+	})
+}
+
+func TestACancelFromOutsideEndsNoWaitInLine(t *testing.T) {
+	t.Parallel()
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	for _, test := range []struct {
+		name    string
+		limits  TurnLimits
+		context func(*testing.T) context.Context
+	}{
+		{"of a request with a limit", limits, turnRequestContext},
+		{"of a write without a limit", defaultTurnLimits, turnBackground},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(1)
+			process := newTurnProcess(t, database, "turn-cancelled", test.limits)
+			release := holdOutside(t, database, issues...)
+			writer := process.start(test.context(t), "the writer", lockEach(issues...))
+			first := process.cancelWaitAfter(database, writer, time.Time{})
+			process.cancelWaitAfter(database, writer, first)
+			release()
+			requireTurnCommit(t, process.granted(writer, "the writer whose wait was cancelled twice"))
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+type contextEndsWithTheWait struct {
+	stepSight
+	end context.CancelFunc
+}
+
+func (c *contextEndsWithTheWait) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ReadSQLState(data.Err).Is(pgerrcode.QueryCanceled) {
+		c.end()
+	}
+}
+
+func TestAWriteWhoseContextEndsAsPostgresEndsItsWaitEndsWithTheContext(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	ctx, end := context.WithCancel(turnRequestContext(t))
+	defer end()
+	process := newTracedTurnProcess(t, database, "turn-ended-twice", limits, &contextEndsWithTheWait{end: end})
+	holdOutside(t, database, issues...)
+	writer := process.start(ctx, "the write", lockEach(issues...))
+	got := testwait.Until(t, "the write to end with its wait", func() (turnWriteResult, bool) {
+		process.cancelWait(database, time.Time{})
+		select {
+		case got := <-writer:
+			return got, true
+		default:
+			return turnWriteResult{}, false
+		}
+	})
+	if !errors.Is(got.err, context.Canceled) {
+		t.Errorf("the write ended with %v, want the end of its context", got.err)
+	}
+	process.requireNobodyLeft()
+}
+
+func TestAWaitThatIsCancelledAgainAndAgainStillEndsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := refusingTurnLimits
+	limits.Wait = 5 * time.Second
+	process := newTurnProcess(t, database, "turn-cancelled-often", limits)
+	holdOutside(t, database, issues...)
+	began, stood, last := time.Now(), 0, time.Time{}
+	writer := process.start(turnRequestContext(t), "the writer", lockEach(issues...))
+	got := testwait.Until(t, "the writer to be refused at its limit", func() (turnWriteResult, bool) {
+		if at, cancelled := process.cancelWait(database, last); cancelled {
+			last = at
+			stood++
+		}
+		select {
+		case got := <-writer:
+			return got, true
+		default:
+			return turnWriteResult{}, false
+		}
+	})
+	var refusal *TurnRefusedError
+	if !errors.As(got.err, &refusal) || refusal.Full || refusal.Owner != issues[0] {
+		t.Errorf("the writer got %v, want a refusal that names %s", got.err, issues[0].Key)
+	}
+	if took := time.Since(began); took < limits.Wait {
+		t.Errorf("the writer was refused after %s, want it to have waited %s", took, limits.Wait)
+	}
+	if stood < 2 {
+		t.Errorf("the writer stood in line in %d transactions, want it to have stood again after a cancel", stood)
+	}
+	process.requireNobodyLeft()
+}
+
 func TestARefusedWriterFreesTheWritersBehindIt(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(3)
@@ -477,8 +667,7 @@ func TestARequestBehindALockThatAllShareIsRefusedAtItsLimit(t *testing.T) {
 		}
 	}
 	committed := turnRequestContext(t)
-	first := process.begin(committed, "the first step of the committed request", issues[1])
-	requireTurnCommit(t, first)
+	requireTurnCommit(t, process.granted(process.start(committed, "the first step of the committed request", writeAndLockEach(issues[1])), "the first step of the committed request"))
 	release := holdOutside(t, database, issues[0])
 	stuck := process.start(committed, "the committed request", opening(issues[0]))
 	process.awaitCounts("the committed request in line", turnCounts{inLine: 1})
@@ -533,20 +722,22 @@ func TestTheLimitCountsOverEveryLockAndTransactionOfARequest(t *testing.T) {
 func TestTheRequestPastTheQueuesLengthIsRefusedAndABackgroundWriterIsNot(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
-	process := newTurnProcess(t, database, "turn-full", refusingTurnLimits)
+	limits := refusingTurnLimits
+	limits.Wait = time.Minute
+	process := newTurnProcess(t, database, "turn-full", limits)
 	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
 	var writers []<-chan turnWriteResult
-	for index := range refusingTurnLimits.Requests {
+	for index := range limits.Requests {
 		writers = append(writers, process.start(turnRequestContext(t), fmt.Sprintf("writer %d", index), lockEach(issues[0])))
 	}
-	process.awaitCounts("as many requests as may wait", turnCounts{inMemory: refusingTurnLimits.Requests, working: 1})
+	process.awaitCounts("as many requests as may wait", turnCounts{inMemory: limits.Requests, working: 1})
 	got := testwait.Receive(t, "one more request to be refused", process.start(turnRequestContext(t), "one more request", lockEach(issues[0])))
 	var refusal *TurnRefusedError
 	if !errors.As(got.err, &refusal) || !refusal.Full || refusal.Owner != issues[0] {
 		t.Fatalf("one more request got %v, want a refusal for a full queue that names %s", got.err, issues[0].Key)
 	}
 	writers = append(writers, process.start(turnBackground(t), "a background writer", lockEach(issues[0])))
-	process.awaitCounts("the background writer behind them", turnCounts{inMemory: refusingTurnLimits.Requests + 1, working: 1})
+	process.awaitCounts("the background writer behind them", turnCounts{inMemory: limits.Requests + 1, working: 1})
 	requireTurnCommit(t, holder)
 	commitEach(t, process, writers)
 	process.requireNobodyLeft()
@@ -586,44 +777,92 @@ func TestAWriterOutsideTheQueueAndWritersInItAllFinish(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestABatchThatNamesItsOwnersWaitsForThemInMemory(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	process := newTurnProcess(t, database, "turn-batch", defaultTurnLimits)
+	holder := process.granted(process.start(turnRequestContext(t), "the holder", lockEach(issues[1])), "the holder")
+	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+		return RunWrite(ctx, tx, func(batch *WriteBatch) error {
+			QueueLockOwners(batch, "record", issues...)
+			QueueLockOwner(batch, issues[0])
+			return nil
+		})
+	})
+	process.awaitCounts("the writer behind the holder", turnCounts{inMemory: 1, working: 1})
+	requireTurnCommit(t, holder)
+	requireTurnCommit(t, process.granted(writer, "the writer"))
+	process.requireNobodyLeft()
+}
+
 func TestAWriterThatNeedsABusyRowHoldsNothingBetweenItsTries(t *testing.T) {
 	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(1)
-	process := newTurnProcess(t, database, "turn-rows", defaultTurnLimits)
-	const row = `select from turn_rows where id = 1 for update`
-	if _, err := database.Pool.Exec(t.Context(), `create table turn_rows as select 1 as id`); err != nil {
-		t.Fatal(err)
+	const row = `select id from turn_rows where id = 1 for update`
+	for way, lock := range map[string]func(ctx context.Context, tx pgx.Tx) (int64, error){
+		"locked alone": func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			tag, err := LockRows(ctx, tx, row)
+			return tag.RowsAffected(), err
+		},
+		"locked and read": func(ctx context.Context, tx pgx.Tx) (read int64, err error) {
+			err = ReadLockedRows(ctx, tx, func(pgx.CollectableRow) error {
+				read++
+				return nil
+			}, row)
+			return read, err
+		},
+		"locked in a batch": func(ctx context.Context, tx pgx.Tx) (id int64, err error) {
+			err = RunWrite(ctx, tx, func(batch *WriteBatch) error {
+				batch.QueueLockRows("lock the row", row).QueryRow(func(row pgx.Row) error { return row.Scan(&id) })
+				return nil
+			})
+			return id, err
+		},
+		"locked as a lease's fence": func(ctx context.Context, tx pgx.Tx) (id int64, err error) {
+			err = tx.(interface {
+				LockRow(ctx context.Context, sql string, args []any, dest ...any) error
+			}).LockRow(ctx, row, nil, &id)
+			return id, err
+		},
+	} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(1)
+			process := newTurnProcess(t, database, "turn-rows", defaultTurnLimits)
+			if _, err := database.Pool.Exec(t.Context(), `create table turn_rows as select 1 as id`); err != nil {
+				t.Fatal(err)
+			}
+			other, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = other.Rollback(context.Background()) })
+			if _, err := LockRows(t.Context(), other, row); err != nil {
+				t.Fatalf("lock the row in the other process: %v", err)
+			}
+			var tries, locked atomic.Int64
+			writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
+				if err := LockOwner(ctx, tx, issues[0]); err != nil {
+					return err
+				}
+				tries.Add(1)
+				rows, err := lock(ctx, tx)
+				locked.Store(rows)
+				return err
+			})
+			testwait.Eventually(t, "the writer to try twice", func() bool { return tries.Load() >= 2 })
+			if err := LockOwner(testwait.Context(t), other, issues[0]); err != nil {
+				t.Fatalf("the row's holder takes the issue that the writer waits with: %v", err)
+			}
+			if err := other.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			requireTurnCommit(t, process.granted(writer, "the writer"))
+			if locked.Load() != 1 {
+				t.Errorf("the writer locked %d rows, want 1", locked.Load())
+			}
+			process.requireNobodyLeft()
+		})
 	}
-	other, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = other.Rollback(context.Background()) })
-	if _, err := LockRows(t.Context(), other, row); err != nil {
-		t.Fatalf("lock the row in the other process: %v", err)
-	}
-	var tries, locked atomic.Int64
-	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
-		if err := LockOwner(ctx, tx, issues[0]); err != nil {
-			return err
-		}
-		tries.Add(1)
-		tag, err := LockRows(ctx, tx, row)
-		locked.Store(tag.RowsAffected())
-		return err
-	})
-	testwait.Eventually(t, "the writer to try twice", func() bool { return tries.Load() >= 2 })
-	if err := LockOwner(testwait.Context(t), other, issues[0]); err != nil {
-		t.Fatalf("the row's holder takes the issue that the writer waits with: %v", err)
-	}
-	if err := other.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	requireTurnCommit(t, process.granted(writer, "the writer"))
-	if locked.Load() != 1 {
-		t.Errorf("the writer locked %d rows, want 1", locked.Load())
-	}
-	process.requireNobodyLeft()
 }
 
 func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
@@ -631,15 +870,15 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 	database, issues := openTestStore(t), turnIssues(2)
 	process := newTurnProcess(t, database, "turn-order", defaultTurnLimits)
 	project := ProjectOwner("TRN")
-	links := AdvisoryLock{Key: "hashtextextended('turn-test-z:' || $1 || ':' || $2, 0)", Arg: "one", Second: "two"}
+	links := AdvisoryLock{Key: "hashtextextended('turn-test-z:' || $1, 0)", Arg: "one"}
 	settings := AdvisoryLock{Key: "hashtext('turn-test-a'), 0"}
 	rank := AdvisoryLock{Key: "hashtext('turn-test-0:' || $1)", Arg: "TRN"}
 	release := holdOutside(t, database, project)
 	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
 		return errors.Join(
 			LockAdvisory(ctx, tx, links),
-			LockAdvisoryShared(ctx, tx, settings),
-			LockOwner(ctx, tx, issues[1]),
+			LockAdvisory(ctx, tx, settings),
+			LockOwnersShared(ctx, tx, issues[1]),
 			LockAdvisory(ctx, tx, rank),
 			LockOwner(ctx, tx, issues[0]),
 			LockOwner(ctx, tx, project),
@@ -653,8 +892,8 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 		stood = append(stood, fmt.Sprint(want.lock.name(), " ", want.mode == turnShared))
 	}
 	want := []string{
-		turnLock{advisory: links}.name() + " false", turnLock{advisory: settings}.name() + " true",
-		issues[0].LockKey() + " false", issues[1].LockKey() + " false",
+		turnLock{advisory: links}.name() + " false", turnLock{advisory: settings}.name() + " false",
+		issues[0].LockKey() + " false", issues[1].LockKey() + " true",
 		turnLock{advisory: rank}.name() + " false", project.LockKey() + " false",
 	}
 	if !slices.Equal(stood, want) {
@@ -701,6 +940,81 @@ func TestAWriterInLineTakesTheOwnersOfOneCallInThatCallsOrder(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestWritersThatShareOneLockAndTakeAnotherAloneNeverStopEachOther(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const key = "hashtextextended('turn-test-modes:' || $1, 0)"
+	pair := func(t *testing.T, hash string, name func(number int) string) (first, second int) {
+		t.Helper()
+		for second = 2; second < 100; second++ {
+			later := false
+			if err := database.Pool.QueryRow(t.Context(), "select "+strings.ReplaceAll(hash, "$1", "$1::text")+" > "+strings.ReplaceAll(hash, "$1", "$2::text"),
+				name(1), name(second)).Scan(&later); err != nil {
+				t.Fatal(err)
+			}
+			if later {
+				return 1, second
+			}
+		}
+		t.Fatal("no name after the first has a lock key before its own")
+		return 0, 0
+	}
+	issue := func(number int) Owner { return IssueOwner(fmt.Sprintf("TRN-%d", number)) }
+	arg := func(number int) string { return fmt.Sprintf("TRN-%d", number) }
+	issueA, issueB := pair(t, "hashtext($1)", func(number int) string { return issue(number).LockKey() })
+	argA, argB := pair(t, key, arg)
+	type opening = func(context.Context, pgx.Tx) error
+	for index, test := range []struct {
+		name                       string
+		hold, alone, oneSharedWith opening
+	}{
+		{
+			name:  "owners of one kind",
+			hold:  func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, issue(issueB)) },
+			alone: func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, issue(issueA), issue(issueB)) },
+			oneSharedWith: func(ctx context.Context, tx pgx.Tx) error {
+				return errors.Join(LockOwnersShared(ctx, tx, issue(issueA)), LockOwner(ctx, tx, issue(issueB)))
+			},
+		},
+		{
+			name: "locks of one call",
+			hold: func(ctx context.Context, tx pgx.Tx) error {
+				return LockAdvisoriesShared(ctx, tx, key, []string{arg(argB)})
+			},
+			alone: func(ctx context.Context, tx pgx.Tx) error {
+				return LockAdvisories(ctx, tx, key, []string{arg(argA), arg(argB)})
+			},
+			oneSharedWith: func(ctx context.Context, tx pgx.Tx) error {
+				return errors.Join(LockAdvisoriesShared(ctx, tx, key, []string{arg(argA), arg(100)}), LockAdvisories(ctx, tx, key, []string{arg(argB), arg(101)}))
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, database, fmt.Sprint("turn-alone-", index), defaultTurnLimits)
+			other := newTurnProcess(t, database, fmt.Sprint("turn-shared-", index), defaultTurnLimits)
+			held, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
+			t.Cleanup(release)
+			if err := test.hold(t.Context(), held); err != nil {
+				t.Fatal(err)
+			}
+			alone := process.start(turnRequestContext(t), "the write that takes both alone", test.alone)
+			awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
+			shared := other.start(turnRequestContext(t), "the write that shares one", test.oneSharedWith)
+			awaitBackendsAtAnAdvisoryLock(t, database, other.name, 1)
+			release()
+			commitEach(t, process, []<-chan turnWriteResult{alone})
+			commitEach(t, other, []<-chan turnWriteResult{shared})
+			process.requireNobodyLeft()
+			other.requireNobodyLeft()
+		})
+	}
+}
+
 func TestAWriteInItsTurnSendsABatchInOneTrip(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
@@ -729,10 +1043,7 @@ func TestSharedWritersOfAnOwnerWorkBesideEachOther(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(1)
 	process := newTurnProcess(t, database, "turn-shared", defaultTurnLimits)
-	settings := AdvisoryLock{Key: "hashtext('turn-test-settings'), 0"}
-	share := func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(LockAdvisoryShared(ctx, tx, settings), LockOwnersShared(ctx, tx, issues[0]))
-	}
+	share := func(ctx context.Context, tx pgx.Tx) error { return LockOwnersShared(ctx, tx, issues[0]) }
 	release := holdOutside(t, database, issues[0])
 	first := process.start(turnRequestContext(t), "the first shared writer", share)
 	process.awaitCounts("the first shared writer in line", turnCounts{inLine: 1})
@@ -746,6 +1057,25 @@ func TestSharedWritersOfAnOwnerWorkBesideEachOther(t *testing.T) {
 	process.awaitCounts("the exclusive writer behind the second", turnCounts{inMemory: 1, working: 1})
 	requireTurnCommit(t, secondTx)
 	requireTurnCommit(t, process.granted(exclusive, "the exclusive writer"))
+	process.requireNobodyLeft()
+}
+
+func TestAWriterInLineHoldsUpASharedLockOnlyWhereItStands(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(3)
+	process := newTurnProcess(t, database, "turn-shared-beside", defaultTurnLimits)
+	start := func(issue Owner) <-chan turnWriteResult {
+		return process.start(turnRequestContext(t), "the writer of "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
+			return errors.Join(LockAdvisoriesShared(ctx, tx, `hashtext('turn-test-shared:' || $1)`, []string{"one"}), LockOwner(ctx, tx, issue))
+		})
+	}
+	release := holdOutside(t, database, issues[:2]...)
+	writers := []<-chan turnWriteResult{start(issues[0]), start(issues[1])}
+	process.awaitCounts("a writer in line for each busy issue", turnCounts{inLine: 2})
+	requireTurnCommit(t, process.granted(start(issues[2]), "the writer of the free issue"))
+	process.awaitCounts("both writers still in line", turnCounts{inLine: 2})
+	release()
+	commitEach(t, process, writers)
 	process.requireNobodyLeft()
 }
 
@@ -783,26 +1113,79 @@ func TestAnOpeningReadsUnderItsLockAlsoInASavepoint(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAnOpeningReadsWithNoOwnerToLock(t *testing.T) {
+	t.Parallel()
+	process := newTurnProcess(t, openTestStore(t), "turn-no-owner", defaultTurnLimits)
+	read := 0
+	tx := process.granted(process.start(turnRequestContext(t), "the write", func(ctx context.Context, tx pgx.Tx) error {
+		return LockOwnersAndRead(ctx, tx, nil, "select 7", nil, &read)
+	}), "the write")
+	if read != 7 {
+		t.Errorf("the opening read %d, want 7", read)
+	}
+	requireTurnCommit(t, tx)
+	process.requireNobodyLeft()
+}
+
 func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	process := newTurnProcess(t, database, "turn-commits", defaultTurnLimits)
+	begin := func(ctx context.Context, statement string) (pgx.Tx, error) {
+		tx, err := process.pool.Begin(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return nil, errors.Join(err, tx.Rollback(ctx))
+		}
+		return tx, nil
+	}
+	commits := func(statement string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			tx, err := begin(ctx, statement)
+			if err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}
+	}
+	const write = `update issues set title = title where false`
+	failedCommit := func(code, fails string) func(ctx context.Context) error {
+		return func(ctx context.Context) error {
+			tx, err := process.pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `create temporary table turn_fails (key int) on commit drop;
+				create function pg_temp.turn_fails() returns trigger language plpgsql as $$ begin `+fails+` return null; end $$;
+				create constraint trigger turn_fails after insert on turn_fails deferrable initially deferred
+					for each row execute function pg_temp.turn_fails();
+				insert into turn_fails values (1)`); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); !ReadSQLState(err).Is(code) {
+				return fmt.Errorf("the commit answered %v, want the code %s", err, code)
+			}
+			return nil
+		}
+	}
 	for _, step := range []struct {
 		name    string
 		limited bool
 		run     func(ctx context.Context) error
 	}{
-		{"a read", true, func(ctx context.Context) error {
-			tx, err := process.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-			return errors.Join(err, tx.Commit(ctx))
-		}},
+		{"a commit that wrote nothing", true, commits(`select 1`)},
+		{"a commit of the request's own books", true, commits(`update request_keys set committed_at = committed_at where false`)},
 		{"a commit beside the request's change", true, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(WithoutBeforeCommit(ctx))
-			return errors.Join(err, tx.Commit(ctx))
+			return commits(write)(AsideFromRequest(ctx))
 		}},
 		{"a rollback", true, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(ctx)
-			return errors.Join(err, tx.Rollback(ctx))
+			tx, err := begin(ctx, write)
+			if err != nil {
+				return err
+			}
+			return tx.Rollback(ctx)
 		}},
 		{"a commit that the database refuses", true, func(ctx context.Context) error {
 			tx, err := process.pool.Begin(ctx)
@@ -818,10 +1201,41 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			}
 			return nil
 		}},
-		{"a commit", false, func(ctx context.Context) error {
-			tx, err := process.pool.Begin(ctx)
-			return errors.Join(err, tx.Commit(ctx))
+		{"a commit that is not sent, since its caller has left", true, func(ctx context.Context) error {
+			tx, err := begin(ctx, write)
+			if err != nil {
+				return err
+			}
+			left, leave := context.WithCancel(ctx)
+			leave()
+			if err := tx.Commit(left); !CommitStoredNothing(err) {
+				return fmt.Errorf("the commit answered %v, want an error that proves nothing was stored", err)
+			}
+			return nil
 		}},
+		{"a commit whose session ends before PostgreSQL answers", false, func(ctx context.Context) error {
+			tx, err := process.pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				create function pg_temp.end_turn_session() returns trigger language plpgsql as $$
+				begin perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(60); return null; end $$;
+				create temporary table turn_ends (key int) on commit drop;
+				create constraint trigger turn_ends after insert on turn_ends deferrable initially deferred
+					for each row execute function pg_temp.end_turn_session();
+				insert into turn_ends values (1)`); err != nil {
+				return err
+			}
+			if err := tx.Commit(ctx); err == nil || CommitStoredNothing(err) {
+				return fmt.Errorf("the commit answered %v, want an error that leaves its outcome unknown", err)
+			}
+			return nil
+		}},
+		{"a commit that the code of a trigger refuses", true, failedCommit(pgerrcode.RaiseException, `raise exception 'refused';`)},
+		{"a commit that the database may have stored before its fault", false, failedCommit(pgerrcode.InternalError, `raise exception 'a fault' using errcode = 'internal_error';`)},
+		{"a commit whose session the database ended", false, failedCommit(pgerrcode.AdminShutdown, `perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(10);`)},
+		{"a commit", false, commits(write)},
 	} {
 		ctx := turnRequestContext(t)
 		if err := step.run(ctx); err != nil {
@@ -831,7 +1245,7 @@ func TestOnlyACommitOfARequestsOwnChangeEndsItsLimit(t *testing.T) {
 			t.Errorf("after %s the request's wait has a limit = %t, want %t", step.name, got, step.limited)
 		}
 	}
-	if turnRequestOf(WithoutBeforeCommit(turnRequestContext(t))).limited() {
+	if turnRequestOf(AsideFromRequest(turnRequestContext(t))).limited() {
 		t.Error("a write beside the request's change has the request's limit")
 	}
 }
@@ -859,7 +1273,7 @@ func TestTheTurnMetricsServeTheLimitFromTheStartAndEachWaitByWriter(t *testing.T
 	release()
 	requireTurnCommit(t, process.granted(standing, "the writer of the server"))
 	request := turnRequestContext(t)
-	requireTurnCommit(t, process.begin(request, "a request", issues[0]))
+	requireTurnCommit(t, process.granted(process.start(request, "a request", writeAndLockEach(issues[0])), "a request"))
 	requireTurnCommit(t, process.begin(request, "the request once it has committed", issues[0]))
 	process.requireNobodyLeft()
 	require("envoy_dispatch_owner_turn_places_in_use", "envoy_dispatch_owner_turn_places_in_use 0")
@@ -871,4 +1285,158 @@ func TestTheTurnMetricsServeTheLimitFromTheStartAndEachWaitByWriter(t *testing.T
 	if text := string(registry.Text("envoy_dispatch_owner_turn_longest_wait_seconds")); strings.Contains(text, `writer="`+turnOfServer+`"} 0`+"\n") {
 		t.Errorf("the longest wait of a writer that waited reads\n%s", text)
 	}
+}
+
+type probeSight struct {
+	Role string
+	IDs  []int
+}
+
+func seeProbeAndLock(seen *[]probeSight, owner Owner) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		var sight probeSight
+		if err := tx.QueryRow(ctx, `select current_user::text, (`+probeRows+`)`).Scan(&sight.Role, &sight.IDs); err != nil {
+			return err
+		}
+		*seen = append(*seen, sight)
+		return LockOwner(ctx, tx, owner)
+	}
+}
+
+func TestAWriterOnTheRequestPoolKeepsItsViewerAndWaitsInTheServersOrder(t *testing.T) {
+	t.Parallel()
+	system, request := openRequestProbe(t)
+	server, app := &turnProcess{t: t, name: "the server's pool", pool: system.Pool}, &turnProcess{t: t, name: "the request pool", pool: request}
+	var login string
+	if err := system.Pool.QueryRow(t.Context(), `select current_user::text`).Scan(&login); err != nil {
+		t.Fatal(err)
+	}
+	issue := IssueOwner("TRN-1")
+	requireConnections := func(when string, inServer, inApp int32) {
+		t.Helper()
+		if gotServer, gotApp := server.connections(), app.connections(); gotServer != inServer || gotApp != inApp {
+			t.Errorf("%s: %d connections of the server's pool and %d of the request pool are in use, want %d and %d", when, gotServer, gotApp, inServer, inApp)
+		}
+	}
+	requireTries := func(what string, got []probeSight, want ...probeSight) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s saw %+v in its tries, want %+v", what, got, want)
+		}
+	}
+
+	holder := server.begin(turnBackground(t), "the server's write", issue)
+	var asRequest, asServer []probeSight
+	var sees atomic.Pointer[[]string]
+	sees.Store(&[]string{"PUB", "PRIV"})
+	viewed := WithViewerSource(turnRequestContext(t), func(context.Context) (*PreparedViewer, error) {
+		return Prepare(Viewer{Person: "carol@example.com", Sees: *sees.Load()})
+	})
+	waiting := app.start(viewed, "the request's write", seeProbeAndLock(&asRequest, issue))
+	server.awaitCounts("the request behind the server's write", turnCounts{inMemory: 1, working: 1})
+	requireConnections("while the request waits", 1, 0)
+	sees.Store(&[]string{"PUB"})
+	requireTurnCommit(t, holder)
+	written := app.granted(waiting, "the request's write")
+	requireTries("the request's write", asRequest, probeSight{Role: RequestRole, IDs: []int{1, 2}}, probeSight{Role: RequestRole, IDs: []int{1}})
+
+	behind := app.start(WithSystemWork(turnBackground(t)), "the server's own work", seeProbeAndLock(&asServer, issue))
+	server.awaitCounts("the server's own work behind the request", turnCounts{inMemory: 1, working: 1})
+	requireConnections("while the server's own work waits", 0, 1)
+	if _, err := written.Exec(viewed, `insert into rls_probe values (4, 'PRIV')`); !refusedByPolicy(err) {
+		t.Errorf("the request wrote a row of a project that its viewer lost while it waited: %v", err)
+	}
+	if err := written.Rollback(viewed); err != nil {
+		t.Fatal(err)
+	}
+	own := app.granted(behind, "the server's own work")
+	requireConnections("while the server's own work has its turn", 1, 0)
+	requireTurnCommit(t, own)
+	all := probeSight{Role: login, IDs: []int{1, 2, 3}}
+	requireTries("the server's own work", asServer, all, all)
+	server.requireNobodyLeft()
+}
+
+func TestAWriterKeepsItsPlaceWhenItsOpeningRollsBack(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-rolled-back", defaultTurnLimits)
+	holder := process.begin(turnRequestContext(t), "the holder", issues[0])
+	first := process.start(turnRequestContext(t), "the first writer", func(ctx context.Context, tx pgx.Tx) error {
+		err := LockOwner(ctx, tx, issues[0])
+		if err != nil {
+			return errors.Join(err, tx.Rollback(ctx))
+		}
+		return nil
+	})
+	process.awaitCounts("the first writer behind the holder", turnCounts{inMemory: 1, working: 1})
+	second := process.start(turnRequestContext(t), "the second writer", lockEach(issues[0]))
+	process.awaitCounts("both writers behind the holder", turnCounts{inMemory: 2, working: 1})
+	requireTurnCommit(t, holder)
+	working := process.granted(first, "the first writer")
+	process.awaitCounts("the second writer behind the first", turnCounts{inMemory: 1, working: 1})
+	requireTurnCommit(t, working)
+	requireTurnCommit(t, process.granted(second, "the second writer"))
+	process.requireNobodyLeft()
+}
+
+func TestAnOpeningThatRolledItsTransactionBackGetsNoTurn(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-ended", defaultTurnLimits)
+	got := testwait.Receive(t, "the write that rolled back to end", process.start(turnRequestContext(t), "the write that rolled back",
+		func(ctx context.Context, tx pgx.Tx) error {
+			return errors.Join(LockOwner(ctx, tx, issues[0]), tx.Rollback(ctx))
+		}))
+	if got.err == nil {
+		_ = got.tx.Rollback(context.Background())
+		t.Error("a write got its turn with a transaction that its opening had rolled back")
+	}
+	process.requireNobodyLeft()
+	requireTurnCommit(t, process.begin(turnRequestContext(t), "the next write", issues[0]))
+}
+
+func TestAnOwnerRuleInATurnsOpeningRunsAsTheOwnerAndGivesTheRequestBack(t *testing.T) {
+	t.Parallel()
+	_, request := openRequestProbe(t)
+	viewer := Viewer{Person: "carol@example.com", Sees: []string{"PUB"}}
+	prepared, err := Prepare(viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type resolvedKey struct{}
+	ctx := WithTransactionViewerSource(WithViewer(turnRequestContext(t), viewer),
+		func(ctx context.Context, _ pgx.Tx, _ pgx.TxOptions) (context.Context, *PreparedViewer, error) {
+			return context.WithValue(ctx, resolvedKey{}, "in the transaction"), prepared, nil
+		})
+	require := func(tx pgx.Tx) error {
+		if resolved := TransactionContext(tx); resolved == nil || resolved.Value(resolvedKey{}) == nil {
+			return errors.New("the transaction does not tell the context that its viewer's source returned")
+		}
+		var owner, after []int
+		if err := errors.Join(
+			AsOwner(ctx, tx, probeRule, func(tx pgx.Tx) error { return tx.QueryRow(ctx, probeRows).Scan(&owner) }),
+			tx.QueryRow(ctx, probeRows).Scan(&after),
+		); err != nil {
+			return err
+		}
+		if all := []int{1, 2, 3}; !slices.Equal(owner, all) || !slices.Equal(after, []int{1}) {
+			return fmt.Errorf("as the owner it read %v, and as the request %v; want %v and [1]", owner, after, all)
+		}
+		return nil
+	}
+	tx, err := request.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := require(savepoint); err != nil {
+			return fmt.Errorf("in a savepoint: %w", err)
+		}
+		return errors.Join(savepoint.Commit(ctx), require(tx), LockOwner(ctx, tx, IssueOwner("TRN-1")))
+	})
+	if err != nil {
+		t.Fatalf("in the opening: %v", err)
+	}
+	requireTurnCommit(t, tx)
 }

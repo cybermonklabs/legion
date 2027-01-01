@@ -16,8 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -294,6 +294,83 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
+func TestAPushWhoseNotesAreRefusedLogsNoComponentOfThem(t *testing.T) {
+	for name, tc := range map[string]struct {
+		files      map[string]string
+		blobStatus int
+		want       string
+	}{
+		"GitHub refuses one note": {
+			files:      map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			blobStatus: http.StatusUnprocessableEntity,
+			want:       "/git/blobs/{sha}: status 422",
+		},
+		"another source holds the component": {
+			files: map[string]string{"zebra-plan.md": "---\ntitle: Zebra\n---\nMine.\n"},
+			want:  "the component notes are refused: component_of_another_source",
+		},
+		"the notes do not parse": {
+			files: map[string]string{"zebra-plan.md": "x\n", "ZEBRA-PLAN.md": "duplicate\n"},
+			want:  "are refused: parse",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			files := validFiles()
+			files["zebra-plan.md"] = "---\ntitle: Zebra\n---\nTheirs.\n"
+			fake := &fakeSource{t: t, files: files}
+			importer, database := newImporterFixture(t, fake)
+			addSource(t, database, fake, infraRepo, commitInfraOne, infraFiles())
+			if _, err := importer.SyncProject(ctx, "CORE"); err != nil {
+				t.Fatalf("first sync: %v", err)
+			}
+			fake.repos[infraRepo].commit, fake.repos[infraRepo].files = commitInfraTwo, tc.files
+			fake.repos[infraRepo].blobStatus = tc.blobStatus
+			logged := capturePushLogs(t)
+			if err := importer.Pushed(ctx, infraRepo, "main"); err != nil {
+				t.Fatalf("Pushed answered %v; want nil", err)
+			}
+			waitForPushWorkers(t, importer)
+			line := strings.ReplaceAll(logged.Lines(importAfterPushFailedMessage), "blob-zebra-plan.md", "{sha}")
+			if !strings.Contains(line, tc.want) || strings.Contains(strings.ToLower(line), "zebra") {
+				t.Fatalf("the failed import logged %q; want %q and no component's id", line, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnImportThatTheDatabaseEndsNamesNoComponent(t *testing.T) {
+	t.Parallel()
+	for table, want := range map[string]string{
+		"components":        "project component: ERROR: the test ends the write",
+		"component_depends": "project dependency: ERROR: the test ends the write",
+		"component_facts":   "record the facts of component: ERROR: the test ends the write",
+	} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			importer, database := newImporterFixture(t, &fakeSource{t: t, files: map[string]string{
+				"zebra-herd.md": "---\ntitle: Herd\ndepends_on: {zebra-hide: build}\n---\nMine.\n",
+				"zebra-hide.md": "---\ntitle: Hide\n---\nMine.\n",
+			}})
+			if _, err := database.Pool.Exec(ctx, `
+				create function end_the_write() returns trigger language plpgsql as $$
+				begin
+					raise exception 'the test ends the write';
+				end $$;
+				create trigger end_the_write before insert on `+table+` for each row execute function end_the_write();
+			`); err != nil {
+				t.Fatalf("make the database end each write of %s: %v", table, err)
+			}
+			_, err := importer.Sync(ctx, "CORE", "legion/arch")
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "zebra") {
+				t.Fatalf("the import answered %v; want %q and no component's id", err, want)
+			}
+		})
+	}
+}
+
 func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -422,7 +499,7 @@ func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 type pushBus struct {
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	sent      int
 	stop      func()
 }
@@ -430,8 +507,8 @@ type pushBus struct {
 func startPushBus(t *testing.T, importer *Importer, database *store.Store) *pushBus {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	publisher, err := bus.Connect([]string{natsURL})
+	envoybustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := envoybustest.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -446,8 +523,8 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	stop, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
-		Connect: func(name string) (*bus.Client, error) {
-			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
 		},
 		Pool:       database.Pool,
 		Leases:     leases,
@@ -467,7 +544,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	t.Cleanup(stopIntakes)
 	pushes := &pushBus{publisher: publisher, stop: stopIntakes}
 	testwait.UntilPolling(t, 50*time.Millisecond, "the delivery intake to bind its durable", func() (string, bool) {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return pushes.durable(), err == nil && info.PushBound
 	})
 	return pushes
@@ -505,19 +582,19 @@ func (b *pushBus) push(t *testing.T, owner, name, ref string) {
 
 func (b *pushBus) awaitHandedOver(t *testing.T) {
 	t.Helper()
-	stream, err := b.publisher.JS().StreamInfo(bus.Stream)
+	stream, err := b.publisher.JS().StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatalf("read the stream: %v", err)
 	}
 	last := stream.State.LastSeq
 	testwait.UntilPolling(t, 50*time.Millisecond, fmt.Sprintf("the delivery intake to acknowledge through stream sequence %d", last), func() (string, bool) {
-		info, err := b.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		info, err := b.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 		return b.durable(), err == nil && info.NumPending == 0 && info.NumAckPending == 0 && info.AckFloor.Stream >= last
 	})
 }
 
 func (b *pushBus) durable() string {
-	info, err := b.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+	info, err := b.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
 	if err != nil {
 		return err.Error()
 	}

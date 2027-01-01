@@ -21,16 +21,6 @@ const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
 
-func (r *doneByChecksRig) lastLook(opened time.Time) {
-	t := r.t
-	t.Helper()
-	tag, err := r.st.Pool().Exec(t.Context(), "update production_checks set last = true where issue = $1 and opened_at = $2", r.key, opened)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("mark the look of %s's production check opened at %s its last look: %d rows, %v", r.key, opened.UTC().Format(time.RFC3339Nano), tag.RowsAffected(), err)
-	}
-	t.Logf("look 1 of %s's production check is marked the check's last look", r.key)
-}
-
 func (r *doneByChecksRig) newestSeq() int64 {
 	r.t.Helper()
 	var newest int64

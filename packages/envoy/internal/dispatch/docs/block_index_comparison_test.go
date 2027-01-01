@@ -101,11 +101,19 @@ type comparedRows struct {
 	dated bool
 }
 
+// A list keeps the marker that it had when its words last changed, so a version between two batches can leave it another
+// one than a pass alone does.
+func firstMarkerOf(column string) string {
+	return `regexp_replace(` + column + `, '^[*] ', '- ', 'gn')`
+}
+
 // The date and the position of a link, and the time at which a row was inserted, depend on the batch in every case.
 var comparedIndexRows = []comparedRows{
-	{what: "blocks", rows: `select block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, parent_block_id, position from kept_%[1]s_document_blocks`},
+	{what: "blocks", rows: `select block_id, node_id, node_kind, node_address, type, case when type <> 'bullet_list' then text_sha256 end,
+		` + firstMarkerOf("excerpt") + `, parent_block_id, position from kept_%[1]s_document_blocks`},
+	{what: "lists", dated: true, rows: `select block_id, text_sha256, excerpt from kept_%[1]s_document_blocks where type = 'bullet_list'`},
 	{what: "dates of blocks", dated: true, rows: `select block_id, changed_version, changed_at from kept_%[1]s_document_blocks`},
-	{what: "newest texts", rows: `select distinct on (block_id) block_id, text from kept_%[1]s_document_block_texts
+	{what: "newest texts", rows: `select distinct on (block_id) block_id, ` + firstMarkerOf("text") + ` from kept_%[1]s_document_block_texts
 		where block_id in (select block_id from kept_%[1]s_document_blocks) order by block_id, version desc`},
 	{what: "links", rows: `select block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types from kept_%[1]s_block_refs`},
 	{what: "references", rows: `select to_kind, to_id, kind from kept_%[1]s_refs`},

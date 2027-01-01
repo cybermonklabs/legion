@@ -361,9 +361,13 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+			session := newLiveClaim(t, h, "LEGION-208", tc.role)
+			req := tc.req
+			req.GrantID = session.grant(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
 			if tc.check {
-				seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+				seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			}
 			if tc.retro {
 				agent, err := claim.NewToken(testProject, "LEGION-208", claim.RoleImplementer)
@@ -372,9 +376,6 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 				}
 				seedRetroAfterClose(t, h, "LEGION-208", agent, 0)
 			}
-			session := newLiveClaim(t, h, "LEGION-208", tc.role)
-			req := tc.req
-			req.GrantID = session.grant(t)
 
 			message := refused(t, h.complete(req), http.StatusConflict, tc.refusal)
 			for _, want := range tc.wants {
@@ -452,19 +453,21 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 		check func(t *testing.T, h *harness)
 	}{
 		{name: "a production check that opened and has since closed", check: func(t *testing.T, h *harness) {
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, true, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, true)
 		}},
 		{name: "an issue that never had a production check", check: nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Admitted)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			grant := implementer.grant(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
 			if tc.check != nil {
 				tc.check(t, h)
 			}
-			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 
-			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: implementer.grant(t),
+			message := refused(t, completeCheck(h, HandoffCompleteRequest{GrantID: grant,
 				Summary: "production carries it", Verdict: "pass", LookID: checkLookID}, checkOpenedAt), http.StatusConflict, "CHECK_NOT_OPEN")
 			for _, want := range []string{"no open production check", checkOpenedAt.Format(time.RFC3339Nano), "changed nothing"} {
 				if !strings.Contains(message, want) {
@@ -488,7 +491,7 @@ func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 1)
 
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
@@ -502,7 +505,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 	opened := checkOpenedAt.Add(-24 * time.Hour)
 	implementer.worksLook(t, 2, opened)
@@ -528,7 +531,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 func TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst(t *testing.T) {
 	t.Parallel()
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
+		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer,
 		Clock: func() time.Time { return checkOpenedAt.Add(2 * time.Hour) }})
 	const issue = "LEGION-208"
 	seedIssueAt(t, h, issue, phase.Done)

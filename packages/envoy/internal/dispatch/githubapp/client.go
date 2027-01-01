@@ -11,6 +11,8 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v93/github"
@@ -47,24 +50,26 @@ var (
 	// GitHub App private key, so no installation call can be signed.
 	ErrNoAppKey = errors.New("the app has no private key configured")
 	// ErrNoInstallation is GitHub's 404 for a repository's App installation.
-	ErrNoInstallation = errors.New("the GitHub App is not installed")
+	ErrNoInstallation = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App is not installed"))
 	// ErrInstallationSuspended means GitHub lists the App but will not mint a token for it.
-	ErrInstallationSuspended = errors.New("the GitHub App installation is suspended")
+	ErrInstallationSuspended = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App installation is suspended"))
 	// ErrInstallationListingTooLarge is a listing past the installation or repository entry cap.
 	ErrInstallationListingTooLarge = errors.New("GitHub App installation listing is too large")
 	// ErrNoContentsRead is an installation whose Contents permission is missing
 	// or "none". Read and write both satisfy read.
-	ErrNoContentsRead = errors.New("the installation lacks Contents: read")
+	ErrNoContentsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Contents: read"))
 	// ErrNoActionsRead is an installation whose Actions permission is missing or
 	// "none" (LEGION-567's reconcile needs it to list workflow runs and jobs).
-	ErrNoActionsRead = errors.New("the installation lacks Actions: read")
+	ErrNoActionsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Actions: read"))
 	// ErrNoPullRequestsRead is an installation whose Pull requests permission is
 	// missing or "none" (LEGION-567's reconcile needs it to read merged PRs).
-	ErrNoPullRequestsRead = errors.New("the installation lacks Pull requests: read")
+	ErrNoPullRequestsRead = githubreads.OfKind(githubreads.Refused, errors.New("the installation lacks Pull requests: read"))
 	// ErrNoBranch is GitHub's 422 for a configured branch that does not exist,
 	// or its 404 for a repository it cannot find or the installation cannot see;
 	// Branch also answers it for a name that is not exactly a branch's (see Branch).
-	ErrNoBranch = errors.New("the branch does not exist")
+	ErrNoBranch = githubreads.OfKind(githubreads.NotFound, errors.New("the branch does not exist"))
+	// ErrBranchRefNotFound identifies HTTP 404 on an exact branch read.
+	ErrBranchRefNotFound = errors.New("exact branch ref returned HTTP 404")
 	// ErrTreeTruncated is GitHub's truncated=true on a tree read: the
 	// directory exceeds the tree API caps (100k entries / 7 MB), so the
 	// listing is not trustworthy and the sync must fail whole.
@@ -74,7 +79,7 @@ var (
 	// as unknown rather than as a commit it placed elsewhere (CheckRepositoryResponse, which
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
-	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
+	ErrRepositoryUnreadable = githubreads.OfKind(githubreads.Refused, errors.New("the GitHub App cannot read the repository"))
 )
 
 const (
@@ -105,7 +110,7 @@ var RequestTimeout = 20 * time.Second
 const LimitRecordTimeout = 5 * time.Second
 
 func (c *Client) limitRecordContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
+	return c.RateLimitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
 }
 
 func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (time.Duration, time.Time, error) {
@@ -126,7 +131,32 @@ func (err *ResponseTooLargeError) Error() string {
 	if err.Endpoint != "" {
 		return fmt.Sprintf("GitHub response body of %s exceeds the %d-byte limit", err.Endpoint, err.Limit)
 	}
+	return err.LimitText()
+}
+
+// FailureKind is what sort of failure of a GitHub read the error is.
+func (err *ResponseTooLargeError) FailureKind() githubreads.Kind { return githubreads.NoAnswer }
+
+// LimitText is the error's text without the endpoint: the words a refusal gives its caller for a
+// body past the limit, since the endpoint names Dispatch's own request to GitHub.
+func (err *ResponseTooLargeError) LimitText() string {
 	return fmt.Sprintf("GitHub response body exceeds the %d-byte limit", err.Limit)
+}
+
+type mintRefusedError struct {
+	status int
+	text   string
+}
+
+func (err *mintRefusedError) Error() string {
+	return err.text
+}
+
+func (err *mintRefusedError) FailureKind() githubreads.Kind { return kindOfStatus(err.status) }
+
+// RefusalLogFields is the status GitHub answered the token mint with, and never GitHub's body.
+func (err *mintRefusedError) RefusalLogFields() []any {
+	return []any{"upstream_status", err.status}
 }
 
 const defaultBase = "https://api.github.com"
@@ -224,12 +254,13 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 			return zero, err
 		}
 		led := false
+		source := githubrate.WithCallerSource(ctx)
 		results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 			led = true
 			if value, ok := c.fresh(key); ok {
 				return value, nil
 			}
-			shared, cancel := c.bound(context.WithoutCancel(ctx), calls)
+			shared, cancel := c.bound(context.WithoutCancel(source), calls)
 			defer cancel()
 			fetched, err := fetch(shared)
 			if err != nil {
@@ -266,8 +297,8 @@ func (c *ttlCache[K, V]) forget(key K) {
 // Limits is the GitHub rate limits every process obeys together (ratelimit.Store, over
 // github_rate_limits): GitHub budgets the App, each installation and each user, not a process, so
 // a limit one process meets must stop the others from asking too. Scopes are AppScope (or a
-// cancel client's AppIDScope), InstallationScope's, GraphQLScope, GraphQLInstallationScope's,
-// UserScope's and GraphQLUserScope's.
+// cancel client's AppIDScope), InstallationScope's, UserScope's, GraphQLScope, and the GraphQL scope
+// of an installation and of a user (`graphql:installation:<id>`, `graphql:user:<id>`).
 type Limits interface {
 	Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
 	SharedWait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
@@ -376,18 +407,13 @@ func InstallationScope(id int64) string { return installationScopePrefix + strco
 // It holds a limit met with a token this client did not mint and that names no GitHub user, which
 // names no installation (TokenScope): that limit holds every installation's queries, more than
 // GitHub asks for, and it is all this client knows to hold. A limit met with a token this client
-// minted is held for that installation: a primary limit under GraphQLInstallationScope and a
-// secondary limit under InstallationScope. After a secondary refusal Dispatch also pauses the
-// App's installation queries under this scope for GitHub's indicated wait. This is a precaution,
-// not an assumption that GitHub counts all installations together. User tokens do not read or
-// record this scope.
+// minted is held for that installation: a primary limit under the installation's own GraphQL scope,
+// `graphql:installation:<id>`, which holds that installation's queries alone and leaves its REST
+// calls and every other installation's queries going, and a secondary limit under
+// InstallationScope. After a secondary refusal Dispatch also pauses the App's installation queries
+// under this scope for GitHub's indicated wait. This is a precaution, not an assumption that GitHub
+// counts all installations together. User tokens do not read or record this scope.
 const GraphQLScope = "graphql"
-
-// GraphQLInstallationScope is the scope of the GraphQL queries made with installation id's
-// token, which GitHub budgets as that installation's points (recordGraphQLLimit names the
-// sources). A limit on it holds that installation's queries alone, and leaves its REST calls and
-// every other installation's queries going.
-func GraphQLInstallationScope(id int64) string { return graphQLScope(InstallationScope(id)) }
 
 // UserScope is the scope of every call made with a user access token of the GitHub user whose
 // numeric id is id (UserCredential): `user:<id>`. GitHub budgets such a token's REST calls as that
@@ -397,15 +423,11 @@ func GraphQLInstallationScope(id int64) string { return graphQLScope(Installatio
 // met: the user's rate history survives the rotation.
 func UserScope(id int64) string { return userScopePrefix + strconv.FormatInt(id, 10) }
 
-// GraphQLUserScope is the scope of the GraphQL queries made with a user access token of the GitHub
-// user whose numeric id is id: `graphql:user:<id>`, which holds that user's queries alone.
-func GraphQLUserScope(id int64) string { return graphQLScope(UserScope(id)) }
-
 // Credential is the token a repository read is made with, and so the scope GitHub budgets it
 // under: an installation token this client minted (InstallationCredential), held and recorded
 // under its installation's scopes as every installation call is, or a person's user access token
-// (UserCredential), held and recorded under its numeric user's scopes alone (UserScope,
-// GraphQLUserScope). The zero value names no token.
+// (UserCredential), held and recorded under its numeric user's scopes alone: UserScope, and
+// `graphql:user:<id>` for its queries. The zero value names no token.
 type Credential struct {
 	token string
 	user  int64
@@ -492,17 +514,6 @@ func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.http = httpClient }
 }
 
-// WithRateLimitClock sets the clock the client reads a rate-limited answer's wait against
-// (rateLimitAt): the moment GitHub names, a Retry-After date or x-ratelimit-reset, less the
-// clock's reading. The write of that limit to the shared ledger is bounded on it too
-// (limitRecordContext). Without it the client reads clock.Real(), which is what a deployment
-// does; a test passes a clock whose moment is the one its stand-in for GitHub stamps those
-// moments from, so the wait is exact, and on which the write's bound falls only where the test
-// moves it.
-func WithRateLimitClock(c clock.Clock) Option {
-	return func(client *Client) { client.limitClock = c }
-}
-
 // WithRequestTimeout bounds each API call in the REST transport (buildREST) and
 // in send (GraphQL). A timeout that is not positive keeps the default. Without it
 // the client reads RequestTimeout at each call. A test whose stand-in holds a
@@ -510,15 +521,6 @@ func WithRateLimitClock(c clock.Clock) Option {
 // test's release or the caller's context then ends that call.
 func WithRequestTimeout(timeout time.Duration) Option {
 	return func(c *Client) { c.requestTimeout = timeout }
-}
-
-// WithRequestDeadline ends each API call the client sends at deadline, a test's give-up or no end
-// (clock.Deadline), in place of the client's own bound after the call began. Each cached lookup's
-// shared fetch, which holds those calls, ends at the same deadline in place of its own
-// (sharedFetchContext). The zero value keeps both bounds, which is what a deployment runs. It is
-// for a test whose stand-in for GitHub holds a call for as long as the test's own waits last.
-func WithRequestDeadline(deadline clock.Deadline) Option {
-	return func(c *Client) { c.requestDeadline = deadline }
 }
 
 // WithUserAgent sends agent as the User-Agent of every request the client sends: the installation
@@ -533,6 +535,15 @@ func WithUserAgent(agent string) Option {
 
 // Client reads GitHub as an App or with externally issued repository installation tokens.
 // A nil client answers ErrNoAppKey.
+//
+// RateLimitClock, clock.Real() from New, is the clock the client reads a rate-limited answer's wait
+// against (rateLimitAt): the moment GitHub names, a Retry-After date or x-ratelimit-reset, less the
+// clock's reading. The write of that limit to the shared ledger is bounded on it too
+// (limitRecordContext).
+//
+// RequestDeadline, when set, ends each API call the client sends, in place of the client's own bound
+// after the call began, and each cached lookup's shared fetch, which holds those calls, in place of
+// that fetch's own bound (sharedFetchContext). The zero value keeps both bounds.
 type Client struct {
 	app              auth.AppConfig
 	key              *rsa.PrivateKey
@@ -546,10 +557,10 @@ type Client struct {
 	rate             *githubrate.Counter
 	rateApp          string
 	conditional      *ConditionalReads
-	limitClock       clock.Clock
+	RateLimitClock   clock.Clock
 	appScope         string
 	requestTimeout   time.Duration
-	requestDeadline  clock.Deadline
+	RequestDeadline  clock.Deadline
 	userAgent        string
 
 	mu                sync.Mutex
@@ -560,18 +571,6 @@ type Client struct {
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
 	installationRepos *ttlCache[int64, []string]
-}
-
-// RequestDeadline is the end a test gave each API call the client sends (WithRequestDeadline): the
-// zero value where none was given, and for a nil *Client, the valid "no app credentials yet"
-// state main keeps where no App key is configured. Nothing in this package reads it; its reader,
-// cmd/dispatch's settings tests, which read it off each client main builds, comes with #4445's
-// cmd/dispatch piece.
-func (c *Client) RequestDeadline() clock.Deadline {
-	if c == nil {
-		return clock.Deadline{}
-	}
-	return c.requestDeadline
 }
 
 func (c *Client) callTimeout() time.Duration {
@@ -593,7 +592,7 @@ func (c *Client) sharedFetchTimeout(calls int) time.Duration {
 }
 
 func (c *Client) sharedFetchContext(ctx context.Context, calls int) (context.Context, context.CancelFunc) {
-	return c.requestDeadline.WithTimeout(clock.Real(), ctx, c.sharedFetchTimeout(calls))
+	return c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.sharedFetchTimeout(calls))
 }
 
 const installationsCacheKey = "installations"
@@ -623,7 +622,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		base:           strings.TrimSuffix(base, "/"),
 		now:            time.Now,
 		rateApp:        app.ClientID,
-		limitClock:     clock.Real(),
+		RateLimitClock: clock.Real(),
 		appScope:       AppScope,
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
@@ -658,7 +657,7 @@ func NewRepositoryReader(base string, source RepositoryTokenSource, options ...O
 	c := &Client{
 		base:             strings.TrimSuffix(base, "/"),
 		now:              time.Now,
-		limitClock:       clock.Real(),
+		RateLimitClock:   clock.Real(),
 		appScope:         AppScope,
 		installationOf:   map[string]mintedToken{},
 		holds:            map[holdView]*rememberedHold{},
@@ -859,6 +858,18 @@ type installationPermissions struct {
 	named map[string]string
 }
 
+type installationPermissionAccess struct {
+	value string
+	text  bool
+}
+
+func (a *installationPermissionAccess) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var access any
+	err := jsonv2.UnmarshalDecode(dec, &access)
+	a.value, a.text = access.(string)
+	return err
+}
+
 // UnmarshalJSON decodes GitHub's permissions object into both its forms. The whole form is read
 // as values of any kind and keeps the strings: GitHub documents a string for every permission
 // today, and a value of another kind, a permission GitHub adds later, must fail no decode of an
@@ -868,14 +879,14 @@ func (p *installationPermissions) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &p.read); err != nil {
 		return err
 	}
-	var named map[string]any
+	var named map[string]installationPermissionAccess
 	if err := json.Unmarshal(data, &named); err != nil {
 		return err
 	}
 	p.named = make(map[string]string, len(named))
 	for permission, access := range named {
-		if access, ok := access.(string); ok {
-			p.named[permission] = access
+		if access.text {
+			p.named[permission] = access.value
 		}
 	}
 	return nil
@@ -1172,14 +1183,17 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 //
 // It is held by three of the shared rate limits. The token's own installation scope holds it with
 // every limit recorded there but a REST call's primary limit, which GitHub counts apart from
-// GraphQL points (Limits.SharedWait); the installation's GraphQL scope (GraphQLInstallationScope)
+// GraphQL points (Limits.SharedWait); the installation's GraphQL scope (`graphql:installation:<id>`)
 // holds it as that installation's GraphQL budget, and GraphQLScope as the App's, which holds a
 // limit no installation names and a secondary limit any installation's query met, for GitHub's own
 // wait: a query sent while any of them is in force is not sent at all and answers a held
 // *RateLimitError, and an answer GraphQLRateLimit reads as a GraphQL limit -- which the REST
 // classifier cannot see, since GitHub answers one with HTTP 200 as readily as with 403 -- is
 // recorded and returned as that error rather than as an answer. The caller therefore never has to
-// tell a rate-limited 200 from a good one.
+// tell a rate-limited 200 from a good one. A 403 or 429 whose status, headers or errors entries
+// name a limit, and a 200 whose errors entries say the query was refused for a limit, are that
+// limit, recorded under the same scope even when the body was cut off after what names it.
+// A cut-off refusal returns the status and headers without the incomplete response bytes.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1191,13 +1205,13 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // is noted once recordGraphQLLimit has recorded it, so the cause carries the wait every process
 // now holds. At 200 the pacing error takes its wording from the provider's error entries or
 // headers, never the query's data. A delivered answer can still ask Dispatch to wait, without being
-// a quota refusal. The data can be a private repository's, and GET /healthz serves
-// the cause to whoever reaches it, with no credential, so neither the note nor the error the
+// a quota refusal. The data can be a private repository's, and the server's log keeps
+// the cause, so neither the note nor the error the
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
 // Without Limits, the client still notes REST-shaped rate limits and records confirmed quota
 // refusals if quota observation is enabled, without recording a shared hold.
-func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+func (c *Client) GraphQL(ctx context.Context, token string, query string, variables any) ([]byte, int, http.Header, error) {
 	body, status, header, _, err := c.GraphQLTimed(ctx, token, query, variables, GraphQLTargeted)
 	return body, status, header, err
 }
@@ -1220,16 +1234,21 @@ type GraphQLTimes struct {
 }
 
 // GraphQLTimed sends a query in lane and reports the request and slot times, including on errors.
-func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables map[string]any, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
+func (c *Client) GraphQLTimed(ctx context.Context, token, query string, variables any, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit, lane)
 }
 
-func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
+type graphQLRequest struct {
+	Query     string `json:"query"`
+	Variables any    `json:"variables"`
+}
+
+func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables any, limit int64, lane GraphQLLane) ([]byte, int, http.Header, GraphQLTimes, error) {
 	var times GraphQLTimes
 	if c == nil {
 		return nil, 0, nil, times, ErrNoAppKey
 	}
-	payload, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+	payload, err := json.Marshal(graphQLRequest{Query: query, Variables: variables})
 	if err != nil {
 		return nil, 0, nil, times, fmt.Errorf("encode GraphQL request: %w", err)
 	}
@@ -1252,10 +1271,10 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		return nil, 0, nil, times, held
 	}
 	if slots, ok := c.limits.(graphQLSlots); ok && installationID != 0 {
-		waitCtx, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
-		began := c.limitClock.Now()
+		waitCtx, cancel := c.RequestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+		began := c.RateLimitClock.Now()
 		release, err := slots.TakeGraphQLSlot(waitCtx, installationID, bool(lane))
-		times.Wait = c.limitClock.Now().Sub(began)
+		times.Wait = c.RateLimitClock.Now().Sub(began)
 		cancel()
 		if err != nil {
 			err = fmt.Errorf("wait for installation %d's GraphQL slot: %w", installationID, err)
@@ -1274,29 +1293,57 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	}
 	target := c.base + "/graphql"
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
-	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
+	sending, notes := githubreads.Hold(ctx)
+	body, status, header, err := c.send(sending, installation, scopes, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
-	pace := err == nil && c.limits != nil
-	var evidence graphQLLimitEvidence
-	if pace {
-		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
-	}
 	if err != nil {
+		if limited, secondary := c.cutOffGraphQLLimit(status, header, body); limited != nil {
+			notes.Drop()
+			limited.Incomplete = true
+			c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
+			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
+			return nil, status, header, times, limited
+		}
+		notes.Keep()
 		return body, status, header, times, err
 	}
+	notes.Keep()
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 		}
 		return body, status, header, times, nil
 	}
-	limited, secondary := evidence.pacingLimit(status, header, body, c.limitNow())
+	var limited *RateLimitError
+	var secondary bool
+	unfinished := bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) && !json.Valid(body)
+	if unfinished {
+		limited, secondary = c.cutOffGraphQLLimit(status, header, body)
+	} else {
+		limited, secondary = GraphQLRateLimit(status, header, body, c.limitNow())
+	}
 	if limited == nil {
 		return body, status, header, times, nil
+	}
+	if unfinished {
+		limited.Incomplete = true
+		body = nil
 	}
 	c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, secondary)
 	noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 	return body, status, header, times, limited
+}
+
+func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte) (*RateLimitError, bool) {
+	if c.limits == nil {
+		return nil, false
+	}
+	evidence := readGraphQLLimitEvidence(status, body)
+	refused := status == http.StatusForbidden || status == http.StatusTooManyRequests
+	if !refused && evidence.kind == githubrate.NoLimit {
+		return nil, false
+	}
+	return evidence.pacingLimit(status, header, body, c.limitNow())
 }
 
 func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitError {
@@ -1441,7 +1488,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), &mintRefusedError{status: status, text: StatusText(status, body)})
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
@@ -1532,7 +1579,7 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Source{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
@@ -1608,6 +1655,66 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound ma
 	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
 }
 
+// RateReading gives a GET /rate_limit reading of installation id's counter of resource to the
+// client's Counter (githubrate.Counter.ObserveReading), whose count enters the Counter's live
+// observations even at 0 used. A client without a Counter keeps nothing.
+func (c *Client) RateReading(installationID int64, resource string, bucket githubrate.Bucket) {
+	if c == nil || c.rate == nil {
+		return
+	}
+	c.rate.ObserveReading(strconv.FormatInt(installationID, 10), resource, bucket)
+}
+
+// RateAdmit admits one wire attempt of the CI repair against installation id's counter of
+// resource on the client's Counter (githubrate.Counter.Admit): under the Counter's lock it compares
+// the highest live count and the repair's charges with ceiling, and charges an admitted attempt to
+// the Ticket it answers. A client without a Counter admits nothing and answers NeedProbe.
+func (c *Client) RateAdmit(installationID int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration,
+	probed bool) (*githubrate.Ticket, githubrate.AdmitResult) {
+	if c == nil || c.rate == nil {
+		return nil, githubrate.AdmitResult{Verdict: githubrate.NeedProbe}
+	}
+	return c.rate.Admit(strconv.FormatInt(installationID, 10), resource, ceiling, freshFor, probed)
+}
+
+// RateRepairCount answers installation id's highest live count of resource and the CI repair's
+// open and pending charges of that counter, the sum RateAdmit compares, without charging anything
+// (githubrate.Counter.RepairCount). ok is false where no count is live or the client has no Counter.
+func (c *Client) RateRepairCount(installationID int64, resource string) (w githubrate.Window, charges int64, ok bool) {
+	if c == nil || c.rate == nil {
+		return githubrate.Window{}, 0, false
+	}
+	return c.rate.RepairCount(strconv.FormatInt(installationID, 10), resource)
+}
+
+// ReadRateLimit asks GitHub for installation id's REST core and GraphQL counters with the
+// installation's own token (GET /rate_limit, which GitHub charges to neither), gives both to the
+// client's Counter (RateReading), and returns them as GitHub named them, each with GitHub's reset.
+// A reading whose reset conflicts with the window the Counter holds leaves that window as it was
+// and still enters the Counter's live observations, which RateAdmit compares.
+func (c *Client) ReadRateLimit(ctx context.Context, installationID int64) (core, graphql githubrate.Bucket, err error) {
+	if c == nil {
+		return core, graphql, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return core, graphql, fmt.Errorf("mint a token of installation %d: %w", installationID, err)
+	}
+	body, status, header, err := c.Read(ctx, token, "/rate_limit")
+	if err == nil {
+		err = CheckResponse(status, header, body)
+	}
+	if err != nil {
+		return core, graphql, fmt.Errorf("GET /rate_limit of installation %d: %w", installationID, err)
+	}
+	if core, graphql, err = githubrate.RateLimitBuckets(body); err != nil {
+		return core, graphql, err
+	}
+	c.RateReading(installationID, githubrate.Core, core)
+	c.RateReading(installationID, githubrate.GraphQL, graphql)
+	return core, graphql, nil
+}
+
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
 // caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
 // the whole process's. It is empty, never nil, for a client built without a Counter.
@@ -1653,17 +1760,29 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 	})
 }
 
-func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
+func (c *Client) send(ctx context.Context, scope string, graphQLScopes []string, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
 	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held
 	}
-	if err := githubreads.Spend(ctx); err != nil {
-		return nil, 0, nil, err
+	held := func() error {
+		if held := c.heldGraphQL(ctx, graphQLScopes); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, held.Scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		if held, _ := c.heldLimit(ctx, scope, true); held != nil {
+			noteFailure(ctx, held)
+			c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
+			return held
+		}
+		return nil
 	}
 	const method = http.MethodPost
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	var admitted atomic.Bool
+	sendCtx := context.WithValue(context.WithValue(ctx, admittedKey{}, &admitted), graphQLHeldKey{}, held)
+	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), sendCtx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
@@ -1675,22 +1794,23 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err := bounded.Err(); err != nil {
 		return nil, 0, nil, err
 	}
-	githubreads.NoteSent(ctx)
-	times.Sent = true
-	began := c.limitClock.Now()
+	began := c.RateLimitClock.Now()
 	response, err := c.http.Do(request)
+	times.Sent = admitted.Load()
 	if err != nil {
-		times.GitHub = c.limitClock.Now().Sub(began)
+		times.GitHub = c.RateLimitClock.Now().Sub(began)
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, err)
+		if times.Sent {
+			noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
+		}
 		return nil, 0, nil, err
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	times.GitHub = c.limitClock.Now().Sub(began)
+	times.GitHub = c.RateLimitClock.Now().Sub(began)
 	if err != nil {
 		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
-		noteFailure(ctx, err)
+		noteFailure(ctx, githubreads.OfKind(githubreads.NoAnswer, err))
 		return responseBody, response.StatusCode, response.Header, err
 	}
 	if int64(len(responseBody)) > limit {
@@ -1724,6 +1844,27 @@ func (f *failedAnswer[Detail]) Error() string {
 	return f.method + " " + ShownBody(f.target) + ": " + StatusText(f.status, f.detail)
 }
 
+func (f *failedAnswer[Detail]) FailureKind() githubreads.Kind {
+	if f.limit != nil {
+		return githubreads.RateLimited
+	}
+	return kindOfStatus(f.status)
+}
+
+func kindOfStatus(status int) githubreads.Kind {
+	switch {
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return githubreads.NotFound
+	case status == http.StatusTooManyRequests:
+		return githubreads.RateLimited
+	case httpoutage.Is(status):
+		return githubreads.NoAnswer
+	case status/100 == 4:
+		return githubreads.Refused
+	}
+	return ""
+}
+
 func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[string] {
 	return &failedAnswer[string]{method: method, target: target, limit: limited}
 }
@@ -1754,7 +1895,7 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	sha := strings.TrimSpace(string(body))
 	if !commitid.Valid(sha) {
@@ -1785,10 +1926,12 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	noBranch := fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	switch status {
 	case http.StatusOK:
-	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
+	case http.StatusNotFound:
+		return "", fmt.Errorf("%w: %w", noBranch, ErrBranchRefNotFound)
+	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	var ref struct {
 		Ref    string `json:"ref"`
@@ -1861,7 +2004,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, nil
 	}
 	if status != http.StatusOK {
-		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Dir{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
 	}
 	var tree struct {
 		gitTreeResponse
@@ -2036,12 +2179,34 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	for _, file := range listing.Files {
 		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
 		if err != nil {
-			return nil, err
+			return nil, &FileError{path: file.Path, err: err}
 		}
 		files[file.Name] = content
 	}
 	return files, nil
 }
+
+// FileError is why DirFiles could not read one file. Its text can name the file.
+type FileError struct {
+	path string
+	err  error
+}
+
+func (e *FileError) Error() string { return e.err.Error() }
+
+func (e *FileError) Unwrap() error { return e.err }
+
+// Unnamed is e with a text that does not name its file, for a line of the log. The refusal of a file
+// past the size limit still names it, so a caller logs that one by its class.
+func (e *FileError) Unnamed() error { return &unnamedFileError{e} }
+
+type unnamedFileError struct{ *FileError }
+
+func (e *unnamedFileError) Error() string {
+	return strings.ReplaceAll(e.err.Error(), inBrackets(e.path), "")
+}
+
+func inBrackets(path string) string { return " (" + ShownBody(path) + ")" }
 
 func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([]byte, error) {
 	target := repoBase + "/git/blobs/" + url.PathEscape(sha)
@@ -2050,16 +2215,16 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body))
+		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s%s: %s", ShownBody(target), inBrackets(path), StatusText(status, body)))
 	}
 	var payload struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("decode blob %s (%s): %w", ShownBody(sha), ShownBody(path), ShownErr(err))
+		return nil, fmt.Errorf("decode blob %s%s: %w", ShownBody(sha), inBrackets(path), ShownErr(err))
 	}
-	return decodeContent(fmt.Sprintf("blob %s (%s)", ShownBody(sha), ShownBody(path)), path, payload.Encoding, payload.Content)
+	return decodeContent("blob "+ShownBody(sha)+inBrackets(path), path, payload.Encoding, payload.Content)
 }
 
 func decodeContent(what, path, encoding, content string) ([]byte, error) {

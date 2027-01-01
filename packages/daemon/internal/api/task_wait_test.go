@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,9 +14,14 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -25,18 +32,21 @@ const (
 )
 
 // taskWaitAuthority is the Dispatch side of the native wait gate. It shows the attempts the test
-// sets and keeps each declaration that reaches it.
+// sets beside the rest of the issue's workflow, and keeps each declaration that reaches it.
 type taskWaitAuthority struct {
 	*taskDeliveryAuthority
 	mu       sync.Mutex
 	attempts []dispatch.WorkflowAttempt
+	rest     dispatch.WorkflowSnapshot
 	declared []report.TaskWaitDeclaration
 }
 
 func (a *taskWaitAuthority) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return dispatch.WorkflowSnapshot{Issue: issue, Attempts: slices.Clone(a.attempts)}, nil
+	snapshot := a.rest
+	snapshot.Issue, snapshot.Attempts = issue, append(slices.Clone(a.attempts), a.rest.Attempts...)
+	return snapshot, nil
 }
 
 func (a *taskWaitAuthority) DeclareTaskWait(_ context.Context, _, id string, in report.TaskWaitDeclaration) (report.TaskWait, error) {
@@ -47,7 +57,7 @@ func (a *taskWaitAuthority) DeclareTaskWait(_ context.Context, _, id string, in 
 		WaitingOn: in.WaitingOn, WakeAt: in.WakeAt, DeclaredAt: time.Now().UTC().Truncate(time.Microsecond), Current: true}, nil
 }
 
-func (a *taskWaitAuthority) EndTaskWait(context.Context, string, string, report.TaskWaitProof) (report.TaskWait, error) {
+func (a *taskWaitAuthority) EndTaskWait(context.Context, string, string, report.TaskWaitEnd) (report.TaskWait, error) {
 	return report.TaskWait{}, errors.New("no test in this file ends a task wait")
 }
 
@@ -77,22 +87,27 @@ type nativeWaitWorker struct {
 // and has confirmed that launch's task, as TestClaimOwedFollowsNativeTaskLaunch sets it up.
 func newNativeWaitWorker(t *testing.T) *nativeWaitWorker {
 	t.Helper()
+	return newNativeTaskWaitWorker(t, claim.RoleTester, nativeWaitTask)
+}
+
+func newNativeTaskWaitWorker(t *testing.T, role claim.Role, task string) *nativeWaitWorker {
+	t.Helper()
 	ctx := t.Context()
 	h := newPauseHarness(t)
 	seedIssueAt(t, h.harness, nativeWaitIssue, phase.Admitted)
-	worker := newLiveClaim(t, h.harness, nativeWaitIssue, claim.RoleTester)
+	worker := newLiveClaim(t, h.harness, nativeWaitIssue, role)
 	machine := machineOf(t, worker)
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
 		t.Fatal(err)
 	}
-	take, err := h.store.ReserveTaskTake(ctx, nativeWaitIssue, nativeWaitTask, 1)
+	take, err := h.store.ReserveTaskTake(ctx, nativeWaitIssue, task, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.RecordTaskTake(ctx, take, nativeWaitAttempt); err != nil {
 		t.Fatal(err)
 	}
-	launch := claim.TaskLaunch{Issue: nativeWaitIssue, Task: nativeWaitTask, Attempt: nativeWaitAttempt, Launch: 1}
+	launch := claim.TaskLaunch{Issue: nativeWaitIssue, Task: task, Attempt: nativeWaitAttempt, Launch: 1}
 	saved, err := h.store.ReserveTaskLaunch(ctx, launch, take.TeamRun, worker.token)
 	if err != nil {
 		t.Fatal(err)
@@ -105,19 +120,21 @@ func newNativeWaitWorker(t *testing.T) *nativeWaitWorker {
 		t.Fatal(err)
 	}
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: worker.token, ID: saved.BindingID, Task: "Inspect the test output.",
-		PlanTask: nativeWaitTask, TaskLaunch: &launch, TaskLaunchProof: saved.TaskLaunchProof}); err != nil {
+		PlanTask: task, TaskLaunch: &launch, TaskLaunchProof: saved.TaskLaunchProof}); err != nil {
 		t.Fatal(err)
 	}
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker.token, DeliveryID: saved.BindingID}); err != nil {
 		t.Fatal(err)
 	}
 	authority := &taskWaitAuthority{taskDeliveryAuthority: &taskDeliveryAuthority{launch: launch, proof: saved.TaskLaunchProof, session: worker.session}}
-	authority.show(nativeWaitAttemptOf(nativeWaitAttempt, saved.TeamRun, true, dispatch.WorkflowLaunch{Number: 1, Session: worker.session}))
+	attempt := nativeWaitAttemptOf(nativeWaitAttempt, saved.TeamRun, true, dispatch.WorkflowLaunch{Number: 1, Session: worker.session})
+	attempt.TaskKey = task
+	authority.show(attempt)
 	options := h.pauseOptions(h.svc)
 	options.Dispatch = authority
 	h.harness.serveWith(options)
 	return &nativeWaitWorker{h: h, worker: worker, machine: machine, launch: launch, generation: generation, authority: authority,
-		proof: report.TaskWaitProof{Task: nativeWaitTask, Attempt: nativeWaitAttempt, Launch: 1, Session: worker.session,
+		proof: report.TaskWaitProof{Task: task, Attempt: nativeWaitAttempt, Launch: 1, Session: worker.session,
 			TeamRun: saved.TeamRun, BindingID: saved.BindingID}}
 }
 
@@ -145,7 +162,7 @@ func (w *nativeWaitWorker) taken(t *testing.T, when string, want int) {
 	decodeInto(t, response, &answer)
 	view := answer.Wait
 	if view == nil || view.ID == "" || view.Kind != "task" || view.Issue != nativeWaitIssue || view.Claim != w.worker.token ||
-		view.Task != nativeWaitTask || view.TaskAttempt != nativeWaitAttempt || view.TaskLaunch != w.launch.Launch {
+		view.Task != w.launch.Task || view.TaskAttempt != nativeWaitAttempt || view.TaskLaunch != w.launch.Launch {
 		t.Fatalf("a wait declared %s = %+v, want a task wait of attempt %s launch %d", when, view, nativeWaitAttempt, w.launch.Launch)
 	}
 	declared := w.authority.declarations()
@@ -185,6 +202,66 @@ func TestANativeTaskWaitIsTakenWhileItsProviderRetryIsPending(t *testing.T) {
 	w.taken(t, "while the launch's provider retry is pending", 2)
 }
 
+// v-check-wait: the issue's pull request merged into the
+// protected base, the issue has no production check, and its after-merge check has no pass. The
+// issue's architect, which still holds launch 1 of the issue's @plan attempt, declares its wait for
+// that check. The daemon takes it as a task wait of that launch and sends Dispatch that launch's
+// proof; it does not refuse the architect's wait as a wait outside an open phase.
+func TestAnArchitectWaitsForTheAfterMergeCheckOnceItsPullRequestMerged(t *testing.T) {
+	t.Parallel()
+	w := newNativeTaskWaitWorker(t, claim.RoleArchitect, "@plan")
+	head, merge := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	w.authority.mu.Lock()
+	w.authority.rest = dispatch.WorkflowSnapshot{Project: testDispatchProject, Open: true, Labeled: true, Status: "testing",
+		PlanTask: &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Role: "architect", Attempt: nativeWaitAttempt, TeamRun: w.proof.TeamRun},
+		Tasks:    []dispatch.WorkflowTaskSlot{{ID: "build", Key: "build", Role: "implementer", Attempt: nativeWaitOtherAttempt, TeamRun: w.proof.TeamRun}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: nativeWaitOtherAttempt, Task: "build", TaskKey: "build", TeamRun: w.proof.TeamRun,
+			Current: true, Delivered: true, Report: &report.Receipt{}, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "ses-implementer"}}}},
+		PullRequests: []dispatch.WorkflowPull{{Repository: "acme/widgets", Number: 42, Head: head, Merge: merge, State: "merged",
+			Base: "main", Protected: true}},
+		Checks: []dispatch.WorkflowCheckSet{{Repository: "acme/widgets", Head: merge, Serial: 3, Current: true,
+			Checks: []dispatch.WorkflowCheck{{ID: "after-merge", State: "unknown"}}}},
+	}
+	w.authority.mu.Unlock()
+	w.taken(t, "by the architect after the protected merge, with the after-merge check pending", 1)
+}
+
+func TestNewsEndsATaskWaitAsInterruptedUntilItsTimeIsOver(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		left time.Duration
+		want report.WaitEndReason
+	}{
+		{name: "news before the wake time", left: time.Microsecond, want: "interrupted"},
+		{name: "news at the wake time", want: "deadline"},
+		{name: "news after the wake time", left: -time.Second, want: "deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const waitID = "a-declared-wait"
+			w := newNativeWaitWorker(t)
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			authority := &retryWaitAuthority{taskWaitAuthority: w.authority, st: w.h.store,
+				wait: report.TaskWait{ID: waitID, Task: w.launch.Task, Attempt: w.launch.Attempt, Launch: w.launch.Launch, Session: w.worker.session,
+					WaitingOn: "the external check", WakeAt: now.Add(tc.left), Current: true}}
+			options := w.h.pauseOptions(w.h.svc)
+			options.Dispatch, options.Now = authority, func() time.Time { return now }
+			w.h.harness.serveWith(options)
+			response := w.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+				ClaimToken: w.worker.token, SessionID: w.worker.session, Secret: w.worker.secret, WaitID: waitID,
+			}, nil)
+			if response.Code != http.StatusOK {
+				t.Fatalf("the news = %d %s, want 200", response.Code, response.Body)
+			}
+			want := report.TaskWaitEnd{TaskWaitProof: w.proof, EndReason: tc.want}
+			if ends := authority.ends(); len(ends) != 1 || ends[0].id != waitID || ends[0].end != want {
+				t.Fatalf("the news ended %+v in Dispatch, want the wait %s once with %+v", ends, waitID, want)
+			}
+		})
+	}
+}
+
 func TestANativeTaskWaitIsRefusedForAnEarlierLaunchOrGenerationOrAnotherAttempt(t *testing.T) {
 	t.Parallel()
 	t.Run("an earlier launch of the same attempt", func(t *testing.T) {
@@ -222,4 +299,83 @@ func TestANativeTaskWaitIsRefusedForAnEarlierLaunchOrGenerationOrAnotherAttempt(
 		}
 		w.refusedWait(t, "by the next process while launch 1 is bound to the earlier one")
 	})
+}
+
+func TestNewsOfARetainedWaitWhoseIDHoldsASlashEndsOnlyThatWaitOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newNativeWaitWorker(t)
+	const id = "news/for-the-check"
+	pool := w.h.store.Pool()
+	if _, err := pool.Exec(ctx, `insert into step_starts (issue,generation,task,kind,attempt,claim,started_at,run,entry,branch,role,declared_wait)
+		values ($1,1,'default','step',row(1,1)::retained_attempt,$2,now(),'open',1,$3,'tester',
+			jsonb_build_object('id', $4::text, 'session', $5::text, 'waitingOn', 'the check result',
+				'wakeAt', now() + interval '1 hour', 'declaredAt', now(), 'takenEntry', 1))`,
+		nativeWaitIssue, w.worker.token, claim.IssueBranch(nativeWaitIssue), id, w.worker.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, imported_at)
+		values ($1, 'LEGION', 'f0c3a8de-2a51-4a37-9d43-6c1f5b2e7a90', 1, '[]',
+			jsonb_build_object('runs', jsonb_build_array(jsonb_build_object('claim', $2::text, 'run', 'open',
+				'declared_wait', jsonb_build_object('id', $3::text, 'session', $4::text)))), now())`,
+		nativeWaitIssue, w.worker.token, id, w.worker.session); err != nil {
+		t.Fatal(err)
+	}
+	options := w.h.pauseOptions(w.h.svc)
+	options.Dispatch = w.authority
+	options.Handlers = []intake.Handler{workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)}
+	w.h.harness.serveWith(options)
+	type stored struct {
+		endedAt   *time.Time
+		cause, by string
+	}
+	read := func() stored {
+		t.Helper()
+		var s stored
+		if err := pool.QueryRow(ctx, `select (declared_wait->>'endedAt')::timestamptz, coalesce(declared_wait->>'endCause', ''),
+			coalesce(declared_wait->>'endedBy', '') from retained_runs where issue = $1 and claim = $2 and declared_wait->>'id' = $3`,
+			nativeWaitIssue, string(w.worker.token), id).Scan(&s.endedAt, &s.cause, &s.by); err != nil {
+			t.Fatalf("read the retained wait %q: %v", id, err)
+		}
+		return s
+	}
+	news := func(waitID string) WaitNewsResponse {
+		t.Helper()
+		response := w.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: w.worker.token, SessionID: w.worker.session, Secret: w.worker.secret, WaitID: waitID,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("news of %q = %d: %s, want 200", waitID, response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer
+	}
+	for _, other := range []string{"news", "news/for-another-check", id + "/more"} {
+		if answer := news(other); answer.Ended {
+			t.Fatalf("news of %q = %+v, want no wait ended: the retained wait's whole id is %q", other, answer, id)
+		}
+		if s := read(); s.endedAt != nil {
+			t.Fatalf("news of %q ended the retained wait %q: %+v", other, id, s)
+		}
+	}
+	if answer := news(id); !answer.Ended {
+		t.Fatalf("news of the whole retained id %q = %+v, want its wait ended", id, answer)
+	}
+	ended := read()
+	if ended.endedAt == nil || ended.cause != "news reached the session" || ended.by != "news:"+id {
+		t.Fatalf("the retained wait after its news is %+v, want %q ended by that news", ended, id)
+	}
+	for range 2 {
+		if answer := news(id); answer.Ended {
+			t.Fatalf("a retry of the news of %q = %+v, want no second end", id, answer)
+		}
+		if again := read(); again.endedAt == nil || !again.endedAt.Equal(*ended.endedAt) || again.by != ended.by {
+			t.Fatalf("a retry of the news of %q changed its end from %+v to %+v", id, ended, again)
+		}
+	}
+	if declared := w.authority.declarations(); len(declared) != 0 {
+		t.Fatalf("news of a retained wait declared %+v in Dispatch, want nothing", declared)
+	}
 }

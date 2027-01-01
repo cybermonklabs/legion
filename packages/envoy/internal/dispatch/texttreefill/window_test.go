@@ -10,17 +10,26 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func ageEveryText(t *testing.T, database *store.Store, days int) {
 	t.Helper()
+	const aged = "%s = now() - make_interval(days => %d)"
+	for _, table := range []string{"comments", "asks"} {
+		facts.ExecItems(t, database.Pool, fmt.Sprintf("update %s set "+aged, table, "created_at", days))
+	}
 	for table, column := range map[string]string{
-		"comments": "created_at", "messages": "created_at", "broadcasts": "created_at", "asks": "created_at",
+		"messages": "created_at", "broadcasts": "created_at",
 		"artifact_versions": "created_at", "artifact_reviews": "created_at", "check_results": "created_at",
 		"architecture_snapshots": "imported_at", "graph_nodes": "made_at",
 	} {
-		seed(t, database, fmt.Sprintf(`update %s set %s = now() - make_interval(days => %d)`, table, column, days))
+		where := ""
+		if table == "graph_nodes" {
+			where = " where kind not in ('comment', 'ask')"
+		}
+		seed(t, database, fmt.Sprintf("update %s set "+aged+where, table, column, days))
 	}
 }
 
@@ -120,6 +129,66 @@ func TestAPassGoesOnFromTheVersionsAnOlderBuildWasReading(t *testing.T) {
 	} {
 		if _, held := storedTreeOf(t, fill, pmdoc.DisplayLatest, text); held != want {
 			t.Errorf("after the pass %q has a stored tree: %v, want %v", text, held, want)
+		}
+	}
+}
+
+func TestTheWindowCountsFromTheStartOfThePass(t *testing.T) {
+	ctx := context.Background()
+	database, fill := openFill(t)
+	texts := len(seedOneOfEveryKind(t, database)) + len(seedNodeModelTexts(t, database))
+	ageEveryText(t, database, 31)
+	version := pmdoc.DisplayTreeVersionNow()
+	seed(t, database, fmt.Sprintf(`insert into text_tree_rebuild (version, through) values (%d, now() - interval '2 days')`, version))
+
+	at, err := openCursor(ctx, fill, version)
+	if err != nil {
+		t.Fatalf("open the cursor: %v", err)
+	}
+	left, err := rowsLeft(ctx, fill, at)
+	if err != nil {
+		t.Fatalf("count the rows left: %v", err)
+	}
+	done, err := fillVersion(ctx, fill, version, unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("go on with the pass that started two days ago: finished=%v, %v", done.finished, err)
+	}
+	if done.texts != texts || left != int64(done.rows) {
+		t.Errorf("a pass that started two days ago counted %d rows left and took %d texts of %d rows, want all %d texts, which were 29 days old when it started",
+			left, done.texts, done.rows, texts)
+	}
+}
+
+func TestABatchCountsTheOldRowsItReadsOverAllKindsTogether(t *testing.T) {
+	database, fill := openFill(t)
+	seedOneOfEveryKind(t, database)
+	ageEveryText(t, database, 31)
+	const seeded, limit = 8, 2
+	withFillBatch(t, limit)
+
+	done, err := fillVersion(context.Background(), fill, pmdoc.DisplayTreeVersionNow(), unpaced())
+	if err != nil || !done.finished {
+		t.Fatalf("fill the old texts: finished=%v, %v", done.finished, err)
+	}
+	if done.rows != 0 || done.batches != seeded/limit+1 {
+		t.Errorf("the pass took %d rows in %d batches, want none of the %d old rows of seven kinds in %d batches of %d rows read",
+			done.rows, done.batches, seeded, seeded/limit+1, limit)
+	}
+}
+
+func TestEveryKindsReadCountsItsOldRowsAgainstItsLimit(t *testing.T) {
+	database, fill := openFill(t)
+	seedOneOfEveryKind(t, database)
+	seedNodeModelTexts(t, database)
+	ageEveryText(t, database, 31)
+	for _, source := range treeSources {
+		read, err := readSource(context.Background(), fill, source, cursor{through: time.Now(), kind: source.kind}, 1)
+		if err != nil {
+			t.Fatalf("read one old %s: %v", source.kind, err)
+		}
+		if read.walked != 1 || read.taken != 0 {
+			t.Errorf("a read of one %s where every one is old walked %d rows and took %d, want 1 and 0: its age filter stands before its limit",
+				source.kind, read.walked, read.taken)
 		}
 	}
 }

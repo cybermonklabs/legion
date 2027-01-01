@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const labelKeyBytes = 32
@@ -30,6 +31,16 @@ func NewLabel(key []byte) (func(kind, id string) string, error) {
 }
 
 type record struct{ kind, id string }
+
+// IsLabelKind reports whether a connection can carry a label of kind. A label of another kind finds no
+// connection, which says nothing about whether one stands.
+func IsLabelKind(kind string) bool {
+	switch kind {
+	case "token", "credential", "signin", "registration", "binding", "person", "service", "pod", "path", "list":
+		return true
+	}
+	return false
+}
 
 func (d Deps) labels(records ...record) ([]string, error) {
 	labels, unread := d.labelsWhereRead(records...)
@@ -57,15 +68,21 @@ func (d Deps) labelsWhereRead(records ...record) (labels []string, unread ReadRe
 	return labels, ""
 }
 
-func (d Deps) sessionLabels(answer oauthwire.Introspection, link string) ([]string, error) {
+func sessionRecords(answer oauthwire.Introspection, link string) []record {
 	holder, name, _ := strings.Cut(sessionpath.HolderOf(answer.Person, answer.Service), ":")
-	return d.labels(
-		record{"token", answer.Records.Request},
-		record{"credential", answer.Records.Credential},
-		record{"signin", answer.Records.SignIn},
-		record{"registration", answer.Records.Registration},
-		record{"binding", answer.Records.Binding},
-		record{holder, name},
-		record{"path", link},
-	)
+	return []record{
+		{"token", answer.Records.Request},
+		{"credential", answer.Records.Credential},
+		{"signin", answer.Records.SignIn},
+		{"registration", answer.Records.Registration},
+		{"binding", answer.Records.Binding},
+		{holder, name},
+		{"path", link},
+	}
 }
+
+func serviceRecords(account, pod string) []record {
+	return []record{{"service", account}, {"pod", pod}}
+}
+
+var clickHouseRecord = record{"service", natscred.ClickHouseUser}

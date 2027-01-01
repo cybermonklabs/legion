@@ -36,9 +36,6 @@ func TestADurableTheServerRemovedTakesNoMessageStoredBeforeItsCreateAgain(t *tes
 				last = ack.Sequence
 			}
 			name := r.durable
-			if mode == consumernames.ModeFresh {
-				name = r.current(t)
-			}
 			awaitDurableState(t, r.client, name, 0, last)
 			r.removeFromOutside(t, name)
 			before, err := r.client.JS().StreamInfo(bus.Stream)
@@ -47,9 +44,6 @@ func TestADurableTheServerRemovedTakesNoMessageStoredBeforeItsCreateAgain(t *tes
 			}
 			r.rebuild(t)
 			again := r.durable
-			if mode == consumernames.ModeFresh {
-				again = r.current(t)
-			}
 			info, err := r.client.JS().ConsumerInfo(bus.Stream, again)
 			if err != nil {
 				t.Fatalf("read the durable %s the rebuild created: %v", again, err)

@@ -17,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -58,6 +59,22 @@ func newMemoryRow(t *testing.T, name string) *memoryRow {
 	return r
 }
 
+func (r *memoryRow) met() int {
+	registrations := &r.a.deps.consumers.registrations
+	registrations.mu.Lock()
+	defer registrations.mu.Unlock()
+	return len(registrations.met)
+}
+
+func (r *memoryRow) awaitForgotten(t *testing.T, what string) {
+	t.Helper()
+	awaitRegistrationMemory(t, r.a, 0, what)
+	testwait.Until(t, "the listener to hold no session whose consumer it met once "+what, func() (int, bool) {
+		got := r.met()
+		return got, got == 0
+	})
+}
+
 func TestTheRegistrationMemoryDropsEachSessionThatLeaves(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -89,7 +106,7 @@ func memoryRowCleanStop(t *testing.T) {
 	if _, err := r.a.harness.sessions.Get(r.s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: after the clean stop the entry of %s reads %v, want none", r.s.id, err)
 	}
-	awaitRegistrationMemory(t, r.a, 0, "the session stopped cleanly")
+	r.awaitForgotten(t, "the session stopped cleanly")
 }
 
 func memoryRowReap(t *testing.T) {
@@ -98,12 +115,14 @@ func memoryRowReap(t *testing.T) {
 	r.a.harness.sessionClock.Advance(live + horizon + time.Millisecond)
 	delivery := r.a.deps.consumers
 	reaped := r.a.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		DeleteConsumer: func(ctx context.Context, sessionID string) { delivery.deleteConsumer(ctx, r.a.deps, sessionID, nil) },
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			delivery.deleteConsumer(ctx, r.a.deps, sessionID, nil, nil)
+		},
 	})
 	if _, err := r.a.harness.sessions.Get(r.s.id); reaped == 0 || !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: the reaper reaped %d sessions and the entry of %s reads %v, want it reaped", reaped, r.s.id, err)
 	}
-	awaitRegistrationMemory(t, r.a, 0, "the session reaper deleted the session's entry")
+	r.awaitForgotten(t, "the session reaper deleted the session's entry")
 }
 
 func memoryRowLapse(t *testing.T) {
@@ -113,7 +132,7 @@ func memoryRowLapse(t *testing.T) {
 	if _, err := r.a.harness.sessions.Get(r.s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the plant did not take: past the bucket's age the entry of %s reads %v, want it lapsed", r.s.id, err)
 	}
-	awaitRegistrationMemory(t, r.a, 0, "the session's entry lapsed")
+	r.awaitForgotten(t, "the session's entry lapsed")
 }
 
 func memoryRowOtherMachine(t *testing.T) {
@@ -127,7 +146,7 @@ func memoryRowOtherMachine(t *testing.T) {
 		entry, err := r.a.harness.sessions.Get(r.s.id)
 		return err == nil && entry.MachineID == other
 	})
-	awaitRegistrationMemory(t, r.a, 0, "another machine wrote the session's entry")
+	r.awaitForgotten(t, "another machine wrote the session's entry")
 }
 
 func memoryRowBucketReset(t *testing.T) {
@@ -151,18 +170,18 @@ func memoryRowBucketReset(t *testing.T) {
 		_, err := r.a.harness.sessions.Get(r.s.id)
 		return errors.Is(err, natsgo.ErrKeyNotFound)
 	})
-	awaitRegistrationMemory(t, r.a, 0, "the session bucket was reset")
+	r.awaitForgotten(t, "the session bucket was reset")
 }
 
 func memoryRowRefused(t *testing.T) {
 	r := newMemoryRow(t, "refused")
 	refused := r.s.body.with("delivery", map[string]any{"consumer": false})
 	r.registerBody(t, r.s, refused, "a registration the listener refuses, from a client that asks for no consumer and reads no relay frame it did not ask for",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()})
 	requireRegistrationMemory(t, r.a, 0, "a refused registration of the kept session")
 	fresh := newCauseSession(t, "memory_refused_first", "notifications.team.memory")
 	r.registerBody(t, fresh, fresh.body.with("delivery", map[string]any{"consumer": false}), "the first registration of another session, which the listener refuses",
-		causeWant{path: causeFull, status: http.StatusConflict, reason: string(refusedNotRequested)})
+		causeWant{path: causeFull, status: http.StatusConflict, reason: refusal.NotRequested.String()})
 	requireRegistrationMemory(t, r.a, 0, "a refused first registration of a session never kept")
 	r.fullThenUnchanged(t, r.s, "a refused registration, which kept nothing")
 	requireRegistrationMemory(t, r.a, 1, "the kept session's full registration after the refusal")
@@ -245,6 +264,22 @@ func memoryRowFailed(t *testing.T) {
 	r.register(t, r.s, "the registration after the failed entry write, which needs the session's lock", wantFullPath)
 	requireRegistrationMemory(t, r.a, 1, "the full registration after the failed entry write")
 	r.register(t, r.s, "the heartbeat after that full registration", wantUnchangedPath)
+
+	fresh := newCauseSession(t, "memory_failed_first", "notifications.team.memory")
+	r.entries.beforeSend = func(_, key string) error {
+		if key == fresh.id {
+			return errEntryWritePlanted
+		}
+		return nil
+	}
+	r.register(t, fresh, "the first registration of another session, whose entry write failed", causeWant{path: causeFull, status: http.StatusServiceUnavailable})
+	r.entries.beforeSend = nil
+	if _, err := r.a.consumers.Info(testwait.Context(t), fresh.id); err != nil {
+		t.Fatalf("the plant did not take: the refused first registration of %s left no consumer: %v", fresh.id, err)
+	}
+	if got := r.met(); got != 1 {
+		t.Errorf("after the refused first registration the listener holds %d sessions whose consumer it met, want 1, the kept session: %s has no entry", got, fresh.id)
+	}
 }
 
 type guardSession struct {
@@ -341,7 +376,7 @@ func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 		}
 		ageRoleClaimBy(t, c.a.harness.client, s.role, 2*window)
 		recorder := claimThrough(t, c.a.mux, s.id, s.role, secondProcess)
-		answer := requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed on this listener", key, s.id))
+		answer := requireGuardRefusal(t, recorder, key, s.id, fmt.Sprintf("role %s's renewal for %s failed at", key, s.id))
 		if held := storedRoleClaim(t, c.a.harness.registry, key); held.ClientInstanceID != holdingProcess {
 			t.Errorf("the stored claim of %s names the process %q after the refused claim, want %q: a claim refused writes nothing", s.role, held.ClientInstanceID, holdingProcess)
 		}

@@ -189,7 +189,7 @@ func TestEveryAdmittedRoleUsesVerifiedSnapshotsThroughProductionMiddleware(t *te
 	}
 }
 
-func TestTheReleasedListingRefusesAStockHubInAHold(t *testing.T) {
+func TestAHubIsReadInAHoldOnlyWhereTheListingMarksItsBuild(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	row := r.storeRow(t, "held", 2*time.Hour, r.holdKey)

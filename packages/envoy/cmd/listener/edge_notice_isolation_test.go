@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -37,9 +36,7 @@ func TestAnOrdinaryFrameIsJudgedByTheStoredSubjectItsRelayNames(t *testing.T) {
 		return marshalListenerEnvelope(t, item)
 	}
 	hidden := relaySocketOtherProject + "-2"
-	event := routed(t, issueEvent(relaySocketProject, "issue.updated", model.IssueEventPayload{Issue: model.Issue{
-		Key: relaySocketProject + "-1", Title: "The session's issue", Status: "todo", Parent: &hidden,
-	}}), own, "")
+	event := withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), own)
 	projected := edgeFrameVerdict(nil, []string{relaySocketProject}, storedScope(session, own, event)).data(event)
 	if bytes.Equal(projected, event) || bytes.Contains(projected, []byte(hidden)) {
 		t.Fatalf("UNKNOWN: the relay's projection of the event left it naming %s: %s", hidden, projected)
@@ -140,6 +137,7 @@ func newNoticeIsolationRig(t *testing.T, url string, limit int64, bare bool) *no
 	fake := clocktest.New(time.Unix(0, 0))
 	owner := newEdgeRigServingOn(t, []string{"PRIV"}, relay, window.configure, shortenEdgeNakLadder, func(relays *sessionRelays) { relays.clock = fake })
 	owner.tick(t)
+	owner.copyReachesEveryMessage(t)
 	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: held})
 	met := metrics.New()
 	at := time.Now()
@@ -308,17 +306,9 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 			return item
 		}
 	}
-	decoded := func(t *testing.T, data []byte) contracts.Envelope {
-		t.Helper()
-		var item contracts.Envelope
-		if err := json.Unmarshal(data, &item); err != nil {
-			t.Fatal(err)
-		}
-		return item
-	}
 	dispatchEvent := func(project string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, session string) contracts.Envelope {
-			return decoded(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), contracts.LegacyAgentSubject(session), ""))
+			return formsEnvelope(t, dispatchComment(t, project, "a comment", contracts.LegacyAgentSubject(session), ""))
 		}
 	}
 	roleLane := func(role string) func(*testing.T, string) contracts.Envelope {
@@ -334,12 +324,11 @@ func TestATooLargeNoticePreservesOriginalProjectIsolation(t *testing.T) {
 		}
 	}
 	directMessage := func(t *testing.T, session string) contracts.Envelope {
-		return decoded(t, edgeDispatchPayloadTo(t, session, apiEvent("", "message.created", message("", "Look at the build.", "session:"+session)),
-			map[string]any{"attempt": 1, "mode": "steer"}, "m-1:steer", ""))
+		return formsEnvelope(t, personsSend(t, session, session, "", "Look at the build.", "", "m-1:steer"))
 	}
 	dispatchForm := func(project string) func(*testing.T, string) contracts.Envelope {
 		return func(t *testing.T, session string) contracts.Envelope {
-			return decoded(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), contracts.AgentSubject(project, session), ""))
+			return formsEnvelope(t, dispatchComment(t, project, "a comment", contracts.AgentSubject(project, session), ""))
 		}
 	}
 	formDirectMessage := func(t *testing.T, session string) contracts.Envelope {

@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -40,6 +39,7 @@ func RunDeployFanOut(ctx context.Context, pool *store.Pool, broker *events.Broke
 }
 
 func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker) (int, error) {
+	ctx = store.WithBackgroundPass(ctx)
 	total := 0
 	for {
 		appended, worked, err := fanOutBatch(ctx, pool, broker)
@@ -52,7 +52,7 @@ func FanOutDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker)
 
 func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (appended int, worked bool, err error) {
 	var (
-		deploy   displaymodel.Deploy
+		deploy   model.Deploy
 		issues   []string
 		limit    int
 		recorded []model.Event
@@ -94,16 +94,10 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 				return nil
 			}
 			for index := range issues {
-				event, err := broker.Append(ctx, tx, model.Event{
-					IssueKey: &issues[index], Type: "deploy.recorded", Actor: deploy.RecordedBy,
-					Payload: struct {
-						Repo       string    `json:"repo"`
-						Program    string    `json:"program"`
-						Commit     string    `json:"commit"`
-						DeployedAt time.Time `json:"deployed_at"`
-						Source     string    `json:"source"`
-					}{deploy.Repo, deploy.Program, deploy.Commit, deploy.DeployedAt, deploy.Source},
-				})
+				event, err := broker.Append(ctx, tx, model.DeployRecorded.New(model.Event{IssueKey: &issues[index]}, deploy.RecordedBy, model.DeployRecordedEventPayload{
+					Repo: deploy.Repo, Program: deploy.Program, Commit: deploy.Commit,
+					DeployedAt: deploy.DeployedAt, Source: deploy.Source,
+				}))
 				if err != nil {
 					return err
 				}

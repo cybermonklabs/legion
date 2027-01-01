@@ -1,14 +1,21 @@
 package apicode
 
 var (
-	GoingRequestMissing = Condition{"going request missing"}
+	// CapabilityCallInvalid is a capability check whose call the going caller would refuse
+	// before it sends anything: a value its tool spec's schema refuses, a call naming more or
+	// fewer than one of a set of arguments its tool takes one of, or an argument named in both
+	// targets and policy; or a check that names no command, or that names actor in targets, since
+	// the acting session is policy.actor alone (POST /api/v2/me/capability-checks).
+	CapabilityCallInvalid = Condition{"capability call invalid"}
+	GoingRequestMissing   = Condition{"going request missing"}
 )
 
 var (
 	// GoingProjectOutOfReach is the project a going request asks its question of (POST
 	// /api/v2/going-requests) when the request's credential names one project and the named project
-	// does not exist, or is a private one the credential does not name: 404 PROJECT_NOT_FOUND, and
-	// the run is recorded nowhere.
+	// does not exist, or is a private one the credential does not name, and once a project is private
+	// each project that does not exist or that the caller does not see: 404 PROJECT_NOT_FOUND, and the
+	// run is recorded nowhere.
 	GoingProjectOutOfReach = Condition{"project of a going request that the credential does not reach"}
 )
 

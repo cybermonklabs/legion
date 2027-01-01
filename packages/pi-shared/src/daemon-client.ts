@@ -20,7 +20,6 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
-  LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -57,7 +56,6 @@ import {
   LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
-  LegionTaskStopRequest,
   LegionTaskTakeRequest,
   LegionTaskTakeResponse,
   LegionTurnOutcomeRequest,
@@ -74,7 +72,7 @@ import type { z } from "zod";
 export interface RegisterInput {
   readonly bootToken: string;
   readonly sessionId: string;
-  readonly ompSessionFile: string;
+  readonly ompSessionFile?: string;
   readonly agentId: string;
   readonly pluginContract: number;
 }
@@ -156,9 +154,6 @@ export interface LegionDaemonClient {
   readonly freshSession: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionFreshSessionResponse>>;
-  readonly gateRegister: (
-    input: z.input<typeof LegionGateRegisterRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
@@ -216,9 +211,6 @@ export interface LegionDaemonClient {
   readonly planRegister: (
     input: z.input<typeof LegionPlanRegisterRequest>
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
-  readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly taskTake: (
     input: z.input<typeof LegionTaskTakeRequest>
   ) => Promise<z.output<typeof LegionTaskTakeResponse>>;
@@ -825,8 +817,6 @@ export function createLegionDaemonClient(
         LegionIntakeDiscardResponse,
         input
       ),
-    gateRegister: (input) =>
-      post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     escalate: (input) =>
@@ -858,8 +848,6 @@ export function createLegionDaemonClient(
         LegionPlanRegisterResponse,
         input
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
     taskTake: (input) =>
       post("/legion/v1/tasks/take", LegionTaskTakeRequest, LegionTaskTakeResponse, input),
   };

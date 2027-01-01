@@ -1,17 +1,14 @@
 kind: Changed
 body: |-
-  More readers of the log of Dispatch's server read each form of a line: slog's text, which the
-  server writes; slog's JSON, which the `github_rate_reading`, `github_rate_conflict` and
-  `github_native_cost_receipt` lines take, and so do the lines that the CI reconcile's `cistore`
+  More readers of the log of Dispatch's server read each form of a line: slog's text, which older
+  builds of the server write; slog's JSON, which the `github_rate_reading`, `github_rate_conflict` and
+  `github_native_cost_receipt` lines of those builds take, and so do the lines that their CI reconcile's `cistore`
   writer and watch log; and the JSON that Cloud Logging reads as `jsonPayload`, with `time`,
   `severity` and `message`. They are the browser tests with their
   harness, `dev-stack.sh`, `card-questions.sh`, `excerpt-writes.sh`, the acceptance looks and the
   end-to-end scripts. The TypeScript harnesses,
   the shell drivers and the Python scripts each share one reader. The shared text readers reject a
   repeated field name and a quoted value followed immediately by other characters.
-
-  Readers that `main` added after 21 December may still take slog's text alone, until the server's
-  log format changes.
 
   To go back, revert the merge of this change, after #10477's where that is on `main` too.
 time: 2026-12-28T20:10:00Z

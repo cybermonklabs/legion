@@ -1,0 +1,16 @@
+# nats-forms-number-moves-to-another-log: a number of a log that is gone counts under the record's present one.
+# package: ./internal/catchup/forms/
+# must fail: TestEachNumberOfARecordComesBack
+# must fail: TestANumberKeepsTheLogUnderWhichItCounts
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -189,9 +189,6 @@
+ 
+ func placed(stored stores.CopyPosition, at mailrules.Position, logID string) stores.CopyPosition {
+ 	stored.Seq, stored.LogSeq, stored.LogID = at.Seq, at.LogSeq, ""
+-	if at.LogSeq != 0 && at.LogID != logID {
+-		stored.LogID = at.LogID
+-	}
+ 	return stored
+ }
+ 

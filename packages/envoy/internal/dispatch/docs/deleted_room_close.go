@@ -1,59 +1,5 @@
 package docs
 
-import (
-	"slices"
-	"sync"
-	"time"
-)
-
-const roomCloseRetry = time.Minute
-
-// roomCloses are the rooms of removed documents whose close failed, each with the time of its next
-// try.
-type roomCloses struct {
-	mu   sync.Mutex
-	owed map[string]time.Time
-}
-
-func (c *roomCloses) tried(room string, err error, next time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err == nil {
-		delete(c.owed, room)
-		return
-	}
-	if c.owed == nil {
-		c.owed = map[string]time.Time{}
-	}
-	c.owed[room] = next
-}
-
-func (c *roomCloses) due(now time.Time) []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var rooms []string
-	for room, next := range c.owed {
-		if !next.After(now) {
-			rooms = append(rooms, room)
-		}
-	}
-	slices.Sort(rooms)
-	return rooms
-}
-
-// wakeIn answers zero where no room is owed.
-func (c *roomCloses) wakeIn(now time.Time) time.Duration {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var wait time.Duration
-	for _, next := range c.owed {
-		if in := max(next.Sub(now), time.Nanosecond); wait == 0 || in < wait {
-			wait = in
-		}
-	}
-	return wait
-}
-
 func (s *Service) closeDeletedRoomSockets(room string) {
 	instance := s.liveInstance(room)
 	if instance == nil {

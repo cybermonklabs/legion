@@ -27,6 +27,7 @@ func TestTheBootGivesNoSlotToARootItCatchesUpBeforeItsCatchUpEnds(t *testing.T) 
 	answered := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	r.caughtUpRoot(key, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 6},
 		AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-" + key}, 9)
+	r.storeQuiet(key, 7, 9)
 	r.board.showWorkflow(key, dispatch.WorkflowSnapshot{Issue: key, Project: r.cfg.Project, Revision: 9, Open: true,
 		Labeled: true, Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true}})
 	seedFixtureRank(t, r.st.Pool(), r.cfg.Project, []string{key}, nil, []string{key})

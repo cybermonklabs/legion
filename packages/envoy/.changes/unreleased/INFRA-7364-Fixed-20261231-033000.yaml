@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch completes the block index of a document whose text differs from its newest version while no save is due, such as one from which an earlier release took the words of an answer. Such a document stayed behind for good: the server logged `block index read text that is not the document's latest version` every 30 seconds, and coverage and approval requests named it in `index_owed`. Dispatch now indexes the text of the version itself, and changes neither the document nor its versions and asks.
+time: 2026-12-31T03:30:00Z
+custom:
+  Issue: INFRA-7364

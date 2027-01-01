@@ -10,7 +10,8 @@ import (
 
 func heldMetrics(t *testing.T, rig *sessionConsumerRig) (counted func(writer, cause string) int64, held func() int64) {
 	t.Helper()
-	serveInterestRowHeld(rig.harness.metrics, rig.deps.consumers)
+	rig.deps.consumers.interestRowHeld = newInterestRowHeldCounter(rig.harness.metrics)
+	serveInterestRowsHeld(rig.harness.metrics, rig.deps.consumers)
 	read := func(series string) int64 {
 		t.Helper()
 		for line := range strings.Lines(metricsBody(t, rig.harness)) {
@@ -42,5 +43,5 @@ func recheckHeld(t *testing.T, rig *sessionConsumerRig) {
 
 func repairConsumer(t *testing.T, rig *relayRig, sessionID string) error {
 	t.Helper()
-	return rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, 0, repairAfterRegistration).lost
+	return rig.deps.consumers.repairRegistered(testwait.Context(t), rig.deps, sessionID, repairFloor{}, repairAfterRegistration).lost
 }

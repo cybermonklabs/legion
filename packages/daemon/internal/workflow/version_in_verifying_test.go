@@ -436,6 +436,7 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 				}
 			}
 			before, writes := startsOfRootTask(t, rig, stopped), len(statusWrites(t, rig.pool, waitRoot))
+			messages := len(dispatchMessages(t, rig.pool, waitRoot))
 			if result := rig.fact(rootTodo(held)); result.Refusal != nil {
 				t.Fatalf("UNKNOWN: the todo was refused: %+v", result.Refusal)
 			}
@@ -460,9 +461,12 @@ func TestATodoOnARootStoppedWhileATaskVerifiesStartsNothing(t *testing.T) {
 			}
 			why := fmt.Sprintf("task %s of %s stays stopped: %s verifies, and no task of it starts at the generation whose work ended",
 				stopped, waitRoot, waitRoot)
-			want := record.OrdinaryStatusWrite("in_progress", "todo", why)
+			want := record.OrdinaryStatusWrite("in_progress", "todo", "")
 			if len(queued) != 1 || queued[0] != want {
-				t.Errorf("the todo queued the status writes %+v, want the one %+v", queued, want)
+				t.Errorf("the todo queued status writes %+v, want one reasonless write %+v", queued, want)
+			}
+			if posted := dispatchMessages(t, rig.pool, waitRoot)[messages:]; len(posted) != 1 || posted[0] != why {
+				t.Errorf("the todo queued messages %q, want one with the exact reason %q", posted, why)
 			}
 		})
 	}

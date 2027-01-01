@@ -95,7 +95,7 @@ func (r *docsWriterRig) removeAsPerson(ctx context.Context, person model.Actor, 
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := r.service.events.QueueAppend(b, model.Event{
 			IssueKey: &issue, Type: "artifact.version", Actor: person,
-			Payload: map[string]any{"artifact_id": r.asked, "version": map[string]any{"number": written.Version.Number}},
+			Payload: model.ArtifactVersionEventPayload{ArtifactID: r.asked, Version: written.Version},
 		}, func(appended model.Event) { event = appended.ID }); err != nil {
 			return err
 		}

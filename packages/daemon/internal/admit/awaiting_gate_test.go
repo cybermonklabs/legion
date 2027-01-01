@@ -459,8 +459,8 @@ func TestAResumedRootThatRegistersANewClosedVersionKeepsItsRow(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-100", Index: 0, AdmittedAt: fixedNow}})
 	told := lastArchitectTask(t, pool, "LEGION-100")
-	if !strings.Contains(told, "requested changes") || !strings.Contains(told, "register_gate") {
-		t.Fatalf("resumed architect's task = %q, want it told of the changes and to register the revised version", told)
+	if !strings.Contains(told, "requested changes") || !strings.Contains(told, "request approval again") || strings.Contains(told, "register_gate") {
+		t.Fatalf("resumed architect's task = %q, want it told of the changes and to request approval of the revised version", told)
 	}
 
 	takeArchitectTask(t, pool, "LEGION-100")
@@ -614,7 +614,7 @@ func TestAHandedBackWaitStartsOnEveryGuardClearingPath(t *testing.T) {
 			guard: func(t *testing.T, pool *pgxpool.Pool) { seedChild(t, pool, phase.Implementing) },
 			clear: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				apply(t, pool, admission, "child-todo", intake.DispatchIssue{Key: "LEGION-752", ResolvedRepo: "acme/widgets", Seq: 30,
-					Type: "issue.updated", Status: "todo", Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
+					Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "child", Rank: "C", Parent: "LEGION-100", HandedOver: true}, admission.engine)
 			}},
 		{name: "the legion label is put back",
 			guard: func(t *testing.T, pool *pgxpool.Pool) {
@@ -906,7 +906,7 @@ func TestTheResumeTaskWithTheGateOpenGivesNoHandBackAdvice(t *testing.T) {
 			Kind: intake.DispatchArtifactChangesRequested, Version: 4, Reason: "name the rollback path", Mark: seqMark(11)})
 		nextFinished(t, pool, admission)
 		task := lastArchitectTask(t, pool, "LEGION-100")
-		if !strings.Contains(task, "register_gate") || strings.Contains(task, "request's thread") {
+		if !strings.Contains(task, "request approval again") || strings.Contains(task, "register_gate") || strings.Contains(task, "request's thread") {
 			t.Fatalf("resume task after a changes request = %q, want the re-request advice without the request's thread", task)
 		}
 	})

@@ -512,7 +512,7 @@ describe("a broker token to try again", () => {
       broker.state.pathProblem = "try_again";
       jest.advanceTimersByTime(1_000);
       await credential.renew();
-      expect(credential.asksAgain()).toBe(true);
+      expect(credential.refusedNow()).toBe(true);
       answer.resolve();
       await turn();
       expect(fake.reconnects).toEqual([]);
@@ -712,15 +712,190 @@ describe("a broker token to try again", () => {
   }
 });
 
+test("a refusal of a CONNECT that presented no token counts for none, also where one has landed since", async () => {
+  const broker = stubBroker(600);
+  const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_a");
+  const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
+  await credential.ready();
+  expect(refused()).toBeUndefined();
+  credential.authenticator("nonce-1");
+  expect(refused()).toMatchObject({ dropped: false });
+  expect(refused()).toMatchObject({ dropped: true });
+});
+
+describe("a broker token of another list of projects", () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  const LIST_HELD = expect.stringContaining("projects, access");
+
+  async function keptConnection() {
+    const broker = stubBroker(600);
+    const env = podEnvironment(broker.url);
+    const { credential, dropped } = askedOf(brokerNatsCredential(env, "ses_a"));
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    credential.admitted();
+    const fake = fakeConnection(() => credential.authenticator("nonce-again"));
+    const warnings: string[] = [];
+    const stop = keepNatsCredential(fake.connection, credential, (text) => warnings.push(text));
+    const redialRefused = async () => {
+      credential.authenticator("nonce-redial");
+      fake.push("error", VIOLATION);
+      await readerAtRest(fake);
+    };
+    const tokenInHand = async () => {
+      jest.advanceTimersByTime(1);
+      await turnsUntil("a token in hand", () => credential.expiresAt().getTime() > Date.now());
+    };
+    broker.state.pathProblem = "another_list";
+    broker.state.listDiffers = "projects access";
+    return { broker, env, credential, dropped, fake, warnings, stop, redialRefused, tokenInHand };
+  }
+
+  async function renewedOntoAnotherList() {
+    const kept = await keptConnection();
+    jest.advanceTimersByTime(300_000);
+    await turnsUntil(
+      "the token of another list in hand",
+      () => kept.credential.tokenGeneration() === 2
+    );
+    await turn();
+    return kept;
+  }
+
+  test("the keeper takes it in hand and leaves the running connection, until a token without the problem", async () => {
+    const { broker, env, credential, fake, warnings, stop } = await renewedOntoAnotherList();
+    try {
+      expect(credential.listDiffers()).toBe("projects access");
+      const headers = await brokerCredential(env, "ses_a").headers("GET", "http://dispatch.test/");
+      expect(headers.Authorization).toBe(`DPoP ${broker.state.minted[1]?.value}`);
+      broker.state.pathProblem = "";
+      broker.state.listDiffers = "";
+      jest.advanceTimersByTime(299_999);
+      await turn();
+      expect(broker.state.trades).toBe(2);
+      expect(fake.reconnects).toEqual([]);
+      jest.advanceTimersByTime(1);
+      await turnsUntil("reconnected with the token without the problem", () => {
+        return fake.reconnects.length > 0;
+      });
+      expect(broker.state.trades).toBe(3);
+      expect(credential.listDiffers()).toBeUndefined();
+      expect(warnings).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("a login while the hub refuses it presents the token that the token client renewed since for another caller", async () => {
+    const broker = stubBroker(600);
+    Object.assign(broker.state, { pathProblem: "another_list", listDiffers: "projects access" });
+    const env = podEnvironment(broker.url);
+    const credential = brokerNatsCredential(env, "ses_a");
+    await credential.ready();
+    expect(credential.authenticator("nonce-1")).toMatchObject({
+      auth_token: broker.state.minted[0]?.value,
+    });
+    Object.assign(broker.state, { pathProblem: "", listDiffers: "" });
+    jest.advanceTimersByTime(300_000);
+    await brokerCredential(env, "ses_a").headers("GET", "http://dispatch.test/");
+    expect(broker.state.minted).toHaveLength(2);
+    expect(credential.listDiffers()).toBe("projects access");
+    expect(credential.authenticator("nonce-2")).toMatchObject({
+      auth_token: broker.state.minted[1]?.value,
+    });
+    expect(credential.listDiffers()).toBeUndefined();
+  });
+
+  test("a connection that ended by itself redials with it, trades one more at the second refusal alone, and is admitted with that one", async () => {
+    const kept = await renewedOntoAnotherList();
+    const { broker, credential, dropped, fake, warnings, stop, redialRefused, tokenInHand } = kept;
+    try {
+      fake.push("disconnect");
+      await redialRefused();
+      expect(dropped).toEqual([]);
+      expect(warnings).toEqual([LIST_HELD]);
+      await redialRefused();
+      expect(dropped.length).toBe(1);
+      expect(credential.expiresAt().getTime()).toBe(0);
+      expect(credential.listDiffers()).toBe("projects access");
+      await tokenInHand();
+      for (let refusal = 0; refusal < 6; refusal += 1) {
+        await redialRefused();
+        jest.advanceTimersByTime(10_000);
+        await turn();
+      }
+      expect(dropped.length).toBe(1);
+      expect(broker.state.trades).toBe(3);
+      expect(fake.reconnects).toEqual([]);
+      expect(warnings).toEqual([LIST_HELD]);
+      expect(credential.authenticator("nonce-free")).toMatchObject({
+        auth_token: broker.state.minted[2]?.value,
+      });
+      fake.push("reconnect");
+      await readerAtRest(fake);
+      expect(credential.listDiffers()).toBeUndefined();
+      await redialRefused();
+      expect(warnings.slice(1)).toEqual([
+        expect.stringContaining("the auth service is away, or the token was revoked"),
+      ]);
+      jest.advanceTimersByTime(240_000);
+      await turnsUntil("the next token in hand", () => credential.tokenGeneration() === 4);
+      await redialRefused();
+      expect(warnings.slice(2)).toEqual([LIST_HELD]);
+    } finally {
+      stop();
+    }
+  });
+
+  test("the parts that differ are warned of at once after another refusal's warning, and again where they change", async () => {
+    const kept = await keptConnection();
+    const { broker, credential, warnings, stop, redialRefused, tokenInHand } = kept;
+    try {
+      await redialRefused();
+      await redialRefused();
+      await tokenInHand();
+      await redialRefused();
+      expect(warnings).toEqual([
+        expect.stringContaining("the auth service is away, or the token was revoked"),
+        LIST_HELD,
+      ]);
+      broker.state.listDiffers = "identity";
+      jest.advanceTimersByTime(300_000);
+      await turnsUntil("the renewed token in hand", () => credential.tokenGeneration() === 3);
+      await redialRefused();
+      await redialRefused();
+      broker.state.listDiffers = "words\nof a newer broker";
+      jest.advanceTimersByTime(300_000);
+      await turnsUntil("the token after it in hand", () => credential.tokenGeneration() === 4);
+      await redialRefused();
+      await redialRefused();
+      expect(warnings.slice(2)).toEqual([
+        expect.stringContaining("which differs in: identity;"),
+        expect.stringContaining("holds another list of projects; the connection keeps redialling"),
+      ]);
+    } finally {
+      stop();
+    }
+  });
+});
+
 describe("a broker credential's own count of refusals", () => {
   test("drops the token at its second refusal once for the session, and again only after an admission", async () => {
     const broker = stubBroker(600);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_count");
     await credential.ready();
     const refused = () => credential.refused(ProtocolHandler.toError(VIOLATION));
+    credential.authenticator("nonce-1");
     expect(refused()).toEqual({ droppedBefore: false, dropped: false });
     expect(refused()).toEqual({ droppedBefore: false, dropped: true });
     await credential.renew();
+    credential.authenticator("nonce-2");
     expect(refused()).toEqual({ droppedBefore: true, dropped: false });
     expect(refused()).toEqual({ droppedBefore: true, dropped: false });
     expect(broker.state.minted.length).toBe(2);

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -87,6 +90,7 @@ bash bazel/linkdir/x.sh
 true  # bash bazel/inline-commented.sh
 bash bazel/thing.test.sh
 cat .github/workflows/ci.yaml .github/data/rows.test.json
+cat .github/data/gone.json
 `,
 		"bazel/change-base-archive.sh": "#!/usr/bin/env bash\ntar -cf \"$1.tar\" \"$1\"\n",
 		"bazel/commented.sh":           "#!/bin/sh\n",
@@ -118,7 +122,7 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got struct{ Files, Data, Tools []string }
+	var got struct{ Files, Data, Tools, Missing []string }
 	if err := json.Unmarshal(b, &got); err != nil {
 		t.Fatalf("ci-executed.json is not JSON: %v\n%s", err, b)
 	}
@@ -134,17 +138,30 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	if !slices.Equal(got.Files, want.Files) || !slices.Equal(got.Data, want.Data) || !slices.Equal(got.Tools, want.Tools) {
 		t.Fatalf("ci-executed.json = %+v, want %+v", got, want)
 	}
+	for _, name := range []string{"bazel/gone.sh", "gone.sh", ".github/data/gone.json"} {
+		if !slices.Contains(got.Missing, name) {
+			t.Errorf("Missing %v lacks %s, which a reached file names and the checkout does not hold", got.Missing, name)
+		}
+	}
+	for _, name := range got.Missing {
+		if slices.Contains(got.Files, name) || slices.Contains(got.Data, name) {
+			t.Errorf("Missing %v holds %s, which the checkout holds", got.Missing, name)
+		}
+	}
 
-	if _, err := executedInputs(out, ""); err == nil || !strings.Contains(err.Error(), "lists tools, and no query names their inputs") {
+	if _, _, err := executedInputs(out, ""); err == nil || !strings.Contains(err.Error(), "lists tools, and no query names their inputs") {
 		t.Fatalf("failed-targets read a file that lists tools with no tools query: err %v", err)
 	}
 	tools := filepath.Join(t.TempDir(), "tools.txt")
 	if err := os.WriteFile(tools, []byte("//tools/digest:main.go\n//tools/digest:BUILD.bazel\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	shared, err := executedInputs(out, tools)
+	shared, unfound, err := executedInputs(out, tools)
 	if err != nil {
 		t.Fatalf("failed-targets cannot read the file executed-inputs wrote: %v", err)
+	}
+	if !slices.Equal(unfound, got.Missing) {
+		t.Errorf("failed-targets read the missing names %v, want %v", unfound, got.Missing)
 	}
 	for _, name := range append(slices.Clone(want.Files), ".github/data/table.json", "tools/digest/main.go", "tools/digest/BUILD.bazel") {
 		if !slices.Contains(shared, name) {
@@ -153,7 +170,7 @@ cat .github/workflows/ci.yaml .github/data/rows.test.json
 	}
 
 	code, text = runExecuted(t, "--workspace", root, "--entry", "bazel/change-base-archive.sh", "--out", out)
-	if b, err := os.ReadFile(out); code != 0 || err != nil || string(b) != `{"Files":["bazel/change-base-archive.sh"],"Data":[],"Tools":[]}`+"\n" {
+	if b, err := os.ReadFile(out); code != 0 || err != nil || string(b) != `{"Files":["bazel/change-base-archive.sh"],"Data":[],"Tools":[],"Missing":[]}`+"\n" {
 		t.Fatalf("an entry that runs nothing else: exit %d, %s, file %q (err %v)", code, text, b, err)
 	}
 }
@@ -298,5 +315,219 @@ archive = ["bash", HERE / "change-base-archive.sh"]
 	}
 	if slices.Contains(got.Files, "links/stage-change-base.py") {
 		t.Errorf("Files %v hold links/stage-change-base.py, which no link names once links/alias resolves", got.Files)
+	}
+}
+
+type executedLookups struct {
+	root  *os.Root
+	limit int
+	calls []string
+}
+
+func (l *executedLookups) record(op, name string) error {
+	l.calls = append(l.calls, op+" "+name)
+	if l.limit > 0 && len(l.calls) > l.limit {
+		return fmt.Errorf("more than %d lookups", l.limit)
+	}
+	return nil
+}
+
+func (l *executedLookups) Lstat(name string) (fs.FileInfo, error) {
+	if err := l.record("Lstat", name); err != nil {
+		return nil, err
+	}
+	return l.root.Lstat(name)
+}
+
+func (l *executedLookups) Readlink(name string) (string, error) {
+	if err := l.record("Readlink", name); err != nil {
+		return "", err
+	}
+	return l.root.Readlink(name)
+}
+
+func (l *executedLookups) ReadFile(name string) ([]byte, error) {
+	if err := l.record("ReadFile", name); err != nil {
+		return nil, err
+	}
+	return l.root.ReadFile(name)
+}
+
+// An entry, a script or a .github data file reaches the checkout one link at a time: no lookup
+// names a path whose parent is a link, which a runtime whose rooted lookups follow a link out of
+// the workspace (gVisor's) would follow. The test records each lookup the command makes, so it
+// fails on any kernel. A link out of the workspace is still named in the inventory and refused as
+// an entry, a link inside it is still followed, and an ordinary file is still read.
+func TestExecutedInputsLooksUpNoNamePastALink(t *testing.T) {
+	t.Parallel()
+	root := writeCheckout(t, map[string]string{
+		"bazel/stage.sh":            "#!/bin/sh\nbash bazel/linkdir/x.sh\nbash bazel/indir/inside.sh\ncat .github/ext/rows.json\nbash scripts/plain.sh\n",
+		"scripts/inside.sh":         "#!/bin/sh\n",
+		"scripts/plain.sh":          "#!/bin/sh\n",
+		".github/workflows/ci.yaml": "on: push\n",
+	})
+	linkOut(t, root, "bazel/linkdir", true)
+	linkOut(t, root, ".github/ext", true)
+	if err := os.Symlink("../scripts", filepath.Join(root, "bazel", "indir")); err != nil {
+		t.Fatal(err)
+	}
+	pastLink := func(name string) string {
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			if info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(dir))); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+				return dir
+			}
+		}
+		return ""
+	}
+	if got := pastLink("bazel/linkdir/x.sh"); got != "bazel/linkdir" {
+		t.Fatalf("control: bazel/linkdir/x.sh is past the link %q, want bazel/linkdir", got)
+	}
+	for _, tc := range []struct {
+		name, entry string
+		files, data []string
+		refused     bool
+	}{
+		{"an entry under a directory that links out", "bazel/linkdir/x.sh", nil, nil, true},
+		{"scripts and data under links", "bazel/stage.sh",
+			[]string{"bazel/indir/inside.sh", "bazel/linkdir/x.sh", "bazel/stage.sh", "scripts/inside.sh", "scripts/plain.sh"}, []string{".github/ext/rows.json"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = r.Close() }()
+			lookups := &executedLookups{root: r}
+			got, err := executedInventoryOf(lookups, []string{tc.entry})
+			if (err != nil) != tc.refused || !tc.refused && (!slices.Equal(got.Files, tc.files) || !slices.Equal(got.Data, tc.data)) {
+				t.Fatalf("inventory %+v, err %v; want Files %v, Data %v, refused %t", got, err, tc.files, tc.data, tc.refused)
+			}
+			if !tc.refused && !slices.Contains(lookups.calls, "ReadFile scripts/plain.sh") {
+				t.Fatalf("control: lookups %q never read the ordinary scripts/plain.sh", lookups.calls)
+			}
+			for _, call := range lookups.calls {
+				_, name, _ := strings.Cut(call, " ")
+				if link := pastLink(name); link != "" {
+					t.Errorf("%s goes past the link %s", call, link)
+				}
+			}
+		})
+	}
+}
+
+// A name the system cannot reach is missing, as the system finds it: a name below a regular file,
+// also through a link to one, and a link whose target passes through a regular file (plain/../x).
+// Such a name is left out where a script names it and refused as an entry, and the rest of the
+// inventory is still written. Two links to their own directory, which a script names together,
+// cannot make the scan go on: a file is read once for each resolved directory and extension it is
+// reached with. An entry that is an absolute link is refused with the link's name, also when its
+// target is inside the checkout.
+func TestExecutedInputsSkipsWhatTheSystemCannotReach(t *testing.T) {
+	t.Parallel()
+	root := writeCheckout(t, map[string]string{
+		"bazel/below.sh":          "#!/bin/sh\nbash scripts/plain.sh/inner.sh\nbash bazel/filelink/inner.sh\ncat .github/plain.json/rows.json\nbash scripts/plain.sh\n",
+		"bazel/calls-through.sh":  "#!/bin/sh\nbash bazel/through.sh\nbash scripts/plain.sh\n",
+		"bazel/loop.sh":           "#!/bin/sh\nbash a/loop.sh b/loop.sh\n",
+		"bazel/plain":             "not a directory\n",
+		"bazel/payload.sh":        "#!/bin/sh\nbash scripts/payload-only.sh\n",
+		"scripts/plain.sh":        "#!/bin/sh\n",
+		"scripts/payload-only.sh": "#!/bin/sh\n",
+		".github/plain.json":      "{}\n",
+	})
+	for name, target := range map[string]string{
+		"bazel/filelink":   "../scripts/plain.sh",
+		"bazel/through.sh": "plain/../payload.sh",
+		"bazel/a":          ".",
+		"bazel/b":          ".",
+		"bazel/abs.sh":     filepath.Join(root, "bazel", "payload.sh"),
+	} {
+		if err := os.Symlink(target, filepath.Join(root, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, entry string
+		files       []string
+		refused     string
+	}{
+		{"names below a regular file", "bazel/below.sh", []string{"bazel/below.sh", "scripts/plain.sh"}, ""},
+		{"a script link through a regular file", "bazel/calls-through.sh", []string{"bazel/calls-through.sh", "scripts/plain.sh"}, ""},
+		{"an entry link through a regular file", "bazel/through.sh", nil, "not a directory"},
+		{"two links to their own directory", "bazel/loop.sh", []string{"bazel/a/loop.sh", "bazel/b/loop.sh", "bazel/loop.sh"}, ""},
+		{"an absolute link inside the checkout", "bazel/abs.sh", nil, "bazel/abs.sh is an absolute link"},
+		{"control: the file the links name", "bazel/payload.sh", []string{"bazel/payload.sh", "scripts/payload-only.sh"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := os.OpenRoot(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = r.Close() }()
+			lookups := &executedLookups{root: r, limit: 1000}
+			got, err := executedInventoryOf(lookups, []string{tc.entry})
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("inventory %+v, err %v; want a refusal that says %q", got, err, tc.refused)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got.Files, tc.files) || len(got.Data) != 0 {
+				t.Fatalf("inventory %+v, err %v; want Files %v and no data", got, err, tc.files)
+			}
+		})
+	}
+}
+
+// A file reached through a directory link is read from where the link leads: its relative names
+// are joined to the resolved directory of the name, as the system joins ../ there, and also to the
+// directory as the name spells it. A program that shortens ../ by its text (Python's
+// os.path.abspath and os.path.normpath) opens a name there, and a link into a testdata directory
+// must not make the names below it test files. A Python file reached by a .sh name or a name with
+// no extension is read as shell for that name and as Python for its own name. Reading a file once
+// per resolved directory and extension must not lose a name that a read from each name finds.
+func TestExecutedInputsFollowsAScriptFromWhereItsLinkLeads(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, entry, link, target string
+		files                     map[string]string
+		want                      []string
+	}{
+		{"a directory link and a parent step", "bazel/stage.sh", "bazel/shared", "../scripts", map[string]string{
+			"bazel/stage.sh": "#!/bin/sh\nbash bazel/shared/run.sh\n",
+			"scripts/run.sh": "#!/bin/sh\n. \"$(dirname \"$0\")/../lib/common.sh\"\n",
+			"lib/common.sh":  "#!/bin/sh\n",
+		}, []string{"bazel/shared/run.sh", "bazel/stage.sh", "lib/common.sh", "scripts/run.sh"}},
+		{"a shell name for a Python file beside it", "bazel/stage.sh", "bazel/run.sh", "run.py", map[string]string{
+			"bazel/stage.sh":  "#!/bin/sh\nbazel/run.sh\n",
+			"bazel/run.py":    "import helper\n",
+			"bazel/helper.py": "X = 1\n",
+		}, []string{"bazel/helper.py", "bazel/run.py", "bazel/run.sh", "bazel/stage.sh"}},
+		{"an entry with no extension for a Python file beside it", "bazel/run", "bazel/run", "run.py", map[string]string{
+			"bazel/run.py":    "import helper\n",
+			"bazel/helper.py": "X = 1\n",
+		}, []string{"bazel/helper.py", "bazel/run", "bazel/run.py"}},
+		{"a program that shortens ../ by its text", "bazel/stage.sh", "bazel/shared", "../scripts", map[string]string{
+			"bazel/stage.sh": "#!/bin/sh\npython3 bazel/shared/run.py\n",
+			"scripts/run.py": "import os\n\nHERE = os.path.dirname(os.path.abspath(__file__))\nargs = [\"bash\", os.path.normpath(os.path.join(HERE, \"../lib/x.sh\"))]\n",
+			"bazel/lib/x.sh": "#!/bin/sh\n",
+		}, []string{"bazel/lib/x.sh", "bazel/shared/run.py", "bazel/stage.sh", "scripts/run.py"}},
+		{"a directory link into testdata", "bazel/stage.sh", "bazel/tools", "../packages/x/testdata/tools", map[string]string{
+			"bazel/stage.sh":                          "#!/bin/sh\nbash bazel/tools/run.sh\n",
+			"packages/x/testdata/tools/run.sh":        "#!/bin/sh\nbash \"$(dirname \"$0\")/lib/helper.sh\"\n",
+			"packages/x/testdata/tools/lib/helper.sh": "#!/bin/sh\n",
+		}, []string{"bazel/stage.sh", "bazel/tools/lib/helper.sh", "bazel/tools/run.sh", "packages/x/testdata/tools/lib/helper.sh", "packages/x/testdata/tools/run.sh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeCheckout(t, tc.files)
+			if err := os.Symlink(tc.target, filepath.Join(root, filepath.FromSlash(tc.link))); err != nil {
+				t.Fatal(err)
+			}
+			if got := inventory(t, root, tc.entry); !slices.Equal(got.Files, tc.want) {
+				t.Fatalf("Files %v, want %v", got.Files, tc.want)
+			}
+		})
 	}
 }

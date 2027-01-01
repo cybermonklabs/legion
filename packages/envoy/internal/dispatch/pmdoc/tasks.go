@@ -17,10 +17,15 @@ type TaskProgress struct {
 	Total int
 }
 
+var taskBox = regexp.MustCompile(`\[[ \txX]\]`)
+
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(lineending.ToLF(unmarked))
+	if !taskBox.Match(source) {
+		return TaskProgress{}, nil
+	}
 	_, rest, unclosed := parseFrontmatterBlock(source)
 	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
 	if err != nil {
@@ -88,37 +93,36 @@ func LeadingTaskCheckbox(markdown string) (checked, found bool, width int) {
 	return match[1] != " ", true, len(match[0])
 }
 
-func TaskItemAt(doc *Node, position int) bool {
-	return taskItemPathAt(doc, position) != nil
+func (d ValidDocument) TaskItemAt(position int) bool {
+	return d.taskItemPathAt(position) != nil
 }
 
-func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
-	path := taskItemPathAt(doc, position)
+func (d ValidDocument) SetTaskChecked(position int, checked bool) (*Node, error) {
+	path := d.taskItemPathAt(position)
 	if path == nil {
 		return nil, fmt.Errorf("%w: task item at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	item := nodeAtPath(out, path)
+	out, item := pathCopy(d.doc, path)
 	core := attrsOf[ListItemAttrs](item.Attrs.Core)
 	core.Checked = Some(checked)
 	item.Attrs.Core = core
 	item.Attrs = item.Attrs.withoutCarried("checked")
-	if err := out.Validate(); err != nil {
+	if err := d.validateChanged(out); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func taskItemPathAt(doc *Node, position int) []int {
+func (d ValidDocument) taskItemPathAt(position int) []int {
 	var item []int
-	walk(doc, func(node *Node, path []int, pos, _ int) bool {
+	d.near(Range{From: position, To: position})(func(node *Node, path []int, pos, _ int) bool {
 		if node.Type != "paragraph" || pos+1 != position {
 			return true
 		}
 		if path[len(path)-1] != 0 {
 			return false
 		}
-		parent := nodeAtPath(doc, path[:len(path)-1])
+		parent := nodeAtPath(d.doc, path[:len(path)-1])
 		if _, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get(); parent.Type == "list_item" && task {
 			item = slices.Clone(path[:len(path)-1])
 		}

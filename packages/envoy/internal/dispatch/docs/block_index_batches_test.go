@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -489,6 +491,77 @@ func batchesOfATextThatAnotherBlockHeld(t *testing.T, database *store.Store, ser
 	d.requireIndexOfOnePass(t, "a text that another block held", true)
 }
 
+// The pass of the release before can leave a block whose row holds a text of an older version than the newest one that
+// is recorded of the block, which can also be its deletion.
+func TestAPassRecordsTheTextOfABlockOverALaterOne(t *testing.T) {
+	t.Parallel()
+	for _, form := range []struct {
+		name, keep string
+	}{
+		{name: "as this release keeps the texts"},
+		{name: "as a later release keeps a text outside the table", keep: `
+			create table texts_kept_elsewhere as
+				select artifact_id, block_id, version, text from document_block_texts where text is not null;
+			create or replace view document_block_history (artifact_id, block_id, version, present, text, text_sha256, opening) as
+				select t.artifact_id, t.block_id, t.version, kept.text is not null, kept.text,
+				       encode(sha256(convert_to(kept.text, 'UTF8')), 'hex'), left(kept.text, 300)
+				from document_block_texts t
+				left join texts_kept_elsewhere elsewhere using (artifact_id, block_id, version)
+				cross join lateral (select coalesce(t.text, elsewhere.text) as text) kept;
+			update document_block_texts set text = null`},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, service := batchService(t)
+			d := newBatchedDocument(t, database, service, "later-texts", "The first text.\n\nThe second text.\n\nThe third text.\n")
+			pass := func(what string) {
+				t.Helper()
+				if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+					t.Fatalf("%s: the pass answered indexed=%t (%v), want the document indexed", what, indexed, err)
+				}
+			}
+			pass("of the first version")
+			d.edit(t, reworded(t, 0, "A new text."))
+			pass("of the second version")
+			blocks := d.newest().tree.Children
+			reverted, restored, sound := blocks[0].ID(), blocks[1].ID(), blocks[2].ID()
+			for block, statement := range map[string]string{
+				reverted: `update document_blocks set changed_version = 1, text_sha256 = encode(sha256('The first text.'), 'hex'), excerpt = 'The first text.'
+					where artifact_id = $1 and block_id = $2`,
+				restored: `insert into document_block_text_store (artifact_id, block_id, version, kept_text) values ($1, $2, 2, null)`,
+			} {
+				if _, err := database.Pool.Exec(ctx, statement, d.id, block); err != nil {
+					t.Fatalf("leave the rows of the release before: %v", err)
+				}
+			}
+			if form.keep != "" {
+				if _, err := database.Pool.Exec(ctx, form.keep); err != nil {
+					t.Fatalf("keep the texts outside the table: %v", err)
+				}
+			}
+			d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
+				return appended(t, "A fourth text.")(reworded(t, 0, "The first text.")(tree))
+			})
+			if version := blockIndexAt(t, database, d.id); version != nil {
+				t.Fatalf("the edit indexed version %d itself, so no pass completes the document", *version)
+			}
+			pass("of the third version")
+			for block, text := range d.newest().blocks {
+				if recorded, err := refs.CurrentBlockText(ctx, database.Pool, d.id, block); err != nil || recorded != text {
+					t.Errorf("the newest recorded text of block %s is %q (%v), want %q", block, recorded, err, text)
+				}
+			}
+			var again bool
+			if err := database.Pool.QueryRow(ctx, `
+				select exists (select 1 from document_block_text_store where artifact_id = $1 and block_id = $2 and version > 1)
+			`, d.id, sound).Scan(&again); err != nil || again {
+				t.Errorf("the text of block %s, which never changed, is recorded once more: %t (%v)", sound, again, err)
+			}
+		})
+	}
+}
+
 func randomBatches(t *testing.T, database *store.Store, service *Service, run int) (inBatches bool) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -516,7 +589,7 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	for range random.IntN(3) {
 		d.edit(t, d.randomEdit(t, random, 3, true))
 	}
-	// An edit that brings back the empty document indexes its small version itself.
+	// An edit that leaves one block or none indexes its version itself where no more blocks stand.
 	for blockIndexAt(t, database, d.id) != nil {
 		d.edit(t, d.randomEdit(t, random, 3, false))
 	}
@@ -757,11 +830,12 @@ func TestARunForOneDocumentLeavesTimeForTheOthers(t *testing.T) {
 	}
 
 	var cursors BlockIndexCursors
+	var repair WindowMembershipRepair
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
 	for tick := 1; ; tick++ {
 		var wait time.Duration
-		wait, cursors = service.blockIndexTick(ctx, cursors, liveAhead, &logged)
+		wait, cursors = service.blockIndexTick(ctx, cursors, liveAhead, &repair, &logged)
 		if batches[large] != tick {
 			t.Fatalf("after tick %d the large document has %d batches, want one from each tick", tick, batches[large])
 		}
@@ -778,13 +852,74 @@ func TestARunForOneDocumentLeavesTimeForTheOthers(t *testing.T) {
 			t.Fatalf("tick %d asks for the next one after %s with %v unfinished, want it after %s with the large document", tick, wait, cursors.Unfinished, blockIndexStep)
 		}
 	}
-	if wait, _ := service.blockIndexTick(ctx, cursors, liveAhead, &logged); wait != BlockIndexReconcileInterval {
+	if wait, _ := service.blockIndexTick(ctx, cursors, liveAhead, &repair, &logged); wait != BlockIndexReconcileInterval {
 		t.Fatalf("with nothing owed the next tick comes after %s, want %s", wait, BlockIndexReconcileInterval)
 	}
 	for _, document := range small {
 		if blockIndexAt(t, database, document) == nil || batches[document] != 1 {
 			t.Fatalf("the small document %s took %d batches, want one", document, batches[document])
 		}
+	}
+}
+
+// A version that defers its index owes its excerpts too, and another loop can settle that debt before the pass ends.
+func TestAPassInBatchesWritesEachExcerptThatDiffers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := batchService(t)
+	const first, last = 2, 7
+	words := func(issue int, rewritten bool) string {
+		if rewritten {
+			return fmt.Sprintf("Rewritten, paragraph %d cites ", issue)
+		}
+		return fmt.Sprintf("Paragraph %d cites ", issue)
+	}
+	markdown := func(rewritten ...int) string {
+		var paragraphs []string
+		for issue := first; issue <= last; issue++ {
+			paragraphs = append(paragraphs, words(issue, slices.Contains(rewritten, issue))+fmt.Sprintf("dispatch://CORE-%d.", issue))
+		}
+		return strings.Join(paragraphs, "\n\n") + "\n"
+	}
+	for _, owes := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the document owes its excerpts %t", owes), func(t *testing.T) {
+			service.blockBatchSize = defaultBlockBatchSize
+			d := newBatchedDocument(t, database, service, fmt.Sprintf("excerpts-owed-%t", owes), markdown())
+			reconcileBlockIndex(t, service, "")
+			d.requireIndexed(t, "after the first version")
+			uploadDocumentVersion(t, database, service, d.id, markdown(3, 6))
+			d.look(t)
+			if owed := owedVersionOfDocument(t, database, d.id); owed != 2 {
+				t.Fatalf("version 2 owes the excerpts of version %d, want 2", owed)
+			}
+			if !owes {
+				if _, err := database.Pool.Exec(ctx, `delete from reference_excerpt_owed where artifact_id = $1::uuid`, d.id); err != nil {
+					t.Fatalf("settle the owed row: %v", err)
+				}
+			}
+
+			d.batches, service.blockBatchSize = 0, 1
+			reconcileBlockIndex(t, service, "")
+			d.requireIndexed(t, "after version 2")
+			if d.batches < 2 {
+				t.Fatalf("the pass took %d batches, want several", d.batches)
+			}
+			stored := readStoredRefs(t, database, d.id)
+			for issue := first; issue <= last; issue++ {
+				rewritten := issue == 3 || issue == 6
+				want, wantVersion := words(issue, rewritten), 1
+				if rewritten {
+					wantVersion = 2
+				}
+				row := stored[refs.Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", issue)}]
+				if row.ExcerptText == nil || !strings.HasPrefix(*row.ExcerptText, want) || row.ExcerptVersion == nil || *row.ExcerptVersion != wantVersion {
+					t.Errorf("the mention of CORE-%d holds the excerpt %v of version %v, want %q of version %d", issue, derefOrNil(row.ExcerptText), derefOrNil(row.ExcerptVersion), want, wantVersion)
+				}
+			}
+			if owed := owedVersionOfDocument(t, database, d.id); owed != 0 {
+				t.Errorf("the pass left the excerpts of version %d owed", owed)
+			}
+		})
 	}
 }
 
@@ -868,8 +1003,8 @@ func passingService(t *testing.T, database *store.Store) (*Service, *loadsThen, 
 func readsUnderTheLock(statements *ownerLockTracer) (documents, versions int) {
 	statements.mu.Lock()
 	defer statements.mu.Unlock()
-	for _, sent := range statements.done {
-		for _, statement := range sent {
+	for _, hold := range statements.done {
+		for _, statement := range hold.statements {
 			if strings.Contains(statement, indexedVersionRead) {
 				documents++
 			}
@@ -881,11 +1016,21 @@ func readsUnderTheLock(statements *ownerLockTracer) (documents, versions int) {
 	return documents, versions
 }
 
+func renderWorkUnderTheLock(statements *ownerLockTracer) uint64 {
+	statements.mu.Lock()
+	defer statements.mu.Unlock()
+	var work uint64
+	for _, hold := range statements.done {
+		work += hold.renderedWork
+	}
+	return work
+}
+
+//nolint:paralleltest // pmdoc.RenderWork counts the renders of every goroutine of the process: a pass renders the document that it loads in another one, and a test beside this one would add its own.
 func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database, writer := batchService(t)
-	d := newBatchedDocument(t, database, writer, "overtaken", strings.Repeat("A paragraph.\n\n", 40))
+	d := newBatchedDocument(t, database, writer, "overtaken", strings.Repeat("A paragraph that [never closes.\n\n", 40))
 	d.edit(t, reworded(t, 0, "The first edit."))
 	passing, loads, statements, _ := passingService(t, database)
 	d.watch(passing)
@@ -894,13 +1039,14 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 	passing.reads = newDocumentReads(0)
 	loads.document = d.id
 	var cursors BlockIndexCursors
+	var repair WindowMembershipRepair
 	var logged BlockIndexTick
 	for tick := range overtakenReadsBeforeLock {
 		loads.after = func() {
 			loads.after = nil
 			d.edit(t, reworded(t, 0, fmt.Sprintf("An edit that overtakes read %d.", tick)))
 		}
-		if _, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged); loads.after != nil {
+		if _, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &repair, &logged); loads.after != nil {
 			t.Fatalf("tick %d did not load the document: this test proves nothing", tick)
 		}
 		if count := passing.blockPasses.of(d.id).overtaken; count != tick+1 {
@@ -910,18 +1056,142 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 	if documents, _ := readsUnderTheLock(statements); documents != 0 {
 		t.Fatalf("%d of the first %d reads were made under the lock, want none", documents, overtakenReadsBeforeLock)
 	}
+	if work := renderWorkUnderTheLock(statements); work != 0 {
+		t.Fatalf("the first %d reads did render work of %d under the lock, want none", overtakenReadsBeforeLock, work)
+	}
 	batches := d.batches
-	_, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged)
+	_, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &repair, &logged)
 	if documents, _ := readsUnderTheLock(statements); documents != 1 || d.batches != batches+1 {
 		t.Fatalf("after %d overtaken reads the next tick read the document %d times under the lock and wrote %d batches, want one of each",
 			overtakenReadsBeforeLock, documents, d.batches-batches)
+	}
+	if renderWorkUnderTheLock(statements) == 0 {
+		t.Fatalf("after %d overtaken reads the next tick did no render work under the lock, where it read the document: the tracer sees no render there",
+			overtakenReadsBeforeLock)
 	}
 	if count := passing.blockPasses.of(d.id).overtaken; count != 0 {
 		t.Fatalf("after a batch written under the lock the count is %d, want it to start again", count)
 	}
 	passing.blockPassRun = time.Minute
-	passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged)
+	passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &repair, &logged)
 	d.requireIndexed(t, "once the writer stopped")
+}
+
+func (u *ownerLockTracer) holding() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.open) > 0
+}
+
+func TestAPassThatWritesLittleOutsideTheLockReadsUnderItMoreOften(t *testing.T) {
+	t.Parallel()
+	const outside, locked, quiet = 'o', 'L', 'q'
+	for name, reads := range map[string]string{
+		"each read under the lock takes one off": "oooLooLoLLL",
+		"a full batch without one starts again":  "oooLooLqoooL",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, writer := batchService(t)
+			d := newBatchedDocument(t, database, writer, "little-outside", strings.Repeat("A paragraph.\n\n", 60))
+			passing, loads, statements, _ := passingService(t, database)
+			d.watch(passing)
+			passing.blockBatchSize = 4
+			passing.reads = newDocumentReads(0)
+			loads.document = d.id
+			edits, underLock := 0, 0
+			// Every paragraph is in the index already, so a read that an edit overtakes adds none.
+			rewordAll := func() {
+				edits++
+				d.edit(t, func(tree *pmdoc.Node) *pmdoc.Node {
+					for index, paragraph := range paragraphNodes(tree) {
+						paragraph.Children = parsedNodes(t, fmt.Sprintf("Paragraph %d of edit %d.", index, edits))[0].Children
+					}
+					return tree
+				})
+			}
+			if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+				t.Fatalf("the first pass answered indexed=%t (%v)", indexed, err)
+			}
+			rewordAll()
+			for index, read := range reads {
+				loaded := false
+				loads.after = func() {
+					loads.after, loaded = nil, true
+					// Under the pass's lock the edit would wait for the pass, which waits here.
+					if read == outside && !statements.holding() {
+						rewordAll()
+					}
+				}
+				if read == locked {
+					rewordAll()
+				}
+				batches := d.batches
+				if _, err := d.run(ctx, 0); !errors.Is(err, errPassUnfinished) || !loaded {
+					t.Fatalf("read %d of %s answered %v, loaded=%t, want the document loaded and more to do", index+1, reads, err, loaded)
+				}
+				documents, _ := readsUnderTheLock(statements)
+				if got := documents > underLock; got != (read == locked) {
+					t.Fatalf("read %d of %s was made under the lock: %t", index+1, reads, got)
+				}
+				underLock = documents
+				if wrote := d.batches > batches; wrote != (read != outside) {
+					t.Fatalf("read %d of %s wrote a batch: %t", index+1, reads, wrote)
+				}
+			}
+			if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+				t.Fatalf("once the writer stopped the pass answered indexed=%t (%v)", indexed, err)
+			}
+			d.requireIndexed(t, "once the writer stopped")
+		})
+	}
+}
+
+func TestAReadUnderTheLockTakesTheNewestVersionWhileAnEditFollowsIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "typed-on", strings.Repeat("A paragraph.\n\n", 12))
+	d.edit(t, reworded(t, 0, "The newest version."))
+	d.typed(t, reworded(t, 0, "An edit that no version holds yet."))
+	passing, loads, statements, _ := passingService(t, database)
+	d.watch(passing)
+	loads.document = d.id
+	loads.before = func() {
+		t.Error("the pass read the document with the edit after its newest version: this test proves nothing of the stored edits")
+	}
+	passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+		t.Fatalf("the read under the lock answered indexed=%t (%v)", indexed, err)
+	}
+	if documents, _ := readsUnderTheLock(statements); documents != 1 {
+		t.Fatalf("the pass read the newest version %d times under the lock, want once", documents)
+	}
+	d.requireIndexed(t, "while an edit follows the newest version")
+}
+
+func TestAPassReadsWithoutTheLockAgainAfterItFailedUnderIt(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, writer := batchService(t)
+	d := newBatchedDocument(t, database, writer, "fails-once", "One.\n\nTwo.\n\nThree.\n")
+	passing, _, statements, _ := passingService(t, database)
+	d.watch(passing)
+	passing.blockPasses.update(d.id, func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock })
+	failed := errors.New("the batch fails once")
+	passing.afterBlockIndexWrite = func(string, int, bool) error { return failed }
+	if _, err := d.run(ctx, time.Minute); !errors.Is(err, failed) {
+		t.Fatalf("the run under the lock answered %v, want %v", err, failed)
+	}
+	passing.afterBlockIndexWrite = nil
+	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
+		t.Fatalf("the next run answered indexed=%t (%v)", indexed, err)
+	}
+	if documents, _ := readsUnderTheLock(statements); documents != 1 {
+		t.Fatalf("the two runs read the document %d times under the lock, want the failed run's read alone", documents)
+	}
+	d.requireIndexed(t, "after the failed run")
 }
 
 func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {

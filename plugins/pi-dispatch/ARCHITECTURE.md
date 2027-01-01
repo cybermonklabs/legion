@@ -7,7 +7,7 @@ It is not on npm, no installer installs it, and no pod loads the copy the worker
 
 ## Parts
 
-- The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of `packages/envoy-client/bin/dispatch.ts`.
+- The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of `packages/envoy-client/bin/dispatch.ts` built by `@legion/dispatch-client`.
   The plugin bundles no Envoy client of its own: the bundle holds only what the command imports.
 
 - The extension: its one job is to put the plugin's `bin/` first on the session's `PATH`.
@@ -28,7 +28,7 @@ It is not on npm, no installer installs it, and no pod loads the copy the worker
 
 `scripts/pi-plugin-prepack.sh` packs it: it builds `dist/extension.js` and `dist/dispatch.js`, writes `dist/THIRD_PARTY_NOTICES` from both bundles' inputs, and stages the skills into `dist/skills`.
 The committed manifest names the source entry, `src/extension.ts`, and the prepack refuses to pack it: each pack first rewrites `omp.extensions` to `["dist/extension.js"]` in a tree it discards.
-The Dispatch merge bot's Bazel targets run the command from `//plugins/pi-dispatch:dispatch_cli_bundle`, the same bundle.
+The Dispatch merge bot's Bazel targets run the command from `//packages/dispatch-client:dispatch_cli_bundle`; `//plugins/pi-dispatch:dispatch_cli_bundle` is an alias to it.
 The package has its own version line, `pi-dispatch-v<version>` tags and changelog fragments under `.changes/`.
 
 ## Where to start

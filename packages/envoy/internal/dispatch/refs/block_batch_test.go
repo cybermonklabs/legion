@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -30,7 +30,7 @@ func batchVersion(refKey string, number int, parts ...batchPart) VersionBlocks {
 	write = func(parts []batchPart) {
 		for _, part := range parts {
 			at := len(version.Blocks)
-			version.Blocks = append(version.Blocks, model.ArtifactBlock{ID: part.id, Type: part.typ, From: markdown.Len()})
+			version.Blocks = append(version.Blocks, pmdoc.BlockOffset{ID: part.id, Type: part.typ, From: markdown.Len()})
 			markdown.WriteString(part.typ + ": " + part.text)
 			for _, issue := range part.cites {
 				markdown.WriteString(" ")
@@ -67,12 +67,12 @@ func afterBatch(index BlockIndex, version VersionBlocks, choice blockChoice) Blo
 	if blocks == nil {
 		blocks = map[string]storedBlock{}
 	}
-	parents := storedParents(choice.nodes, choice.fits)
-	for position, node := range choice.nodes {
-		if _, written := choice.rows[node.ID]; written {
+	parents := storedParents(choice.nodes)
+	for position, node := range choice.nodes.blocks {
+		if _, written := choice.rows[node.ID]; written && choice.nodes.node(position) {
 			blocks[node.ID] = storedBlock{
 				sum: BlockTextSum(version.Markdown[node.From:node.To]), typ: node.Type, parent: parents[position],
-				node: namedNode(refKey, node.ID, choice.fits[position]),
+				node: namedNode(refKey, node.ID, choice.nodes.fits(position)),
 			}
 		}
 	}
@@ -95,11 +95,12 @@ func afterBatch(index BlockIndex, version VersionBlocks, choice blockChoice) Blo
 
 // indexedWhole is the index that a complete pass over version leaves.
 func indexedWhole(version VersionBlocks) BlockIndex {
-	nodes, _, _ := uniqueBlocks(version.Blocks)
-	fits, _ := blockFits(version.Record.RefKey, nodes)
-	choice := blockChoice{nodes: nodes, fits: fits, rows: map[string]struct{}{}, pairs: blockPairs(nodes, version.Located, nil)}
-	for _, node := range nodes {
-		choice.rows[node.ID] = struct{}{}
+	nodes := version.nodes()
+	choice := blockChoice{nodes: nodes, rows: map[string]struct{}{}, pairs: blockPairs(nodes, version.Located, nil)}
+	for position, node := range nodes.blocks {
+		if nodes.node(position) {
+			choice.rows[node.ID] = struct{}{}
+		}
 	}
 	index := afterBatch(BlockIndex{}, version, choice)
 	number := version.Number

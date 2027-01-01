@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestStatementTimeoutSettingWritesWholeMilliseconds(t *testing.T) {
@@ -56,6 +59,60 @@ func TestAtLeastMillisecondsRoundsUp(t *testing.T) {
 	} {
 		if got := AtLeastMilliseconds(d); got != want {
 			t.Errorf("AtLeastMilliseconds(%v) = %d, want %d", d, got, want)
+		}
+	}
+}
+
+type queuedRecorder struct {
+	pgx.Tx
+	sent []string
+}
+
+func (r *queuedRecorder) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.sent = append(r.sent, queued.SQL)
+	}
+	return unreadResults{}
+}
+
+type unreadResults struct{ pgx.BatchResults }
+
+func (unreadResults) Close() error { return nil }
+
+func TestEachLockWaitHelperSendsItsLockUnchanged(t *testing.T) {
+	t.Parallel()
+	for _, lock := range []string{
+		`select pg_advisory_xact_lock(hashtext($1))`,
+		`select  1 from issues where key = $1 for no key update`,
+	} {
+		for _, helper := range []struct {
+			name string
+			send func(context.Context, pgx.Tx) error
+		}{
+			{"ExecLockWait", func(ctx context.Context, tx pgx.Tx) error { return ExecLockWait(ctx, tx, lock, "LOCK-1") }},
+			{"ExecLockWaitTag", func(ctx context.Context, tx pgx.Tx) error {
+				_, err := ExecLockWaitTag(ctx, tx, lock, "LOCK-1")
+				return err
+			}},
+			{"QueueLockWait and SendBatch", func(ctx context.Context, tx pgx.Tx) error {
+				batch := &LockBatch{}
+				QueueLockWait(batch, "take the lock", lock, "LOCK-1")
+				return SendBatch(ctx, tx, batch)
+			}},
+			{"a write phase's QueueLockWait", func(ctx context.Context, tx pgx.Tx) error {
+				batch := NewWriteBatch(ctx)
+				batch.QueueLockWait("take the lock", lock, "LOCK-1")
+				return batch.Send(ctx, tx)
+			}},
+		} {
+			tx := &queuedRecorder{}
+			if err := helper.send(t.Context(), tx); err != nil {
+				t.Errorf("%s of %q: %v", helper.name, lock, err)
+			}
+			want := []string{SaveStatementTimeout, LiftDefaultStatementTimeout, lock, RestoreStatementTimeout}
+			if !slices.Equal(tx.sent, want) {
+				t.Errorf("%s of %q sent %q, want %q", helper.name, lock, tx.sent, want)
+			}
 		}
 	}
 }

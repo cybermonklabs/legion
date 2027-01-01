@@ -33,9 +33,31 @@ test("assembly ignores a stale aggregate and preserves the emitter's field order
       components: { schemas: {} },
     });
     expect(openAPISource(path)).toBe(source);
+    writeFileSync(
+      join(root, "openapi/metadata.json"),
+      JSON.stringify({
+        openapi: "3.1.0",
+        info: { title: "test" },
+        paths: {},
+        components: { schemas: {} },
+        "x-dispatch-invocations": false,
+      })
+    );
+    await assembleOpenAPI(path);
+    const declared = readFileSync(path, "utf8");
+    expect(JSON.parse(declared)).toEqual({
+      openapi: "3.1.0",
+      info: { title: "test" },
+      paths: { "/items": { get: { responses: { default: {}, "200": {} } } } },
+      components: { schemas: {} },
+      "x-dispatch-invocations": false,
+    });
+    expect(declared.indexOf('"x-dispatch-invocations"')).toBeGreaterThan(
+      declared.indexOf('"components"')
+    );
     writeFileSync(join(root, "openapi/paths/%2Fitems.json"), "{ invalid");
     expect(() => openAPISource(path)).toThrow();
-    expect(readFileSync(path, "utf8")).toBe(source);
+    expect(readFileSync(path, "utf8")).toBe(declared);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

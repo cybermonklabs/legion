@@ -38,31 +38,6 @@ func frozenBacklinkCountSQL(snapshot embed.FS, dir, toKind string, excludeKinds 
 }
 
 const (
-	countHead = `select to_id, count(*)::int from (`
-	countTail = `) edge (to_id) group by to_id`
-)
-
-func WithBlockTupleArmTwice(statement string) (string, bool) {
-	if !strings.HasPrefix(statement, countHead) || !strings.HasSuffix(statement, countTail) {
-		return "", false
-	}
-	var arms []string
-	doubled := false
-	for _, arm := range strings.Split(statement[len(countHead):len(statement)-len(countTail)], " union all ") {
-		arms = append(arms, arm)
-		if strings.Contains(arm, "graph_tuples") && strings.Contains(arm, "from_kind = 'block'") &&
-			strings.Contains(arm, "block_ref_listed(block_pointer_targets(") {
-			arms = append(arms, arm)
-			doubled = true
-		}
-	}
-	if !doubled {
-		return "", false
-	}
-	return countHead + strings.Join(arms, " union all ") + countTail, true
-}
-
-const (
 	mainCredential = `($3::jsonb)`
 	provedAuthor   = `($3::jsonb -> 'author')`
 )
@@ -80,16 +55,5 @@ func Main16d6d3e2Statement(t testing.TB) func(statement, toKind string, excludeK
 			return statement
 		}
 		return strings.ReplaceAll(atMain, mainCredential, provedAuthor)
-	}
-}
-
-func BlockTuplesTwice(t testing.TB) func(statement, toKind string, excludeKinds []string, one bool) string {
-	return func(statement, toKind string, _ []string, _ bool) string {
-		twice, ok := WithBlockTupleArmTwice(statement)
-		if !ok {
-			t.Errorf("the %s count's statement holds no block-tuples arm to read twice; it is sent as it is", toKind)
-			return statement
-		}
-		return twice
 	}
 }
