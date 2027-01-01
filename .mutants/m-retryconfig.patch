@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workspace/config.go b/packages/daemon/internal/workspace/config.go
+index f49bd5cd6880..efcacd0fa063 100644
+--- a/packages/daemon/internal/workspace/config.go
++++ b/packages/daemon/internal/workspace/config.go
+@@ -774,7 +774,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string,
+ 	if err != nil {
+ 		return err
+ 	}
+-	if strings.TrimSpace(setting.Stdout) != "false" {
++	if strings.TrimSpace(setting.Stdout) != "false" && false {
+ 		if _, err := runCheckedOnClone(ctx, run, cloneDir, "config", "set", "--repo", "git.abandon-unreachable-commits", "false"); err != nil {
+ 			return err
+ 		}

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workspace/taskcopylock.go b/packages/daemon/internal/workspace/taskcopylock.go
+index 5680284d2763..2437becae5c2 100644
+--- a/packages/daemon/internal/workspace/taskcopylock.go
++++ b/packages/daemon/internal/workspace/taskcopylock.go
+@@ -38,7 +38,7 @@ func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
+ 		_ = file.Close()
+ 		return nil, err
+ 	}
+-	return func() { unlockTaskCopy(file) }, nil
++	return func() { _ = file }, nil
+ }
+ 
+ func openTaskCopyLock(dir string) (*os.File, error) {
