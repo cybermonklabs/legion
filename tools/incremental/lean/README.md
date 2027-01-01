@@ -79,7 +79,7 @@ flock "$PROJECT" rm -rf "$STORE"
 - It removes the store and nothing else. The next build compiles all modules again and fills a new one.
 - Without `flock`, a build that runs at that moment can end with an error. The next one is right again.
 - The lock is that of the project, so give each project a store of its own.
-- Don't use `incremental-engine collect` on it: after that, a build of single modules can keep an old result wrongly.
+- There is no way to remove only the old results: `incremental-engine collect` refuses this store and removes nothing. After a part of the results is gone, a build of single modules could keep an old one wrongly.
 
 ## Where a compile writes
 

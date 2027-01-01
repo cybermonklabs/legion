@@ -46,7 +46,7 @@ show      prints the records of these units, the newest first, one line of JSON 
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
-          the directories sets and loads that older engines kept
+          the directories sets and loads that older engines kept. It refuses a store that has results of leanplug
 version   prints the commit from which this program was built, with +dirty where its tree differed from it
 
 --force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
@@ -535,6 +535,11 @@ fn withdraw(options: &Options) -> Result<()> {
 
 fn collect(options: &Options) -> Result<()> {
     let (_, mut store) = open(options, Store::open)?;
+    // After a part of its results is gone, `leanplug` can keep a module by a file that nobody makes any more.
+    if store.units().any(|unit| store.records(unit).iter().any(|record| record.maker.plugin == "lean")) {
+        let why = "nothing was removed: this store has results of leanplug, which stay all or go all";
+        return Err(Error::new(format!("{why}. The README of the Lean plug-in has the line that empties it")));
+    }
     if options.drop_refused {
         store.drop_refused()?;
     }
