@@ -137,6 +137,123 @@ class DroppedRequiredTest(RequiredFixture):
                 packages = tuple(f'//{package}:' for package in readers)
                 self.assertEqual(expected, [label for label in labels if label.startswith(packages)])
 
+    ENVOYS, OWN = 'packages/envoy/internal/dispatch', 'dispatch/internal'
+
+    def write_dispatch(self, tree):
+        """Packages of Dispatch in tree that the selector names, beside those of Envoy's module that read them."""
+        envoy = 'packages/envoy'
+        names = {
+            tree + '/api/core': [], tree + '/going': [], tree + '/store': [],
+            tree + '/api/tests/issues': ['issue_key_census_test', 'source_guards_test'],
+            tree + '/api/tests/routes': ['no_database_test'],
+            tree + '/api/tests/sight': [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)],
+            tree + '/legion/fencemodel': ['formal_model_dispatch_fence'],
+            tree + '/pgchannels': ['pgchannels_test'],
+            envoy + '/checks/dead-code': ['deadcode_test', 'unused_test'],
+            envoy + '/checks/subject-order': ['subject_order_test'],
+            envoy + '/internal/textcheck': ['textcheck_test'],
+            envoy + '/scripts': ['airlock_mutants_apply_part_1_test'],
+            'docs/site': ['broker_reference_test', 'broker_refusals_test'],
+        }
+        self.query_bazel({package: [['go_test', name, []] for name in ('own_test', *tests)] for package, tests in names.items()})
+        for package in (*names, tree, envoy):
+            self.write(package + '/BUILD.bazel')
+        if tree == self.OWN:
+            self.write(tree + '/go.mod', 'module example.com/dispatch\n')
+        module = '../../dispatch/internal' if tree == self.OWN else './internal/dispatch'
+        self.write(tree + '/going/testdata/mutants/one.patch',
+                   f'# package: {module}/going/checks/\n--- a/{tree}/going/named.go\n+++ b/{tree}/going/named.go\n')
+        for path in ('api/core/reads.go', 'going/named.go', 'going/unnamed.go', 'going/checks/only_test.go',
+                     'pgchannels/channels_test.go', 'store/migrations/0001_first.up.sql'):
+            self.write(f'{tree}/{path}')
+
+    def test_a_change_in_dispatchs_module_selects_what_it_selects_in_envoys(self):
+        cases = {
+            ('api/core/reads.go', 'required'): ('api/tests/sight:sight_walk_12_test', 'api/tests/routes:no_database_test',
+                                                'legion/fencemodel:formal_model_dispatch_fence',
+                                                'pgchannels:pgchannels_test', 'api/tests/issues:issue_key_census_test'),
+            ('api/core/reads.go', 'larger'): ('api/tests/routes:own_test',),
+            ('going/named.go', 'required'): ('pgchannels:pgchannels_test',),
+            ('going/unnamed.go', 'required'): ('pgchannels:pgchannels_test',),
+            ('going/checks/only_test.go', 'required'): ('pgchannels:pgchannels_test',),
+            ('store/migrations/0001_first.up.sql', 'required'): ('api/tests/issues:source_guards_test',),
+        }
+        selected = {}
+        for tree in (self.ENVOYS, self.OWN):
+            self.write_dispatch(tree)
+            self.base = self.commit()
+            heads = {}
+            for path, _ in cases:
+                self.git('checkout', '-q', '--detach', self.base)
+                if path == 'going/checks/only_test.go':
+                    (self.root / tree / path).unlink()
+                else:
+                    self.write(f'{tree}/{path}', 'changed')
+                heads[path] = self.commit()
+            workspace = self.comparison('')
+            for path, mode in cases:
+                self.git('checkout', '-qf', '--detach', heads[path])
+                labels = self.select(heads[path], mode=(mode,)).stdout.splitlines()
+                selected[tree, path, mode] = {label.replace(f'//{tree}/', '//') for label in labels}
+            self.git('worktree', 'remove', '--force', str(workspace))
+            self.git('checkout', '-qf', '--detach', self.base)
+            self.git('rm', '-qr', tree)
+        mutants = '//packages/envoy/scripts:airlock_mutants_apply_part_1_test'
+        for (path, mode), named in cases.items():
+            with self.subTest(path=path, mode=mode):
+                labels = selected[self.ENVOYS, path, mode]
+                own_vets = {f'//{self.OWN}:go_vet_darwin', f'//{self.OWN}:go_vet_linux'} if mode == 'required' else set()
+                self.assertEqual(labels | own_vets, selected[self.OWN, path, mode])
+                self.assertLessEqual({f'//{label}' for label in named}, labels)
+                if mode == 'required' and path.startswith('going/'):
+                    self.assertEqual(path != 'going/unnamed.go', mutants in labels)
+                    self.assertLessEqual({'//packages/envoy:go_vet_linux', '//packages/envoy/checks/dead-code:unused_test',
+                                          '//packages/envoy/checks/subject-order:subject_order_test'}, labels)
+
+    def test_a_package_that_moves_to_dispatchs_module_takes_its_named_test_along(self):
+        self.write_dispatch(self.ENVOYS)
+        self.base = self.commit()
+        named = f'//{self.ENVOYS}/pgchannels:pgchannels_test'
+        cases = (
+            ('moved', ['own_test', 'pgchannels_test'], None),
+            ('moved without its test', ['own_test'], 'Removed or renamed a required test that the selector names: '
+                                                     f'{named}, now //{self.OWN}/pgchannels:pgchannels_test'),
+            ('deleted', None, f'The change removes the package of {named}'),
+        )
+        heads = {}
+        for case, tests, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            rules = json.loads((self.root / 'bazel-rules.json').read_text())
+            del rules[self.ENVOYS + '/pgchannels']
+            if tests:
+                self.write(self.OWN + '/go.mod', 'module example.com/dispatch\n')
+                self.write(self.OWN + '/BUILD.bazel')
+                self.git('mv', self.ENVOYS + '/pgchannels', self.OWN + '/pgchannels')
+                rules[self.OWN + '/pgchannels'] = [['go_test', name, []] for name in tests]
+            else:
+                self.git('rm', '-qr', self.ENVOYS + '/pgchannels')
+            self.query_bazel(rules)
+            heads[case] = self.commit()
+        workspace = self.comparison('')
+        for case, _, refusal in cases:
+            with self.subTest(case=case):
+                self.git('checkout', '-qf', '--detach', heads[case])
+                result = self.select(heads[case], fails=bool(refusal))
+                if refusal:
+                    self.assertIn(refusal, result.stderr)
+                    continue
+                labels = set(result.stdout.splitlines())
+                self.assertLessEqual({f'//{self.OWN}/pgchannels:own_test', f'//{self.OWN}/pgchannels:pgchannels_test',
+                                      f'//{self.OWN}:go_vet_linux', '//packages/envoy:go_vet_linux'}, labels)
+                self.assertNotIn(named, labels)
+                self.assertNotIn('Removed or renamed', result.stderr)
+        with self.subTest(case='moved back'):
+            self.git('worktree', 'remove', '--force', str(workspace))
+            self.base, head = heads['moved'], self.base
+            self.comparison('')
+            self.git('checkout', '-qf', '--detach', head)
+            self.assertIn(named, self.select(head).stdout.splitlines())
+
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'
         scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]

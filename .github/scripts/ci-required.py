@@ -26,6 +26,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 VETS = {
+    'dispatch/internal': ('go_vet_darwin', 'go_vet_linux'),
     'packages/daemon': ('go_vet_darwin', 'go_vet_e2e'),
     'packages/envoy': ('go_vet_darwin', 'go_vet_linux'),
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
@@ -85,6 +86,8 @@ GAZELLE_INPUTS = (
 DEMOTION_EXCEPTIONS = {'//packages/dispatch:lint'}
 
 DISPATCH = 'packages/envoy/internal/dispatch'
+# The module that Dispatch's packages move to. The tables here name each of them below DISPATCH, wherever it stands.
+DISPATCH_MODULE = 'dispatch/internal'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
@@ -213,10 +216,10 @@ PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
-PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
-MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
+MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
 RELATED_TESTS = {
@@ -246,8 +249,35 @@ RELATED_TESTS = {
     'packages/envoy-client': TYPECHECK,
     'packages/pi-shared': TYPECHECK,
 }
-NAMED_LABELS = {f'//{package}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
-                for name in names}
+
+
+def within(package, tree):
+    return package == tree or package.startswith(tree + '/')
+
+
+def table_name(path):
+    """The path by which the tables here name a file or a package: for one of DISPATCH_MODULE, that below DISPATCH."""
+    return DISPATCH + path.removeprefix(DISPATCH_MODULE) if within(path, DISPATCH_MODULE) else path
+
+
+def places(path):
+    """Each path at which a tree can hold this file or package."""
+    name = table_name(path)
+    return (name, DISPATCH_MODULE + name.removeprefix(DISPATCH)) if within(name, DISPATCH) else (name,)
+
+
+def place(path, tree):
+    """The path at which tree holds this file or package, or path itself where tree does not hold it."""
+    return next((name for name in places(path) if name in tree), path)
+
+
+def label_at(label, tree):
+    package, _, target = label[2:].partition(':')
+    return f'//{place(package, tree)}:{target}'
+
+
+NAMED_LABELS = {f'//{path}:{name}' for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
+                for path in places(package) for name in names}
 
 ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
@@ -424,7 +454,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(path))
+        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(table_name(path)))
         if path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head):
             path_patterns.add(API_DOCUMENT)
         if is_broker_input(path):
@@ -457,6 +487,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
             packages.add(SUBJECT_ORDER)
         if module := next((parent for parent in parents if parent in VETS), None):
             modules.add(module)
+            if module in (ENVOY, DISPATCH_MODULE):  # each imports packages of the other
+                modules.update({ENVOY, DISPATCH_MODULE} & after.keys())
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
@@ -511,10 +543,6 @@ def owners(base, head):
     return packages, modules, paths, reads_dispatch_graph(before | packages, old_tree, dispatch_inputs)
 
 
-def within(package, tree):
-    return package == tree or package.startswith(tree + '/')
-
-
 def changes_envoy_module(changed):
     return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
 
@@ -527,13 +555,14 @@ def dead_code_targets(changed):
 
 
 def census_inputs(base):
-    entry = git('ls-tree', '--full-tree', '-z', base, '--', CENSUS_INPUTS)
+    entry, _, _ = git('ls-tree', '--full-tree', '-z', base, '--', *places(CENSUS_INPUTS)).partition('\0')
     if not entry:
         return set()
-    if entry.split()[0] not in ('100644', '100755'):
-        sys.exit(f'Expected a regular file at {CENSUS_INPUTS}')
-    lines = git('show', f'{base}:{CENSUS_INPUTS}').splitlines()
-    return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
+    metadata, _, path = entry.partition('\t')
+    if metadata.split()[0] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular file at {path}')
+    lines = git('show', f'{base}:{path}').splitlines()
+    return {table_name(line.strip()) for line in lines if line.strip() and not line.startswith('#')}
 
 
 def changes_api(changed):
@@ -585,10 +614,11 @@ def labels_in(targets, definitions):
     if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
         sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
                  'guards them.')
-    for package in targets.keys() & definitions.keys():
-        if definitions[package] not in ('100644', '100755'):
-            sys.exit(f'No regular BUILD file for related package {package!r}')
-    return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
+    held = {package: path for package in targets if (path := place(package, definitions)) in definitions}
+    for path in held.values():
+        if definitions[path] not in ('100644', '100755'):
+            sys.exit(f'No regular BUILD file for related package {path!r}')
+    return {f'//{path}:{target}' for package, path in held.items() for target in targets[package]}
 
 
 def path_targets(path_patterns, definitions):
@@ -598,7 +628,7 @@ def path_targets(path_patterns, definitions):
 def api_subject_tests(changed, definitions):
     """The packages in definitions that hold the larger tests of the changed packages of Dispatch's API."""
     subjects = {name.removeprefix(API).lstrip('/').partition('/')[0] for name in changed if within(name, API)}
-    return {f'{API}/tests/{tests}' for subject in subjects
+    return {place(f'{API}/tests/{tests}', definitions) for subject in subjects
             for tests in API_SUBJECT_TESTS.get(subject, (subject,))} & definitions.keys()
 
 
@@ -1288,7 +1318,7 @@ def broken_dispatch_rows(graph, reads):
     GRAPH_FILE_READERS and GRAPH_GAPS, or None when they hold them all."""
     broken = []
     for tree, names in DISPATCH_TEST_INPUTS.items():
-        inputs = {label for label in graph['targets'] if within(label[2:].partition(':')[0], tree)}
+        inputs = {label for label in graph['targets'] if within(table_name(label_package(label)), tree)}
         if missing := sorted({f'//{DISPATCH_WEB}:{name}' for name in names} - graph_readers(graph, inputs)):
             broken.append(f'Bazel\'s graph shows no input in //{tree} for {missing}, which DISPATCH_TEST_INPUTS says '
                           'read it')
@@ -1337,8 +1367,7 @@ def check_demotions(missing, base_tests, packages, protected):
     """Refuse the change where a required test of the base, a key of missing, is still a rule of the head by the name
     that missing gives it, or where the selector names it."""
     refuse_missing_extra_tests(missing.keys() & protected)
-    affected = {label[2:].partition(':')[0] for label in missing}
-    present = query_labels(affected & packages, 'rules')
+    present = query_labels({label_package(name) for name in missing.values()} & packages, 'rules')
     named = {head_name(label, base_tests, base_tests) for label in NAMED_LABELS}
     refused = False
     for label, name in sorted(missing.items()):
@@ -1432,18 +1461,18 @@ def mutants_changed(base, head, paths):
     """Whether a changed path is a mutant patch of airlock-mutants.sh, a file that one names, or the last of a directory
     that the header of one names. Where no patch changed, the base has the patches of the head."""
     diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
-    if git(*diff, MUTANTS):
+    if git(*diff, *MUTANTS):
         return True
-    changed = set(git(*diff, 'packages/envoy').split('\0')[:-1])
+    changed = set(git(*diff, ENVOY, DISPATCH_MODULE).split('\0')[:-1])
     if not changed:
         return False
-    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', MUTANTS],
+    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', *MUTANTS],
                           stdout=subprocess.PIPE)
     if grep.returncode not in (0, 1):
         sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
     lines = grep.stdout.decode('utf-8', 'surrogateescape')
     files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
-    directories = [f'packages/envoy/{name}' for name in re.findall(r'(?m)^# package: \./(\S+)/', lines)]
+    directories = [os.path.normpath(f'{ENVOY}/{name}') for name in re.findall(r'(?m)^# package: (\.\S+)/', lines)]
     removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
 
@@ -1454,24 +1483,26 @@ def select(base, head, mode='required'):
      notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
-    order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(before | packages) else set()
+    changed = {table_name(package) for package in before | packages}
+    order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(changed) else set()
     extra_tests = set()
     if mode == 'larger':
-        whole = api_subject_tests(before | packages, new_tree)
+        whole = api_subject_tests(changed, new_tree)
     if mode == 'required':
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
-        extra_tests = {label for label, selected in triggered.items() if selected}
-        changed = before | packages
+        extra_tests = {label_at(label, new_tree) for label, selected in triggered.items() if selected}
+        protected = {label_at(label, old_tree) for label in triggered}
         census = census_wanted(changed, census_inputs(base))
         removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
         mutants = MUTANT_READERS if mutants_changed(base, head, paths) else {}
         compared = (related_targets(changed, old_tree, script_tests, census) | path_targets(path_patterns, old_tree) |
                     labels_in(removed, old_tree) | labels_in(mutants, old_tree))
         gone = sorted(label for label in compared
-                      if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
+                      if place(label_package(label), new_tree) not in new_tree
+                      and label not in DEMOTION_EXCEPTIONS)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
-        if census and CENSUS not in new_tree:
+        if census and place(CENSUS, new_tree) not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree) | labels_in(mutants, new_tree))
@@ -1489,8 +1520,8 @@ def select(base, head, mode='required'):
             compared |= labels_in(RELATED_TESTS, old_tree)
             guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
                        if label[2:].partition(':')[0] not in packages | whole}
-        previous = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
-                              triggered.keys())
+        previous = base_tests(base, before | whole | (order & old_tree.keys()), compared,
+                              {label_at(label, old_tree) for label, selected in triggered.items() if selected}, protected)
     workspace_tests = ()
     if mode != 'medium' and go_imports_changed(base, head):
         workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)
@@ -1503,13 +1534,15 @@ def select(base, head, mode='required'):
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
         missing = (previous - labels) | {name for name in related - labels if not fnmatch.filter(labels, name)}
-        affected = {label[2:].partition(':')[0] for label in missing}
-        tests_before = query_labels(affected & old_tree.keys(), 'test rules', cwd=comparison_workspace(base))
-        tests = query_labels(affected & new_tree.keys(), 'test rules')
-        names = {label: head_name(label, tests_before, tests) for label in missing}
+        moved = {label: label_at(label, new_tree) for label in missing}
+        tests_before = query_labels({label_package(label) for label in missing} & old_tree.keys(), 'test rules',
+                                    cwd=comparison_workspace(base))
+        tests = query_labels({label_package(label) for label in moved.values()} & new_tree.keys(), 'test rules')
+        names = {label: head_name(name, {label_at(test, new_tree) for test in tests_before}, tests)
+                 for label, name in moved.items()}
         missing = {label for label in missing if names[label] not in labels}
         check_demotions({label: names[label] for label in missing & previous}, tests_before, new_tree.keys(),
-                        triggered.keys())
+                        protected)
         unlisted = (missing & related) - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
