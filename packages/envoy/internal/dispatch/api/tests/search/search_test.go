@@ -474,7 +474,7 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		if nodes[index], err = conversationkit.PlanMessageNodeForTest(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
+		if nodes[index], err = conversationkit.PlanMessageNode(ctx, tx, id, &issueKey, nil, author, nil, createdAt); err != nil {
 			t.Fatalf("plan the node of message %s: %v", id, err)
 		}
 	}
@@ -776,7 +776,7 @@ func TestSearchRefusesAProjectThatIsNotAKey(t *testing.T) {
 			Code  string `json:"code"`
 			Error string `json:"error"`
 		}](t, response)
-		if response.Code != http.StatusBadRequest || body.Code != "INVALID_PROJECT" || body.Error != core.ProjectKeyProblemForTest("project", strings.TrimSpace(project)) {
+		if response.Code != http.StatusBadRequest || body.Code != "INVALID_PROJECT" || body.Error != core.ProjectKeyProblem("project", strings.TrimSpace(project)) {
 			t.Fatalf("project %q: status=%d refusal=%+v, want 400 INVALID_PROJECT", project, response.Code, body)
 		}
 	}

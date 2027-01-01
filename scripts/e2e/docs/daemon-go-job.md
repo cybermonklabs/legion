@@ -338,9 +338,10 @@ The client prints the failed Job's reason and message.
 It exits 3 unless the Job meets the cache-miss replay conditions above.
 A client-side `gcloud` or `kubectl` call can fail for a moment on a loaded host.
 Where gcloud is a snap, snapd can stop a call before gcloud runs, with an error that holds `transient scope`; kubectl runs gcloud as its credential plugin.
-So the client makes every `gcloud` and `kubectl` call but the create at most five times, 15 seconds apart; each try of a `gcloud` call has the limit above.
+Each retryable `gcloud` or `kubectl` call has at most five tries, 15 seconds apart.
+Each `gcloud` try has the limit above.
 It makes a call again after any failure for the server dry run, for the generation read of each uploaded input and of each shared copy after its upload or update, for the list of the attempt's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the attempt's copy.
-It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, for each delete, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
+It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
 When a call fails five times, the client prints `giving up after 5 tries:` and the call.
 A call of the second kind stops at its first other failure, with only that failure's own error.
 The client suppresses individual errors for the first read of each shared copy and for the step logs copied at exit, and still prints the diagnostic after five failed tries.
@@ -348,15 +349,50 @@ The client makes each create once and never repeats a create that failed.
 The API server names the Job (`generateName`), and a create whose answer is lost may still have made it.
 If the create response is lost, the client lists Jobs with the attempt's label and accepts a single Job with a valid identity.
 If the client cannot identify a single Job, it exits 3.
-The client keeps a Job whose `Complete` or `Failed` condition is true, or that Kubernetes has marked `SuccessCriteriaMet` or `FailureTarget`, also when it exits 3 or a signal stops it, because the Job holds the run's result.
+The client keeps a Job if any of its `Complete`, `Failed`, `SuccessCriteriaMet`, or `FailureTarget` conditions is true.
 Kubernetes deletes a finished Job one day after it finishes (`ttlSecondsAfterFinished`).
-When the client exits 3 or a signal stops it, it deletes the Job only if a read of that Job's UID shows it unfinished.
-The delete requires that UID and the resourceVersion from the same read, so the API server refuses if the Job has changed.
-If the client cannot confirm the Job is unfinished, it keeps the Job.
-If the client knows the Job and cannot read its state, it prints the delete command to use after confirming the Job is still unfinished.
+
+When the client exits 3 or a signal stops it, it reads the Job using the five-try policy for safe reads.
+It checks the namespace, attempt label, Job name, and unique identifier (UID).
+It deletes only an unfinished Job, with the UID and `resourceVersion` from the same read as preconditions.
+The Kubernetes API server refuses the delete if either value no longer matches.
+If all tries of the first read fail, automatic cancellation can use the wait loop's last validated read for one conditional delete round.
+It never uses that earlier read after a conflict.
+
+A snapd `transient scope` error without an API server refusal permits repeating the same conditional delete under the five-try limit.
+An API server refusal takes precedence even if the error also contains snapd text.
+Only a recognized `409 Conflict` from the API server permits another round with a fresh read and the same checks.
+The client makes at most three read-and-delete rounds, including the first.
+Any other refusal or unknown failure stops cancellation.
+
+If the client cannot read the identified Job's state or its conditional delete fails, it prints `Cancel with:` followed by the recovery command.
+Use the printed command with its original scratch directory, absolute script path, kubeconfig, namespace, full attempt label selector, Job name, and expected UID:
+
+```bash
+TMPDIR="$original_scratch" bash /absolute/path/to/scripts/e2e/daemon-go-job.sh --cancel-job \
+  "$kubeconfig" "$namespace" "$attempt_selector" "$job_name" "$expected_uid"
+```
+
+This command reads the Job again and does not use the earlier wait state.
+It checks the same identity and uses the UID and `resourceVersion` from the new read for any delete.
+It exits 0 without deleting if the Job is absent or any of the four conditions above is true.
+It exits 3 if it cannot confirm the identity or state, or if the delete fails.
+
 When a create started and the client has no Job at exit, cleanup reads the saved create response and then looks up the attempt's label if needed.
-If cleanup finds no Job or cannot list Jobs, it prints the delete command scoped to that attempt's label, for use if a Job of that attempt is still running.
-If the lookup cannot establish one Job's identity, the client lists the matching names and leaves the Jobs in place.
+If that lookup finds no Job, fails, or cannot establish one Job's identity, the client leaves the Jobs alone.
+It prints `Inspect with:` followed by a read-only command that returns Job metadata as JSON, including `metadata.name` and `metadata.uid`:
+
+```bash
+kubectl --kubeconfig "$kubeconfig" -n "$namespace" get jobs -l "$attempt_selector" -o json
+```
+
+If the lookup fails for lack of access, run it again after you restore access.
+Confirm the Job name and expected UID from a trusted create response or a Kubernetes audit record for the attempt.
+Do not rely on the lookup alone to identify the Job.
+If you confirm the identity, use `--cancel-job` with the lookup's kubeconfig, namespace, and full selector, and the confirmed name and UID.
+Otherwise, leave the Jobs alone.
+Do not delete by name alone or by label selector.
+
 The client reads results from the completed attempt's output prefix and checks that `run.json` identifies the run and the completed Job.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.

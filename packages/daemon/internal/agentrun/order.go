@@ -44,8 +44,8 @@ func (r *runner) asks() {
 	r.modelAsked(t)
 }
 
-// modelAsked saves that the program asked the model in the turn t. A turn of the program that the journal does not have yet gets
-// it with its start.
+// modelAsked saves that the program asked the model in the turn t, and tells the daemon. A turn of the program that the journal
+// does not have yet gets it with its start.
 func (r *runner) modelAsked(t *turn) {
 	if t == nil || t.asked {
 		return
@@ -59,7 +59,7 @@ func (r *runner) modelAsked(t *turn) {
 		return
 	}
 	t.asked = true
-	r.notify()
+	r.announce()
 }
 
 func (r *runner) apply(signal Signal) {
