@@ -118,7 +118,7 @@ func (n *taskwayNotices) resumed() {
 // registered takes the registration of an agent's session. The notice can be tried before it, and Envoy refuses a message
 // to a session that it does not know, so the notice goes out again under its own key and does not wait for taskNoticeRetry.
 func (n *taskwayNotices) registered(token claim.Token) {
-	n.again("the session registered", func(of claim.Token, held *taskNoticeState) bool { return of == token && !held.triedAt.IsZero() })
+	n.again("the session registered", func(of claim.Token, held *taskNoticeState) bool { return false })
 }
 
 func (n *taskwayNotices) again(cause string, of func(claim.Token, *taskNoticeState) bool) {
