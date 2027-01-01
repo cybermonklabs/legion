@@ -152,6 +152,7 @@ func TestTheAskBlockMigrationsOweEveryStoredAsk(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	execFixture(t, ctx, store, "remove an owed ask's state", `delete from ask_block_state where ask_id = $1`, olderAsk)
 	for _, ask := range []struct{ what, id string }{
 		{"an ask stored before 20261101143211", olderAsk},
 		{"an ask written between 20261101143211 and its trigger", racedAsk},
