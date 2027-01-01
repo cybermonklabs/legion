@@ -3,19 +3,23 @@
 //   biome.limits.jsonc                  the limits (Biome 2.5.15): cognitive complexity 15 and 60
 //                                       lines per function, outside tests; 400 lines per file,
 //                                       1,000 for a test file
-//   lint/biome-limits/dispatch-web.json each file over a limit at adoption: per rule, the count of
-//                                       findings, and for a file's length its ceiling in lines
+//   lint/biome-limits/dispatch-web.json each file over a limit: per rule, the count of findings,
+//                                       and for a file's length its ceiling in lines
 //
-// It fails on a finding in a file and rule that the list does not hold, on a count above the
-// listed count, on a file longer than its ceiling, on a listed count above today's (lower it: the
-// finding is gone), on a suppression comment of a limit, and on a rule whose total is above the
-// list's total at the change base. Run it from anywhere:
+// In each file the change touches, it fails on a finding that the list does not hold, on a count
+// above the listed count, on a file longer than its ceiling, on a listed count above today's
+// (lower it: the finding is gone), and on a suppression comment of a limit. The files the change
+// touches may not list more than at the change base, in a file or in a rule's total. A file the
+// change does not touch is the same as on main, so a difference there is drift on main: the check
+// reports it, and the list may record today's value for it. A run with no base tree (a local run)
+// checks every file. Run it from anywhere:
 //
-//   bun packages/dispatch/web/scripts/check-limits.ts           check
+//   bun packages/dispatch/web/scripts/check-limits.ts           check (a local run checks every file)
 //   bun packages/dispatch/web/scripts/check-limits.ts --write   rewrite the list from the findings
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { changeBase, touchedFiles } from "./change-base";
 
 export const ROOT_DIR = "packages/dispatch/web/src";
 export const LIST = "lint/biome-limits/dispatch-web.json";
@@ -25,9 +29,16 @@ export const LIMITS = new Set([
   "complexity/noExcessiveLinesPerFunction",
   FILE_LENGTH,
 ]);
-// A suppression of a limit, or of the whole linter or a whole group that holds one.
-const SUPPRESSION =
-  /biome-ignore(?:-all|-start)?\s+lint(?:\/(?:complexity|style)(?:\/(noExcessiveCognitiveComplexity|noExcessiveLinesPerFunction|noExcessiveLinesPerFile))?)?(?=[\s:(]|$)/gm;
+// The rule selectors of a suppression comment that reach a limit: the whole linter, a group that
+// holds one, or the rule.
+const SUPPRESSES_A_LIMIT = new Set([
+  "lint",
+  "lint/complexity",
+  "lint/style",
+  ...[...LIMITS].map((r) => `lint/${r}`),
+]);
+const DIRECTIVE =
+  /(?:\/\/|\/\*)\s*biome-ignore(?:-all|-start)?((?:[ \t]+[\w/]+(?:\([^)\n]*\))?)+)/g;
 
 export type Finding = { count: number; lines?: number };
 export type List = Record<string, Record<string, Finding>>;
@@ -54,6 +65,42 @@ export function findings(diagnostics: Diagnostic[]): List {
   return out;
 }
 
+// The diagnostics that are not a finding of a limit and that say Biome did not lint a file (a
+// parse error, a file it skipped). suppressions/unused is a suppression of a rule this
+// configuration leaves off.
+export function unlinted(diagnostics: Diagnostic[]): string[] {
+  return diagnostics
+    .filter(
+      (d) => !LIMITS.has(d.category.replace(/^lint\//, "")) && d.category !== "suppressions/unused"
+    )
+    .map((d) => `${d.location.path}: ${d.category}: ${d.message}`);
+}
+
+const isCount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
+
+// The list in a file, each count and each ceiling a positive whole number.
+export function parseList(text: string, at: string): List {
+  const value: unknown = JSON.parse(text);
+  const bad = (why: string): never => {
+    throw new Error(`${at}: ${why}`);
+  };
+  if (typeof value !== "object" || value === null || Array.isArray(value)) bad("not an object");
+  for (const [path, byRule] of Object.entries(value as object)) {
+    if (typeof byRule !== "object" || byRule === null) bad(`${path}: not an object`);
+    for (const [rule, f] of Object.entries(byRule as object)) {
+      if (!LIMITS.has(rule)) bad(`${path}: ${rule} is not a limit`);
+      if (!isCount(f?.count)) bad(`${path} ${rule}: count is not a positive whole number`);
+      if (
+        (rule === FILE_LENGTH) !== isCount(f?.lines) ||
+        (rule !== FILE_LENGTH && f?.lines !== undefined)
+      ) {
+        bad(`${path} ${rule}: lines must be a positive whole number for ${FILE_LENGTH} alone`);
+      }
+    }
+  }
+  return value as List;
+}
+
 const entries = (list: List): [string, string, Finding][] =>
   Object.keys(list)
     .sort()
@@ -63,75 +110,108 @@ const entries = (list: List): [string, string, Finding][] =>
         .map((rule): [string, string, Finding] => [path, rule, list[path]?.[rule] ?? { count: 0 }])
     );
 
-function totals(list: List): Map<string, { count: number; lines: number }> {
+function totals(
+  list: List,
+  keep: (path: string) => boolean
+): Map<string, { count: number; lines: number }> {
   const out = new Map<string, { count: number; lines: number }>();
-  for (const [, rule, f] of entries(list)) {
+  for (const [path, rule, f] of entries(list)) {
+    if (!keep(path)) continue;
     const t = out.get(rule) ?? { count: 0, lines: 0 };
     out.set(rule, { count: t.count + f.count, lines: t.lines + (f.lines ?? 0) });
   }
   return out;
 }
 
-export type Result = { problems: string[]; report: string[] };
+export type Result = { problems: string[]; drift: string[]; report: string[] };
 
-// Compares today's findings with the list, and the list with the list at the change base (no
-// rule's total count, or total of file ceilings, may grow; no listed file's count or ceiling may
-// grow). base is undefined where the run has no base or the base holds no list.
-export function compare(found: List, listed: List, base: List | undefined): Result {
+// Compares today's findings with the list, and the list with the list at the change base. touched
+// holds the files the change touches; undefined means every file (no base tree). base is
+// undefined where the run has no base or the base holds no list.
+export function compare(
+  found: List,
+  listed: List,
+  base: List | undefined,
+  touched?: Set<string>
+): Result {
+  const isTouched = (path: string): boolean => touched === undefined || touched.has(path);
   const problems: string[] = [];
-  for (const [path, rule, f] of entries(found)) {
-    const l = listed[path]?.[rule];
-    if (l === undefined) {
-      problems.push(`new ${rule}: ${path} (${f.lines ?? f.count}${f.lines ? " lines" : ""})`);
-    } else if (f.count > l.count) {
-      problems.push(`${rule}: ${path} has ${f.count} findings, ${l.count} listed`);
-    } else if (f.lines !== undefined && f.lines > (l.lines ?? 0)) {
-      problems.push(`${rule}: ${path} has ${f.lines} lines, above its ceiling of ${l.lines}`);
-    }
-  }
-  for (const [path, rule, l] of entries(listed)) {
+  const drift: string[] = [];
+  const keys = new Map<string, [string, string]>();
+  for (const [path, rule] of [...entries(found), ...entries(listed)])
+    keys.set(`${path}\0${rule}`, [path, rule]);
+  for (const [path, rule] of [...keys.values()].sort()) {
     const f = found[path]?.[rule];
-    if (f === undefined || f.count < l.count) {
-      problems.push(
+    const l = listed[path]?.[rule];
+    const out = isTouched(path) ? problems : drift;
+    if (f !== undefined && l === undefined) {
+      out.push(`new ${rule}: ${path} (${f.lines === undefined ? f.count : `${f.lines} lines`})`);
+    } else if (f !== undefined && l !== undefined && f.count > l.count) {
+      out.push(`${rule}: ${path} has ${f.count} findings, ${l.count} listed`);
+    } else if (f?.lines !== undefined && f.lines > (l?.lines ?? 0)) {
+      out.push(`${rule}: ${path} has ${f.lines} lines, above its ceiling of ${l?.lines}`);
+    }
+    if (l !== undefined && (f?.count ?? 0) < l.count) {
+      out.push(
         `stale entry in ${LIST}: ${path} ${rule} lists ${l.count}, today ${f?.count ?? 0}; lower it, or run with --write`
       );
     }
-    const b = base?.[path]?.[rule];
-    if (b !== undefined && (l.count > b.count || (l.lines ?? 0) > (b.lines ?? 0))) {
-      problems.push(`${LIST}: ${path} ${rule} lists more than at the change base`);
-    }
   }
   const report: string[] = [];
-  const now = totals(listed);
-  const then = base === undefined ? undefined : totals(base);
-  for (const rule of [...LIMITS].sort()) {
-    const n = now.get(rule) ?? { count: 0, lines: 0 };
-    const b = then?.get(rule) ?? { count: 0, lines: 0 };
-    const lines = rule === FILE_LENGTH ? ` (${n.lines} lines of ceilings)` : "";
-    report.push(
-      `${rule}: ${n.count} listed${lines}${then ? `, ${b.count} at the change base` : ""}`
-    );
-    if (then && (n.count > b.count || n.lines > b.lines)) {
-      problems.push(
-        `${LIST}: ${rule} lists more than at the change base; the list only gets shorter`
-      );
+  if (base !== undefined) {
+    for (const [path, rule, l] of entries(listed)) {
+      const b = base[path]?.[rule];
+      const f = found[path]?.[rule];
+      if (isTouched(path)) {
+        if (b !== undefined && (l.count > b.count || (l.lines ?? 0) > (b.lines ?? 0))) {
+          problems.push(`${LIST}: ${path} ${rule} lists more than at the change base`);
+        }
+      } else if (
+        l.count > Math.max(b?.count ?? 0, f?.count ?? 0) ||
+        (l.lines ?? 0) > Math.max(b?.lines ?? 0, f?.lines ?? 0)
+      ) {
+        problems.push(
+          `${LIST}: ${path} ${rule}, a file this change does not touch, lists more than main holds`
+        );
+      }
+    }
+    const now = totals(listed, isTouched);
+    const then = totals(base, isTouched);
+    for (const rule of [...LIMITS].sort()) {
+      const n = now.get(rule) ?? { count: 0, lines: 0 };
+      const b = then.get(rule) ?? { count: 0, lines: 0 };
+      if (n.count > b.count || n.lines > b.lines) {
+        problems.push(
+          `${LIST}: ${rule} lists more for the files this change touches than at the change base; the list only gets shorter`
+        );
+      }
     }
   }
-  return { problems, report };
+  const all = totals(listed, () => true);
+  for (const rule of [...LIMITS].sort()) {
+    const n = all.get(rule) ?? { count: 0, lines: 0 };
+    report.push(
+      `${rule}: ${n.count} listed${rule === FILE_LENGTH ? ` (${n.lines} lines of ceilings)` : ""}`
+    );
+  }
+  return { problems, drift, report };
 }
 
 // Each suppression comment of a limit in the files under dir: a suppression hides a finding from
-// the list, so none is allowed.
-export function suppressions(root: string, dir: string): string[] {
-  const out: string[] = [];
+// the list, so none is allowed. A comment may name several rules; each counts.
+export function suppressions(root: string, dir: string): { path: string; text: string }[] {
+  const out: { path: string; text: string }[] = [];
   const walk = (rel: string): void => {
     for (const name of readdirSync(join(root, rel)).sort()) {
       const path = `${rel}/${name}`;
       if (statSync(join(root, path)).isDirectory()) {
         walk(path);
       } else if (/\.(ts|tsx)$/.test(name)) {
-        for (const m of readFileSync(join(root, path), "utf8").matchAll(SUPPRESSION)) {
-          out.push(`${path}: "${m[0]}"`);
+        for (const m of readFileSync(join(root, path), "utf8").matchAll(DIRECTIVE)) {
+          const selectors = (m[1] ?? "").trim().split(/\s+/);
+          if (selectors.some((s) => SUPPRESSES_A_LIMIT.has(s.replace(/\(.*$/, "")))) {
+            out.push({ path, text: m[0].trim() });
+          }
         }
       }
     }
@@ -154,29 +234,6 @@ const sortList = (list: List): List =>
       ])
   );
 
-// The list at the change base, from the change_base repository whose state file CHANGE_BASE_STATE
-// names as a runfiles path (bazel/change_base.bzl); undefined where the base holds none.
-function baseList(): { note: string; list?: List } {
-  const named = process.env.CHANGE_BASE_STATE;
-  if (!named) {
-    return { note: "no change base named (CHANGE_BASE_STATE unset): no shrink-only comparison" };
-  }
-  const statePath = join(process.env.TEST_SRCDIR ?? "", named);
-  const state = readFileSync(statePath, "utf8").trim();
-  if (state !== "base") {
-    if (process.env.LEGION_BASE_REQUIRED === "1") {
-      throw new Error(`the change base's state is ${state}, and LEGION_BASE_REQUIRED=1`);
-    }
-    return { note: `the change base's state is ${state}: no shrink-only comparison` };
-  }
-  const at = join(dirname(statePath), "files", LIST);
-  if (!existsSync(at)) return { note: `the change base holds no ${LIST}` };
-  return {
-    note: "compared with the list at the change base",
-    list: JSON.parse(readFileSync(at, "utf8")),
-  };
-}
-
 function main(): number {
   const root = join(import.meta.dir, "..", "..", "..", "..");
   const run = spawnSync(
@@ -196,7 +253,7 @@ function main(): number {
     throw new Error(`biome did not finish: ${run.error?.message ?? run.stderr}`);
   }
   const report = JSON.parse(run.stdout) as {
-    summary: { changed: number; unchanged: number };
+    summary: { changed: number; unchanged: number; skipped: number };
     diagnostics: Diagnostic[];
   };
   const read = report.summary.changed + report.summary.unchanged;
@@ -212,15 +269,44 @@ function main(): number {
     console.log(`check:limits: wrote ${entries(found).length} entries to ${LIST}`);
     return 0;
   }
-  const listed: List = existsSync(listPath) ? JSON.parse(readFileSync(listPath, "utf8")) : {};
-  const base = baseList();
-  const { problems, report: lines } = compare(found, listed, base.list);
+  const listed = existsSync(listPath) ? parseList(readFileSync(listPath, "utf8"), LIST) : {};
+  const listBase = changeBase("CHANGE_BASE_STATE");
+  const treeBase = changeBase("TREE_BASE_STATE");
+  const baseListPath = listBase?.files === undefined ? undefined : join(listBase.files, LIST);
+  const base =
+    baseListPath !== undefined && existsSync(baseListPath)
+      ? parseList(readFileSync(baseListPath, "utf8"), `the change base's ${LIST}`)
+      : undefined;
+  // Under a base tree, only the files the change touches must match the list.
+  const touched =
+    treeBase?.files === undefined ? undefined : touchedFiles(root, treeBase.files, [ROOT_DIR]);
+  const { problems, drift, report: lines } = compare(found, listed, base, touched);
   for (const s of suppressions(root, ROOT_DIR)) {
-    problems.push(`a suppression of a limit: ${s}`);
+    (touched === undefined || touched.has(s.path) ? problems : drift).push(
+      `a suppression of a limit: ${s.path}: "${s.text}"`
+    );
   }
+  if (report.summary.skipped > 0) problems.push(`biome skipped ${report.summary.skipped} file(s)`);
+  for (const u of unlinted(report.diagnostics)) problems.push(`biome did not lint ${u}`);
   console.log(`check:limits: biome read ${read} files`);
   for (const line of lines) console.log(`  ${line}`);
-  console.log(`check:limits: ${base.note}`);
+  console.log(
+    `check:limits: ${
+      touched === undefined
+        ? "no base tree: every file checked"
+        : `this change touches ${touched.size} file(s) under ${ROOT_DIR}`
+    }; ${
+      base === undefined
+        ? `no list at a change base (state ${listBase?.state ?? "unset"}): no shrink-only comparison`
+        : "compared with the list at the change base"
+    }`
+  );
+  if (drift.length > 0) {
+    console.log(
+      `check:limits: ${drift.length} difference(s) in files this change does not touch, from main (drift); --write records them:`
+    );
+    for (const d of drift.slice(0, 20)) console.log(`  ${d}`);
+  }
   for (const p of problems) console.log(`check:limits: ${p}`);
   if (problems.length > 0) {
     console.log(

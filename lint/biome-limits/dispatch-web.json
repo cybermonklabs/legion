@@ -49,6 +49,12 @@
       "lines": 1381
     }
   },
+  "packages/dispatch/web/src/api/corrected-post-marks.ts": {
+    "style/noExcessiveLinesPerFile": {
+      "count": 1,
+      "lines": 585
+    }
+  },
   "packages/dispatch/web/src/api/corrected-post.ts": {
     "complexity/noExcessiveCognitiveComplexity": {
       "count": 2
@@ -58,7 +64,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 1075
+      "lines": 562
     }
   },
   "packages/dispatch/web/src/api/event-feed.ts": {
@@ -879,7 +885,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 653
+      "lines": 650
     }
   },
   "packages/dispatch/web/src/features/architecture/AttachmentLists.tsx": {
@@ -1286,7 +1292,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 1988
+      "lines": 1989
     }
   },
   "packages/dispatch/web/src/features/conversation/MentionField.tsx": {
@@ -1672,7 +1678,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 429
+      "lines": 428
     }
   },
   "packages/dispatch/web/src/features/inbox/AskFrameHead.tsx": {
@@ -1833,13 +1839,13 @@
   "packages/dispatch/web/src/features/inbox/ReadingPane.approval-documents.test.tsx": {
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 2157
+      "lines": 2300
     }
   },
   "packages/dispatch/web/src/features/inbox/ReadingPane.test.tsx": {
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 4677
+      "lines": 4679
     }
   },
   "packages/dispatch/web/src/features/inbox/ReadingPane.tsx": {
@@ -1851,7 +1857,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 703
+      "lines": 732
     }
   },
   "packages/dispatch/web/src/features/inbox/RewriteBadge.tsx": {
@@ -2016,7 +2022,7 @@
   "packages/dispatch/web/src/features/inbox/second-press.test.tsx": {
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 1872
+      "lines": 1958
     }
   },
   "packages/dispatch/web/src/features/inbox/second-press.ts": {
@@ -2025,6 +2031,10 @@
     },
     "complexity/noExcessiveLinesPerFunction": {
       "count": 3
+    },
+    "style/noExcessiveLinesPerFile": {
+      "count": 1,
+      "lines": 448
     }
   },
   "packages/dispatch/web/src/features/inbox/useAnswerFormFocus.ts": {
@@ -2047,7 +2057,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 1091
+      "lines": 1070
     }
   },
   "packages/dispatch/web/src/features/inbox/useAskSnooze.test.tsx": {
@@ -2896,7 +2906,7 @@
   "packages/dispatch/web/src/features/issue-threads/useIssueThreads.reads.test.tsx": {
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 3811
+      "lines": 3813
     }
   },
   "packages/dispatch/web/src/features/issue-threads/useIssueThreads.ts": {
@@ -3368,7 +3378,7 @@
   "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx": {
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 1471
+      "lines": 1470
     }
   },
   "packages/dispatch/web/src/features/priorities/PrioritiesPage.tsx": {
@@ -3456,7 +3466,7 @@
   "packages/dispatch/web/src/features/project/IssuesTable.test.tsx": {
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 5227
+      "lines": 3412
     }
   },
   "packages/dispatch/web/src/features/project/IssuesTable.tsx": {
@@ -3468,7 +3478,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 849
+      "lines": 723
     }
   },
   "packages/dispatch/web/src/features/project/ProjectAccessPanel.tsx": {
@@ -3518,15 +3528,8 @@
     }
   },
   "packages/dispatch/web/src/features/project/issues-table-actions.ts": {
-    "complexity/noExcessiveCognitiveComplexity": {
-      "count": 5
-    },
     "complexity/noExcessiveLinesPerFunction": {
       "count": 1
-    },
-    "style/noExcessiveLinesPerFile": {
-      "count": 1,
-      "lines": 893
     }
   },
   "packages/dispatch/web/src/features/project/issues-table-columns.tsx": {
@@ -3538,30 +3541,21 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 463
-    }
-  },
-  "packages/dispatch/web/src/features/project/issues-table-data.ts": {
-    "complexity/noExcessiveLinesPerFunction": {
-      "count": 1
+      "lines": 456
     }
   },
   "packages/dispatch/web/src/features/project/issues-table-model.ts": {
     "complexity/noExcessiveCognitiveComplexity": {
-      "count": 3
-    },
-    "style/noExcessiveLinesPerFile": {
-      "count": 1,
-      "lines": 698
-    }
-  },
-  "packages/dispatch/web/src/features/project/issues-table-page.tsx": {
-    "complexity/noExcessiveLinesPerFunction": {
       "count": 2
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 424
+      "lines": 653
+    }
+  },
+  "packages/dispatch/web/src/features/project/issues-table-page.tsx": {
+    "complexity/noExcessiveLinesPerFunction": {
+      "count": 1
     }
   },
   "packages/dispatch/web/src/features/project/issues-table-recovery.ts": {
@@ -3570,11 +3564,6 @@
     },
     "complexity/noExcessiveLinesPerFunction": {
       "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/project/issues-table-rows.tsx": {
-    "complexity/noExcessiveCognitiveComplexity": {
-      "count": 2
     }
   },
   "packages/dispatch/web/src/features/push/PhoneNotifications.tsx": {
@@ -3787,7 +3776,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 480
+      "lines": 482
     }
   },
   "packages/dispatch/web/src/features/refs/paint-inline-markdown.ts": {
@@ -3909,7 +3898,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 589
+      "lines": 580
     }
   },
   "packages/dispatch/web/src/features/refs/tree-fragment.ts": {
@@ -3972,7 +3961,7 @@
     },
     "style/noExcessiveLinesPerFile": {
       "count": 1,
-      "lines": 840
+      "lines": 841
     }
   },
   "packages/dispatch/web/src/features/search/blocks/ChartBlock.tsx": {
