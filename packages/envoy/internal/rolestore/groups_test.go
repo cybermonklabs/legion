@@ -192,6 +192,8 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("both stores lose a record", func(t *testing.T) { bothStoresLoseARecord(t, r) })
 	t.Run("the newest record is lost", func(t *testing.T) { newestRecordIsLost(t, r) })
 	t.Run("the minute pass", func(t *testing.T) { passMakesBothAlike(t, r) })
+	t.Run("a repair that may give no number", func(t *testing.T) { repairGivesNoNumber(t, r) })
+	t.Run("a good value cannot be put back", func(t *testing.T) { goodValueCannotBePutBack(t, r) })
 	t.Run("nobody may serve", func(t *testing.T) { passLeavesWhatNobodyServes(t, r) })
 	t.Run("a later release writes into a store that was made again", func(t *testing.T) { laterReleaseWritesIntoANewStore(t, r) })
 	t.Run("a store is away", func(t *testing.T) { oneStoreIsAway(t, r) })
@@ -208,6 +210,10 @@ func oneStoreLosesARecord(t *testing.T, r *rig) {
 			}
 		},
 		"is served older": func(s *groupScene, bucket, key string) { s.removesNewest(bucket, key) },
+		"is served older under a spoiled value": func(s *groupScene, bucket, key string) {
+			s.removesNewest(bucket, key)
+			s.spoil(s.T, "KV_"+bucket, key, "an error")
+		},
 		"is no whole record": func(s *groupScene, bucket, key string) {
 			s.put(s.T, bucket, key, []byte(`{"v":1,"side":"listener"}`))
 		},
@@ -433,6 +439,68 @@ func passMakesBothAlike(t *testing.T, r *rig) {
 			t.Errorf("the first store holds %s and the copy %s, want the other write alone", first, second)
 		}
 	})
+}
+
+func repairGivesNoNumber(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	lost := func(g roles.Group) roles.Group {
+		g.LeasesLostAt = time.Now().Add(-time.Hour).Truncate(time.Millisecond).UTC()
+		return g
+	}
+	t.Run("while one store is silent", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(lost(onListener(6)))
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+groupsStream)
+		if err := s.tries(relay.URL()); err != nil {
+			t.Fatal(err)
+		}
+		s.reads("at first", roleservice.SideListener, roleservice.SideListener, false)
+		s.writesBoth(onListener(7))
+		s.reads("with records that leave the loss out", roleservice.SideListener, roleservice.SideListener, false)
+		s.writes(firstBucket, key, onService(8))
+		relay.Arm(1000)
+		if err := s.stores.Groups.MakeWhole(testwait.Context(t)); err != nil {
+			t.Error(err)
+		}
+		if got, want := s.stored(copyBucket, key), text(t, key, onListener(7)); got != want {
+			t.Errorf("the other store's old record is now %s, want %s", got, want)
+		}
+		relay.Arm(0)
+		s.reads("once it answers", roleservice.SideListener, roleservice.SideService, true)
+	})
+	t.Run("with a clock that is far from the stores'", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.seen = rolestore.NewSeen(func() time.Time { return time.Now().Add(time.Hour) })
+		s.writesBoth(onListener(1))
+		s.writes(firstBucket, key, onService(5))
+		s.writes(copyBucket, key, lost(onService(4)))
+		s.writes(firstBucket, bus.RoleGroupSmall, onService(2))
+		s.opens()
+		if err := s.stores.Groups.MakeWhole(testwait.Context(t)); err != nil {
+			t.Error(err)
+		}
+		if got, want := s.stored(firstBucket, key), text(t, key, onService(5)); got != want {
+			t.Errorf("the record that needs a new number is now %s, want %s", got, want)
+		}
+		s.holdBoth("without a new number", bus.RoleGroupSmall, text(t, bus.RoleGroupSmall, onService(2)))
+	})
+}
+
+func goodValueCannotBePutBack(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	s := newGroupScene(t, r)
+	s.writesBoth(onService(1))
+	s.writes(firstBucket, key, onService(8))
+	s.spoil(t, groupsStream, key, "an error")
+	s.writes(copyBucket, key, onListener(7))
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+firstBucket+"."+key)
+	if err := s.tries(relay.URL()); err != nil {
+		t.Fatal(err)
+	}
+	relay.Arm(1000)
+	s.reads("while the write gets no answer", roleservice.SideService, roleservice.SideMissing, true)
+	relay.Arm(0)
+	s.reads("once it does", roleservice.SideService, roleservice.SideService, true)
 }
 
 type groupsAt struct {
