@@ -26,11 +26,11 @@ func SeedRendering(markdown string) (string, error) {
 }
 
 func seedRendering(markdown string, working stillWorking) (seeded renderedTree, read pmdoc.WrittenReadBack, err error) {
-	tree, _, read, err := parseWrittenReplacing(nil, markdown)
+	written, _, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
-	seeded, err = seedOf(tree, func() (renderedTree, error) { return wholeDocumentRendering(tree, read, working) })
+	seeded, err = seedOf(written.tree, func() (renderedTree, error) { return wholeDocumentRendering(written, working) })
 	if err != nil {
 		return renderedTree{}, pmdoc.WrittenReadBack{}, err
 	}
@@ -59,12 +59,8 @@ func seedOf(tree *pmdoc.Node, rendered func() (renderedTree, error)) (renderedTr
 	return seeded, nil
 }
 
-func wholeDocumentRendering(tree *pmdoc.Node, read pmdoc.WrittenReadBack, working stillWorking) (whole renderedTree, err error) {
+func wholeDocumentRendering(whole renderedTree, working stillWorking) (renderedTree, error) {
 	if err := working(); err != nil {
-		return renderedTree{}, err
-	}
-	whole.tree = tree
-	if err := whole.renderAs(read); err != nil {
 		return renderedTree{}, err
 	}
 	return fittedRendering(whole, renderingOf(whole.markdown), working)
