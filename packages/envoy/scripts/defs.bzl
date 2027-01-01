@@ -164,7 +164,8 @@ def dispatch_build_test(
         and declare it reads (reads), and the target's case_caps and tags. The target holds only
         those variables, and takes every other argument from this scenario, less args,
         shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro fails
-        unless this scenario's -test.skip in args names the test, so that only the target runs it.
+        unless args hold exactly one skip, in any spelling Go reads (`-test.skip`, `--test.skip`,
+        either with `=`), as anchored writes it, naming the test, so that only the target runs it.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
     _scenario(
@@ -186,7 +187,7 @@ def dispatch_build_test(
     )
     if apart and tag == None:
         fail("%s: only a scenario with a tag runs a test apart" % name)
-    skipped = _skipped(args)
+    skipped = _one_anchored_skip(name, args) if apart else []
     for target, given in apart.items():
         unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
         if unknown or "test" not in given or "reads" not in given:
@@ -214,13 +215,25 @@ def dispatch_build_test(
             **own
         )
 
-def _skipped(args):
-    """The names of the `-test.skip ^(A|B)$` in args, as anchored writes it, or none."""
-    for index, arg in enumerate(args[:-1]):
-        pattern = args[index + 1]
-        if arg in ["-test.skip", "--test.skip"] and pattern.startswith("^(") and pattern.endswith(")$$"):
-            return pattern[len("^("):-len(")$$")].split("|")
-    return []
+def _one_anchored_skip(name, args):
+    """The names in the one skip of args, `^(A|B)$` as anchored writes it, or fail.
+
+    Go reads four spellings of the flag and keeps only the last, so a second skip of any spelling fails.
+    """
+    skips = []
+    for index, arg in enumerate(args):
+        for flag in ["-test.skip", "--test.skip"]:
+            if arg == flag:
+                skips.append(args[index + 1] if index + 1 < len(args) else "")
+            elif arg.startswith(flag + "="):
+                skips.append(arg[len(flag + "="):])
+    if len(skips) != 1:
+        fail("%s: a test apart needs exactly one -test.skip in args, in any spelling, not %d: Go keeps only the last" % (name, len(skips)))
+    pattern = skips[0]
+    names = pattern[len("^("):-len(")$$")].split("|") if pattern.startswith("^(") and pattern.endswith(")$$") else []
+    if not names or [word for word in names if not word.replace("_", "").isalnum()]:
+        fail("%s: the -test.skip of args is %r, not ^(A|B)$$ as anchored writes it" % (name, pattern))
+    return names
 
 def _scenario(
         name,
