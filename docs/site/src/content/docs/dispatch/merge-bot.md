@@ -576,18 +576,19 @@ Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Servic
 Use the UUID of a private project document or a document on an open issue.
 If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
 The document records failures of `main` only after a confirmed landing has finished or its full run on `main` reports a failure; it records flaky tests as below, in stage, drain and land mode.
+Each row shows a test's name to every reader of the document, also for a group that holds a private pull request or never merges, so pick a document whose readers may see every pull request of those repositories.
 
 With `DISPATCH_MERGE_BOT_SECOND_RUN=on`, when a build-service run fails, the bot first runs the failed and blocked targets once more at the same staging commit, before it judges a cause.
 The setting is off by default, and Dispatch reads it at startup.
-When it is off, the bot judges each failed run at once and makes no second run, as a version before this setting does.
+When it is off, the bot judges each failed run without a second run, as a version before this setting does; it can still wait up to 30 minutes for a readable list of `main`'s full runs at the base, as below.
 A version before this setting does not read a push's named targets: on a second run's push it plans the full target list, and it can judge that run as a full run, or keep the second run from a result until the group ends as `cancelled_thrice`.
 It also cannot land a staging that a second run tested, because the target reports of that run cover only its targets.
 So turn the setting on only after every Dispatch pod runs a version that reads it.
-Second runs are on once every pod that moves stagings forward has restarted with `on`; until then, a pod with the setting off judges a first failure at once.
+Second runs are on once every pod that moves stagings forward has restarted with `on`; until then, a pod with the setting off judges a first failure without a second run.
 To roll back to an earlier version:
 
 1. Set the setting off (`off`, empty or unset) on every pod, and read that each pod restarted with it off.
-2. Wait until every staging that was open when the last pod restarted has ended, its landing included. Such a staging can hold a second run, or the first run's interim journal entry before the second run starts, and the earlier version judges both wrongly; a staging that opens later gets neither.
+2. Wait until every staging that was open when the last pod restarted has ended, its landing included. Such a staging can hold a second run, or the first run's interim journal entry before the second run starts, and the earlier version judges both wrongly; a staging that opens later gets neither. Also wait until the record worker has written each flaky test of those stagings on the document, with no warning left that names one of their runs: the earlier version never writes them.
 3. Only then start the earlier version.
 
 A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
