@@ -27,6 +27,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t 
 		{"/api/v1/references", "view=node&to", "node.text_tree"},
 		{"/api/v2/references", "to", "node.text_tree"},
 		{"/api/v2/reference-targets", "ref", "items.0.text_tree"},
+		{"/api/v2/reference-rows", "", "items.0.excerpt.text_tree"},
 	} {
 		t.Run(row.path, func(t *testing.T) {
 			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
@@ -35,7 +36,8 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t 
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, BrowserPeers: true})
 			apitest.CreateReferenceAPIProject(t, handler, "CORE")
 			issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-			const paragraph = "A plain paragraph reads the note[^k1] too."
+			cited := "dispatch://" + apitest.CreateOutcomeIssue(t, handler, "CORE", "The issue the paragraph cites")
+			paragraph := "A plain paragraph reads the note[^k1] too, as " + cited + " says."
 			notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Intro paragraph.\n\n"+paragraph+"\n\n"+apitest.FootnoteDefinedOutside)
 			paragraphID := testserver.BlockIDsByText(t, handler, notes.ID)[paragraph]
 			if paragraphID == "" {
@@ -50,6 +52,9 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t 
 				t.Fatalf("leave the document's text to its checked resident read: %v", err)
 			}
 			target := row.path + "?" + row.parameter + "=" + url.QueryEscape(refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+notes.Slug, paragraphID))
+			if row.parameter == "" {
+				target = row.path + "?surface=header&kind=mentions&node_kind=block&to=" + url.QueryEscape(cited)
+			}
 			read := func() *httptest.ResponseRecorder {
 				t.Helper()
 				request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -93,7 +98,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t 
 				t.Fatalf("the read carries no %s: %s", row.tree, response.Body.String())
 			}
 			apitest.RequireFootnotedTree(t, "the overtaken read's "+row.tree, tree,
-				&apitest.FootnotedReference{Label: "k1", Follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
+				&apitest.FootnotedReference{Label: "k1", Follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too, as ")
 			service.OnResidentBuildForTest(nil)
 			undisturbed := read()
 			if undisturbed.Code != http.StatusOK {

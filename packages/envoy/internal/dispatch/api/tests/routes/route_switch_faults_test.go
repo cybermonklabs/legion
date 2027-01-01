@@ -104,21 +104,14 @@ type faultPagedListQuery struct {
 	Issue *string `query:"issue"`
 }
 
-// faultPagedList is a list with cases that the decoder pages in the orders of the route, or that its
-// query pages in a form of its own.
 func faultPagedList() core.RouteRowForTest {
 	row := faultList()
-	paged := func(stated *core.RouteRow) {
-		stated.List = testserver.MadeUpRow().List
-		stated.Orders = []keyset.Order{{Name: "made", Columns: []keyset.Column{{SQL: "made.id", Type: keyset.Text}}}}
-		stated.OwnPage = func(query url.Values) bool { return query.Has("offset") }
-	}
-	paged(&row)
-	row.Query = faultPagedListQuery{}
+	row.Query, row.List = faultPagedListQuery{}, testserver.MadeUpRow().List
 	for name := range row.Cases {
 		changeCase(&row, name, func(stated *core.Case) {
-			paged(&stated.Entry)
-			stated.Entry.Query = faultPageQuery{}
+			stated.Entry.Query, stated.Entry.List = faultPageQuery{}, row.List
+			stated.Entry.Orders = []keyset.Order{{Name: "of_" + name, Columns: []keyset.Column{{SQL: "made.id", Type: keyset.Text}}}}
+			stated.Entry.OwnPage = func(query url.Values) bool { return query.Has("offset") }
 		})
 	}
 	return row
@@ -215,7 +208,7 @@ func TestTheServerStartsWithNoRouteWhoseCasesAreInDoubt(t *testing.T) {
 	requireCaseFaults(t, []caseFault{
 		{name: "the writes as they are", row: faultPosts},
 		{name: "the reads as they are", row: faultList},
-		{name: "a list paged in the orders that the route states", row: faultPagedList},
+		{name: "a list paged in another order for each case", row: faultPagedList},
 		{name: "an entry equal to the row of its old address", row: faultPosts, beside: []core.RouteRowForTest{faultPosts().Cases["vote"].Entry}},
 		{name: "an entry whose old address takes a list in its query", row: faultList, beside: []core.RouteRowForTest{faultList().Cases["all"].Entry}},
 		{name: "an entry whose old address takes a body of several kinds", row: faultStates, beside: []core.RouteRowForTest{faultStates().Cases["state"].Entry}},

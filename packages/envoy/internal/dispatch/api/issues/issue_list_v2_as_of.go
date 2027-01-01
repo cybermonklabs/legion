@@ -118,12 +118,12 @@ func issueListV2AtCutQuery(k issueListV2AtCutKey) string {
 		` + issueListFiltersV2AtCut + `
 		  and (` + keys + `::text[] is null or i.key = any(` + keys + `))
 	), fetched as materialized (
-		select i.key, i.status, i.rank, i.created_at, ` + k.order.place() + ` as place
+		select i.key, i.status, i.rank, i.created_at
 		from matched i` + behind + `
 		order by ` + k.order.terms() + `
 		limit ` + fetch + ` offset ` + offset + `
 	), page as (
-		select i.key, i.place from fetched i
+		select i.key, ` + k.order.place() + ` as place from fetched i
 		order by ` + k.order.terms() + `
 		limit greatest(` + fetch + `::bigint - 1, 0)
 	), listed as (

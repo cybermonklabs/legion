@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
@@ -143,36 +144,126 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/words",
 }
 
-func declaredLists(t *testing.T) map[string]core.ApiRouteForTest {
+type declaredList struct {
+	address string
+	route   core.ApiRouteForTest
+}
+
+func declaredLists(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
 	t.Helper()
-	lists := map[string]core.ApiRouteForTest{}
-	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method != http.MethodGet || route.Query == nil || !route.Decoded() {
-			continue
+	lists := map[string]declaredList{}
+	add := func(name, address string, route core.ApiRouteForTest) {
+		if route.Query == nil || !route.Decoded() {
+			return
 		}
 		query, err := core.CompileV2Query(route.Query)
 		if err != nil {
-			t.Fatalf("GET %s: %v", route.Pattern, err)
+			t.Fatalf("GET %s: %v", name, err)
 		}
 		if _, pages := query.Field("limit"); pages {
-			lists[route.Pattern] = route
+			lists[name] = declaredList{address: address, route: route}
+		}
+	}
+	for _, route := range served {
+		if route.Method != http.MethodGet {
+			continue
+		}
+		if !route.HasCases() {
+			add(route.Pattern, route.Pattern, route)
+			continue
+		}
+		for _, entry := range route.Entries {
+			add(route.Pattern+" "+entry.Name, route.Pattern, entry.Route)
 		}
 	}
 	return lists
 }
 
-func namesOfNoList(named []string, lists map[string]core.ApiRouteForTest, ended map[string]string) []string {
-	return slices.DeleteFunc(slices.Clone(named), func(pattern string) bool {
-		_, declared := lists[pattern]
-		_, over := ended[http.MethodGet+" "+pattern]
-		return declared || over
+func namesOfNoList(named []string, lists map[string]declaredList, ended map[string]string) []string {
+	held := map[string]bool{}
+	for name, list := range lists {
+		held[name], held[list.address] = true, true
+	}
+	return slices.DeleteFunc(slices.Clone(named), func(name string) bool {
+		_, over := ended[http.MethodGet+" "+name]
+		return held[name] || over
 	})
+}
+
+func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone []string, fixtures map[string]func(t *testing.T) pagedList) []string {
+	t.Helper()
+	var faults []string
+	for _, name := range slices.Sorted(maps.Keys(lists)) {
+		list := lists[name]
+		listed := slices.Contains(offsetAlone, name) || slices.Contains(offsetAlone, list.address)
+		_, fixture := fixtures[name]
+		switch ordered := len(list.route.Orders) > 0; {
+		case !ordered && !listed:
+			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
+		case ordered && listed:
+			faults = append(faults, fmt.Sprintf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", name))
+		case ordered && !fixture:
+			faults = append(faults, fmt.Sprintf("GET %s declares its orders and has no fixture in pagedLists", name))
+		}
+	}
+	return faults
+}
+
+// TestEachCaseOfAnAddressIsAListOfItsOwn is the control of declaredLists on an address with two cases, of
+// which one declares its orders: each case is named, and is asked for its orders and its fixture by itself.
+func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
+	t.Parallel()
+	made := func(pattern string) core.RouteRowForTest {
+		row := testserver.MadeUpRow()
+		row.Pattern, row.Versions, row.Query = pattern, core.OnlyV2ForAPI, struct{ core.PageQueryForTest }{}
+		return row
+	}
+	paged := made("/projects/{key}/made-up-list")
+	paged.Query = struct {
+		core.PageQueryForTest
+		PageToken *string        `query:"page_token"`
+		Sort      core.QuerySort `query:"sort" enum:"moved,made" default:"made"`
+	}{}
+	paged.Orders = []keyset.Order{
+		{Name: "moved", Columns: []keyset.Column{{SQL: "made.moved_at", Type: keyset.Time}, {SQL: "made.id", Type: keyset.Text}}},
+		{Name: "made", Fixed: true, Columns: []keyset.Column{{SQL: "made.id", Type: keyset.Text}}},
+	}
+	row := made("/made-up-things")
+	row.Handler, row.By = nil, core.CaseChoice{Sent: []string{"project"}, None: "all"}
+	row.Cases = core.Cases{"all": {Entry: made("/made-up-list")}, "project": {Entry: paged, Path: map[string]string{"key": "project"}}}
+	lists := declaredLists(t, requestkit.MountRowForTest(row))
+	const address, all, project = "/api/v2/made-up-things", "/api/v2/made-up-things all", "/api/v2/made-up-things project"
+	if got, want := slices.Sorted(maps.Keys(lists)), []string{all, project}; !slices.Equal(got, want) {
+		t.Fatalf("the lists of an address with two cases are %q, want %q", got, want)
+	}
+	if !defaultOrderIsFixed(t, lists[project].route) {
+		t.Errorf("the order of %s without a sort is not the one that its entry names", project)
+	}
+	fixtures := map[string]func(t *testing.T) pagedList{project: nil}
+	for _, control := range []struct {
+		name        string
+		offsetAlone []string
+		fixtures    map[string]func(t *testing.T) pagedList
+		want        []string
+	}{
+		{"with a fixture for the case that is paged, and the other named", []string{all}, fixtures, nil},
+		{"with the case that is paged without a fixture", []string{all}, nil, []string{"GET " + project + " declares its orders and has no fixture in pagedLists"}},
+		{"with the other case unnamed", nil, fixtures, []string{"GET " + all + " takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists"}},
+		{"with the address named for both", []string{address}, fixtures, []string{"GET " + project + " declares its orders: remove it from listsPagedByOffsetAlone"}},
+	} {
+		if got := declaredListFaults(t, lists, control.offsetAlone, control.fixtures); !slices.Equal(got, control.want) {
+			t.Errorf("%s the faults are %q, want %q", control.name, got, control.want)
+		}
+	}
+	if got := namesOfNoList([]string{address, all, address + " issue"}, lists, nil); !slices.Equal(got, []string{address + " issue"}) {
+		t.Errorf("the names of no list are %q, want the case that the address has not", got)
+	}
 }
 
 func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 	t.Parallel()
 	named := []string{"/api/v2/paints", "/api/v2/brushes", "/api/v2/brushs", "/api/v2/frames"}
-	lists := map[string]core.ApiRouteForTest{"/api/v2/paints": {}}
+	lists := map[string]declaredList{"/api/v2/paints": {address: "/api/v2/paints"}}
 	ended := map[string]string{"GET /api/v2/brushes": routes.NoSuccessor, "POST /api/v2/frames": routes.NoSuccessor}
 	if got, want := namesOfNoList(named, lists, ended), []string{"/api/v2/brushs", "/api/v2/frames"}; !slices.Equal(got, want) {
 		t.Errorf("the names of no list are %q, want %q: a name passes where it is a list or its GET ended", got, want)
@@ -202,7 +293,8 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 }
 
 // TestEachDeclaredListIsReadWholeByItsNextPages holds each list of /api/v2, which is each GET whose
-// decoded query declares limit. A list that declares its orders is read in each of them, forwards and
+// decoded query declares limit, and each case of an address with cases, named by the address and the
+// case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
 // backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
 // change between two pages (pageFaults). It offers an order that no change moves, and is read in such
 // an order where the query names none.
@@ -212,7 +304,7 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 // stay there, where routes/v2/ended says that its route ended.
 func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	t.Parallel()
-	lists := declaredLists(t)
+	lists := declaredLists(t, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})))
 	for name, named := range map[string][]string{
 		"listsPagedByOffsetAlone": listsPagedByOffsetAlone, "listsWithoutAFixedOrder": slices.Collect(maps.Keys(listsWithoutAFixedOrder)),
 		"listsWithACursorOfTheirOwn": listsWithACursorOfTheirOwn, "listsWhoseDefaultOrderMoves": listsWhoseDefaultOrderMoves,
@@ -226,21 +318,13 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			t.Errorf("%s names GET %s, which is no list of /api/v2: remove it", name, pattern)
 		}
 	}
-	for _, pattern := range slices.Sorted(maps.Keys(lists)) {
-		route := lists[pattern]
-		offsetAlone := slices.Contains(listsPagedByOffsetAlone, pattern)
-		if len(route.Orders) == 0 {
-			if !offsetAlone {
-				t.Errorf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", pattern)
-			}
-			continue
-		}
-		if offsetAlone {
-			t.Errorf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", pattern)
-		}
-		open, fixture := pagedLists[pattern]
-		if !fixture {
-			t.Errorf("GET %s declares its orders and has no fixture in pagedLists", pattern)
+	for _, fault := range declaredListFaults(t, lists, listsPagedByOffsetAlone, pagedLists) {
+		t.Error(fault)
+	}
+	for _, name := range slices.Sorted(maps.Keys(lists)) {
+		route := lists[name].route
+		open, fixture := pagedLists[name]
+		if len(route.Orders) == 0 || !fixture {
 			continue
 		}
 		fixed := 0
@@ -249,22 +333,22 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 				fixed++
 			}
 		}
-		if reason := listsWithoutAFixedOrder[pattern]; (reason != "") != (fixed == 0) {
-			t.Errorf("GET %s declares %d fixed orders, and the reason listsWithoutAFixedOrder gives for none is %q", pattern, fixed, reason)
+		if reason := listsWithoutAFixedOrder[name]; (reason != "") != (fixed == 0) {
+			t.Errorf("GET %s declares %d fixed orders, and the reason listsWithoutAFixedOrder gives for none is %q", name, fixed, reason)
 		}
-		if moves := slices.Contains(listsWhoseDefaultOrderMoves, pattern); moves == defaultOrderIsFixed(t, route) {
-			t.Errorf("GET %s: the order of a query that names none is fixed: %t, and listsWhoseDefaultOrderMoves names it: %t", pattern, !moves, moves)
+		if moves := slices.Contains(listsWhoseDefaultOrderMoves, name); moves == defaultOrderIsFixed(t, route) {
+			t.Errorf("GET %s: the order of a query that names none is fixed: %t, and listsWhoseDefaultOrderMoves names it: %t", name, !moves, moves)
 		}
-		if own := slices.Contains(listsWithACursorOfTheirOwn, pattern); own != (route.OwnPage != nil) {
-			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", pattern, route.OwnPage != nil, own)
+		if own := slices.Contains(listsWithACursorOfTheirOwn, name); own != (route.OwnPage != nil) {
+			t.Errorf("GET %s reads a page of its own: %t, and listsWithACursorOfTheirOwn names it: %t", name, route.OwnPage != nil, own)
 		}
-		t.Run(pattern, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
 				for _, sort := range []string{order.Name, "-" + order.Name} {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
-						t.Errorf("GET %s, sort=%s: %s", pattern, sort, fault)
+						t.Errorf("GET %s, sort=%s: %s", name, sort, fault)
 					}
 				}
 			}
