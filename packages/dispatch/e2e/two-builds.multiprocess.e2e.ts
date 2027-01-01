@@ -486,6 +486,17 @@ const agentImagesChunk = /^\/assets\/agent-images-[A-Za-z0-9_-]+\.js$/;
 
 const membersChunk = /^\/assets\/MembersSection-[A-Za-z0-9_-]+\.js$/;
 
+async function withEarlierReleaseAnswerCard(context: BrowserContext, login: string): Promise<void> {
+  await context.addInitScript(
+    ({ key }) => {
+      try {
+        window.localStorage.setItem(key, "on");
+      } catch {}
+    },
+    { key: `dispatch.search.answer-card:${login.toLowerCase()}` }
+  );
+}
+
 async function asAdministrator(context: BrowserContext): Promise<void> {
   await context.route("**/api/v2/me", (route) =>
     route.fulfill({
@@ -1276,6 +1287,7 @@ async function walk(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: pageProcess }]);
   await signIn(context, "alice");
+  await withEarlierReleaseAnswerCard(context, "alice");
   await asAdministrator(context);
   const offOriginRum = new Set<string>();
   await context.route(
@@ -1680,6 +1692,7 @@ async function roll(
   const context = await browser.newContext();
   await context.addCookies([{ name: processPinCookie, url: baseUrl, value: outgoing }]);
   await signIn(context, "alice");
+  await withEarlierReleaseAnswerCard(context, "alice");
   await asAdministrator(context);
   const page = await context.newPage();
   const watched = watchReads(page, from.dist);
