@@ -29,6 +29,16 @@ type WrittenReadBack struct {
 	schema   Schema
 }
 
+// ReadingOf is what r read of markdown, and the zero value where it read another text or none. The
+// caller must know that the text read back as its document, as each one that ParseWritten answers
+// does.
+func (r WrittenReadBack) ReadingOf(markdown string) TextReading {
+	if r.Tree == nil || r.refused != nil || r.Markdown != markdown {
+		return TextReading{}
+	}
+	return r.reading
+}
+
 func ReadBack(doc *Node) (*Node, error) {
 	return readBack(doc, maxSpanCells, nil)
 }
