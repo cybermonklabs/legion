@@ -1775,14 +1775,14 @@ The push sender, the embedding queue and the search upkeep each use two for thei
 
 ## HNSW heap freezing
 
-Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
+Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled except on the partitions of `meaning_vectors`.
 The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
 
 Its fixed hourly ticker starts at boot in a process with `worker`, under the normal `hnsw-freeze` duty lease.
 Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
 A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
-It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
+It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction, except on the partitions of `meaning_vectors`, which it freezes together with their indexes (below).
 The login must own the table or have `MAINTAIN` on it.
 
 The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze <process id>` and holds no shared request connection.
@@ -1801,7 +1801,7 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap that is no partition of `meaning_vectors` gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
 `lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
 It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
@@ -1811,11 +1811,22 @@ The actual catalog value is still read and logged.
 The notice handler matches the exact heap, never its separate TOAST summary.
 When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome` set to `error` and the shutdown's `context canceled`, and the inventory below still follows them.
 
-The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
+The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after these table attempts.
 It includes `threshold` and `tables`.
 `tables` is a JSON string of `{"table":"schema.table","age":N}` entries sampled before vacuum.
-That inventory includes below-threshold heaps, deduplicates multiple indexes and is `[]` when empty.
+That inventory includes below-threshold heaps and the partitions of `meaning_vectors`, deduplicates multiple indexes and is `[]` when empty.
 Below-threshold heaps get no run line.
+
+After the freezes, the same pass vacuums partitions of `meaning_vectors` with their indexes, on the same connection and one after the other.
+It takes each partition that holds 150 dead rows or more and on which no VACUUM has ended for 20 hours.
+It also takes each partition for which the statistics hold no VACUUM at all, because a crash of the database takes the count of dead rows away with them.
+It freezes each of these partitions whose age is above the threshold, by adding `FREEZE` to the command below.
+A freeze without the indexes would leave the dead entries in the graphs, and PostgreSQL's statistics would no longer count them.
+It begins with the partition that PostgreSQL's catalog (`pg_class.relpages`) holds as the smallest, so a deploy that cuts a long vacuum off costs no other partition its own.
+The largest partition does not depend on this step, because its `autovacuum_vacuum_scale_factor` of 5% starts PostgreSQL's own autovacuum.
+The command is `VACUUM (INDEX_CLEANUP ON, SKIP_LOCKED, PARALLEL 0, PROCESS_TOAST FALSE, VERBOSE)`, with the cost settings of an autovacuum.
+A partition that another session holds locked waits for a later pass.
+Each vacuum gets a `dispatch: meaning graph vacuum` line with `table`, `dead_rows`, `freeze`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `verbose` and, when it is done, `index_scans`.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.

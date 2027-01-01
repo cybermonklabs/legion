@@ -1231,10 +1231,16 @@ Before you drop the message tables:
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
 In one measurement with `hnsw.ef_search = 10` and no iterative scan, a walk gave no row at all once the 10 nearest rows were deleted, until a vacuum.
 A dense group of dead entries with no live one among them traps the walk, because their neighbour lists point at each other.
-On a seeded partition of 149,457 windows, whose graph was built at `m = 48`, 110 deleted copies near the queries left the top-100 recall at 0.99 or more, 150 left it at 0.01 or less, and four deletes of 50 near one topic did the same.
+On a seeded partition of 149,457 windows, whose graph was built at `m = 48`, 110 deleted copies near the queries left the top-100 recall at 0.99 or more, 150 left it at 0.01 or less, and four deletes of 50 near one topic did the same (`dispatch://INFRA-8556/artifact/dead-graph-entries-recall-2026-12-19-md`, "measure8").
 Raising `hnsw.max_scan_tuples` to 200,000 and `hnsw.scan_mem_multiplier` to 20 did not help; re-embeds that left each dead entry beside its live successor cost no recall.
 So each partition sets `vacuum_index_cleanup = on`, because by default a vacuum skips a table's indexes where dead rows stand on fewer than 2% of its pages.
-The partition pass sets it on each partition that lacks it, so a value that someone else sets does not last.
+Each also sets `autovacuum_vacuum_scale_factor = 0.05`, because at PostgreSQL's default of 20% dead rows the vacuums of the largest partition can come more than a day apart (`dispatch://INFRA-8556/artifact/meaning-vector-vacuum-test-md`).
+The partition pass sets both on each partition that lacks one of them, so a value that someone else sets does not last.
+In a smaller partition 5% of the rows can take weeks to die, and 150 of them are enough for a trap.
+So the hourly HNSW freeze pass also vacuums each partition that holds 150 dead rows or more and has had no vacuum for 20 hours, and it freezes a partition only together with its graphs (`hnswfreeze/clean.go`).
+It also vacuums a partition for which the statistics hold no vacuum, because a crash of the database takes the count of dead rows away too.
+The reads that wait for the open transactions of all clients pass over a VACUUM and a concurrent index build (`store.WritingClientBackend`), so one that runs for an hour holds back no search at a past time.
+PostgreSQL does not cancel that VACUUM for another session's lock: a step of the partition pass that meets it gives up, and a later pass goes on.
 Until a vacuum's index pass, such a group of deletes costs every reader alike the meaning hits near its topic, because no part of the server rebuilds a valid graph.
 
 A row hidden from a reader must change no count and no rank that reader sees.
