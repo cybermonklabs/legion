@@ -27,5 +27,5 @@
     "packages/envoy/internal/dispatch/api/search/searchkit/BUILD.bazel"
   ],
   "patches": ["diffs/build.diff"],
-  "patches_base": "f1febbd3e5ecfe519dea42080f12d9b7a569020d"
+  "patches_base": "5cd237ef6fb3a82fda81fcb9be22ebc45c8e38f3"
 }

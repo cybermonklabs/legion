@@ -294,6 +294,7 @@ Dispatch's tests of BM25 run against 1.5.1.
 Do not stem operator-query lexemes twice: the English stemmer can turn `univers` into `univ`.
 Deleted comments and messages need their own delete-mark check because the keyword worker runs after the delete commits, and an empty vector can still match a query of exclusions.
 On a database that ranks with BM25, the newest-items read of a conditions-only search of the present goes through the btree index, where it can stop at its limit before it has tested every matching row for visibility.
+For every kind but issues it tests `updated_since` on `written_at` as well, so that it reads no item from before that time: an issue's date is that of its last update, which no index of `search_items` holds.
 Where the search names an author who wrote few of the newest items, it goes through `search_items_author`, which holds each author's items in the order of time, so that it passes no newer item of another author.
 The BM25 read, the capped count where one is sent and the page statement share a repeatable-read snapshot so a concurrent write cannot give them different views of the corpus.
 
@@ -380,6 +381,8 @@ The keyword-history fill's lease-pool reservations keep a batch from waiting beh
 
 A row of `search_text_versions` stores when its version stopped holding (`ended_at`), so that a search at a past time does not look for a newer version of each text that it finds.
 Write that table only in a transaction that holds the row of `search_text_versions_fill` for update: the trigger that writes the ends does not see a version that another transaction has not committed, and would leave two versions of one text open.
+A message can become the comment with its id: the rows of both kinds with that id are then the versions of one text, and the trigger ends them together.
+An end never moves later, so a second trigger keeps the stored end where a write would set a later one, as the fill's write of the ends does for such a text, because it reads one kind at a time.
 The fill writes the ends of the rows stored before the column in batches, and then sets `ends_written`; until then a search looks for the newer version.
 That fill rests after each batch until the cluster's write-ahead log is back at `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND`, because a row that leaves its page writes each of its words to the word index again.
 After a batch that gave way or ran out of its time, the rest does not count the log that the batch wrote.
@@ -620,7 +623,7 @@ Nor is a search of a bare run ID, one number of at least 10 digits with no kind 
 A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
 An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
 The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so that test adds no statement of its own; its time counts in the request's access time.
-Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
+Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them, and whose time counts in the request's access time too: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.
@@ -651,6 +654,7 @@ Measurements of the meaning statements of 16 searches that name a project, at 4 
 The count of a search by an author takes the 16 MB as well, with a custom plan, so that PostgreSQL meets the author's index (`search_items_author`) with the words' index before it reads a row.
 Its author condition has a second half that no item meets (`searchNobodysItem`), because PostgreSQL serves such a condition by bitmaps alone.
 That half tests the author alone, so that the bitmap still meets the words' index, which tests the kind.
+With `updated_since`, the count tests `written_at` of every kind but issues beside the date it already tests, so that PostgreSQL meets the author's index with those dates as well before it reads a row: 0.15 s against 3.3 s for the items of one hour and a half of an author with 279,000.
 The planner takes every author to use a word as often as everyone does, so for a very common word it could otherwise scan the author's index by itself, and then read all of the author's items where that author hardly uses the word: 1.1 s for 119,000 items, against 0.05 s.
 Turning index scans off for the whole count instead doubled its time for a reader of few projects, because each row's access test looks rows up by key; `search_author_words` reads one table, so it does turn them off.
 On a test database of 1.19 million generated items, that took the count of one author's comments with a common word from 9,956 heap pages to 1,037, and the count of four common words by an author with few items from 11.8 s to 0.14 s.

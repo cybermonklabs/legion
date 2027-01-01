@@ -73,21 +73,27 @@ func searchBM25FiltersOf(projects searchProjectScope, p searchBM25Params, vector
 	return searchBM25FiltersBy(searchBM25OwnerFilterOf(projects, searchParam(p.viewer), kinds...), p, vector)
 }
 
+const searchBM25Dated = `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
+
 func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string {
-	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
 	filter := `
      and ` + owner + `
      and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
-     and ` + searchBM25AuthorFilter(p) + `
+     and ` + searchBM25AuthorFilter(p) + searchBM25WrittenIn(p, searchBM25Dated)
+	if vector != "" {
+		filter += "\n     and " + searchBM25Condition(p, vector)
+	}
+	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+}
+
+func searchBM25WrittenIn(p searchBM25Params, written string) string {
+	filter := `
      and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
 	if p.until != 0 {
 		filter += `
      and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
 	}
-	if vector != "" {
-		filter += "\n     and " + searchBM25Condition(p, vector)
-	}
-	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	return filter
 }
 
 func searchBM25Condition(p searchBM25Params, vector string) string {
@@ -249,7 +255,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
-		lists = append(lists, searchBM25NewestSQL(kinds, label, filters,
+		lists = append(lists, searchBM25NewestSQL(p, kinds, label, filters,
 			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))))
 	}
 	if len(lists) == 0 {

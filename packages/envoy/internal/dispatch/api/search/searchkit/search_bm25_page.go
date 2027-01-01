@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func searchBM25NewestSQL(kinds SearchKinds, label, filters, commentFilters string) string {
+func searchBM25NewestSQL(p searchBM25Params, kinds SearchKinds, label, filters, commentFilters string) string {
 	var reads []string
 	for index, kind := range SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
@@ -18,6 +18,9 @@ func searchBM25NewestSQL(kinds SearchKinds, label, filters, commentFilters strin
 		kindFilters := filters
 		if kind == "comment" {
 			kindFilters = commentFilters
+		}
+		if kind != "issue" {
+			kindFilters += searchBM25WrittenIn(p, "s.written_at")
 		}
 		reads = append(reads, fmt.Sprintf(`(select %[1]s as list, s.kind, s.id, s.written_at, null::float8 as first, null::float8 as second
    from search_items s
