@@ -7,29 +7,47 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+// retiredRowsLine is logged once a boot's retirement deletes any outbox row, with the count of
+// each delete, so the log shows what an earlier daemon had queued that no one is sent.
+const retiredRowsLine = "deleted obsolete outbox rows at boot"
+
+type retiredCount struct {
+	name string
+	rows int64
+}
+
 func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
+	var deleted []retiredCount
 	err := TransactScoped(ctx, s.pool, "retire obsolete work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		deleted = deleted[:0]
+		counted := func(name string) func(pgconn.CommandTag) error {
+			return func(tag pgconn.CommandTag) error {
+				deleted = append(deleted, retiredCount{name: name, rows: tag.RowsAffected()})
+				return nil
+			}
+		}
 		var batch pgx.Batch
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice')
-			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project)
+			and payload->>'kind' in ('workspace-kept', 'workspace-taken', 'workspace-no-reader')`, project).Exec(counted("workspace_notices"))
 		batch.Queue(`delete from outbox where project = upper($1) and kind = 'role_message'
-			and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project)
+			and payload->>'body' like 'The daemon did not close this issue''s pod. Its workspace holds work that no branch or tag on origin holds.%'`, project).Exec(counted("unpushed_work_messages"))
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
-				or payload->>'reason' like '%The last read of its workspace%')`, project)
+				or payload->>'reason' like '%The last read of its workspace%')`, project).Exec(counted("workspace_wait_notices"))
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'update-stalled'
 			and (payload->>'reason' like 'The bound of the update round is past. The claims of the issue record two pods.%'
-				or payload->>'reason' like 'The bound of the update round is past. The pod replacement waits for a role''s machine%')`, project)
+				or payload->>'reason' like 'The bound of the update round is past. The pod replacement waits for a role''s machine%')`, project).Exec(counted("two_pod_and_busy_stall_notices"))
 		batch.Queue(queueSandboxCheckCloses, project)
-		batch.Queue(retireSandboxCheckBundles, project)
+		batch.Queue(retireSandboxCheckBundles, project).Exec(counted("issue_bundles"))
 		batch.Queue(`update pod_holds set ended = true
 			where project = lower($1) and not ended and reason in (
 				'unpushed_work', 'workspace_unread', 'workspace_no_reader',
@@ -51,6 +69,13 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string) er
 	})
 	if err != nil {
 		return fmt.Errorf("retire %s's obsolete work at boot: %w", project, err)
+	}
+	args, total := []any{"project", project}, int64(0)
+	for _, d := range deleted {
+		args, total = append(args, d.name, d.rows), total+d.rows
+	}
+	if total > 0 {
+		s.pool.logger().InfoContext(ctx, retiredRowsLine, args...)
 	}
 	s.queueMergeReadUpgradeQuestions(ctx, strings.ToUpper(project))
 	return nil
