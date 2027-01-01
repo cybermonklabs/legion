@@ -172,12 +172,17 @@ const sightAgentTitleKind = "an agent's title"
 
 var (
 	sightAgentTitleField = regexp.MustCompile(`(^|\.)origin\.session_title$|^(agents|followers)\[\]\.title$`)
-	sightClaimTitle      = regexp.MustCompile(`session \S+ \([^)]*planted\w+\) claimed`)
+	// sightNamedAgentTitle is the words that name an agent by its id, which may be blank, and its
+	// title: in a refused claim, and in why a delivery to the agent failed.
+	sightNamedAgentTitle = regexp.MustCompile(`session \S* \([^)]*planted\w+\) (claimed|does not advertise)`)
+	sightDeliveryError   = regexp.MustCompile(`(^|\.)deliveries\[\]\.(error|resolve_error)$`)
+	// sightSessionTitle is the whole of a session title that a hidden agent carried when it acted.
+	sightSessionTitle = regexp.MustCompile(`"An agent at work planted\w+"`)
 )
 
 // sightIsAgentTitle says whether a row shows an agent's title: an origin's session_title, the title
-// in a list of agents, collaborators or followers, or the words of a refused claim, which name the
-// agent that holds the issue with its title.
+// in a list of agents, collaborators or followers, the title of the session that an event's payload
+// names, or the words of a refused claim or of a failed delivery, which name the agent with its title.
 func sightIsAgentTitle(route, field, evidence string) bool {
 	if strings.HasPrefix(field, "(") {
 		_, field, _ = strings.Cut(field, ") ")
@@ -188,7 +193,11 @@ func sightIsAgentTitle(route, field, evidence string) bool {
 	case field == "items[].title":
 		return strings.HasSuffix(route, "/collaborators")
 	case field == "error" || field == "detail":
-		return strings.HasSuffix(route, "/claim") && sightClaimTitle.MatchString(evidence)
+		return strings.HasSuffix(route, "/claim") && sightNamedAgentTitle.MatchString(evidence)
+	case sightDeliveryError.MatchString(field):
+		return sightNamedAgentTitle.MatchString(evidence)
+	case strings.HasSuffix(field, "payload.title"):
+		return strings.HasSuffix(route, "/events") && sightSessionTitle.MatchString(evidence)
 	}
 	return false
 }
@@ -230,7 +239,8 @@ func (world sightWorld) letsLimited(route, field, evidence string) bool {
 		return slices.Contains(sightLimitedSourceless, route)
 	}
 	_, target, _ := strings.Cut(evidence, "\t")
-	return strings.HasPrefix(field, "(tells) status 403, not ") && (strings.Contains(target, "session-of-") || sightID.MatchString(target))
+	typed := strings.Contains(target, "session-of-") || strings.Contains(target, sightAskedByOutsider) || sightID.MatchString(target)
+	return strings.HasPrefix(field, "(tells) status 403, not ") && typed
 }
 
 // admitLimited gives the readers of the world where no project is private: the limited member
