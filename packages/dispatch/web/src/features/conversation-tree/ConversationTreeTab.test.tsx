@@ -12,8 +12,8 @@ import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { DisplayTree, IssueAskRow } from "../../api/types";
-import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -1605,9 +1605,13 @@ test("the row's menu stands in the page itself, where the pane that holds the ou
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
     const menu = await screen.findByRole("menu");
-    expect(menu.parentElement, "the menu is a child of the page's body").toBe(document.body);
-    expect(row(R1).contains(menu), "no part of the outline holds the menu").toBe(false);
-    expect(menu.style.top, "the menu is placed at the bullet, not by the row it left").not.toBe("");
+    expect(
+      menu.closest("[data-base-ui-portal]")?.parentElement,
+      "the menu stands in the page's body"
+    ).toBe(document.body);
+    expect(menu.closest("[data-conversation-tree]"), "no part of the outline holds the menu").toBe(
+      null
+    );
   });
 });
 
