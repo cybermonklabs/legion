@@ -2,6 +2,7 @@ package contracts
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 )
 
@@ -45,15 +46,13 @@ func DispatchSecondIssueField(kind string) string {
 	return ""
 }
 
-var resultFields = []string{"issue", "verdict", "role", "commit_sha", "reason"}
+var resultMembersThatStay = []string{"result_id", "supersedes", "check_issue", "check_artifact_id", "check_block_id", "check_version", "when"}
 
-// HideDispatchResult takes out of the payload of a result event what tells of the result, for a reader who sees the check and not
-// the result. It keeps the check and the ids of results: Legion's daemon refuses a retraction that names no result, and every route
-// answers for such an id as for one that never existed. It reports a change.
+// HideDispatchResult leaves in the payload of a result event the check and the ids of results, for a reader who sees the check and not
+// the result. The ids stay since Legion's daemon refuses a retraction that names no result, and every route answers for such an id as for
+// one that never existed. Every other member goes, so one that a payload gains later is withheld until it is named above. It reports a change.
 func HideDispatchResult(payload map[string]json.RawMessage) bool {
 	before := len(payload)
-	for _, field := range resultFields {
-		delete(payload, field)
-	}
+	maps.DeleteFunc(payload, func(member string, _ json.RawMessage) bool { return !slices.Contains(resultMembersThatStay, member) })
 	return len(payload) != before
 }
