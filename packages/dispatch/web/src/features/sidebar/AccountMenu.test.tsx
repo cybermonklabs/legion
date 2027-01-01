@@ -96,6 +96,23 @@ test.each([
   }
 );
 
+test("a second key after Escape decides where the menu opens, also when both wait for its code", async () => {
+  const code = Promise.withResolvers<typeof actions>();
+  spyOn(loader, "importAccountActions").mockReturnValue(code.promise);
+  render(<Menu onSignOut={jest.fn()} />);
+  const user = userEvent.setup();
+  const opener = screen.getByRole("button", { name: "Dispatch" });
+  act(() => opener.focus());
+  await user.keyboard("{ArrowDown}{Escape}");
+  expect(opener).not.toHaveAttribute("aria-busy");
+  await user.keyboard("{ArrowUp}");
+  expect(opener).toHaveAttribute("aria-busy", "true");
+
+  await act(async () => code.resolve(actions));
+  const signOut = await screen.findByRole("menuitem", { name: "Sign out" });
+  await waitFor(() => expect(document.activeElement).toBe(signOut));
+});
+
 test("in the open menu, End, Home and a typed letter move between the items", async () => {
   render(<Menu onSignOut={() => {}} />);
   await pressDispatch();

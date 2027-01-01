@@ -14,29 +14,41 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type FactReads map[record.LaunchKey]record.LaunchRead
 
 type FactPendingFinals map[record.LaunchKey]bool
 
-type FactSkippedReads map[record.LaunchKey]bool
+type FactAgents func(context.Context) ([]claim.Token, error)
+
+// FactTotals gives an event observations at Boundary and lets it register for
+// later observations. A nil observation asks it to check for that launch's
+// final totals when they are kept.
+type FactTotals struct {
+	Boundary      time.Time
+	Snapshot      func() (FactReads, FactPendingFinals)
+	ReadingLaunch func(claim.Token) uint64
+	AfterRead     func(record.LaunchKey, func(context.Context, *record.LaunchRead))
+}
 
 type appliedFact struct {
-	fact    intake.Fact
-	reads   FactReads
-	pending FactPendingFinals
-	skipped FactSkippedReads
+	fact     intake.Fact
+	pool     store.TxPool
+	totals   *FactTotals
+	boundary time.Time
 }
 
 type appliedFactKey struct{}
 
-func withAppliedFact(ctx context.Context, fact intake.Fact, reads FactReads, pending FactPendingFinals, skipped FactSkippedReads) context.Context {
-	return context.WithValue(ctx, appliedFactKey{}, appliedFact{fact: fact, reads: reads, pending: pending, skipped: skipped})
+func withAppliedFact(ctx context.Context, fact intake.Fact, pool store.TxPool, totals *FactTotals, boundary time.Time) context.Context {
+	return context.WithValue(ctx, appliedFactKey{}, appliedFact{fact: fact, pool: pool, totals: totals, boundary: boundary})
 }
 
 func appliedFactOf(ctx context.Context) (appliedFact, bool) {
@@ -47,41 +59,28 @@ func appliedFactOf(ctx context.Context) (appliedFact, bool) {
 var _ intake.Reader = (*Engine)(nil)
 
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	boundary := e.now()
 	switch fact.(type) {
-	case intake.ClaimLaunched, intake.DispatchCheckState:
-		return withAppliedFact(ctx, fact, nil, nil, nil)
+	case intake.ChildArchitectStopped, intake.ClaimLaunched, intake.DispatchCheckState:
+		return withAppliedFact(ctx, fact, pool, nil, boundary)
 	}
-	var reads FactReads
-	var pending FactPendingFinals
-	var skipped FactSkippedReads
-	if e.cfg.ReadTotals != nil {
-		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-			issues, err := e.factIssues(ctx, tx, fact)
-			if err != nil || len(issues) == 0 {
+	issue, named := intake.IssueOf(fact)
+	if !named || e.cfg.ReadTotals == nil {
+		return withAppliedFact(ctx, fact, pool, nil, boundary)
+	}
+	sample := e.cfg.ReadTotals(issue, func(ctx context.Context) ([]claim.Token, error) {
+		return store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+			agents, err := e.store.StepAgentClaims(ctx, tx, issue)
+			if err != nil {
 				return nil, err
 			}
-			var all []claim.Token
-			for _, issue := range issues {
-				claims, err := e.store.StepAgentClaims(ctx, tx, issue)
-				if err != nil {
-					return nil, err
-				}
-				for _, c := range claims {
-					if !slices.Contains(all, c) {
-						all = append(all, c)
-					}
-				}
-			}
-			return withoutTaskWorkers(ctx, tx, all)
+			return withoutTaskWorkers(ctx, tx, agents)
 		})
-		switch {
-		case err != nil:
-			e.log.Warn("workflow: a fact reads no agent's calls, since the read of its issue's agents failed", "error", err)
-		case len(agents) > 0:
-			reads, pending, skipped = e.cfg.ReadTotals(ctx, agents, false)
-		}
+	})
+	if sample != nil && !sample.Boundary.IsZero() {
+		boundary = sample.Boundary
 	}
-	return withAppliedFact(ctx, fact, reads, pending, skipped)
+	return withAppliedFact(ctx, fact, pool, sample, boundary)
 }
 
 // withoutTaskWorkers drops the workers whose model the task launch record carries: a claim that
@@ -108,60 +107,69 @@ func withoutTaskWorkers(ctx context.Context, tx pgx.Tx, agents []claim.Token) ([
 	return slices.DeleteFunc(agents, func(agent claim.Token) bool { return slices.Contains(held, string(agent)) }), nil
 }
 
-func (e *Engine) factIssues(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, error) {
-	if issue, ok := intake.IssueOf(fact); ok {
-		return []string{issue}, nil
+func factTotals(ctx context.Context) (FactReads, FactPendingFinals) {
+	applied, _ := appliedFactOf(ctx)
+	if applied.totals == nil || applied.totals.Snapshot == nil {
+		return nil, nil
 	}
-	return nil, nil
+	return applied.totals.Snapshot()
 }
 
-func factReads(ctx context.Context) FactReads {
+func (e *Engine) afterModelRead(ctx context.Context, ref record.StepRef, id string, key record.LaunchKey,
+	save func(context.Context, pgx.Tx, *record.LaunchRead) (bool, error),
+) {
 	applied, _ := appliedFactOf(ctx)
-	return applied.reads
-}
-
-func factPending(ctx context.Context) FactPendingFinals {
-	applied, _ := appliedFactOf(ctx)
-	return applied.pending
-}
-
-func factSkipped(ctx context.Context) FactSkippedReads {
-	applied, _ := appliedFactOf(ctx)
-	return applied.skipped
-}
-
-func (e *Engine) readNeeded(ctx context.Context, keys []record.LaunchKey) context.Context {
-	applied, _ := appliedFactOf(ctx)
-	var agents []claim.Token
-	for _, key := range keys {
-		if !slices.Contains(agents, key.Claim) {
-			agents = append(agents, key.Claim)
-		}
+	if applied.totals == nil || applied.totals.AfterRead == nil {
+		return
 	}
-	reads, pending, _ := e.cfg.ReadTotals(ctx, agents, true)
-	merged := appliedFact{fact: applied.fact, reads: FactReads{}, pending: FactPendingFinals{}, skipped: FactSkippedReads{}}
-	maps.Copy(merged.reads, applied.reads)
-	maps.Copy(merged.reads, reads)
-	maps.Copy(merged.pending, applied.pending)
-	maps.Copy(merged.pending, pending)
-	for key := range applied.skipped {
-		if !slices.Contains(keys, key) {
-			merged.skipped[key] = true
-		}
-	}
-	return context.WithValue(ctx, appliedFactKey{}, merged)
+	pg.OnCommit(ctx, func() {
+		applied.totals.AfterRead(key, func(ctx context.Context, sample *record.LaunchRead) {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			scope := treelock.ForIssues(ref.Issue())
+			var settle bool
+			err := store.TransactScoped(ctx, applied.pool, "keep a step's model observation", scope, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				settle, err = save(ctx, tx, sample)
+				return err
+			})
+			if err != nil {
+				e.log.Warn("workflow: a step's model observation was not kept", "claim", key.Claim, "generation", key.Generation, "error", err)
+				return
+			}
+			if settle {
+				err = store.TransactScoped(ctx, applied.pool, "count a step's kept model observations", scope, func(ctx context.Context, tx pgx.Tx) error {
+					count, found, err := e.store.LateCountOfRun(ctx, tx, e.cfg.Project, ref, id, key.Claim)
+					if err != nil || !found {
+						return err
+					}
+					return e.SettleLateCount(ctx, tx, count)
+				})
+				if err != nil {
+					e.log.Warn("workflow: a step's kept observations could not be counted", "step", id, "error", err)
+				}
+			}
+		})
+	})
 }
 
-func usedRead(reads FactReads, key record.LaunchKey, launch *record.Launch) *record.LaunchRead {
+func usedRead(reads FactReads, key record.LaunchKey) *record.LaunchRead {
 	read, ok := reads[key]
 	if !ok {
 		return nil
 	}
-	if launch != nil && launch.Newest != nil && launch.Newest.Totals.Read > read.Totals.Read {
-		newest := *launch.Newest
-		return &newest
-	}
 	return &read
+}
+
+func sampledLaunchAt(reads FactReads, agent claim.Token, boundary time.Time) uint64 {
+	var generation uint64
+	for key, read := range reads {
+		if key.Claim == agent && !read.StableSince.IsZero() &&
+			!boundary.Before(read.StableSince) && !boundary.After(read.At) {
+			generation = max(generation, key.Generation)
+		}
+	}
+	return generation
 }
 
 func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.StepRef, start *record.StepRecord) error {
@@ -173,30 +181,59 @@ func (e *Engine) keepStartTotals(ctx context.Context, tx pgx.Tx, ref record.Step
 	if err != nil {
 		return err
 	}
+	applied, _ := appliedFactOf(ctx)
+	if launches.Live && applied.totals != nil {
+		prior, err := e.store.LatestModelEndBoundary(ctx, tx, ref.Issue(), agent)
+		if err != nil {
+			return err
+		}
+		if applied.boundary.Before(prior) {
+			return e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(nil))
+		}
+	}
 	key := record.LaunchKey{Claim: agent, Generation: launches.Generation}
 	var used *record.LaunchRead
+	var pending FactPendingFinals
 	if launches.Live {
-		if factSkipped(ctx)[key] {
-			return intake.NeedReads([]record.LaunchKey{key}, e.readNeeded)
-		}
-		used = usedRead(factReads(ctx), key, launches.At(key.Generation))
+		var reads FactReads
+		reads, pending = factTotals(ctx)
+		used = usedRead(reads, key)
 	}
-	if err := e.store.KeepStartTotals(ctx, tx, ref, launches.StartTotals(used)); err != nil {
+	began := launches.StartTotals(used)
+	if used == nil && began.Live && !pending[key] && applied.totals != nil && applied.totals.AfterRead != nil {
+		if err := e.store.KeepPendingStartTotals(ctx, tx, ref, began, applied.boundary); err != nil {
+			return err
+		}
+		log := stepRead{step: start.ID, issue: ref.Issue(), place: ref.Place(), startedAt: *start.StartedAt, side: "start", key: key}
+		e.afterModelRead(ctx, ref, log.step, key, func(ctx context.Context, tx pgx.Tx, read *record.LaunchRead) (bool, error) {
+			sampled := began
+			sampled.Read = read
+			kept, err := record.KeepStartRead(ctx, tx, ref, key.Claim, sampled, applied.boundary)
+			if err != nil || !kept {
+				return false, err
+			}
+			if read != nil {
+				log.read = *read
+				e.logUsedRead(ctx, log)
+			}
+			return e.keepLateStart(ctx, tx, ref, log.step, key, read)
+		})
+		return nil
+	}
+	if err := e.store.KeepStartTotals(ctx, tx, ref, began); err != nil {
 		return err
 	}
 	if used == nil {
 		return nil
-	}
-	if err := e.store.KeepRead(ctx, tx, key, *used); err != nil {
-		return err
 	}
 	e.logUsedRead(ctx, stepRead{step: start.ID, issue: ref.Issue(), place: ref.Place(), startedAt: *start.StartedAt, side: "start", key: key, read: *used})
 	return nil
 }
 
 type launchSpan struct {
-	setModel   string
-	start, end *shimwire.Totals
+	setModel              string
+	start, end            *shimwire.Totals
+	liveTotalsUnavailable bool
 }
 
 type spanRead struct {
@@ -205,7 +242,12 @@ type spanRead struct {
 	final bool
 }
 
-func spanGenerations(began record.StartTotals, now record.AgentLaunches, starting bool) []uint64 {
+func readFollows(start, end record.LaunchRead) bool {
+	return end.Totals.Read > start.Totals.Read ||
+		end.Totals.Read == start.Totals.Read && start.At.Equal(end.At) && reflect.DeepEqual(start.Totals, end.Totals)
+}
+
+func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads, pending FactPendingFinals, boundary time.Time) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
 	var generations []uint64
 	if began.Live {
 		generations = append(generations, began.Generation)
@@ -218,11 +260,7 @@ func spanGenerations(began record.StartTotals, now record.AgentLaunches, startin
 	if (now.Live || starting) && now.Generation >= began.FromZero && !slices.Contains(generations, now.Generation) {
 		generations = append(generations, now.Generation)
 	}
-	return generations
-}
-
-func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads, pending FactPendingFinals) (spans []launchSpan, used []spanRead, awaits []record.AwaitedEnd) {
-	for _, generation := range spanGenerations(began, now, starting) {
+	for _, generation := range generations {
 		key := record.LaunchKey{Claim: agent, Generation: generation}
 		launch := now.At(generation)
 		var span launchSpan
@@ -236,14 +274,13 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		var end *record.LaunchRead
 		final := false
 		liveNow := now.Live && generation == now.Generation
-		if liveNow {
-			end = usedRead(reads, key, launch)
+		end = usedRead(reads, key)
+		if end != nil && began.Live && generation == began.Generation && began.Read != nil && !readFollows(*began.Read, *end) {
+			end = nil
 		}
-		if end == nil && launch != nil && launch.Final != nil {
+		hasFinal := launch != nil && launch.Final != nil
+		if (end == nil || !liveNow) && hasFinal && launch.Final.FinalCovers(boundary) {
 			end, final = launch.Final, true
-		}
-		if end == nil && !liveNow {
-			end = usedRead(reads, key, launch)
 		}
 		var endTotals *shimwire.Totals
 		if end != nil {
@@ -252,7 +289,7 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		}
 		if endTotals != nil && (final || generation >= now.Generation) {
 			span.end = endTotals
-		} else if (!liveNow && !(starting && generation == now.Generation)) || (liveNow && pending[key]) {
+		} else if !hasFinal && ((!liveNow && !(starting && generation == now.Generation)) || (liveNow && pending[key])) {
 			awaits = append(awaits, record.AwaitedEnd{Span: len(spans), Generation: generation})
 		}
 		known := []*shimwire.Totals{endTotals, span.start}
@@ -271,21 +308,6 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		spans = append(spans, span)
 	}
 	return spans, used, awaits
-}
-
-func neededReads(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, skipped FactSkippedReads) []record.LaunchKey {
-	if len(skipped) == 0 {
-		return nil
-	}
-	var needed []record.LaunchKey
-	for _, generation := range spanGenerations(began, now, starting) {
-		key := record.LaunchKey{Claim: agent, Generation: generation}
-		launch := now.At(generation)
-		if skipped[key] && ((now.Live && generation == now.Generation) || launch == nil || launch.Final == nil) {
-			needed = append(needed, key)
-		}
-	}
-	return needed
 }
 
 func runProfile(began record.StartTotals, now record.AgentLaunches) string {
@@ -353,7 +375,7 @@ func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token
 
 func countsUnavailable(spans []launchSpan) bool {
 	return slices.ContainsFunc(spans, func(span launchSpan) bool {
-		return span.end != nil && span.end.Unavailable
+		return (span.start != nil && span.start.Unavailable) || (span.end != nil && span.end.Unavailable)
 	})
 }
 
@@ -424,6 +446,16 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	if agent == "" {
 		return nil
 	}
+	applied, hadFact := appliedFactOf(ctx)
+	boundary := applied.boundary
+	if !hadFact {
+		boundary = e.now()
+	}
+	if e.cfg.ReadTotals != nil && run.Mark == record.RunEnded && !boundary.IsZero() {
+		if err := e.store.KeepModelEndBoundary(ctx, tx, run.Ref, boundary); err != nil {
+			return err
+		}
+	}
 	if run.StartTotals == nil {
 		profile, err := e.latestProfile(ctx, tx, agent, before)
 		if profile != "" {
@@ -435,49 +467,92 @@ func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, run record.Run, bef
 	if err != nil {
 		return err
 	}
+	reads, pending := factTotals(ctx)
+	generation := sampledLaunchAt(reads, agent, boundary)
+	sampled := generation != 0
+	if !sampled && applied.totals != nil && applied.totals.ReadingLaunch != nil {
+		generation = applied.totals.ReadingLaunch(agent)
+	}
+	provisional := false
+	if generation != 0 && generation < now.Generation &&
+		(generation >= run.StartTotals.FromZero || run.StartTotals.Live && generation == run.StartTotals.Generation) {
+		now.Generation, now.Live, starting = generation, true, false
+		provisional = !sampled
+		if provisional {
+			if launch := now.At(generation); launch != nil {
+				launch.Final = nil
+			}
+			pending = maps.Clone(pending)
+			delete(pending, record.LaunchKey{Claim: agent, Generation: generation})
+		}
+	}
 	if profile := runProfile(*run.StartTotals, now); profile != "" {
 		write.Profile = &profile
 	}
 	if e.cfg.ReadTotals == nil {
 		return nil
 	}
-	if needed := neededReads(agent, *run.StartTotals, now, starting, factSkipped(ctx)); len(needed) > 0 {
-		return intake.NeedReads(needed, e.readNeeded)
-	}
-	pending := factPending(ctx)
-	if now.Live && e.cfg.FinalWriteStarted != nil {
+	if !provisional && now.Live && e.cfg.FinalWriteCovers != nil {
 		key := record.LaunchKey{Claim: agent, Generation: now.Generation}
-		if !pending[key] && e.cfg.FinalWriteStarted(key) {
+		if !pending[key] && e.cfg.FinalWriteCovers(key, boundary) {
 			refreshed := make(FactPendingFinals, len(pending)+1)
 			maps.Copy(refreshed, pending)
 			refreshed[key] = true
 			pending = refreshed
 		}
 	}
-	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, factReads(ctx), pending)
+	spans, used, awaits := stepSpans(agent, *run.StartTotals, now, starting, reads, pending, boundary)
 	setModel, answers, _ := countStep(spans)
-	if setModel != "" {
+	if setModel != "" && !provisional {
 		write.SetModel = &setModel
 	}
 	write.Answers = answers
-	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits); ok {
+	ended := endedBy(ctx, agent)
+	var startGeneration uint64
+	began := run.StartTotals
+	if run.AwaitStartRead {
+		startGeneration = began.Generation
+	}
+	var awaitRead *record.AwaitedEnd
+	key := record.LaunchKey{Claim: agent, Generation: now.Generation}
+	last := slices.IndexFunc(awaits, func(end record.AwaitedEnd) bool { return end.Generation == now.Generation })
+	if applied.totals != nil && applied.totals.AfterRead != nil && !pending[key] && (now.Live || last >= 0) &&
+		(now.Generation >= began.FromZero || began.Live && now.Generation == began.Generation) {
+		if _, sampled := reads[key]; !sampled && spans[len(spans)-1].end == nil {
+			awaitRead = &record.AwaitedEnd{Span: len(spans) - 1, Generation: now.Generation, LiveReadOnly: provisional}
+			if last >= 0 {
+				awaits = slices.Delete(awaits, last, last+1)
+			}
+		}
+	}
+	if count, ok := lateCountOf(run.Ref.Issue(), *write, spans, awaits, startGeneration, awaitRead); ok {
 		if err := e.dropStaleLateCounts(ctx, tx); err != nil {
 			return err
 		}
-		count.Project = e.cfg.Project
-		count.StartedAt = run.StartedAt
-		count.EndedBy = endedBy(ctx, agent)
+		count.Project, count.StartedAt, count.EndedBy = e.cfg.Project, run.StartedAt, ended
+		count.Starts = run.Ref.Starts()
+		count.EndBoundary = boundary
+		if began.Read != nil {
+			count.StartReadAt = began.Read.At
+		}
+		if startGeneration != 0 && count.Spans[0].End != nil {
+			for _, sample := range used {
+				if sample.key.Generation == startGeneration && !sample.final {
+					count.EndReadAt = &sample.read.At
+				}
+			}
+		}
 		if err := e.store.KeepLateCount(ctx, tx, count); err != nil {
 			return err
 		}
-	}
-	ended := endedBy(ctx, agent)
-	for _, read := range used {
-		if !read.final {
-			if err := e.store.KeepRead(ctx, tx, read.key, read.read); err != nil {
-				return err
-			}
+		if awaitRead != nil {
+			id := write.ID
+			e.afterModelRead(ctx, run.Ref, id, key, func(ctx context.Context, tx pgx.Tx, read *record.LaunchRead) (bool, error) {
+				return e.keepLateEnd(ctx, tx, run.Ref, id, key, read)
+			})
 		}
+	}
+	for _, read := range used {
 		e.logUsedRead(ctx, stepRead{step: write.ID, issue: run.Ref.Issue(), place: run.Ref.Place(), startedAt: run.StartedAt, side: "end",
 			key: read.key, read: read.read, final: read.final, endedBy: ended})
 	}

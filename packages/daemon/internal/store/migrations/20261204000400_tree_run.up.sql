@@ -28,7 +28,7 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in its place among the ways back of a rollback to a release that does not hold
+-- database stopped, in a rollback to a release that does not hold
 -- this migration. The store applied
 -- 20261201223437_done_by_checks before this migration, so this way back runs before that
 -- migration's block B, which drops tree_generation, which the functions this migration writes

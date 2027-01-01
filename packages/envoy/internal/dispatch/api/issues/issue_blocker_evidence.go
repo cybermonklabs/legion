@@ -116,7 +116,7 @@ func (s *Server) ReadIssueBlockerEvidence(ctx context.Context, key string, lastS
 		plans[i] = issueBlockerPlan{Generation: version.Plan.Generation, MadeAt: version.Made, Tasks: tasks}
 	}
 
-	steps, err := workflowstore.IssueSteps(ctx, pool, key)
+	steps, err := workflowstore.IssueStepsByWriter(ctx, pool, key, core.RunSeen(ctx))
 	if err != nil {
 		return nil, err
 	}

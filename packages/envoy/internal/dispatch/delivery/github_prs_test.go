@@ -1,7 +1,9 @@
 package delivery
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -11,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -29,6 +32,13 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+type fakeInstallation struct {
+	id        int64
+	account   string
+	repos     []string
+	suspended bool
+}
+
 type fakeGitHub struct {
 	t                     *testing.T
 	mux                   *http.ServeMux
@@ -36,6 +46,7 @@ type fakeGitHub struct {
 	tokenMints            atomic.Int64
 	permissions           map[string]string
 	installationRepos     []string
+	installations         []fakeInstallation
 	scopedRepositoryID    int64
 	tokenLifetime         time.Duration
 	tokenExpiry           sync.Map
@@ -107,14 +118,34 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, []map[string]any{{
-			"id": f.installID, "app_slug": "delivery-test",
-			"account":     map[string]any{"login": fmt.Sprintf("account-%d", f.installID)},
-			"permissions": f.permissions,
-		}})
+		installations := f.installations
+		if installations == nil {
+			installations = []fakeInstallation{{id: f.installID, repos: f.installationRepos}}
+		}
+		payload := make([]map[string]any, len(installations))
+		for i, inst := range installations {
+			payload[i] = map[string]any{
+				"id": inst.id, "app_slug": "delivery-test",
+				"account":     map[string]any{"login": cmp.Or(inst.account, fmt.Sprintf("account-%d", inst.id))},
+				"permissions": f.permissions,
+			}
+			if inst.suspended {
+				payload[i]["suspended_at"] = "2026-11-30T00:00:00Z"
+			}
+		}
+		mustEncode(t, w, payload)
 	})
 	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
 		repos := f.installationRepos
+		if f.installations != nil {
+			id := installationIDFromToken(r)
+			for _, inst := range f.installations {
+				if inst.id == id {
+					repos = inst.repos
+					break
+				}
+			}
+		}
 		payload := make([]map[string]any, len(repos))
 		for i, name := range repos {
 			payload[i] = map[string]any{"full_name": name}
@@ -180,7 +211,8 @@ var (
 // read (`GET /repos/{o}/{r}/pulls/{n}`) or a commit's pull request list
 // (`GET /repos/{o}/{r}/commits/{sha}/pulls`) answered without them, as GitHub always gives them
 // (fillPullIDs). Every other request is answered as next answers it.
-func withPullIDs(next http.HandlerFunc) http.HandlerFunc {
+func withPullIDs(t *testing.T, next http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
 	return func(w http.ResponseWriter, r *http.Request) {
 		pull := fakePullPath.FindStringSubmatch(r.URL.Path)
 		list := fakeCommitPullsPath.FindStringSubmatch(r.URL.Path)
@@ -188,14 +220,38 @@ func withPullIDs(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		recorded := httptest.NewRecorder()
+		recorded := &pullResponseRecorder{ResponseRecorder: httptest.NewRecorder(), writer: w}
 		next(recorded, r)
-		if pull != nil {
-			writePullWithIDs(w, recorded, pull[1], pull[2])
+		if recorded.hijacked {
 			return
 		}
-		writeCommitPullsWithIDs(w, recorded, list[1])
+		if recorded.hijackErr != nil {
+			t.Errorf("fake GitHub could not take the connection for %s: %v", r.URL.Path, recorded.hijackErr)
+			http.Error(w, "fake GitHub could not take the connection", http.StatusInternalServerError)
+			return
+		}
+		if pull != nil {
+			writePullWithIDs(w, recorded.ResponseRecorder, pull[1], pull[2])
+			return
+		}
+		writeCommitPullsWithIDs(w, recorded.ResponseRecorder, list[1])
 	}
+}
+
+type pullResponseRecorder struct {
+	*httptest.ResponseRecorder
+	writer    http.ResponseWriter
+	hijacked  bool
+	hijackErr error
+}
+
+func (r *pullResponseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffers, err := http.NewResponseController(r.writer).Hijack()
+	r.hijackErr = err
+	if err == nil {
+		r.hijacked = true
+	}
+	return conn, buffers, err
 }
 
 func writePullWithIDs(w http.ResponseWriter, recorded *httptest.ResponseRecorder, path, numberText string) {
@@ -283,7 +339,7 @@ func newAppClient(t *testing.T, spec githubtest.Spec, options ...githubapp.Optio
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	if spec.Handle != nil {
-		spec.Handle = withPullIDs(spec.Handle)
+		spec.Handle = withPullIDs(t, spec.Handle)
 	}
 	base := githubtest.Server(t, spec)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)

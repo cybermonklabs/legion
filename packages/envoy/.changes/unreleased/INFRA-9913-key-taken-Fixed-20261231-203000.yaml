@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A session that sends to a role through the role service, and uses the id of an earlier message for other words, now hears `refused` with `key_taken` where a listener serves the role. Before, it heard `stored` or `delivered`, and the second message was lost. The same words under the same id still count as a repeat. The listener's own publish route answers as before, with `duplicate: true` and the first message.
+time: 2026-12-31T20:30:00Z
+custom:
+  Issue: INFRA-9913

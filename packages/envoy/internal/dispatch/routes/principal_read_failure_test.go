@@ -15,9 +15,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var principalReads = []struct{ method, path string }{
@@ -78,14 +82,6 @@ func (e stepEnd) fail(ctx context.Context) error {
 	}
 	e.leave()
 	return ctx.Err()
-}
-
-func (e stepEnd) before(failure func()) {
-	if e.leave == nil {
-		failure()
-		return
-	}
-	e.leave()
 }
 
 type failingAt struct {
@@ -175,13 +171,36 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		request.AddCookie(session)
 		return handler, request
 	}
-	losePendingLinks := func(t *testing.T, rig linkCompletionRig) func() {
-		return func() {
+	pendingLinksFailing := func(t *testing.T, end stepEnd) (rig linkCompletionRig, failNow func()) {
+		t.Helper()
+		gate := storetest.NewStatementGate()
+		rig = newLinkCompletionRigOn(t, &linkGitHub{}, func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate }, nil)
+		return rig, func() {
 			t.Helper()
+			if end.leave != nil {
+				gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "github_pending_links") },
+					func(context.Context, *pgx.Conn) { end.leave() })
+				return
+			}
 			if _, err := rig.database.Pool.Exec(t.Context(), `alter table github_pending_links rename to unreadable_pending_links`); err != nil {
 				t.Fatalf("make the pending links unreadable: %v", err)
 			}
 		}
+	}
+	failAtIssuer := func(t *testing.T, rig *signInRig, path string, end stepEnd) {
+		t.Helper()
+		issuer, err := url.Parse(rig.issuer.URL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.issuer.Handle(issuer.Hostname()+path, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if end.leave == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			end.leave()
+			<-t.Context().Done()
+		}))
 	}
 	for _, step := range []struct {
 		name, code string
@@ -203,25 +222,25 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 			return rig.handler, request
 		}},
 		{"a GitHub link's start is recorded", "GITHUB_LINK_START_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
-			rig := newLinkCompletionRig(t, &linkGitHub{})
-			end.before(losePendingLinks(t, rig))
+			rig, failNow := pendingLinksFailing(t, end)
+			failNow()
 			return rig.handler, linkStartRequest(linkOrigin, rig.cookies)
 		}},
 		{"a GitHub link's pending flow is taken", "GITHUB_LINK_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
-			rig := newLinkCompletionRig(t, &linkGitHub{})
+			rig, failNow := pendingLinksFailing(t, end)
 			flow := rig.startAt(t, linkOrigin, rig.cookies)
-			end.before(losePendingLinks(t, rig))
+			failNow()
 			return rig.handler, linkCompleteRequest(linkOrigin, append(rig.cookies, flow.cookie), strings.NewReader(url.Values{"code": {"the-code"}, "state": {flow.state}}.Encode()))
 		}},
 		{"a sign-in's start waits for the issuer", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
-			end.before(func() { rig.issuer.FailDiscovery(http.StatusServiceUnavailable) })
+			failAtIssuer(t, rig, "/.well-known/openid-configuration", end)
 			return rig.handler, httptest.NewRequest(http.MethodGet, refusalOrigin+"/auth/start", nil)
 		}},
 		{"the callback exchanges its code", "SIGNIN_UNAVAILABLE", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {
 			rig := newSignInRig(t, "")
 			request := callback(t, rig, personClaims(rigGroup))
-			end.before(func() { rig.issuer.FailToken(http.StatusServiceUnavailable, "") })
+			failAtIssuer(t, rig, "/token", end)
 			return rig.handler, request
 		}},
 		{"the callback records the sign-in", "SIGNIN_RECORD_FAILED", func(t *testing.T, end stepEnd) (http.Handler, *http.Request) {

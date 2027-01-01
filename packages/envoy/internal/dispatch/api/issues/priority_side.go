@@ -12,9 +12,10 @@ import (
 const priorityLevels = 4
 
 func (s *Server) prioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
-	if drops, fixed := s.Hooks.BeforePrioritySide(); fixed {
-		return drops
-	}
+	return s.Hooks.AroundPrioritySide(s.statisticsDropSide)(ctx, levels, none)
+}
+
+func (s *Server) statisticsDropSide(ctx context.Context, levels []int16, none bool) bool {
 	named := map[int16]bool{}
 	for _, level := range levels {
 		named[level] = true

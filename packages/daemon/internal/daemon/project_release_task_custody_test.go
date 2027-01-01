@@ -170,12 +170,12 @@ func (f *projectReleaseCustodyFixture) dispatchRequest(w http.ResponseWriter, r 
 func (f *projectReleaseCustodyFixture) process(state supervise.ClaimState, saveLocator bool) (supervise.Claim, runtime.Locator) {
 	f.t.Helper()
 	ctx := f.t.Context()
-	life, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	const boot = "project-release-worker-boot"
-	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
+	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: claim.RoleImplementer, State: state, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
 	loc, err := f.rig.rt.Spawn(ctx, runtime.SpawnSpec{Claim: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
 		Role: c.Role, Generation: c.Generation, BootToken: boot})

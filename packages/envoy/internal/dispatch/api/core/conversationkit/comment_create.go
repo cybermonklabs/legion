@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type storedSuggestion struct {
@@ -103,7 +104,7 @@ func ValidateCommentMentions(input core.CommentInput, body []text.Located) (stri
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
-		if !ValidDelivery(delivery) {
+		if !listenerwire.IsDeliveryMode(delivery) {
 			return "", threads.Parties{}, core.Errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
@@ -480,7 +481,7 @@ func (s *Server) commentPlaceOf(ctx context.Context, tx pgx.Tx, actor, reader mo
 	if root := place.thread.ReplyRoot; root != nil {
 		return place, core.ClaimCommented(tx, *root)
 	}
-	return place, s.claimAnchorDocument(ctx, tx, owner, input.Anchor)
+	return place, s.claimAnchorDocument(ctx, tx, owner, input.Anchor, core.CommentMarkKind(input))
 }
 
 func (s *Server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner core.Owner, route commentRoute, write core.ClosedWrite) (store.OwnerLock, *string, error) {
@@ -515,10 +516,9 @@ func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.ValidateAndWriteComment(w, r, owner, input)
-		})
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.ValidateAndWriteComment(w, r, owner, input)
+	}) {
 		return
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
@@ -578,7 +578,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	bodyParties := pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins)
+	bodyParties := pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins)
 	delivery, parties, err := ValidateCommentMentions(input, bodyParties)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -662,10 +662,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	markKind := docs.MarkComment
-	if input.Suggestion != nil {
-		markKind = docs.MarkSuggestion
-	}
+	markKind := core.CommentMarkKind(input)
 	var advice *displaymodel.WriteAdvice
 	if owner.IssueKey != nil && status != nil {
 		appending := "comment.created"
@@ -889,10 +886,6 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			events = append(events, refreshEvent)
 		}
 	}
-	if err := s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation := core.GoingMutation(r.Context()); mutation != nil {
 		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
@@ -910,7 +903,11 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			}, http.StatusCreated)
 		}
 	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	err = s.Hooks.RunBeforeCommentCommit(r.Context(), ledger, tx, comment.ID, &intentIDs)
+	if err == nil {
+		err = ledger.CommitReading(r.Context(), keep)
+	}
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

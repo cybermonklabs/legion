@@ -11,7 +11,6 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
@@ -28,7 +27,7 @@ from quality_gate import (
 from quality_judge import (
     JudgingResult, JudgingSetup, KeptJudgments, add_judge_arguments, check_judging, grade_runs, is_set_judge,
     kappa_text, load_prompt, model_family, parse_models_under_test, pool_grades, prepare_judgments, read_known_grades,
-    sample_grades,
+    read_left_out, sample_grades,
 )
 from quality_output import (
     OutputRefused, PublicOutput, choice, commit as checked_commit, join, message, phrase, position, prompt_hash, token,
@@ -36,7 +35,7 @@ from quality_output import (
 from quality_outcome import BASELINE_CUT, date_exclusions, later_label, report_outcome
 from quality_run import (
     MARK_STATES, MODES, PairedHeader, ProductionChecks, RunRefused, baseline_label, check_search_query,
-    check_search_url, mark_states, of_production, parse_mark, pipeline_versions, read_baseline_answers,
+    check_search_url, mark_states, of_production, parse_mark, parse_time, pipeline_versions, read_baseline_answers,
     read_baseline_data, read_saved_run, refused, run_paired_set, run_set, run_start, search_token, searches,
     write_comparison_run, write_saved_run,
 )
@@ -204,6 +203,7 @@ def _ranked_candidates(query_set, groups, keep_item, run_removals):
 
 
 def _judging_for(args, query_set, artifacts, *, promptless=False):
+    left_out, asked = read_left_out(getattr(args, "left_out_items", None), getattr(args, "asked_items", None))
     sample_path = getattr(args, "sample", None)
     sample = None
     if sample_path:
@@ -215,7 +215,8 @@ def _judging_for(args, query_set, artifacts, *, promptless=False):
                          set_issue=args.set_issue,
                          models_under_test=args.model_under_test, no_judge=args.no_judge,
                          gateway_url=args.gateway_url, gateway_token_file=args.gateway_token_file,
-                         workers=args.judge_workers, blind_gate=args.blind_gate)
+                         workers=args.judge_workers, blind_gate=args.blind_gate,
+                         left_out=left_out, asked=asked)
 
 
 def _grade_runs(args, query_set, items, judging, *, groups, keep_item, baseline_runs=(), run_removals=None):
@@ -542,8 +543,7 @@ def _print_production_times(runs, *, protected=False):
     starts = []
     for mode, run in runs.items():
         header = run.header
-        start, end = (datetime.fromisoformat(header[field].replace("Z", "+00:00"))
-                      for field in ("started_at", "ended_at"))
+        start, end = (parse_time(header[field]) for field in ("started_at", "ended_at"))
         if protected:
             PublicOutput(print).line(message("production-{}: {} to {} ({:.3f} s)", choice(mode, MODES),
                                              token(header["started_at"], "started_at", "timestamp"),
@@ -551,8 +551,7 @@ def _print_production_times(runs, *, protected=False):
                                              (end - start).total_seconds()))
         else:
             print(f"{header['label']}: {header['started_at']} to {header['ended_at']} ({(end - start).total_seconds():.3f} s)")
-        starts.extend(datetime.fromisoformat(request["at"].replace("Z", "+00:00"))
-                      for line in run.lines for request in line["requests"])
+        starts.extend(parse_time(request["at"]) for line in run.lines for request in line["requests"])
     gap = min(((b - a).total_seconds() for a, b in pairwise(starts)), default=None)
     period = message("{:.6f} s", gap) if gap is not None else phrase("n/a")
     PublicOutput(print).line(message("Smallest gap between search starts: {}", period))

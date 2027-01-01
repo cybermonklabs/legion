@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1370,7 +1369,7 @@ func tryQueryRows(ctx context.Context, builds *twoBuilds, what, query string, ar
 func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
+	wakeTwoBuildBlockIndexUntil(t, builds.database, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
 		var queued, indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
@@ -1406,7 +1405,6 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 		}
 	}
 	waitForSettlementOwed(t, builds.database, artifactID, false)
-	wakeTwoBuildBlockIndex(t, builds.database)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
@@ -1437,9 +1435,8 @@ func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettlementOwed(t, builds.database, artifactID, false)
-	wakeTwoBuildBlockIndex(t, builds.database)
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
+	wakeTwoBuildBlockIndexUntil(t, builds.database, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, err := tryDocumentRefs(reading, builds, artifactID)
 		if err != nil {
@@ -1565,7 +1562,7 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		t.Fatalf("a document the %s wrote was owed once both processes stopped", writer.name)
 	}
 
-	output := builds.rebuildRefsOnPrevious(t)
+	output := runRebuildRefs(t, builds.build.executable(), builds.databaseURL(t))
 	t.Logf("the %s's rebuild-refs: %s", reader.name, strings.TrimSpace(output))
 	if !formsOwed(t, builds, twin) {
 		t.Fatalf("after the %s's rebuild-refs deleted the edges of the forms only the %s reads, the document is not owed: its refs rows are %v",
@@ -1615,18 +1612,13 @@ func edgesBack(ctx context.Context, builds *twoBuilds, documents ...documentEdge
 	return "back", true
 }
 
-func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
+func runRebuildRefs(t *testing.T, binary twoBuildExecutable, databaseURL string) string {
 	t.Helper()
-	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), b.build.path("envoy-dispatch"), "rebuild-refs")
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + b.databaseURL(t), "DISPATCH_SERVER_URL=" + referenceServerURL,
-	}
-	output, err := runTwoBuildCommand(t, b.build.executable(), cmd)
+	output, err := runTwoBuildCommand(t, binary, dispatchCommand(t, binary.path, map[string]string{
+		"DATABASE_URL": databaseURL, "DISPATCH_SERVER_URL": referenceServerURL,
+	}, "rebuild-refs"))
 	if err != nil {
-		t.Fatalf("the previous build's rebuild-refs: %v\n%s", err, output)
+		t.Fatalf("%s rebuild-refs: %v\n%s", binary.path, err, output)
 	}
 	return string(output)
 }
