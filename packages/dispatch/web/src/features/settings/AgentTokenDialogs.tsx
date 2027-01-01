@@ -245,7 +245,7 @@ export function NewTokenDialog({
           />
         </div>
       )}
-      <div className="space-y-2 md:any-pointer-coarse:space-y-4 xl:any-pointer-coarse:space-y-6">
+      <div className="space-y-2 md:any-pointer-coarse:space-y-4">
         <ExpiryChoices choice={choice} held={minting} onChoose={setChoice} />
         <div className={`space-y-1 ${dateError === undefined ? "" : "pb-1"}`}>
           {choice === "date" ? (
