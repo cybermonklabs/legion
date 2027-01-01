@@ -104,6 +104,32 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 	}
 }
 
+// Dispatch takes the IDs of the tasks that failed, and refuses their keys. An input that the task
+// does not attest is not a task that it can fail.
+func TestTheTextOfACheckOfSeveralTasksListsTheirIDs(t *testing.T) {
+	t.Parallel()
+	for _, role := range []string{"planner", "implementer", "joiner", "tester", "reviewer", "merger"} {
+		c := taskTextOf(role)
+		for _, input := range []struct {
+			task    string
+			attests bool
+		}{{"backoff", true}, {"notes", false}} {
+			c.snapshot.Attempts = append(c.snapshot.Attempts, dispatch.WorkflowAttempt{
+				ID: "input-" + input.task, Task: input.task, TaskKey: "LEGION-209/plan-md#" + input.task + "@1",
+				Report: &report.Receipt{ID: input.task + "-report", Run: "input-" + input.task, Launch: 1, Facts: report.Facts{
+					Summary: "Finished " + input.task + ".", Commit: strings.Repeat("c", 40), Body: "{}"}}})
+			c.attempt.Inputs = append(c.attempt.Inputs, dispatch.WorkflowInput{Attempt: "input-" + input.task, Attests: input.attests})
+		}
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "List the tasks that failed by these IDs: `prepare`, `backoff`."; !strings.Contains(text, want) {
+			t.Errorf("the %s's text of a check of two tasks is:\n%s\nwant in it: %s", role, text, want)
+		}
+	}
+}
+
 // A check of a merge in production has the role of a tester, and its report decides the task alone.
 func TestTheTextOfACheckInProductionByCommandAsksForTheVerdictOnItsMerge(t *testing.T) {
 	t.Parallel()
