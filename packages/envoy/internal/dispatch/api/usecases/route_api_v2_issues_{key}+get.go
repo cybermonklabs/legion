@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, {tasks, children}: its spec's task-list items (`- [ ]` and " +
-			"`- [x]`, nested lists included) and its direct children, each as {done, total} and null when it has none; " +
+			"`- [x]`, nested lists included) and its direct children that the caller can see, each as {done, total} and null when it has none; " +
 			"open_asks, its open asks, oldest first, each as GET " +
 			"/api/v2/asks answers it; children, its direct children, each with a rollup of its subtree and with " +
 			"plan_needs, the child's stored qualified plan needs as plan_needs names them, left out when it holds none " +

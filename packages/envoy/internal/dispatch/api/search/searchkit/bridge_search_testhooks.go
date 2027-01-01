@@ -134,6 +134,17 @@ var ScanBM25ReadForTest = scanBM25Read
 
 var ScanKeywordListForTest = scanKeywordList
 
+var KeywordListArgumentsForTest = keywordListArguments
+
+const SearchConditionMetShareForTest = searchConditionMetShare
+
+func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
+	return searchConditionScan, statement, arguments
+}
+
+func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
+
 const SearchEngineReadingForTest = searchEngineReadingSQL
 
 var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) SearchKeywordLists {
@@ -171,13 +182,23 @@ const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
 
 const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
 
+var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
+
+const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
+
+const SearchStepSecondConnForTest = SearchStepSecondConn
+
+const SearchStepWordsReadForTest = SearchStepWordsRead
+
+var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
+
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true, Conditions: true}, true)
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true})
 }
 
 func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
 	read := depths.Depths()
-	read.Looked = searchBM25ConditionCandidateLimit
+	read.Looked = searchConditionListed
 	return read
 }
 
@@ -607,7 +628,7 @@ var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 // SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
 // SearchAsOfWordsQueryForTest's text.
 func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
-	var words core.RankedWords
+	var words RankedWords
 	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
 	return words.Encoded(), err
 }
@@ -1163,6 +1184,8 @@ type SearchWindowForTest = searchWindow
 
 const SearchStepRerankForTest = searchStepRerank
 
+var SearchEngineAndKeysReadingSQLForTest = searchEngineAndKeysReadingSQL
+
 type SearchPageForTest = searchPage
 
 type SearchPageFieldsForTest struct {
@@ -1179,7 +1202,7 @@ func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
 func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
 
 func SearchRerankingFinishPageForTest(r core.SearchReranking, ctx context.Context, params SearchParameters, page *searchPage) error {
-	return searchReranking(r).finishPage(ctx, params, page)
+	return finishRerankPage(ctx, r, params, page)
 }
 
 var (

@@ -368,10 +368,7 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/deploys"],
-      ["POST", "/api/v2/deploys"],
-    ]),
+    match: routes([["POST", "/api/v2/deploys"]]),
     fields: exclusions(
       [
         "config_fingerprint image_digest",
@@ -616,6 +613,17 @@ const SCOPED_BODY = [
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
     ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
+    fields: exclusions(
+      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
+      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reminders"]]),
+    fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
