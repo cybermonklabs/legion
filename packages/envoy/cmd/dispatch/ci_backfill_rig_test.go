@@ -58,6 +58,7 @@ type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
 	earlierAttempts            []map[string]any
 	newestRuns                 map[int64][]map[string]any
+	attemptStatus, suiteStatus int
 	statuses                   []map[string]any
 	failPage                   int
 	refusal                    string
@@ -184,6 +185,10 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		for _, head := range g.heads {
 			for _, run := range head.earlierAttempts {
 				if fmt.Sprint(run["id"]) == parts[5] && fmt.Sprint(run["run_attempt"]) == parts[7] {
+					if head.attemptStatus != 0 {
+						w.WriteHeader(head.attemptStatus)
+						return
+					}
 					_ = json.NewEncoder(w).Encode(run)
 					return
 				}
@@ -194,6 +199,10 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		suite, _ := strconv.ParseInt(parts[4], 10, 64)
 		for _, head := range g.heads {
 			if runs, held := head.newestRuns[suite]; held {
+				if head.suiteStatus != 0 {
+					w.WriteHeader(head.suiteStatus)
+					return
+				}
 				writeBackfillList(w, "check_runs", runs)
 				return
 			}

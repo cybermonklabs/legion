@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -51,7 +52,15 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	}
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
 	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
-	one := flags.String("head", "", "read this commit alone, however old it is, as OWNER/REPO@SHA; permits nothing, and takes no other flag")
+	var head *backfillHead
+	flags.Func("head", "read this commit alone, however old it is, as `OWNER/REPO@SHA`; permits nothing, and takes no other flag", func(value string) error {
+		named := backfillHeadPattern.FindStringSubmatch(value)
+		if named == nil {
+			return errors.New("want OWNER/REPO@SHA with all 40 digits of the commit")
+		}
+		head = &backfillHead{repo: named[1], sha: named[2]}
+		return nil
+	})
 	compare := flags.Bool("compare", false, "write nothing, compare the record of every open pull request's head with GitHub, and exit 1 where they differ; takes no other flag")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -65,18 +74,9 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: unexpected argument %q\n", flags.Arg(0))
 		return 2
 	}
-	if *compare && flags.NFlag() > 1 {
-		fmt.Fprintln(errOut, "ci-backfill: --compare takes no other flag")
+	if (*compare || head != nil) && flags.NFlag() > 1 {
+		fmt.Fprintln(errOut, "ci-backfill: --head OWNER/REPO@SHA and --compare each take no other flag")
 		return 2
-	}
-	var head *backfillHead
-	if *one != "" {
-		named := backfillHeadPattern.FindStringSubmatch(*one)
-		if named == nil || flags.NFlag() > 1 {
-			fmt.Fprintf(errOut, "ci-backfill: --head %q: want OWNER/REPO@SHA with all 40 digits of the commit, and no other flag\n", *one)
-			return 2
-		}
-		head = &backfillHead{repo: named[1], sha: named[2]}
 	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {

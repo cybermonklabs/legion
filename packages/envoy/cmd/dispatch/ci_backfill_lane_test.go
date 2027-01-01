@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,18 +218,7 @@ func TestARunThatWasStartedAgainIsReadWhole(t *testing.T) {
 	rig.github.installation("acme", 7, 15000)
 	sha := backfillSHA(1)
 	rig.openPR(1, sha)
-	failed := fakeCheckRun(101, 11, sha, "build", "completed", "failure")
-	passed := fakeCheckRun(102, 11, sha, "build", "completed", "success")
-	passed["started_at"], passed["completed_at"] = "2026-12-19T09:30:00Z", "2026-12-19T09:40:00Z"
-	first, newest := fakeWorkflowRun(901, 11, sha), fakeWorkflowRun(901, 11, sha)
-	first["conclusion"] = "failure"
-	newest["run_attempt"], newest["run_started_at"], newest["updated_at"] = 2, "2026-12-19T09:29:00Z", "2026-12-19T09:41:00Z"
-	suite := fakeCheckSuite(11, sha, 1)
-	suite["updated_at"] = newest["updated_at"]
-	rig.github.head(sha, &fakeHead{
-		runs: []map[string]any{passed, failed}, suites: []map[string]any{suite}, workflowRuns: []map[string]any{newest},
-		earlierAttempts: []map[string]any{first}, newestRuns: map[int64][]map[string]any{11: {passed}},
-	})
+	rig.github.head(sha, startedAgainHead(sha))
 
 	code, out := rig.run()
 
@@ -239,6 +229,55 @@ func TestARunThatWasStartedAgainIsReadWhole(t *testing.T) {
 		delivery.NewestHead{Repo: backfillRepo, Number: 1, HeadSHA: sha})
 	if got := answers["build"]; got.Conclusion != "success" {
 		t.Errorf("build, which failed and then passed, reads %+v, want success", got)
+	}
+}
+
+// startedAgainHead is a commit whose one run failed at its first attempt and passed at its second.
+func startedAgainHead(sha string) *fakeHead {
+	failed := fakeCheckRun(101, 11, sha, "build", "completed", "failure")
+	passed := fakeCheckRun(102, 11, sha, "build", "completed", "success")
+	passed["started_at"], passed["completed_at"] = "2026-12-19T09:30:00Z", "2026-12-19T09:40:00Z"
+	first, newest := fakeWorkflowRun(901, 11, sha), fakeWorkflowRun(901, 11, sha)
+	first["conclusion"] = "failure"
+	newest["run_attempt"], newest["run_started_at"], newest["updated_at"] = 2, "2026-12-19T09:29:00Z", "2026-12-19T09:41:00Z"
+	suite := fakeCheckSuite(11, sha, 1)
+	suite["updated_at"] = newest["updated_at"]
+	return &fakeHead{
+		runs: []map[string]any{passed, failed}, suites: []map[string]any{suite}, workflowRuns: []map[string]any{newest},
+		earlierAttempts: []map[string]any{first}, newestRuns: map[int64][]map[string]any{11: {passed}},
+	}
+}
+
+func TestARefusedReadOfAnEarlierAttemptLeavesTheFullRunIncomplete(t *testing.T) {
+	for what, refuse := range map[string]func(*fakeHead){
+		"the attempt":             func(head *fakeHead) { head.attemptStatus = http.StatusBadGateway },
+		"the suite's newest runs": func(head *fakeHead) { head.suiteStatus = http.StatusBadGateway },
+	} {
+		t.Run(what, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.activatedElevenMinutesAgo()
+			rig.startIntake()
+			rig.github.installation("acme", 7, 15000)
+			sha, head := backfillSHA(1), startedAgainHead(backfillSHA(1))
+			refuse(head)
+			rig.github.head(sha, head)
+			rig.openIssues(1)
+			rig.mergedPR(1, sha, backfillStart.Add(-72*time.Hour))
+			rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number = 1`)
+
+			code, out := rig.run()
+
+			if code != 1 || !strings.Contains(out, "ci-backfill: not complete: 0 heads of open pull requests were not read, 1 merged commits that open issues need were not read") {
+				t.Errorf("the run exited %d, want 1 and the commit named as not read:\n%s", code, out)
+			}
+			if covered := lastLine(t, out).covered; covered != 0 {
+				t.Errorf("the run covered %d commits, want none", covered)
+			}
+			var served bytes.Buffer
+			if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 2 {
+				t.Errorf("ci-lane serve exited %d after the run, want 2:\n%s", code, served.String())
+			}
+		})
 	}
 }
 
@@ -323,7 +362,7 @@ func TestOneCommitIsReadByHand(t *testing.T) {
 	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 2 {
 		t.Errorf("ci-lane serve exited %d after a run with --head, want 2:\n%s", code, served.String())
 	}
-	for _, args := range [][]string{{"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}} {
+	for _, args := range [][]string{{"--head", ""}, {"--head", named}, {"--head", backfillRepo + "@abc"}, {"--head", backfillRepo + "@" + named, "--statuses-only"}} {
 		if code, out := rig.run(args...); code != 2 || !strings.Contains(out, "OWNER/REPO@SHA") {
 			t.Errorf("ci-backfill %v exited %d, want 2 with the form it takes:\n%s", args, code, out)
 		}

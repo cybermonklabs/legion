@@ -412,6 +412,9 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 				return fail("wait to read an earlier attempt", err)
 			}
 			answers, err := cievents.Readers()[object.Kind](ctx, r.github, token, object)
+			if err == nil {
+				err = refusedAnswer(answers)
+			}
 			if err != nil {
 				return fail("read an earlier attempt", err)
 			}
@@ -532,6 +535,20 @@ func earlierAttempts(kind string, h backfillHead, object listedObject) []lanerep
 		reads = append(reads, lanerepair.Object{Kind: kind, Repo: h.repo, HeadSHA: h.sha, ID: object.id, Attempt: attempt})
 	}
 	return append(reads, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: h.repo, HeadSHA: h.sha, ID: object.suite, Attempt: object.attempt})
+}
+
+// A reader of cievents gives GitHub's refusal as an answer, not as an error. A 404 says that the attempt
+// is gone, so no later run could read it either.
+func refusedAnswer(answers []lanerepair.Answer) error {
+	for _, answer := range answers {
+		switch {
+		case answer.TooLarge:
+			return fmt.Errorf("GitHub's answer for %s %d is larger than a read takes", answer.Kind, answer.ID)
+		case answer.Status != http.StatusOK && answer.Status != http.StatusNotFound:
+			return fmt.Errorf("GitHub answered %d for %s %d", answer.Status, answer.Kind, answer.ID)
+		}
+	}
+	return nil
 }
 
 func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch int64, components []string) error {
