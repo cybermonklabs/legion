@@ -116,7 +116,7 @@ type campaignConfig struct {
 	FirstAuto           bool              `json:"first_auto,omitempty"`
 	FirstCutoff         *time.Time        `json:"first_cutoff,omitempty"`
 	LeaveInstance       string            `json:"leave_instance,omitempty"`
-	DryRunAlone         string            `json:"dry_run_alone,omitempty"`
+	RehearsalReport     string            `json:"rehearsal_report,omitempty"`
 	DryRunShared        string            `json:"dry_run_shared,omitempty"`
 	DryRunSteps         string            `json:"dry_run_steps,omitempty"`
 	TenTimesSteps       string            `json:"ten_times_steps,omitempty"`
@@ -171,7 +171,6 @@ type campaignConfig struct {
 	Repo                string            `json:"repo"`
 	PublicProjects      string            `json:"public_projects,omitempty"`
 	Floors              string            `json:"floors"`
-	NoRecallCheck       bool              `json:"no_recall_check,omitempty"`
 	RecallCommand       string            `json:"recall_command,omitempty"`
 	RecallLauncher      bool              `json:"recall_launcher,omitempty"`
 	RecallEvidenceGiB   int64             `json:"recall_evidence_gib,omitempty"`
@@ -1525,7 +1524,7 @@ func (c *campaign) check(ctx context.Context) error {
 		return err
 	}
 	if !cfg.DryRun {
-		degraded, err := cfg.dryRunHalves()
+		degraded, err := readCampaignDryRunShared(cfg.DryRunShared)
 		if err != nil {
 			return err
 		}
@@ -4652,9 +4651,6 @@ func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyReca
 	if cp.Recall == nil {
 		cp.Recall = &campaignCopyRecall{ServerCommit: d.ServerCommit, Depths: c.checkValues(d)}
 		if c.st.Config.RecallCommand == "" {
-			cp.Recall.NotRun = "no recall check given: the check did not run"
-		}
-		if c.st.Config.NoRecallCheck {
 			cp.Recall.NotRun = noRecallCheckRan
 		}
 		if checked := c.checkedCopy(d, cp); checked != cp && cp.Recall.NotRun == "" {
@@ -5401,7 +5397,8 @@ func campaignOutsideCause(cause string) string {
 	return ""
 }
 
-func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (campaignDegraded, error) {
+func readCampaignDryRunShared(file string) (campaignDegraded, error) {
+	const half, shape = "shared", "seed-shared"
 	var out campaignDegraded
 	if file == "" {
 		return out, fmt.Errorf("dry-run %s half, run %s, line shapes-report: -dry-run-%s SHAPES_JSON is missing", half, shape, half)
@@ -5413,7 +5410,7 @@ func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (c
 	var run *shapeRun
 	var of shapeResult
 	for _, s := range sum.Shapes {
-		if s.Name != shape || s.Case != expectedCase {
+		if s.Name != shape || s.Case != shapeShared {
 			continue
 		}
 		of = s
@@ -5519,21 +5516,38 @@ func readCampaignDryRunHalf(file, half, shape string, expectedCase shapeCase) (c
 	return out, nil
 }
 
-func (cfg campaignConfig) dryRunHalves() (campaignDegraded, error) {
-	var out campaignDegraded
-	for _, half := range []struct {
-		file, name, shape string
-		c                 shapeCase
-	}{
-		{cfg.DryRunAlone, "alone", "ep-32-cache", shapeAlone}, {cfg.DryRunShared, "shared", "seed-shared", shapeShared},
-	} {
-		d, err := readCampaignDryRunHalf(half.file, half.name, half.shape, half.c)
-		if err != nil {
-			return out, err
-		}
-		out.Routes = append(out.Routes, d.Routes...)
+// checkRehearsalReport takes the report in the form of the commit that ran the rehearsal, whichever that was. Whether its
+// run was good enough is a person's reading, so the start prints which run and which file it was given.
+func (c *campaign) checkRehearsalReport(file string) error {
+	if file == "" {
+		return errors.New("-rehearsal-report SHAPES_JSON is missing: the rehearsal's shapes report, which seed-shared and every counted campaign start with")
 	}
-	return out, nil
+	sum, _, err := readStepFile[shapesSummary](file, "rehearsal's report", "a shapes report", false)
+	if err != nil {
+		return fmt.Errorf("-rehearsal-report: %w", err)
+	}
+	if sum.Rehearsal == "" {
+		return fmt.Errorf("-rehearsal-report %s is the report of no rehearsal", file)
+	}
+	digest, err := sha256File(file)
+	if err != nil {
+		return err
+	}
+	judged := false
+	for _, shape := range sum.Shapes {
+		for _, run := range shape.Runs {
+			if run.Late {
+				continue
+			}
+			judged = true
+			c.say("the rehearsal's run %s of %s, server commit %s, harness commit %s, is in the report %s, SHA-256 %s", filepath.Base(run.Dir), shape.Name,
+				cmp.Or(run.Record.ServerCommit, "absent"), cmp.Or(run.Record.HarnessCommit, "absent"), file, digest)
+		}
+	}
+	if !judged {
+		return fmt.Errorf("-rehearsal-report %s holds no judged run", file)
+	}
+	return nil
 }
 
 func checkDryRunInstances(file string, sum shapesSummary) error {
@@ -5720,7 +5734,7 @@ func (c *campaign) postDegraded(j *campaignJob) error {
 	if err := writeIndentedJSON(out, posted); err != nil {
 		return err
 	}
-	c.say("each search route's largest share of each cause is in %s; paid runs read both halves' own reports", out)
+	c.say("each search route's largest share of each cause is in %s; a counted campaign reads seed-shared's own report", out)
 	if spent := posted.outside(); len(spent) > 0 {
 		c.say("FOR THE DATABASE OWNER: a campaign starts no run until the database owner rules (-resume -degraded-ruling REFERENCE) on %s", strings.Join(spent, "; "))
 	}
@@ -6154,9 +6168,6 @@ func (c *campaign) report(ctx context.Context) (string, error) {
 		}
 		if r := c.st.Config.Rehearsal; r != "" {
 			args = append(args, "-rehearsal", r)
-		}
-		if c.st.Config.NoRecallCheck {
-			args = append(args, "-no-recall-check")
 		}
 		if file := c.st.Config.Schedule; file != "" {
 			args = append(args, "-schedule", file, "-schedule-start-minute", strconv.Itoa(c.st.Config.ScheduleStart))
@@ -7270,13 +7281,16 @@ func (c *campaign) dryRunOutcome(at string) string {
 	if slices.ContainsFunc(c.st.Dumps, func(d *campaignDump) bool { return d.SeedManifest != "" }) {
 		what += " on the seed"
 	}
-	var checks []string
-	for _, d := range c.st.Dumps {
-		for _, cp := range d.Copies {
-			checks = append(checks, fmt.Sprintf("dump %d's copy %s: %s", d.Index, cp.Key, cp.Recall.end()))
+	text := "This is a " + what + ", which chooses no shape; " + noRecallCheckRan + "."
+	if c.st.Config.RecallCommand != "" {
+		var checks []string
+		for _, d := range c.st.Dumps {
+			for _, cp := range d.Copies {
+				checks = append(checks, fmt.Sprintf("dump %d's copy %s: %s", d.Index, cp.Key, cp.Recall.end()))
+			}
 		}
+		text = "This is a " + what + ", which chooses no shape and lets no recall check gate a verdict. How each copy's recall check ended: " + strings.Join(checks, "; ") + "."
 	}
-	text := "This is a " + what + ", which chooses no shape and lets no recall check gate a verdict. How each copy's recall check ended: " + strings.Join(checks, "; ") + "."
 	switch o := c.st.Outcome; {
 	case o == nil:
 		text += " Its runs have not ended."
@@ -7435,8 +7449,11 @@ func (c *campaign) writeResults() error {
 			fmt.Fprintf(&b, "\nThe database owner ruled on the causes outside the shape that alone spend a route's p99 budget: %s.\n", c.st.DegradedRuling)
 		}
 	}
-	if cfg := c.st.Config; cfg.DryRunAlone != "" || cfg.DryRunShared != "" {
-		fmt.Fprintf(&b, "\nThe dry run's counted halves and their own judge reports are kept in %s (alone) and %s (shared).\n", cfg.DryRunAlone, cfg.DryRunShared)
+	if cfg := c.st.Config; cfg.RehearsalReport != "" {
+		fmt.Fprintf(&b, "\nThe rehearsal's report is kept in %s.\n", cfg.RehearsalReport)
+	}
+	if cfg := c.st.Config; cfg.DryRunShared != "" {
+		fmt.Fprintf(&b, "\nThe report of seed-shared, with its run's own judge report, is kept in %s.\n", cfg.DryRunShared)
 	}
 	halfFile := c.st.Config.DryRunShared
 	if halfFile == "" && c.st.Config.DryRun && len(c.st.Reports) > 0 {
@@ -7788,6 +7805,23 @@ var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
 
+func recallCheckFlag(name string) bool {
+	return strings.HasPrefix(name, "recall-") || slices.Contains([]string{"one-recall-check", "depth-constant", "dry-run-stand-in"}, name)
+}
+
+func refuseRecallCheckFlags(given map[string]bool) error {
+	var refused []string
+	for _, name := range slices.Sorted(maps.Keys(given)) {
+		if recallCheckFlag(name) {
+			refused = append(refused, "-"+name)
+		}
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return fmt.Errorf("no campaign runs a recall check, so its flags are refused, drop them: %s", strings.Join(refused, ", "))
+}
+
 func campaignCommand(ctx context.Context, args []string, deps campaignDeps) error {
 	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-issue <key> <inputs...> | -state <dir> -resume [-namespace <namespace> -campaign <id>] [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
 		`Runs the campaign of candidate Cloud SQL shapes at ten times from the issue pod, holding no Cloud SQL
@@ -7798,6 +7832,8 @@ carry.
 Before each copy or run Job, the campaign creates its <job>-end cleanup Job and waits up to ten minutes for one ready pod and a log announcing that run's exact name and cleanup time.
 The same wait applies to a cleanup Job found after a crash between the two creates.
 If that wait fails, the cleanup Job is deleted and no run Job is made.
+No campaign runs a recall check: its flags (-recall-..., -one-recall-check, -depth-constant and
+-dry-run-stand-in) are refused, and what the steps below say of a check does not apply.
 In order:
   1. At its start, the catalog snapshot pair, from -catalog-store gs://BUCKET[/PREFIX] with this
      pod's own Google identity (Cloud Storage's JSON API: the objects snapshots/<start>.json under
@@ -7831,14 +7867,16 @@ In order:
      the base's control serves main's build, which needs none). The room for the runs' hub claims is
      the namespace's ResourceQuotas (requests.storage and persistentvolumeclaims, hard less used),
      within -campaign-storage-cap where given; every first run's least store must fit it whole
-     (state.json's checks keep the read). Both -dry-run-alone and -dry-run-shared name a shapes
-     report and its counted run's own judge report. Missing halves, uncounted runs, and missing
-     deciding or void-list readings refuse the start, naming the half, run and line.
+     (state.json's checks keep the read). -rehearsal-report names the rehearsal's shapes report, which
+     a table that holds seed-shared and every counted campaign need: it must say that it is a
+     rehearsal's and hold a judged run, of whatever commit, and the start prints that run, its commits
+     and the file's SHA-256 for a person to read. A counted campaign needs -dry-run-shared too, the
+     shapes report of seed-shared and its counted run's own judge report. A missing report, an
+     uncounted run, and a missing deciding or void-list reading refuse the start, naming the run and line.
      Minutes above 105% of replay or neighbour schedules refuse completeness alone, never a run.
-     Each supplied shapes report needs a completed instances-after.json beside it, listed after
+     That report needs a completed instances-after.json beside it, listed after
      all its runs and the campaign's last instance step, with no instance of that campaign left.
-     Both half flags can name one report. Their inputs and final listing are kept together.
-     Where an outside cause alone fills a search route's 1% in either half, nothing is made (exit 5) until
+     Where an outside cause alone fills a search route's 1% in it, nothing is made (exit 5) until
      -resume -degraded-ruling brings the architect's ruling. Busy means no free search slot and
      counts outside the shape until that ruling accepts evidence that the shape alone caused it.
      Outside the dry run, from 165 s after the first
@@ -8270,8 +8308,8 @@ check, or beside a server-code fix, with the version flags of the check their co
 	issue := fs.String("issue", "", "the campaign's own Dispatch issue, of a number of at most four digits: each run's number in its servers' log lines begins with it, and recall-dispose reads the top of its tree from Dispatch and refuses a -recall-root-issue that is not that top or is this issue (required)")
 	hubGrowth := fs.String("hub-growth", "", "the dry run's hub-growth.json, or a hub-store.json of its measured step: each stream's growth_bytes_per_hour at the ten-times rate, its max_bytes and discard, and the hub's max_file_store, from which each run's hub claims are sized (required but with -dry-run)")
 	degradedRuling := fs.String("degraded-ruling", "", "with -resume, the reference of the database owner's ruling on the dry run's degraded causes outside the shape that alone spend a search route's p99 budget, without which no run starts")
-	dryRunAlone := fs.String("dry-run-alone", "", "the alone half's shapes.json, with its counted ep-32-cache run and report.json (required before runs at ten times)")
-	dryRunShared := fs.String("dry-run-shared", "", "the shared half's shapes.json, with its counted seed-shared run and report.json (required before runs at ten times)")
+	rehearsalReport := fs.String("rehearsal-report", "", "the rehearsal's shapes.json, as the commit that ran it wrote it (required before seed-shared and before runs at ten times)")
+	dryRunShared := fs.String("dry-run-shared", "", "seed-shared's shapes.json, with its counted run and report.json (required before runs at ten times)")
 	catalogStore := fs.String("catalog-store", "", "gs://BUCKET[/PREFIX], the store of agent-infra's catalog snapshots, each an object snapshots/<start>.json under it, which the campaign lists and reads at its start with this pod's own Google identity, from the newest backwards until it holds the pair, and keeps only the pair in -state's inputs/catalog-snapshots (one of it and -catalog-snapshots is required to start)")
 	catalogSnapshots := fs.String("catalog-snapshots", "", "a directory of catalog snapshots, one .json file a CronJob run, in place of -catalog-store, for a test or a pair fetched by hand")
 	loadRuling := fs.String("load-ruling", "", "with -resume, the reference of INFRA-7170's architect's ruling on each database that holds the counted runs: each not idle in the hour that ends at the first dump's snapshot that had no series in the replayed hour, and each the neighbour profile holds, without which no counted run starts; one ruling answers every such database")
@@ -8281,7 +8319,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 	schedule := fs.String("schedule", "", "loadgen mix-fetch -schedule-hours's schedule of the replayed hour, schedule-<day>T<HH>.json, whose minutes every run's measured step replays from the window's first minute: the busiest minute its eighth, or its last in a shorter window, the window inside the hour (required but with -rehearsal)")
 	scheduleFullCount := fs.String("schedule-full-count", "", "where the hour's full count of request lines is posted, which the result names beside the schedule's counts (with -schedule)")
 	rehearsal := fs.String("rehearsal", "", "with -dry-run, why this dry run is a rehearsal: it runs with no -schedule, and its result and shapes reports say so, so none of its records is the dry run's")
-	noRecallCheck := fs.Bool("no-recall-check", false, "with -rehearsal and -floors none, run no recall check: the state, the result and the shapes reports say so, and none of the check's own flags is taken; refused for a table that holds seed-shared (default: without -recall-command no dry run starts)")
+	fs.Bool("no-recall-check", false, "accepted, and changes nothing: no campaign runs a recall check, and no check gates a verdict")
 	recallOnly := fs.Bool("recall-only", false, "with -dry-run, the dry run's recall part alone, for a check version that takes an input no dry run passed (-recall-value or -depth-constant): the dump's prepared copy, made, marked and frozen, hosts its own check with every input, and no run is made; its dry-run-check.json, written whether or not the check passed, is what -resume -recall-version-dry-run takes")
 	oneRecallCheck := fs.Bool("one-recall-check", false, "a copy derived from the prepared copy, a clone of it with the same rows and graphs, runs no recall check of its own: the prepared copy's decides its runs (default: each copy runs its own)")
 	recallHost := fs.String("recall-host", "", `with -one-recall-check, the ordered table shapes whose first runs may host the prepared copy's shared check, separated by commas.
@@ -8432,6 +8470,11 @@ A common defect stays held until -first-passed.`)
 	fs.Var(&secondRun, "second-run", "a shape whose second run the parent's architect asked for, which it gets at any price (repeated)")
 	taken := fs.String("taken", "", "with -resume, the shape the database's architect took where not the named one: the result posts its runs as the layout and search-check runs, and it gets its second run at any price, on the next dump where the campaign ended")
 	poll := fs.Duration("poll", time.Minute, "how often a Job's status is read")
+	fs.VisitAll(func(f *flag.Flag) {
+		if recallCheckFlag(f.Name) {
+			f.Usage = "refused: no campaign runs a recall check"
+		}
+	})
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -8506,7 +8549,9 @@ A common defect stays held until -first-passed.`)
 	}
 	c.prepareRecall = deps.prepareRecall
 	if c.prepareRecall == nil {
-		c.prepareRecall = c.preparedRecallStage
+		if err := refuseRecallCheckFlags(given); err != nil {
+			return err
+		}
 	}
 	if !*resume {
 		for _, name := range []string{"taken", "held-ruling", "window-ruling", "stop-resolution", "case-none", "recall-fix", "recall-decision", "degraded-ruling", "copy-ruling", "load-ruling", "search-index-fix", "swap-again", "first-passed", "first-pause", "first-defect", "first-review"} {
@@ -8545,6 +8590,9 @@ A common defect stays held until -first-passed.`)
 		st := c.st
 		if _, err := st.Config.SQLProxy.checked(st.Config.DryRun); err != nil {
 			return fmt.Errorf("-resume of a campaign whose state names no Cloud SQL Auth Proxy as production's: start a new one: %w", err)
+		}
+		if c.prepareRecall == nil && st.Config.RecallCommand != "" {
+			return errors.New("-resume of a campaign whose state holds a recall check, and no campaign runs one: start a new one without it")
 		}
 		if st.Config.LogView == "" || st.LogRun == 0 {
 			return errors.New("-resume of a campaign whose state names no log view or numbers no run: start a new one, with -log-view")
@@ -8873,8 +8921,8 @@ A common defect stays held until -first-passed.`)
 				AfterHourCollection: campaignDuration(*afterHourCollection), AfterHourRestart: campaignDuration(*afterHourRestart),
 				HarnessLoadgen: *harnessLoadgen, DegradedEvidence: *degradedEvidence,
 				RulesSeedDSNFile: *rulesSeed, NamedChanges: *namedChanges, VersionPass: *versionPass, ServerCommit: *serverCommit, Repo: *repo, PublicProjects: *publicProjectsPath, Floors: *floors,
-				NoRecallCheck: *noRecallCheck, RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
-				DryRunAlone: *dryRunAlone, DryRunShared: *dryRunShared,
+				RecallCommand: *recallCommand, RecallInputs: recallInputs, RecallSource: *recallSource, RecallCommit: *recallCommit,
+				RehearsalReport: *rehearsalReport, DryRunShared: *dryRunShared,
 				RecallLauncher: *recallLauncher, RecallEvidenceGiB: *recallEvidenceGiB, RecallRootIssue: *recallRootIssue, Issue: *issue,
 				RecallGOARCH: *recallGOARCH, RecallBuildLock: *recallBuildLock, RecallDryRun: *recallDryRun,
 				RecallTime: campaignDuration(*recallTime), ReadyMax: campaignDuration(*readyMax), DepthConstants: depthConstants, StandIns: standIns, NeighbourPrefix: *neighbourPrefix,
@@ -8982,8 +9030,6 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-hub-growth is refused with -dry-run: the dry run measures the hub store's growth itself")
 	case !cfg.DryRun && cfg.HubGrowth == "":
 		return errors.New("-hub-growth is required: the dry run's hub-growth.json, each stream's measured growth by which each run's hub claims are sized")
-	case cfg.DryRun && cfg.DryRunAlone != "":
-		return errors.New("-dry-run-alone belongs to a campaign at ten times, not -dry-run")
 	case cfg.DryRun && cfg.DryRunShared != "":
 		return errors.New("-dry-run-shared belongs to a campaign at ten times, not -dry-run")
 	case cfg.DryRun && cfg.DryRunSteps != "":
@@ -9017,7 +9063,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		cfg.Hub = &hub
 	}
 	if !cfg.DryRun {
-		if _, err := cfg.dryRunHalves(); err != nil {
+		if _, err := readCampaignDryRunShared(cfg.DryRunShared); err != nil {
 			return err
 		}
 	}
@@ -9183,8 +9229,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if err := checkRecallInputs(cfg); err != nil {
 		return err
 	}
-	if _, shared := table.shape("seed-shared"); shared && cfg.NoRecallCheck {
-		return errors.New("-no-recall-check is refused for a table that holds seed-shared: its run is the shared half of the dry run, which a campaign at ten times needs, and starts with the recall check")
+	if _, shared := table.shape("seed-shared"); shared || !cfg.DryRun || cfg.RehearsalReport != "" {
+		if err := c.checkRehearsalReport(cfg.RehearsalReport); err != nil {
+			return err
+		}
 	}
 	if err := checkPreparedRecallConfig(cfg, dir); err != nil {
 		return err
@@ -9344,23 +9392,16 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	for _, k := range []struct {
 		into *string
 		name string
-	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"}} {
+	}{{&cfg.HubGrowth, "hub-growth.json"}, {&cfg.DryRunSteps, "dry-run-steps.json"}, {&cfg.TenTimesSteps, "ten-times-steps.json"},
+		{&cfg.RehearsalReport, "rehearsal-report.json"}} {
 		if *k.into, err = keep(*k.into, k.name); err != nil {
 			return err
 		}
 	}
-	for _, half := range []struct {
-		into *string
-		name string
-	}{{&cfg.DryRunAlone, "alone"}, {&cfg.DryRunShared, "shared"}} {
-		if *half.into == "" {
-			continue
-		}
-		kept, err := snapshotCampaignDryRunHalf(*half.into, filepath.Join(inputs, "dry-run-"+half.name))
-		if err != nil {
+	if cfg.DryRunShared != "" {
+		if cfg.DryRunShared, err = snapshotCampaignDryRunHalf(cfg.DryRunShared, filepath.Join(inputs, "dry-run-shared")); err != nil {
 			return err
 		}
-		*half.into = kept
 	}
 	if cfg.PublicProjects != "" {
 		if cfg.PublicProjects, err = c.keepPublicProjects(cfg.PublicProjects, inputs); err != nil {
@@ -9432,14 +9473,6 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 func checkRecallInputs(cfg campaignConfig) error {
 	check := cfg.RecallCommand != ""
 	switch {
-	case cfg.NoRecallCheck && cfg.Rehearsal == "":
-		return errors.New("-no-recall-check goes with -rehearsal: a counted run, and the dry run whose records it needs, start with the recall check")
-	case cfg.NoRecallCheck && check:
-		return errors.New("-no-recall-check and -recall-command are refused together: the rehearsal runs its recall check, or none")
-	case cfg.NoRecallCheck && cfg.RecallOnly:
-		return errors.New("-no-recall-check is refused with -recall-only, which is the recall check alone")
-	case cfg.NoRecallCheck && cfg.Floors != "none":
-		return fmt.Errorf("-no-recall-check needs -floors none, not %s: a run at ten times starts with the recall check", cfg.Floors)
 	case check && !cfg.RecallLauncher:
 		return errors.New("-recall-command requires -recall-launcher")
 	case check && (len(cfg.RecallInputs) == 0 || cfg.RecallSource == "" || !campaignFullCommit(cfg.RecallCommit)):
@@ -9452,8 +9485,6 @@ func checkRecallInputs(cfg campaignConfig) error {
 		return errors.New("-recall-dry-run is required: a campaign starts only with a check version a dry run ran with every input the campaign passes, its dry-run-check.json")
 	case !cfg.RecallLauncher && (cfg.RecallGOARCH != "" || cfg.RecallBuildLock != ""):
 		return errors.New("-recall-goarch and -recall-build-lock go with -recall-launcher")
-	case !check && cfg.DryRun && !cfg.NoRecallCheck:
-		return errors.New("-dry-run runs the recall check through its route: give -recall-command")
 	case !check && (cfg.RecallTime != 0 || len(cfg.DepthConstants) > 0 || cfg.RecallDryRun != ""):
 		return errors.New("-recall-time, -depth-constant and -recall-dry-run go with a recall check, -recall-command")
 	case !check:

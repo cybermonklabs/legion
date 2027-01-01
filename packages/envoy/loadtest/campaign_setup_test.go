@@ -112,12 +112,11 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 			}
 		}, "growth_bytes_per_hour"},
 		{"a hub growth beside -dry-run", func(c *testCampaign) { c.start = append(c.start, "-dry-run") }, "-hub-growth"},
-		{"no alone dry-run half", func(c *testCampaign) { c.start = dropFlags(c.start, "-dry-run-alone") }, "-dry-run-alone"},
-		{"dry-run halves beside -dry-run", func(c *testCampaign) {
+		{"seed-shared's report beside -dry-run", func(c *testCampaign) {
 			c.start = append(dropFlags(c.start, "-hub-growth", "-recall-dry-run"), "-dry-run")
-		}, "-dry-run-alone"},
+		}, "-dry-run-shared"},
 		{"degraded causes of more answers than the route's", func(c *testCampaign) {
-			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-dry-run-alone")), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
+			testDegradedCauses(t, filepath.Dir(argAfter(c.start, "-dry-run-shared")), map[string]int64{searchClassBusy: testDegradedAnswers + 1})
 		}, testDegradedRoute},
 		{"a ruling on degraded causes at the start", func(c *testCampaign) {
 			c.start = append(c.start, "-degraded-ruling", "dispatch://example/comment/degraded")
@@ -410,9 +409,9 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	}
 }
 
-func TestCampaignRehearsalRunsWithNoRecallCheckWhereItIsAskedForAndSaysSo(t *testing.T) {
+func TestCampaignRehearsalRunsWithNoRecallCheckAndSaysSo(t *testing.T) {
 	t.Parallel()
-	const said = "recall check: not run in this rehearsal"
+	const said = "no recall check ran, the plan asks for none, and recall was not measured at this size"
 	tc := newTestCampaign(t, nil)
 	if err := tc.run(testNoCheckRehearsal(tc, "a first try")...); err != nil {
 		t.Fatalf("the rehearsal with no recall check ended with %v; it printed:\n%s", err, &tc.out)
@@ -446,55 +445,6 @@ func TestCampaignRehearsalRunsWithNoRecallCheckWhereItIsAskedForAndSaysSo(t *tes
 	}
 	if d := reportDecision(t, st.Reports[len(st.Reports)-1]); !strings.Contains(d, said) || strings.Contains(d, "has given no record") {
 		t.Errorf("the last report's decision is %q, want it to say %q in place of a check that gave no record", d, said)
-	}
-}
-
-func TestCampaignTakesNoRecallCheckForARehearsalAlone(t *testing.T) {
-	t.Parallel()
-	drop := func(args []string, name string) []string {
-		return slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == name })
-	}
-	for _, test := range []struct {
-		name, want string
-		start      func(t *testing.T, tc *testCampaign) []string
-	}{
-		{"a counted start with the flag", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
-			return append(tc.start, "-no-recall-check")
-		}},
-		{"a counted start with the flag and no check", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
-			return append(slices.DeleteFunc(dropFlags(tc.start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
-				"-recall-root-issue", "-recall-time", "-depth-constant", "-recall-dry-run"), func(a string) bool { return a == "-recall-launcher" }), "-no-recall-check")
-		}},
-		{"a dry run that is no rehearsal", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
-			start := dropFlags(testNoCheckRehearsal(tc, "a first try"), "-rehearsal")
-			return append(start, "-schedule", argAfter(tc.start, "-schedule"), "-neighbour-releases", argAfter(tc.start, "-neighbour-releases"))
-		}},
-		{"a rehearsal with neither the check nor the flag", "give -recall-command", func(_ *testing.T, tc *testCampaign) []string {
-			return drop(testNoCheckRehearsal(tc, "a first try"), "-no-recall-check")
-		}},
-		{"a rehearsal with both", "-no-recall-check and -recall-command", func(_ *testing.T, tc *testCampaign) []string {
-			return append(testDryRunStart(tc.start), "-rehearsal", "a first try", "-floors", "none", "-no-recall-check")
-		}},
-		{"a rehearsal at ten times", "-floors none", func(_ *testing.T, tc *testCampaign) []string {
-			return append(dropFlags(testNoCheckRehearsal(tc, "a first try"), "-floors"), "-floors", floorsTenfold)
-		}},
-		{"a rehearsal of seed-shared", "seed-shared", func(t *testing.T, tc *testCampaign) []string {
-			table := testShapeTable()
-			table["shapes"].([]any)[0].(map[string]any)["name"] = "seed-shared"
-			return append(testNoCheckRehearsal(tc, "a first try"), "-table", writeShapeTable(t, t.TempDir(), table), "-first-wave-waits", "seed-shared")
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			tc := newTestCampaign(t, nil)
-			err := tc.run(test.start(t, tc)...)
-			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Errorf("the start ended with %v, want a refusal that names %q", err, test.want)
-			}
-			if _, err := os.Stat(filepath.Join(tc.state, campaignStateFile)); len(tc.cluster.creates) != 0 || !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the refused start made the Jobs %v and a state (%v)", tc.cluster.creates, err)
-			}
-		})
 	}
 }
 
@@ -537,22 +487,22 @@ func TestCampaignRefusesAnOldStartFilesRecallCheck(t *testing.T) {
 func TestStartAsksForTheRehearsalsReportAndACountedOneForSeedSharedsToo(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)
-	rehearsal := testRehearsalReport(t, t.TempDir())
+	rehearsal := argAfter(tc.start, "-rehearsal-report")
 	refused := func(what, flag string, start []string) {
 		t.Helper()
 		if err := tc.run(start...); err == nil || !strings.Contains(err.Error(), flag+" SHAPES_JSON") || len(tc.cluster.creates) != 0 {
 			t.Errorf("%s ended with %v and made %v, want a refusal that asks for %s SHAPES_JSON", what, err, tc.cluster.creates, flag)
 		}
 	}
-	counted := dropFlags(testNoCheckStart(tc.start), "-dry-run-alone", "-rehearsal-report")
-	refused("a counted start with seed-shared's report alone", "-rehearsal-report", counted)
-	refused("a counted start with the rehearsal's report alone", "-dry-run-shared", append(dropFlags(counted, "-dry-run-shared"), "-rehearsal-report", rehearsal))
+	counted := testNoCheckStart(tc.start)
+	refused("a counted start with seed-shared's report alone", "-rehearsal-report", dropFlags(counted, "-rehearsal-report"))
+	refused("a counted start with the rehearsal's report alone", "-dry-run-shared", dropFlags(counted, "-dry-run-shared"))
 
 	table := testShapeTable()
 	table["shapes"].([]any)[0].(map[string]any)["name"] = "seed-shared"
 	shared := append(testNoCheckStart(testDryRunStart(tc.start)), "-table", writeShapeTable(t, t.TempDir(), table), "-first-wave-waits", "seed-shared")
 	refused("a start of seed-shared with no report", "-rehearsal-report", dropFlags(shared, "-rehearsal-report"))
-	if err := tc.run(append(shared, "-rehearsal-report", rehearsal)...); err != nil {
+	if err := tc.run(shared...); err != nil {
 		t.Fatalf("seed-shared with the rehearsal's report ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	b, err := os.ReadFile(rehearsal)
