@@ -82,6 +82,7 @@ export function StagedDocument({
             artifact={artifact}
             highlight={undefined}
             highlightTerm={undefined}
+            insertions="files"
             isClosed={isClosed}
             key={artifact.id}
             onEditorConstructed={onEditorConstructed}
@@ -89,7 +90,6 @@ export function StagedDocument({
             onToolbarChange={onToolbarChange}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
-            pasteFiles
             showDiff={showDiff}
             undo={ROW_EDITOR_UNDO}
             user={user.data}

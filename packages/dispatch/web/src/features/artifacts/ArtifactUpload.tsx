@@ -31,12 +31,14 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
+import { OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { PagePalette } from "../../components/tooltips";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { calloutInfoBg, calloutInfoBorder } from "../../theme/classes";
 import {
   dangerText,
+  pageMutedText,
   pressClearance,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -297,16 +299,14 @@ interface DraftUploadCounter<Draft> {
 }
 
 export function useDraftUpload<Draft = void>(
-  insert: (reference: string, draft: Draft) => void,
-  lost?: (draft: Draft) => void
+  insert: (reference: string, draft: Draft) => void
 ): DraftUpload<Draft> {
   const [pending, setPending] = useState(0);
   return useDraftUploadWithCounter<Draft>({
     add: (count) => setPending((current) => current + count),
     pending,
     settle: (reference, draft) => {
-      if (reference === undefined) lost?.(draft);
-      else insert(reference, draft);
+      if (reference !== undefined) insert(reference, draft);
       setPending((current) => current - 1);
     },
   });
@@ -426,32 +426,39 @@ export function useDraftUploadWithCounter<Draft = void>({
 export function DraftUploadStatus<Draft>({
   into = "your message",
   offerRetry = true,
+  onPage = false,
   showRefusal = true,
   upload,
 }: {
   into?: string;
   offerRetry?: boolean;
+  onPage?: boolean;
   showRefusal?: boolean;
   upload: DraftUpload<Draft>;
 }): ReactNode {
+  const refusal = {
+    message: uploadFailureNote(upload.error),
+    onRetry: offerRetry ? upload.retry : undefined,
+    retryLabel: "Retry",
+    retrying: upload.isPending,
+  };
   return (
     <>
       {upload.pending > 0 ? (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <p className={`text-sm ${onPage ? pageMutedText : textMutedOnSurfaceMuted}`} role="status">
           Uploading file…
         </p>
       ) : null}
       {showRefusal && upload.isError ? (
         <div className="wrap-anywhere">
-          <QueryError
-            message={uploadFailureNote(upload.error)}
-            onRetry={offerRetry ? upload.retry : undefined}
-            retrying={upload.isPending}
-          />
+          {onPage ? <OutlineRefusal {...refusal} /> : <QueryError {...refusal} />}
         </div>
       ) : null}
       {upload.madeUnanswered === null ? null : (
-        <LandedWithoutAnswer what={`The upload of ${upload.madeUnanswered}`}>
+        <LandedWithoutAnswer
+          tone={onPage ? pageMutedText : undefined}
+          what={`The upload of ${upload.madeUnanswered}`}
+        >
           Its reference was not added to {into}.
         </LandedWithoutAnswer>
       )}

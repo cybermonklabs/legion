@@ -12,7 +12,8 @@ import {
 } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
-import { DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { useTooltips } from "../../components/tooltips";
+import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { endedStopped } from "../writes/useKeyedWrite";
 import type { EditorHandle } from "./editor";
 
@@ -77,26 +78,33 @@ function DocumentFileUpload({
   const answered = useRef(false);
   const letGo = useRef<(() => void) | undefined>(undefined);
   const [refusal, setRefusal] = useState<{ error: unknown; place: RetryPlace | undefined }>();
-  const upload = useDraftUpload<PendingPicture>(
-    (text, { address }) => {
-      editorNow.current?.resolvePendingPicture(address, text);
-      answered.current = true;
+  const [pending, setPending] = useState(0);
+  const upload = useDraftUploadWithCounter<PendingPicture>({
+    add: (count) => setPending((current) => current + count),
+    pending,
+    settle: (text, { address }) => {
+      setPending((current) => current - 1);
+      if (text !== undefined) {
+        editorNow.current?.resolvePendingPicture(address, text);
+        answered.current = true;
+      } else if (letGo.current !== undefined) {
+        editorNow.current?.removePendingPicture(address);
+      }
       letGo.current?.();
     },
-    ({ address }) => {
-      if (letGo.current === undefined) return;
-      editorNow.current?.removePendingPicture(address);
-      letGo.current();
-    }
-  );
-  const { error, isError, madeUnanswered, pending, take } = upload;
+  });
+  const { error, isError, madeUnanswered, take } = upload;
   const stopped = endedStopped(upload);
   const { address } = picture;
   const leave = useEffectEvent(() => {
     if (pending > 0) letGo.current = session.current?.hold();
     else if (stopped) editorNow.current?.removePendingPicture(address);
   });
-  useLayoutEffect(() => () => leave(), []);
+  useLayoutEffect(() => {
+    letGo.current?.();
+    letGo.current = undefined;
+    return () => leave();
+  }, []);
 
   useEffect(() => {
     if (sent.current) return;
@@ -127,6 +135,7 @@ function DocumentFileUpload({
   return (
     <DraftUploadStatus
       into="the document"
+      onPage={!useTooltips()}
       offerRetry={stopped || place !== undefined}
       upload={stopped ? upload : { ...upload, retry }}
     />

@@ -89,6 +89,7 @@ async function withUnreadInput(
         })),
     });
     session.mount({
+      closeLinkBox: () => {},
       destroy: () => handle.destroy(),
       saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     });
@@ -450,17 +451,26 @@ test("on pagehide the input a closed connection left as not saved is kept in loc
   );
 });
 
-test("a held session closes once its last hold is let go", () => {
+test("a held session closes its Link box at once, and itself once its last hold is let go", () => {
   const connection = heldConnection();
   const session = createEditingSession(artifactId());
   session.open(connection);
+  const ended: string[] = [];
+  session.mount({
+    closeLinkBox: () => ended.push("the Link box"),
+    destroy: () => ended.push("the view"),
+    saveInputBeforeTeardown: (saved) => saved(),
+  });
   const letGo = [session.hold(), session.hold()];
 
   session.close();
-  expect(connection.destroyed).toBe(false);
+  expect(ended).toEqual(["the Link box"]);
   letGo[0]();
+  letGo[0]();
+  expect(ended).toEqual(["the Link box"]);
   expect(connection.destroyed).toBe(false);
   letGo[1]();
+  expect(ended).toEqual(["the Link box", "the view"]);
   expect(connection.destroyed).toBe(true);
 });
 

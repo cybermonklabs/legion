@@ -134,7 +134,6 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A host that can wait, as after a socket close, tears down once the session's save settles.
   A host that cannot, as on an unmount, only starts the save:
   its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
-  A host that leaves before its upload is answered holds the session (`hold`), and the close waits.
   The transport's `saved` answers what the store holds:
   an edit whose write the store refused, or that a browser with no store holds, and that no acknowledgement has cleared, is the document's unsaved input, which the session keeps, with its text, for the life of the page, after the view and the connection.
   A host shows it as not saved, with its text to copy, never as saved.
@@ -150,6 +149,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
+
+- A host that leaves while an upload of its text is out holds the session (`hold` in `src/editing-session.ts`).
+  The view and the connection then stay open, out of the page, until the last hold is let go, so the answer still reaches the text.
+  What the view draws at the end of the page's body does not leave with the host, so a close that waits shuts the Link box at once (`closeLinkBox`).
 
 - A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
   Yjs keeps a place by what stands behind it.

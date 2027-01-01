@@ -12,6 +12,7 @@ export interface SessionConnection {
 
 export interface SessionView {
   saveInputBeforeTeardown(saved: () => Promise<void>): Promise<void>;
+  closeLinkBox(): void;
   destroy(): unknown;
 }
 
@@ -149,7 +150,7 @@ export function createEditingSession(artifactId: string): EditingSession {
     );
   };
   let stopReading: (() => void) | undefined;
-  let holds = 0;
+  const holds = new Set<object>();
   let waiting = false;
   const registered: OpenSession = {
     save: take,
@@ -179,15 +180,18 @@ export function createEditingSession(artifactId: string): EditingSession {
     saveUnreadInput: () => take().then(() => {}),
     saveBeforeUnload: take,
     hold() {
-      holds += 1;
+      const held = {};
+      holds.add(held);
       return () => {
-        holds -= 1;
-        if (waiting) session.close();
+        if (holds.delete(held) && holds.size === 0 && waiting) session.close();
       };
     },
     close() {
-      waiting = holds > 0;
-      if (waiting) return;
+      waiting = holds.size > 0;
+      if (waiting) {
+        view?.closeLinkBox();
+        return;
+      }
       void take();
       stopReading?.();
       stopReading = undefined;

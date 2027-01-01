@@ -82,6 +82,20 @@ test("A1: Insert starts at the caret when a clipping ancestor leaves no room", a
   });
 });
 
+test("A2: a host that takes files alone shows neither Edit table nor Insert", async () => {
+  const filesAlone = { ...HOST, menus: false };
+  await inEmptyCell(({ handle, view }) => {
+    expect(control(view, "Edit table")).not.toBeNull();
+    handle.setInsertHost(filesAlone);
+    expect(control(view, "Edit table")).toBeNull();
+  });
+  await inEmptyLine(({ handle, view }) => {
+    expect(control(view, "Insert")).not.toBeNull();
+    handle.setInsertHost(filesAlone);
+    expect(control(view, "Insert")).toBeNull();
+  });
+});
+
 test("A2: an empty table cell shows Edit table instead of Insert", async () => {
   await inEmptyCell(({ view }) => {
     expect(control(view, "Edit table")).not.toBeNull();

@@ -2,6 +2,7 @@
  *  the server's, which no recording answers */
 import type { Artifact } from "../web/src/api/types";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,
@@ -36,7 +37,7 @@ import {
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { pendingWrites, watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
-import { answeredPost, holdPosts } from "./sends";
+import { answeredPost, holdPosts, navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { GIF, JPEG, PNG_BLUE, PNG_RED, WEBP } from "./tiny-pictures";
 
@@ -506,6 +507,18 @@ for (const removal of ["peer deletion", "Undo"] as const) {
   });
 }
 
+const rowText = `:::requirement{#r1}\n${original}:::\n`;
+
+async function openRowBox(page: Page, text: string) {
+  const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(page, text);
+  await page.goto(document.path);
+  await expectOpeningLanded(page);
+  await focusRow(page, blockNodeId(document.slug, "r1"));
+  await page.keyboard.press("Enter");
+  await expect(documentEditor(page)).toBeFocused();
+  return document;
+}
+
 const waysOut = [
   {
     name: "the Spec view for the Inbox",
@@ -519,16 +532,8 @@ const waysOut = [
   },
   {
     name: "the new issue page's document box by Escape",
-    text: `:::requirement{#r1}\n${original}:::\n`,
-    open: async (page: Page, text: string) => {
-      const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(page, text);
-      await page.goto(document.path);
-      await expectOpeningLanded(page);
-      await focusRow(page, blockNodeId(document.slug, "r1"));
-      await page.keyboard.press("Enter");
-      await expect(documentEditor(page)).toBeFocused();
-      return document;
-    },
+    text: rowText,
+    open: openRowBox,
     leave: (page: Page) => page.keyboard.press("Escape"),
   },
 ];
@@ -564,6 +569,90 @@ for (const { leave, name, open, text } of waysOut) {
     );
   });
 }
+
+// SLOW(>=2s): run the page's clock to the upload's deadline, stop it, close the box and read the saved text.
+test("pending picture: a stopped upload takes its words back as Escape closes the new issue page's document box @webkit", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const document = await openRowBox(page, rowText);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  await expectSaved(page, document, pendingSource);
+  const stop = pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" });
+  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
+  await stop.click();
+  await page.clock.fastForward(KEYED_SEND_ATTEMPT_MS);
+  await expect(page.getByRole("button", { exact: true, name: "Retry" }).first()).toBeVisible();
+  await expect(pendingPicture(page)).toBeVisible();
+  await placeCaret(page, "after", "catXha");
+  await page.keyboard.press("Escape");
+  await expect(documentEditor(page)).toHaveCount(0);
+  await expectSaved(page, document, rowText);
+});
+
+// SLOW(>=2s): a second reader copies the pending picture out of the row whose box stays open.
+test("pending picture: with the new issue page's document box open, the upload lands in its row and in another reader's copy @webkit", async ({
+  page,
+  browser,
+}) => {
+  const document = await openRowBox(page, `${rowText}\nCopy here.\n`);
+  const uploads = await holdUploads(page, uploadPath(document));
+  await withPeer(browser, async (peer) => {
+    await openSpec(peer, document.owner.issue, "catXhat");
+    await pastePending(page);
+    await expect.poll(uploads.posts).toBe(1);
+    await expect(pendingPicture(peer)).toBeVisible(withinFive);
+    await pendingPicture(peer).click();
+    const clipboard = await copy(peer);
+    await placeCaret(peer, "after", "Copy");
+    await paste(peer, clipboard);
+    await expect(documentEditor(page).locator("[data-dispatch-pending-picture]")).toHaveCount(
+      2,
+      withinFive
+    );
+    uploads.release(1);
+    const pic = await uploaded(page, document, shot);
+    const line = syntax(shot, address(document, pic.slug, 1));
+    await expectSaved(
+      page,
+      document,
+      `${rowText.replace("catXha", `catXha${line}`)}\nCopy${line} here.\n`
+    );
+    await expect(documentEditor(page)).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): open the Spec view from the Inbox, go Back with an upload and the Link box open, then land it.
+test("pending picture: the Link address box goes with the Spec view while the upload is out @webkit", async ({
+  page,
+}) => {
+  const text = `${original}\nLink here.\n`;
+  const document = await spec.seed(text);
+  await page.goto("/inbox");
+  await navigateInApp(page, document.path);
+  await expect(documentEditor(page)).toContainText("catXhat");
+  const uploads = await holdUploads(page, uploadPath(document));
+  await pastePending(page);
+  await expect.poll(uploads.posts).toBe(1);
+  await expectSaved(page, document, pendingSource);
+  await selectTextIn(page, paragraph(page, "Link here."), "Link");
+  const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
+  await page.keyboard.press(mac ? "Meta+k" : "Control+k");
+  const linkBox = page.getByRole("dialog", { exact: true, name: "Link address" });
+  await expect(linkBox).toBeVisible();
+  await page.goBack();
+  await expect(documentEditor(page)).toHaveCount(0);
+  await expect(linkBox).toHaveCount(0);
+  uploads.release(1);
+  const pic = await uploaded(page, document, shot);
+  await expectSaved(
+    page,
+    document,
+    text.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+  );
+});
 
 // SLOW(>=2s): reload with a request held, wait for the same key to be sent again, then save a peer's deletion.
 test("pending picture: survives a reload for the other reader to delete", async ({

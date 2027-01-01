@@ -8,7 +8,6 @@ import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type KeyboardEvent,
-  type MouseEvent,
   type ReactElement,
   type ReactNode,
   type Ref,
@@ -34,7 +33,8 @@ import {
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { keepFocusOnPress, OutlineRefusal } from "../../components/OutlineRefusal";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -47,13 +47,7 @@ import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  pageComposer,
-  pageComposerControl,
-  pageFailedText,
-  quoteAccentBorder,
-  quoteBodyText,
-} from "../../theme/classes";
+import { pageComposer, quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -465,12 +459,6 @@ export interface OutlineLook {
   readonly target?: ReactNode;
 }
 
-export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
-  if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
-    event.preventDefault();
-  }
-}
-
 function isIssueComment(
   owner: ComposerOwner,
   kind: ComposerKind,
@@ -489,37 +477,6 @@ const ISSUE_COMMENT_ACTION = {
   "data-dd-action-name": TIMING_ACTION.issueComment,
   "data-timing-submit": "",
 };
-
-function OutlineRefusal({
-  message,
-  onRetry,
-  retryLabel,
-  retrying,
-}: {
-  readonly message: string;
-  readonly onRetry?: () => void;
-  readonly retryLabel: string;
-  readonly retrying: boolean;
-}): ReactNode {
-  return (
-    <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
-      onMouseDown={keepFocusOnPress}
-      role="alert"
-    >
-      <p>{message}</p>
-      {onRetry === undefined ? null : (
-        <button
-          className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retrying, onRetry)}
-          type="button"
-        >
-          {retryLabel}
-        </button>
-      )}
-    </div>
-  );
-}
 
 interface PreparedComment {
   readonly body: string;
