@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -71,6 +72,39 @@ func TestALaunchThatFailsBeforeSuspensionLetsTheRoundReplaceItsPod(t *testing.T)
 	}
 	if records := rig.replacementRecords(); records != 0 {
 		t.Fatalf("pending records after the round replaced its pod = %d, want none", records)
+	}
+}
+
+// A launch into the pod of an update round leaves the pod in place while the launching claim's last run
+// ended its process owing the end of a turn there: its launcher keeps that turn's report on the pod's
+// disk, and the claim's next run in that pod sends it.
+func TestALaunchKeepsThePodWhileItsOwnLastRunOwesTheEndOfATurn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		owes bool
+	}{{name: "the last run owes no end", owes: false}, {name: "the last run owes the end of a turn", owes: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, inPod: true,
+				contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+			rig.drifts(roundBreakingDrift)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			launching := rig.claimOf(claim.RoleImplementer)
+			runs := unreadLauncherRuns(nil)
+			runs.runs.Ordered(launching.Token, taskway.Run{Generation: launching.Generation, PodUID: podUpdatePod})
+			if tc.owes {
+				runs.agents.Took(launching.Token, taskway.AgentState{Connection: 1, Generation: launching.Generation, Turn: "turn-1"})
+			}
+			runs.agents.Took(launching.Token, taskway.AgentState{Connection: 1, Generation: launching.Generation})
+			// The run's process ended, and the claim goes on: its next launch is this one.
+			runs.Forgot(launching.Token, true)
+			rig.s.plan.agentRuns = runs
+			ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, launching.Token, podUpdatePod, roundTestRepository)
+			if err != nil || ends == tc.owes {
+				t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced: %t", ends, err, !tc.owes)
+			}
+		})
 	}
 }
 
