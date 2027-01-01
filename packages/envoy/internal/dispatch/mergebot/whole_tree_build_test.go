@@ -136,7 +136,6 @@ func testWholeTreeBuildBase(t *testing.T) {
 			case tc.notParent:
 				baseRun = recordTesterBuildBaseOn(t, r, base, "not-the-parent")
 			case tc.missing:
-				// The journal holds no run of the base commit: no full run on main, and no staging there.
 			case tc.github:
 				const githubRun = 701
 				r.recordBaseStagingRun(t, githubRun)
@@ -187,7 +186,6 @@ func testWholeTreeBuildBase(t *testing.T) {
 					return mainRuns[sha], nil
 				}
 			} else {
-				// The store's own list of full runs on main at the base.
 				tester.MainRunsAt = r.s.MainBuildRunsAt
 			}
 			appendWholeTreeBuildEvent(t, r, mergebot.BuildEvent{Staging: staging.ID, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true,
@@ -203,10 +201,6 @@ func testWholeTreeBuildBase(t *testing.T) {
 			default:
 				requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, group.Targets[0].Label, 1)
 			}
-			// The bot uses only runs that exist, and starts none for this. The fixture holds no work but
-			// this staging, whose result is in the journal: so the step writes no Job or main build intent
-			// and no create, and writes to no run but the staging's push 1. The manager creates no Job, and
-			// the push check below holds the git worker to the staging's one push.
 			starts := []string{mergebot.BuildJobIntent, mergebot.BuildJobCreated, mergebot.BuildJobUnknown, mergebot.BuildMainIntent}
 			for _, row := range buildJournalRowsAfter(t, r, journaled) {
 				if row.Repo != stagingRepo || row.Staging != staging.ID.String() || row.Push != 1 || slices.Contains(starts, row.Kind) {
@@ -297,14 +291,12 @@ func appendWholeTreeBuildEvent(t *testing.T, r *stagingRig, e mergebot.BuildEven
 	}
 }
 
-// buildJournalRow is one row of the build journal, with the columns that say which run it moves.
 type buildJournalRow struct {
 	ID                       int64
 	Repo, Staging, Kind, Job string
 	Push                     int64
 }
 
-// lastBuildJournalRow gives the largest id of the build journal, or 0 while it is empty.
 func lastBuildJournalRow(t *testing.T, r *stagingRig) int64 {
 	t.Helper()
 	var id int64
@@ -314,8 +306,6 @@ func lastBuildJournalRow(t *testing.T, r *stagingRig) int64 {
 	return id
 }
 
-// buildJournalRowsAfter lists each row of the build journal, of every repository, whose id is
-// larger than after, in id order.
 func buildJournalRowsAfter(t *testing.T, r *stagingRig, after int64) []buildJournalRow {
 	t.Helper()
 	rows, err := r.p.Query(t.Context(), `select id, repo, coalesce(staging::text, ''), kind, job, coalesce(push, 0)
