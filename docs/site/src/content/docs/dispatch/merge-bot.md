@@ -195,7 +195,8 @@ assignee must accept the pull request. Each acceptance must be at the current he
 the Git proof below.
 
 A pull request is Legion if its head branch is its issue's Legion branch, `legion/<KEY>` or
-`legion/<KEY>.<suffix>`, or if a step record from a proven daemon session for the issue names it.
+`legion/<KEY>.<suffix>`, if a step record from a proven daemon session for the issue names it, or
+if a run that an agent team made of one of the issue's tasks names it, in a start or in its report.
 
 For an earlier accepted commit, the conflict worker's `base_merges_only` answer, or its
 `forward_merge_only` answer from a worker built before `base_merges_only`, must prove that it is
@@ -1038,10 +1039,12 @@ older than 30 days.
 `GET /api/v2/merge-window/decisions?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's rows,
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
-UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
-acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
-write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
-it with, for the issues the caller may see, oldest first. These routes write nothing.
+UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of the step
+record of an acceptance appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each
+such write of that UTC day, and the start and the end of each acceptance that an agent team made of a
+task: the id of its node or its run, `plan` or `acceptance`, its issue and the time of the change, for
+the issues the caller may see, oldest first. It leaves out an acceptance that the agents of a project
+made that the caller may not see. These routes write nothing.
 
 In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or

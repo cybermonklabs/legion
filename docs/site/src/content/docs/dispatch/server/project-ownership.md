@@ -53,6 +53,7 @@ A check's state then loses each result that was recorded there or is deleted, an
 A delivery then has an empty `title`, and its error reads `the delivery failed`, because each of the two can hold the key of a private project's issue.
 A child's events stay out whole, so an issue's `seq` can have a gap.
 An agent of such a project reads as `dispatch` where it is the actor of an event, the author or the step's session of a hand-off, or the session or the role of a step.
+So do the agent and the session of a run that the agents of such a project made of a task, also where nothing else places them.
 Inside an event's payload it reads as `dispatch` too, but a list of authors loses it, and a `session` that repeats the id of the agent beside it becomes empty.
 The project of an agent is the one on the actor, each one in the name of a Legion daemon or role, or the one that `agent_sessions` stores for the session; an agent that none of them places keeps its name and its session's title.
 An event's payload can still give the bare id of a session of such a project or of a result recorded there, or the name of its Legion role, as in a message's target, a delivery, a follower or a role's holder.

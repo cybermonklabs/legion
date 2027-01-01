@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Each part of Dispatch that reads an issue's runs finds each run once, also a run that the Legion daemon keeps as an attempt of a task. The export, the evidence about a blocker, the list of a day's workflow changes, the delivery measures, the rule for a check whose CI job did not run, and the merge bot's question whether a pull request is Legion's count such runs now. The issue's page and the issue lists show the run that plans an issue, whose `generation` is `null` until the issue has a plan, and they show an imported run with the end that its attempt has. The merge bot and the page's live view learn of each change of such a run. An issue's workflow no longer names the agent, the session or the place of a run to a reader who may not see the project that made it.
+time: 2027-01-01T07:50:00Z
+custom:
+  Issue: INFRA-10506
