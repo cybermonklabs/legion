@@ -121,11 +121,11 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			var excluded bool
 			if err := r.p.QueryRow(t.Context(), `select exists(select from merge_bot_staging_left
-where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_failure' and test='c-exact')`, stagingRepo, staging.ID).Scan(&excluded); err != nil {
+where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_failure' and test='c-exact' and unproven_check)`, stagingRepo, staging.ID).Scan(&excluded); err != nil {
 				t.Fatal(err)
 			}
 			if excluded != row.wantOwnFail {
-				t.Fatalf("group check c-exact recorded as own failure: %t, want %t", excluded, row.wantOwnFail)
+				t.Fatalf("group check c-exact recorded as an unproven check: %t, want %t", excluded, row.wantOwnFail)
 			}
 		})
 	}

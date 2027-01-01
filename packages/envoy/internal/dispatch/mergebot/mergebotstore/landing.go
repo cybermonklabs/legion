@@ -606,9 +606,9 @@ func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.Sta
 	}
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
-			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-			on conflict do nothing`, stagingLeftRow(l.Repo, l.Staging, l)...); err != nil {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests,unproven_check)
+			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+			on conflict do nothing`, append(stagingLeftRow(l.Repo, l.Staging, l), l.UnprovenCheck)...); err != nil {
 				return err
 			}
 		}

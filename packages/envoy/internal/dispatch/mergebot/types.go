@@ -467,6 +467,9 @@ type StagingLeft struct {
 	UnknownCount int
 	RetryAfter   time.Time
 	Named        []int
+	// UnprovenCheck is true where Test names a check of the member's issue that the test of its group
+	// did not prove, not a test that failed: the landing's read of the group's target reports sets it.
+	UnprovenCheck bool
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
