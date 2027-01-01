@@ -309,7 +309,8 @@ function answerText(command: ArchitectCommand, flags: Flags, answer: unknown): s
   switch (command) {
     case PLAN_REGISTER_COMMAND: {
       const { plan } = read(LegionPlanRegisterResponse, answer, issue);
-      return `Version ${plan.version} of the plan of ${issue} is registered.\n${JSON.stringify(plan, null, 2)}`;
+      const registered = `Version ${flags.version} of the plan of ${issue} is registered.`;
+      return plan === undefined ? registered : `${registered}\n${JSON.stringify(plan, null, 2)}`;
     }
     case TASK_TAKE_COMMAND: {
       const taken = read(LegionTaskTakeResponse, answer, issue);

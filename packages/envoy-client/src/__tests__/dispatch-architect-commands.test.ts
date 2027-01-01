@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import {
-  createHash,
-  createPublicKey,
-  generateKeyPairSync,
-  type JsonWebKey,
-  verify,
-} from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,9 +25,15 @@ interface Received {
   readonly authorization: string | null;
 }
 
+interface PublicKey {
+  readonly crv?: string | undefined;
+  readonly kty?: string | undefined;
+  readonly x?: string | undefined;
+  readonly y?: string | undefined;
+}
+
 /** The thumbprint of a key as RFC 7638 computes it. */
-function thumbprint(jwk: JsonWebKey): string {
-  const { crv, kty, x, y } = jwk;
+function thumbprint({ crv, kty, x, y }: PublicKey): string {
   return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
 }
 
