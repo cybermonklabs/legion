@@ -26,52 +26,65 @@ type UserAgentStates map[string]UserAgentState
 var (
 	everyAgentState   = agentStatesQuery("", "")
 	markedAgentStates = agentStatesQuery("$6", "")
-	seenAgentStates   = agentStatesQuery("$6", ` where `+access.PartyClause("array['session:' || held.session_id]", "$6"))
+	seenAgentStates   = agentStatesQuery("$6", ` where `+access.SessionClauseAmongAsked("held.session_id", "$6"))
 )
 
 const (
 	agentRoot = `root.direct_session_id is not null and root.reply_to is null
 			  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1`
-	agentReplyUnread = `reply.author->>'kind' = 'session' and not exists (
-				select from user_agent_reply_read read
-				where read.login = $1 and read.reply_id = reply.id offset 0)`
 	agentAsked = `($3::text[] is null or session_id = any($3::text[]))`
+	agentBatch = `64`
+
+	agentsWhole = `$3::text[] is null and $4::int is null`
 )
 
-func unreadFromTheFirstPostOn(session string) string {
-	return `(
-				select root.id as root_id, reply.id, reply.author from comments root
-				cross join lateral (select id, author from comments where reply_to = root.id offset 0) reply
-				where ` + agentRoot + ` and root.direct_session_id = ` + session + ` and ` + agentReplyUnread + `
-				offset 0)`
+func unreadReplies(replies string) string {
+	return `with reply as materialized (` + replies + `)
+		select session_id, root_id, id, author from reply
+		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))`
+}
+
+func marksOfPage(marks string) string {
+	return `
+			select ` + marks + ` and ` + agentsWhole + `
+			union all
+			select ` + marks + ` and not (` + agentsWhole + `) and session_id = any(array(select session_id from cut))`
 }
 
 func agentStatesQuery(viewer, listed string) string {
-	found, seen, readable := "", "", ""
+	asked, conversation, reply := "", "", ""
 	if viewer != "" {
-		found = `
-				join comments root on root.id = unread.root_id where ` + inboxsql.ReplyFound("root", "unread", viewer)
-		seen = `,
-	` + inboxsql.SeenConversations(`with roots as (select distinct root_id from unread_reply where root_id is not null)`, viewer)
-		readable = ` filter (where root_id in (select root_id from seen_conversations)
-			and ` + inboxsql.ReplyRead("unread_reply", "unread_reply.session_id", viewer) + `)`
+		asked = `
+	` + access.AskedSessions(`select * from written_to union all select * from marked union all select * from pinned
+		union all `+access.FirstPostSessions("first_post_without_mark"), viewer) + `,`
+		conversation = ` and ` + access.ConversationClauseAmongAsked("root", viewer)
+		reply = ` and ` + inboxsql.ReplyRead("unread", "unread.session_id", viewer)
+	}
+	firstPosts := func(unread string) string {
+		return `select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(select root_id from ` + unread + `))`
+	}
+	counted := func(unread, firstPost string) string {
+		return `select session_id from ` + unread + ` unread
+		where (root_id in (select id from ` + firstPost + ` root where ` + agentRoot + conversation + `)) is true` + reply
 	}
 	return `
 	with recursive
-	-- One step of comments_direct_roots for each agent that the person wrote to. A distinct read of
-	-- the index passes over every conversation they have.
+	-- The agents that the person wrote to, from batches of comments_direct_roots that each start after the last agent of the one
+	-- before. A distinct read of the index passes over every conversation they have.
 	step as (
-		(select root.direct_session_id as session_id from comments root
-		where $3::text[] is null and ` + agentRoot + `
-		order by root.direct_session_id limit 1)
+		select (select array_agg(distinct batch.session_id order by batch.session_id) from (
+			select root.direct_session_id as session_id from comments root
+			where $3::text[] is null and ` + agentRoot + `
+			order by root.direct_session_id limit ` + agentBatch + `) batch) as agents
 		union all
-		select (select root.direct_session_id from comments root
-			where ` + agentRoot + ` and root.direct_session_id > step.session_id
-			order by root.direct_session_id limit 1)
-		from step where step.session_id is not null
+		select (select array_agg(distinct batch.session_id order by batch.session_id) from (
+			select root.direct_session_id as session_id from comments root
+			where ` + agentRoot + ` and root.direct_session_id > step.agents[cardinality(step.agents)]
+			order by root.direct_session_id limit ` + agentBatch + `) batch)
+		from step where step.agents is not null
 	),
 	written_to as materialized (
-		select session_id from step where session_id is not null
+		select unnest(agents) as session_id from step
 		union
 		select named.session_id from unnest($3::text[]) named(session_id)
 		where exists (select from comments root where ` + agentRoot + ` and root.direct_session_id = named.session_id offset 0)
@@ -83,46 +96,61 @@ func agentStatesQuery(viewer, listed string) string {
 		union
 		select session_id from user_agent_state where login = $2 and ` + agentAsked + `
 	),
+	pinned as materialized (select session_id from user_agent_pin where login = $1 and ` + agentAsked + `),
+	-- The replies of an agent without a mark are read from the person's own first posts, and those of an agent with one from
+	-- the mark on: without a start, the read is of every post that anybody exchanged with the agent.
+	unread_without_mark as materialized (` + unreadReplies(`
+			select reply.direct_session_id as session_id, reply.reply_to as root_id, reply.id, reply.author from comments reply
+			where reply.author->>'kind' = 'session' and reply.reply_to = any(array(
+				select root.id from comments root
+				where `+agentRoot+` and root.direct_session_id = any(array(
+					select session_id from written_to where session_id not in (select session_id from marked)))))`) + `
+	),
+	first_post_without_mark as materialized (` + firstPosts("unread_without_mark") + `),` + asked + `
+	counted_without_mark as materialized (
+		` + counted("unread_without_mark", "first_post_without_mark") + `
+	),
 	listed as materialized (
-		select held.session_id from (
-			select session_id from marked
-			union
-			select session_id from user_agent_pin where login = $1 and ` + agentAsked + `
-			union
-			select written_to.session_id from written_to
-			where written_to.session_id not in (select session_id from marked) and exists (
-				select from ` + unreadFromTheFirstPostOn("written_to.session_id") + ` unread` + found + `
-				offset 0)
-		) held` + listed + `
+		select session_id from (select * from marked union select * from pinned union select * from counted_without_mark) held` + listed + `
 	),
+	cut as materialized (select session_id from listed order by session_id collate "C" limit $4 offset $5),
+	-- The marks of a page are looked up by its agents. To look up each of a person's thousands takes longer than to read them all.
 	page as materialized (
-		select cut.session_id, cleared.cleared_before, through.read_through, pin.pinned_at,
-		       greatest(cleared.cleared_before, through.read_through) as at,
-		       cut.session_id in (select session_id from written_to) as written_to
-		from (select session_id from listed order by session_id collate "C" limit $4 offset $5) cut
-		left join lateral (select cleared_before from user_agent_state where login = $2 and session_id = cut.session_id offset 0) cleared on true
-		left join lateral (select read_through from user_agent_read where login = $1 and session_id = cut.session_id offset 0) through on true
-		left join lateral (select pinned_at from user_agent_pin where login = $1 and session_id = cut.session_id offset 0) pin on true
+		select session_id, max(cleared_before) as cleared_before, max(read_through) as read_through, max(pinned_at) as pinned_at,
+		       greatest(max(cleared_before), max(read_through)) as at, session_id in (select session_id from written_to) as written_to
+		from (
+			select session_id, null::timestamptz as cleared_before, null::timestamptz as read_through, null::timestamptz as pinned_at from cut
+			union all ` + marksOfPage(`session_id, cleared_before, null, null from user_agent_state where login = $2`) + `
+			union all ` + marksOfPage(`session_id, null, read_through, null from user_agent_read where login = $1`) + `
+			union all ` + marksOfPage(`session_id, null, null, pinned_at from user_agent_pin where login = $1`) + `
+		) mark group by session_id having session_id in (select session_id from cut)
 	),
-	-- The replies of an agent with a mark are read from the mark on, and those of an agent without one
-	-- from the person's own first posts: without a start, the first read is of every post that anybody
-	-- exchanged with the agent. The first post is read by its id, or Postgres looks for it among all
-	-- that the person wrote.
-	unread_reply as (
-		select page.session_id, page.cleared_before, page.read_through, page.pinned_at, reply.root_id, reply.id, reply.author
-		from page left join lateral (
-			select reply.id, reply.reply_to as root_id, reply.author from comments reply
-			where page.written_to and reply.direct_session_id = page.session_id and reply.created_at > page.at
-			  and (select ` + agentRoot + ` from comments root where root.id = reply.reply_to)
-			  and ` + agentReplyUnread + `
+	unread_after_mark as materialized (` + unreadReplies(`
+			select page.session_id, reply.root_id, reply.id, reply.author from page cross join lateral (
+				select reply.reply_to as root_id, reply.id, reply.author from comments reply
+				where reply.direct_session_id = page.session_id and reply.created_at > page.at
+				  and reply.reply_to is not null and reply.author->>'kind' = 'session'
+				offset 0) reply
+			where page.written_to and page.at is not null`) + `
+	),
+	first_post_after_mark as materialized (` + firstPosts("unread_after_mark") + `),
+	counted_after_mark as materialized (
+		` + counted("unread_after_mark", "first_post_after_mark") + `
+	)
+	-- Postgres can only guess how many rows each of these relations holds, and where it guesses few, it joins two of them by a
+	-- loop over both. So they are grouped here, and "is true" above keeps the look for a first post from becoming a join.
+	select (select count(*)::int from listed), session_id, cleared_before, read_through, pinned_at, unread
+	from (select) one left join (
+		select session_id, max(cleared_before) as cleared_before, max(read_through) as read_through, max(pinned_at) as pinned_at,
+		       count(*) filter (where not on_page)::int as unread
+		from (
+			select session_id, cleared_before, read_through, pinned_at, true as on_page from page
 			union all
-			select unread.id, unread.root_id, unread.author from ` + unreadFromTheFirstPostOn("page.session_id") + ` unread
-			where page.at is null
-		) reply on true
-	)` + seen + `
-	select (select count(*)::int from listed), session_id, cleared_before, read_through, pinned_at, count(id)` + readable + `::int
-	from (select) one left join unread_reply on true
-	group by session_id, cleared_before, read_through, pinned_at
+			select session_id, null, null, null, false from counted_without_mark
+			union all
+			select session_id, null, null, null, false from counted_after_mark
+		) part group by session_id having bool_or(on_page)
+	) agent on true
 	order by session_id collate "C"`
 }
 
