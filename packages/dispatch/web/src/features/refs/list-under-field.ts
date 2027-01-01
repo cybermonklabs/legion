@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { caretLine } from "../conversation/textarea-edit";
+import { caretLine } from "../../lib/textarea-edit";
 import {
   moveTheScroll,
   placeInView,

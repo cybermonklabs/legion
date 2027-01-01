@@ -9,9 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { useUserPreference } from "../../hooks/userPreference";
 import { borderDefault, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { useUserPreference } from "../shell/userPreference";
 
 interface RefusedRow {
   readonly label: string;
