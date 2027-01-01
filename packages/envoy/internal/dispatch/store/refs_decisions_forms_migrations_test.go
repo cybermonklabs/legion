@@ -50,6 +50,12 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `
+		update refs_decisions_forms_owed set enqueued_at = enqueued_at + interval '1 second'
+		where kind = 'comment' and id = $1::uuid
+	`, fixture.comment); err != nil {
+		t.Fatalf("plant a changed relay timestamp: %v", err)
+	}
 	after := assertOwedIn(t, store, "refs_decisions_forms_owed", owedSource{"comment", fixture.comment})
 	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
 		t.Fatalf("the seed moved the relayed comment's enqueued_at to %v, want the relay's %v", at, enqueued)
