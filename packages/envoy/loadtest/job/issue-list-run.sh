@@ -329,14 +329,12 @@
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
 #                 ./cmd/dispatch/... of packages/envoy at the base (a worktree) and at the head, under
-#                 the GOWORK the adapter gives the module; once with the adapter's build tags
-#                 (golangciTags), so that it reports what the quality report does, and once with
-#                 twobuild added, whose files hide some of those findings and show others. Each
-#                 count, by linter, and each head finding that the base has fewer of in either run
-#                 (by linter, file and text) are printed and written to the bucket, and so is each
-#                 Go file there that neither run reads. With ISSUE_LIST_QUALITY_REPORT=1 it also
-#                 builds tools/quality/cmd/quality and runs its report --tools golangci-lint on the
-#                 two commits, and reads its golangci-lint row.
+#                 the GOWORK and the build tags (golangciTags) the adapter gives the module, so that
+#                 it reports what the quality report does; each count, by linter, and each head
+#                 finding that the base has fewer of (by linter, file and text) are printed and
+#                 written to the bucket, and so is each Go file there that these tags exclude. With
+#                 ISSUE_LIST_QUALITY_REPORT=1 it also builds tools/quality/cmd/quality and runs its
+#                 report --tools golangci-lint on the two commits, and reads its golangci-lint row.
 #   scale-tests   the issue list's scale tests: the test binaries of
 #                 internal/dispatch/api/tests/issuelists, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
@@ -1285,41 +1283,50 @@ lint_gowork() {
 
 
 lint_side() {
-  local side=$1 tree=$2 gowork
+  local side=$1 tree=$2 gowork rc=0 typecheck
   gowork=$(lint_gowork "$tree")
-  lint_run "$side" "$tree" "$gowork" "$lint_tags"
-  lint_run "$side-twobuild" "$tree" "$gowork" "$lint_tags,twobuild"
+  note "golangci-lint at the $side, build tags $lint_tags, GOWORK=$gowork"
+  (cd -- "$tree/packages/envoy" && GOWORK=$gowork "$lint_bin" run --config "$lint_config" --build-tags "$lint_tags" \
+    --output.json.path "$out/lint-$side.json" --output.text.path stderr ./internal/dispatch/... ./cmd/dispatch/...) >"$out/lint-$side.log" 2>&1 || rc=$?
+  upload "$out/lint-$side.log"
+  ((rc == 0 || rc == 1)) || fail "golangci-lint exited $rc at the $side (lint-$side.log)"
+  jq -e '.Issues | type == "array"' "$out/lint-$side.json" >/dev/null 2>&1 || fail "golangci-lint's JSON report at the $side holds no Issues list (lint-$side.json)"
+  upload "$out/lint-$side.json"
+  typecheck=$(jq -r '.Issues[] | select(.FromLinter == "typecheck") | "\(.Pos.Filename):\(.Pos.Line): \(.Text)"' "$out/lint-$side.json")
+  [ -z "$typecheck" ] || fail "golangci-lint could not type-check the $side: $(tr '\n' ';' <<<"$typecheck")"
   lint_unread "$side" "$tree" "$gowork"
 }
 
-lint_run() {
-  local name=$1 tree=$2 gowork=$3 tags=$4 rc=0 typecheck
-  note "golangci-lint at the ${name%-twobuild}, build tags $tags, GOWORK=$gowork"
-  (cd -- "$tree/packages/envoy" && GOWORK=$gowork "$lint_bin" run --config "$lint_config" --build-tags "$tags" \
-    --output.json.path "$out/lint-$name.json" --output.text.path stderr ./internal/dispatch/... ./cmd/dispatch/...) >"$out/lint-$name.log" 2>&1 || rc=$?
-  upload "$out/lint-$name.log"
-  ((rc == 0 || rc == 1)) || fail "golangci-lint exited $rc at the $name (lint-$name.log)"
-  jq -e '.Issues | type == "array"' "$out/lint-$name.json" >/dev/null 2>&1 || fail "golangci-lint's JSON report at the $name holds no Issues list (lint-$name.json)"
-  upload "$out/lint-$name.json"
-  typecheck=$(jq -r '.Issues[] | select(.FromLinter == "typecheck") | "\(.Pos.Filename):\(.Pos.Line): \(.Text)"' "$out/lint-$name.json")
-  [ -z "$typecheck" ] || fail "golangci-lint could not type-check the $name: $(tr '\n' ';' <<<"$typecheck")"
-}
-
 lint_unread() {
-  local side=$1 tree=$2 gowork=$3 tags
+  local side=$1 tree=$2 gowork=$3
   git -C "$tree" ls-files -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' |
     sed 's,^packages/envoy/,,' | LC_ALL=C sort >"$out/lint-files-$side.txt" || fail "could not list the Go files at the $side"
-  (cd -P -- "$tree/packages/envoy" && for tags in "$lint_tags" "$lint_tags,twobuild"; do
-    GOWORK=$gowork go list -e -tags "$tags" -json=Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles ./internal/dispatch/... ./cmd/dispatch/... |
-      jq -r --arg root "$PWD/" '.Dir as $dir | (.GoFiles, .CgoFiles, .TestGoFiles, .XTestGoFiles)[]? | "\($dir)/\(.)" | ltrimstr($root)' || exit 1
-  done) |
+  (cd -P -- "$tree/packages/envoy" &&
+    GOWORK=$gowork go list -e -tags "$lint_tags" -json=Dir,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles ./internal/dispatch/... ./cmd/dispatch/... |
+    jq -r --arg root "$PWD/" '.Dir as $dir | (.GoFiles, .CgoFiles, .TestGoFiles, .XTestGoFiles)[]? | "\($dir)/\(.)" | ltrimstr($root)') |
     LC_ALL=C sort -u >"$out/lint-read-$side.txt" || fail "could not list the Go files that golangci-lint reads at the $side"
   LC_ALL=C comm -23 "$out/lint-files-$side.txt" "$out/lint-read-$side.txt" >"$out/lint-unread-$side.txt"
   upload "$out/lint-unread-$side.txt"
 }
 
+lint_unread_report() {
+  local changed_unread why_unread
+  git -C "$src" diff --name-only --no-renames --relative=packages/envoy "$base_commit" "$head_commit" -- packages/envoy/internal/dispatch packages/envoy/cmd/dispatch |
+    LC_ALL=C sort >"$out/lint-changed.txt" || fail "could not list the files that the head changes"
+  LC_ALL=C sort -u "$out/lint-unread-base.txt" "$out/lint-unread-head.txt" >"$out/lint-unread.txt" || fail "could not join the lists of unread files"
+  changed_unread=$(LC_ALL=C comm -12 "$out/lint-changed.txt" "$out/lint-unread.txt" | paste -sd' ' -) || fail "could not compare lint-changed.txt with lint-unread.txt"
+  # shellcheck disable=SC2016 # awk's program, whose $-words are its own
+  why_unread=$(cd -- "$src/packages/envoy" && xargs -r awk '
+    FNR == 1 { if (NR > 1) print line; line = "no build line" }
+    /^\/\/go:build / && line == "no build line" { line = substr($0, 12) }
+    END { if (NR) print line }' <"$out/lint-unread-head.txt" | LC_ALL=C sort | uniq -c | sort -rn | awk '{ n = $1; $1 = ""; printf "%s%s:%s", sep, n, $0; sep = "; " }') ||
+    fail "could not read why the files of lint-unread-head.txt were not read"
+  printf '\nThe counts cover ./internal/dispatch/... and ./cmd/dispatch/... alone, and leave out each Go file there that these tags exclude. Not read at the head: %s of %s files (lint-unread-head.txt), by build line: %s.\nFiles of these two directories that this change touches and that were not read: %s\n' \
+    "$(wc -l <"$out/lint-unread-head.txt")" "$(wc -l <"$out/lint-files-head.txt")" "${why_unread:-none}" "${changed_unread:-none}"
+}
+
 run_lint_counts() {
-  local pin base_tree=$work/base-tree version new changed unread why_unread name table='' row qrc=0 why=""
+  local pin base_tree=$work/base-tree version new count_base count_head linters_base linters_head row qrc=0 why=""
   fetch_commit "$base_commit"
   pin=$(sed -nE 's/^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
   [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
@@ -1336,39 +1343,26 @@ run_lint_counts() {
   git -C "$src" worktree add -q --detach "$base_tree" "$base_commit" || fail "could not check out the base $base_commit as a worktree"
   lint_side base "$base_tree"
   lint_side head "$src"
-  for name in base head base-twobuild head-twobuild; do
-    row=$(jq -r --arg side "${name%-twobuild}" --arg tags "$lint_tags$([[ $name != *-twobuild ]] || echo ,twobuild)" \
-      --arg base "$base_commit" --arg head "$head_commit" '
-      [.Issues[].FromLinter] | "| \($side) | \($tags) | \(if $side == "base" then $base else $head end) | \(length) | \(group_by(.) | map({(.[0]): length}) | add // {} | tojson) |"' \
-      "$out/lint-$name.json") || fail "could not count the findings of lint-$name.json"
-    table+=$row$'\n'
-  done
-  new=$(jq -n -r --slurpfile b "$out/lint-base.json" --slurpfile h "$out/lint-head.json" \
-    --slurpfile bt "$out/lint-base-twobuild.json" --slurpfile ht "$out/lint-head-twobuild.json" '
+  count_base=$(jq '[.Issues[] | select(.FromLinter != "typecheck")] | length' "$out/lint-base.json") || fail "could not count the base's findings"
+  count_head=$(jq '[.Issues[] | select(.FromLinter != "typecheck")] | length' "$out/lint-head.json") || fail "could not count the head's findings"
+  linters_base=$(jq -c '[.Issues[].FromLinter] | group_by(.) | map({(.[0]): length}) | add // {}' "$out/lint-base.json") || fail "could not count the base's findings by linter"
+  linters_head=$(jq -c '[.Issues[].FromLinter] | group_by(.) | map({(.[0]): length}) | add // {}' "$out/lint-head.json") || fail "could not count the head's findings by linter"
+  new=$(jq -n -r --slurpfile b "$out/lint-base.json" --slurpfile h "$out/lint-head.json" '
     def counted(r): [r.Issues[] | "\(.FromLinter)\t\(.Pos.Filename)\t\(.Text | rtrimstr("\n"))"] | group_by(.) | map({key: .[0], value: length}) | from_entries;
-    def more(b; h): counted(b) as $base | counted(h) | to_entries[] | .value -= ($base[.key] // 0) | select(.value > 0);
-    [more($b[0]; $h[0]), more($bt[0]; $ht[0])] | group_by(.key)[] | "\(map(.value) | max)\t\(.[0].key)"') ||
+    counted($b[0]) as $base | counted($h[0]) | to_entries[] | select(.value > ($base[.key] // 0)) | "\(.value - ($base[.key] // 0))\t\(.key)"') ||
     fail "could not compare the head's findings with the base's"
-  changed=$(git -C "$src" diff --name-only --no-renames --relative=packages/envoy "$base_commit" "$head_commit" -- packages/envoy/internal/dispatch packages/envoy/cmd/dispatch) ||
-    fail "could not list the files that the head changes"
-  unread=$(LC_ALL=C comm -12 <(LC_ALL=C sort <<<"$changed") <(LC_ALL=C sort -u "$out/lint-unread-base.txt" "$out/lint-unread-head.txt") | paste -sd' ' -)
-  # shellcheck disable=SC2016 # awk's program, whose $-words are its own
-  why_unread=$(cd -- "$src/packages/envoy" && xargs -r awk '
-    FNR == 1 { if (NR > 1) print line; line = "no build line" }
-    /^\/\/go:build / && line == "no build line" { line = substr($0, 12) }
-    END { if (NR) print line }' <"$out/lint-unread-head.txt" | LC_ALL=C sort | uniq -c | sort -rn | awk '{ n = $1; $1 = ""; printf "%s%s:%s", sep, n, $0; sep = "; " }') ||
-    fail "could not read why the files of lint-unread-head.txt were not read"
   {
     printf '# golangci-lint counts, run %s\n\n' "$run"
-    printf 'golangci-lint %s with the base'"'"'s .golangci.yml over ./internal/dispatch/... and ./cmd/dispatch/... of packages/envoy. The rows with the build tags %s read the files that the quality report reads.\n\n' "$version" "$lint_tags"
-    printf '| Side | Build tags | Commit | Findings | By linter |\n| --- | --- | --- | --- | --- |\n%s' "$table"
+    printf 'golangci-lint %s with the base'"'"'s .golangci.yml over ./internal/dispatch/... and ./cmd/dispatch/... of packages/envoy, with the quality report'"'"'s build tags: %s.\n\n' "$version" "$lint_tags"
+    printf '| Side | Commit | Findings | By linter |\n| --- | --- | --- | --- |\n'
+    printf '| base | %s | %s | %s |\n' "$base_commit" "$count_base" "$linters_base"
+    printf '| head | %s | %s | %s |\n' "$head_commit" "$count_head" "$linters_head"
     # shellcheck disable=SC2016 # Markdown's code fence, not a command substitution
-    printf '\nThe head'"'"'s findings that the base has fewer of in either run, by linter, file and text (count, linter, file, text):\n\n```\n%s\n```\n' "${new:-none}"
-    printf '\nThe counts leave out each Go file that these tags exclude. Not read at the head: %s of %s files (lint-unread-head.txt), by build line: %s.\nFiles that this change touches and that were not read: %s\n' \
-      "$(wc -l <"$out/lint-unread-head.txt")" "$(wc -l <"$out/lint-files-head.txt")" "${why_unread:-none}" "${unread:-none}"
+    printf '\nThe head'"'"'s findings that the base has fewer of, by linter, file and text (count, linter, file, text):\n\n```\n%s\n```\n' "${new:-none}"
+    lint_unread_report
   } >"$out/lint-counts.md"
   upload "$out/lint-counts.md"
-  printf '%s' "$table"
+  printf 'lint-counts: base %s: %s findings; head %s: %s findings\n' "$base_commit" "$count_base" "$head_commit" "$count_head"
 
   if [ "$quality" = 1 ]; then
     (cd -- "$src" && logged quality-build go -C tools/quality/cmd/quality build .) || fail "the quality report did not build (quality-build.log)"

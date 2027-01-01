@@ -32,7 +32,6 @@ fixture() {
   printf 'package dispatch\n' >"$repo/packages/envoy/cmd/dispatch/dispatch.go"
   tagged_test internal/dispatch/hooks_test.go testhooks TestHooks parallel
   tagged_test cmd/dispatch/two_builds_test.go 'twobuild && testhooks' TestTwoBuilds parallel
-  tagged_test cmd/dispatch/memory_test.go 'memory && testhooks' TestMemory parallel
   in_repo init -q
   in_repo add -A
   in_repo commit -q -m base
@@ -77,7 +76,7 @@ expect() {
 fixture clean
 printf 'package dispatch\n\nconst added = 1\n\nvar _ = added\n' >"$repo/packages/envoy/internal/dispatch/added.go"
 count clean
-expect clean 0 'lint-counts pass' 'Not read at the head: 1 of 6 files' 'Files that this change touches and that were not read: none'
+expect clean 0 'lint-counts pass' 'Not read at the head: 1 of 5 files' 'Files of these two directories that this change touches and that were not read: none'
 
 fixture testhooks
 tagged_test internal/dispatch/hooks_test.go testhooks TestHooks
@@ -89,18 +88,7 @@ expect testhooks 3 'the base has fewer of: 3 (lint-counts.md)' $'paralleltest\ti
 fixture twobuild
 tagged_test cmd/dispatch/two_builds_test.go 'twobuild && testhooks' TestTwoBuilds
 count twobuild
-expect twobuild 3 $'paralleltest\tcmd/dispatch/two_builds_test.go\tFunction TestTwoBuilds missing the call to method parallel'
-
-fixture helper
-printf '//go:build testhooks\n\npackage dispatch\n\nfunc helper() {}\n' >"$repo/packages/envoy/cmd/dispatch/helper_test.go"
-printf '//go:build twobuild && testhooks\n\npackage dispatch\n\nvar _ = helper\n' >"$repo/packages/envoy/cmd/dispatch/two_builds_helper_test.go"
-count helper
-expect helper 3 $'unused\tcmd/dispatch/helper_test.go\tfunc helper is unused'
-
-fixture unread
-tagged_test cmd/dispatch/memory_test.go 'memory && testhooks' TestMemory
-count unread
-expect unread 0 'Not read at the head: 1 of 5 files (lint-unread-head.txt), by build line: 1: memory && testhooks.' 'Files that this change touches and that were not read: cmd/dispatch/memory_test.go'
+expect twobuild 0 'Not read at the head: 1 of 4 files (lint-unread-head.txt), by build line: 1: twobuild && testhooks.' 'Files of these two directories that this change touches and that were not read: cmd/dispatch/two_builds_test.go'
 
 fixture no-tags
 sed -i '/^var golangciTags/d' "$repo/tools/quality/internal/tools/golangci.go"

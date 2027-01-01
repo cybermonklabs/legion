@@ -36,9 +36,7 @@ with listed as not materialized (
 	union all
 	select array['v1-route-no-holder-page', 'v1-route-no-holder'], count(*), count(*) filter (where hidden) from listed i
 	where i.closed_at is null and i.route is not null
-		and not (i.route like 'session:%' and substr(i.route, 9) = any(:'reached_sessions'::text[]) and (:'private_project' = ''
-			or exists (select from session_projects recorded where recorded.session_id = substr(i.route, 9))
-			or exists (select from agent_sessions recorded where recorded.id = substr(i.route, 9))))
+		and not (i.route like 'session:%' and substr(i.route, 9) = any(:'reached_sessions'::text[]))
 		and not (i.route like 'role:%' and substr(i.route, 6) = any(:'held_roles'::text[]))
 )
 select form, case when form = any(:'token_forms'::text[]) then total - hidden else total end as total from kept cross join unnest(forms) as form;

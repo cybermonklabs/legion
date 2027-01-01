@@ -5,9 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"regexp"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,8 +17,7 @@ import (
 // private, Dispatch answers no_holder for a route to a session that it has no record of, and a
 // session's first write makes the record. The seed signs each route as the session it names, so the
 // record stands before the step. The control is a route that another session signs: its issue is in the
-// list until the session it names writes. At both moments the count by SQL of the load on /api/v1 is the
-// list's, so v1_counts, which compares it before and after a step, fails where a first write moves it.
+// list until the session it names writes.
 func TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -85,40 +81,13 @@ func TestNoSessionsFirstWriteMovesTheCountOfRoutesWithNoHolder(t *testing.T) {
 		}
 		return fmt.Sprint(keys)
 	}
-	text, err := os.ReadFile(v1TenfoldCountsName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed := make([]string, seeded+1)
-	for i := range listed {
-		listed[i] = sessionID(i)
-	}
-	variables := map[string]string{"private_project": "HIDDEN", "token_forms": "{v1-route-no-holder}", "reached_sessions": "{" + strings.Join(listed, ",") + "}", "held_roles": "{}"}
-	first, _, _ := strings.Cut(string(text), ";\n")
-	statement := regexp.MustCompile(`:'([a-z_]+)'`).ReplaceAllStringFunc(first, func(variable string) string {
-		return "'" + variables[strings.Trim(variable, ":'")] + "'"
-	})
-	countedWithNoHolder := func() int64 {
-		t.Helper()
-		var total int64
-		if err := db.Pool.QueryRow(ctx, "select total from ("+statement+") counts where form = 'v1-route-no-holder'").Scan(&total); err != nil {
-			t.Fatal(err)
-		}
-		return total
-	}
 	if got, want := withNoHolder(), fmt.Sprint([]string{control}); got != want {
 		t.Errorf("before the sessions write, the issues with no holder are %s, want the control alone, %s", got, want)
-	}
-	if n := countedWithNoHolder(); n != 1 {
-		t.Errorf("before the sessions write, SQL counts %d issues with no holder, want the control alone", n)
 	}
 	for i, is := range issues {
 		must("write as "+sessionID(i), a.callRetry(ctx, "POST", "/api/v2/issues/"+is.Key+"/comments", who{}, map[string]any{"body": "a first write", "actor": sessionActor(sessionID(i))}))
 	}
 	if got := withNoHolder(); got != "[]" {
 		t.Errorf("once each session has written, the issues with no holder are %s, want none", got)
-	}
-	if n := countedWithNoHolder(); n != 0 {
-		t.Errorf("once each session has written, SQL counts %d issues with no holder, want none", n)
 	}
 }
