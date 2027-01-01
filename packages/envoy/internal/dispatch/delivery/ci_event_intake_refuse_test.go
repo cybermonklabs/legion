@@ -121,7 +121,7 @@ func TestADeliveryCopiedUnderTheOldAndTheCompactIDIsAppliedOnce(t *testing.T) {
 				want = []string{oldID, compactID}
 			}
 			if !slices.Equal(ids, want) {
-				t.Fatalf("the copy stream holds the delivery under the ids %q; want %q", ids, want)
+				t.Errorf("the copy stream holds the delivery under the ids %q; want %q", ids, want)
 			}
 			if got := r.metricValue("envoy_dispatch_ci_intake_refused_total", `reason="duplicate"`); got != "1" {
 				t.Errorf("duplicate count = %q, want 1: the second copy refused", got)
