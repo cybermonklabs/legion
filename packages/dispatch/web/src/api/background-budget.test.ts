@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
 import { InfiniteQueryObserver, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
@@ -13,11 +14,17 @@ import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibili
 import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
 import { readWholeTree } from "../features/conversation-tree/useConversationTree";
 import { issuePageOf } from "../features/project/issue-page-fixture";
+import {
+  AGENT_REGISTRY_POLL_MS,
+  AgentRegistryPoller,
+  useAgentStates,
+} from "../features/refs/agent-registry";
+import { ReadsTogether } from "../features/refs/reference-reads-together";
 import { comments, ISSUE, REFERENCE } from "../features/refs/referenced-by-list-fixture";
 import { referencedByPagesQuery, referencedByRead } from "../features/refs/referenced-by-pages";
 import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
-import { BackgroundBudget } from "./background-budget";
+import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
 import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
 import { useEventFeed } from "./event-feed";
 import { everyIssue } from "./issue-pages";
@@ -375,6 +382,37 @@ test("a list's refresh waits before it starts, for a start for each page, and a 
   expect((sent.at(-1)?.at ?? 0) - (sent[0]?.at ?? 0)).toBeLessThanOrEqual(50);
 });
 
+test("a read that an event names takes the budget's next start while a list of twelve pages waits for its own", async () => {
+  const client = page();
+  const list = new InfiniteQueryObserver(client, {
+    getNextPageParam: (_last, pages) => pages.length,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => createApiClient().getIssueSummary(`PAGE-${pageParam}`),
+    queryKey: ["issue", "pages"],
+    retry: false,
+  });
+  stops.push(list.subscribe(() => undefined));
+  stops.push(new QueryObserver(client, issueQuery("TITLE")).subscribe(() => undefined));
+  await advance(50);
+  for (let more = 0; more < 11; more += 1) {
+    void list.fetchNextPage();
+    await advance(50);
+  }
+  await advance(3_000);
+  await emptyBudget();
+  sent = [];
+  refreshQueries(client, [{ queryKey: ["issue", "pages"] }]);
+  await advance(200);
+  const named = Date.now();
+  refreshQueries(client, [], [{ queryKey: ["issue", "TITLE"] }]);
+  await advance(12_000);
+  expect(sent.map(({ path }) => path.split("/")[4])).toEqual([
+    "TITLE",
+    ...Array.from({ length: 12 }, (_, number) => `PAGE-${number}`),
+  ]);
+  expect((sent[0]?.at ?? 0) - named).toBeLessThanOrEqual(BACKGROUND_REFILL_MS + 50);
+});
+
 test("a refresh of a conversation's tree claims one start for each page, and each page uses one", async () => {
   network.mockImplementation((async (path: string, init?: RequestInit) => {
     const cursor = new URL(path, "http://localhost").searchParams.get("cursor");
@@ -497,6 +535,69 @@ for (const [name, ask] of [
     expect(sent[0]?.read).toBe("interactive");
   });
 }
+
+test("an agent's name that is drawn while a poll of its state waits does not end that wait", async () => {
+  const client = page();
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children));
+  const drawName = () => renderHook(() => useAgentStates({ sessions: ["s-1"] }), { wrapper });
+  const views = [render(createElement(AgentRegistryPoller), { wrapper }), drawName()];
+  try {
+    await act(() => advance(3_000));
+    grantOnly(0);
+    sent = [];
+    await act(() => advance(AGENT_REGISTRY_POLL_MS, 250));
+    expect(client.isFetching()).toBe(1);
+    views.push(drawName());
+    await act(() => advance(500));
+    expect(client.isFetching()).toBe(1);
+    expect(sent).toEqual([]);
+  } finally {
+    for (const view of views) view.unmount();
+  }
+});
+
+test("a person's opening of a read ends the wait of each request that the read shares with others", async () => {
+  network.mockImplementation((async (path: string, init?: RequestInit) => {
+    const reads = new URL(path, "http://dispatch.test").searchParams.getAll("read");
+    const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+    sent.push({ at: Date.now(), path: reads.join(" "), read });
+    return Response.json({ items: reads.map((each) => ({ body: {}, read: each, status: 200 })) });
+  }) as typeof fetch);
+  const client = page();
+  const first = new ReadsTogether();
+  const second = new ReadsTogether();
+  const target = (together: ReadsTogether, name: string) => ({
+    queryFn: () => together.read(name),
+    queryKey: ["reference", name],
+  });
+  const view = (together: ReadsTogether, name: string) =>
+    stops.push(new QueryObserver(client, target(together, name)).subscribe(() => undefined));
+  const readAgain = (...names: string[]) => {
+    const named = (query: { readonly queryKey: readonly unknown[] }) =>
+      names.includes(String(query.queryKey[1]));
+    readingAs(backgroundRead(), () => void client.refetchQueries({ predicate: named }));
+  };
+  for (const together of [first, second]) together.open();
+  view(first, "first-early");
+  view(first, "first-late");
+  view(second, "second-early");
+  view(second, "second-late");
+  await advance(3_000);
+  grantOnly(0);
+  sent = [];
+  readAgain("first-early");
+  readAgain("second-early");
+  readAgain("first-late", "second-late");
+  await advance(500);
+  expect(sent).toEqual([]);
+  view(first, "first-late");
+  await advance(50);
+  expect(sent.map(({ path, read }) => [path, read])).toContainEqual([
+    "first-early first-late",
+    "interactive",
+  ]);
+});
 
 test("a person's next page that cancels a list's refresh leaves the refresh owed", async () => {
   let version = 1;

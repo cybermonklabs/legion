@@ -127,7 +127,7 @@ export class BackgroundBudget implements StartBudget {
     for (;;) {
       const { granted, waitMs } = await this.#take(costs);
       if (waitMs === 0) return granted;
-      await sleep(waitMs, signal);
+      await sleep(Math.min(waitMs, BACKGROUND_REFILL_MS), signal);
     }
   }
 

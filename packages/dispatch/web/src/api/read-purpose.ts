@@ -22,6 +22,7 @@ export interface ReadContext {
   purpose: Exclude<WebRead, "write">;
   claimedAt?: number[];
   promoted?: AbortController;
+  joined?: Set<ReadContext>;
 }
 
 export function backgroundRead(): ReadContext {
@@ -52,6 +53,7 @@ export function promote(context: ReadContext | undefined): void {
   if (context?.purpose !== "background") return;
   context.purpose = "interactive";
   context.promoted?.abort();
+  for (const shared of context.joined ?? []) promote(shared);
 }
 
 function usesClaimedStart({ claimedAt = [] }: ReadContext): boolean {
@@ -94,5 +96,12 @@ export function sameRead(): <T>(run: () => T) => T {
 }
 
 export function sharedRead(contexts: readonly ReadContext[]): ReadContext {
-  return contexts.find(({ purpose }) => purpose !== "background") ?? contexts[0] ?? readContext();
+  const shared =
+    contexts.find(({ purpose }) => purpose !== "background") ?? contexts[0] ?? readContext();
+  for (const context of contexts) {
+    if (context === shared) continue;
+    context.joined ??= new Set();
+    context.joined.add(shared);
+  }
+  return shared;
 }

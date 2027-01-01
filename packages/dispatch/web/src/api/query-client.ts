@@ -172,11 +172,6 @@ function promoteWhenAPersonJoins(query: Query): void {
 
 function noteReadContext(event: QueryCacheNotifyEvent): void {
   if (event.type === "added") promoteWhenAPersonJoins(event.query);
-  if (event.type === "observerAdded" && event.query.state.fetchStatus !== "idle") {
-    const { enabled } = event.observer.options;
-    const reads = typeof enabled === "function" ? enabled(event.query) : enabled;
-    if (reads !== false) promote(readContexts.get(event.query));
-  }
   if (event.type !== "updated") return;
   const { action, query } = event;
   if (action.type === "fetch") {
