@@ -5927,6 +5927,57 @@ tests:
       - {eval_time: 1m30s, alertname: envoy_fanout_hub_refused, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_hub_refused, exp_alerts: []}
 
+  - name: 'envoy_fanout_hub_unlisted: one replica meets the new build of the mailboxes servers'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_unlisted{servers="log",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_unlisted{servers="mailboxes",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+      - series: 'envoy_fanout_hub_unlisted{servers="mailboxes",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '0 1x19'
+    promql_expr_test:
+      - expr: 'max by (servers) (envoy_fanout_hub_unlisted)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{servers="log"}'
+            value: 0
+          - labels: '{servers="mailboxes"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_hub_unlisted
+        exp_alerts:
+          - exp_labels: {servers: mailboxes}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+      - eval_time: 10m
+        alertname: envoy_fanout_hub_unlisted
+        exp_alerts:
+          - exp_labels: {servers: mailboxes}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute fan-out has worked on a build of the NATS server that is not in its list, so reading old mail there can be slow.
+
+  - name: 'envoy_fanout_hub_unlisted: every build is listed'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_hub_unlisted{servers="log",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0x20'
+    promql_expr_test:
+      - expr: 'max by (servers) (envoy_fanout_hub_unlisted)'
+        eval_time: 1m30s
+        exp_samples:
+          - labels: '{servers="log"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 1m30s, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+      - {eval_time: 10m, alertname: envoy_fanout_hub_unlisted, exp_alerts: []}
+
   - name: 'envoy_fanout_slice_untaken: no process can take slice 3'
     interval: 30s
     input_series:
@@ -5986,12 +6037,12 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="no_owner",pod="example-fanout-1",instance="10.0.0.42:8080"}'
         values: '0 0 1 1 1 2x55'
     promql_expr_test:
-      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="3"}'
             value: 3
-      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 2m30s
         exp_samples:
           - labels: '{partition="3"}'
@@ -6009,7 +6060,7 @@ tests:
             exp_annotations:
               owner: fanout
               summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
-      - eval_time: 15m
+      - eval_time: 14m30s
         alertname: envoy_fanout_ownership_lost
         exp_alerts:
           - exp_labels: {partition: "3"}
@@ -6024,7 +6075,7 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0 0 1 1 1 1 2 2 2 2 3x30'
     promql_expr_test:
-      - expr: 'sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 10m
         exp_samples:
           - labels: '{partition="3"}'
@@ -6033,6 +6084,22 @@ tests:
       - {eval_time: 1m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 5m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 10m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+
+  - name: 'envoy_fanout_ownership_lost: three losses of a process that lost claims before'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '7x10 8 9 10x40'
+    promql_expr_test:
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
+        eval_time: 15m
+        exp_samples:
+          - labels: '{partition="3"}'
+            value: 3
+    alert_rule_test:
+      - {eval_time: 7m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
       - {eval_time: 20m, alertname: envoy_fanout_ownership_lost, exp_alerts: []}
 
   # Three slices stand still from 30s on, each for another cause. Every copy stands, so none is late. Slice 4 meets a
@@ -6051,7 +6118,7 @@ tests:
       - series: 'envoy_fanout_partition_late_seconds{partition="3",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0x20'
     promql_expr_test:
-      - expr: 'max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"})'
+      - expr: 'max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m]))'
         eval_time: 1m30s
         exp_samples:
           - labels: '{partition="1",cause="settings"}'
@@ -6096,13 +6163,33 @@ tests:
               summary: For a minute a slice of fan-out has stood still, and the label cause says why.
       - {eval_time: 10m, alertname: envoy_fanout_late, exp_alerts: []}
 
+  # The slice stands still from 30s on, and at 1m neither its old process nor the next one reports it.
+  - name: 'envoy_fanout_stopped: a slice changes hands while it stands still'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_stopped{partition="3",cause="sign_note",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '0 1 stale'
+      - series: 'envoy_fanout_partition_stopped{partition="3",cause="sign_note",pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '_ _ _ 1x10'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_fanout_stopped, exp_alerts: []}
+      - eval_time: 1m30s
+        alertname: envoy_fanout_stopped
+        exp_alerts:
+          - exp_labels: {partition: "3", cause: sign_note}
+            exp_annotations:
+              owner: fanout
+              summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+
   - name: 'envoy_fanout_stopped: a look at the stores that gets its answer'
     interval: 30s
     input_series:
       - series: 'envoy_fanout_partition_stopped{partition="3",cause="loss_look",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0 1 1 0x17'
     promql_expr_test:
-      - expr: 'max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"})'
+      - expr: 'max by (partition, cause) (last_over_time(envoy_fanout_partition_stopped{cause!="hub_refused"}[1m]))'
         eval_time: 1m30s
         exp_samples:
           - labels: '{partition="3",cause="loss_look"}'
@@ -6601,7 +6688,7 @@ tests:
       - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-1",instance="10.0.0.42:8080"}'
         values: '1x24'
     promql_expr_test:
-      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+      - expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
@@ -6635,6 +6722,21 @@ tests:
               owner: fanout
               summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.
 
+  - name: 'envoy_fanout_quiet_copies_held_down: a slow rollout of another setting'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x30'
+      - series: 'envoy_fanout_quiet_copies_setting{pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '1x30'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '4x30'
+      - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-1",instance="10.0.0.42:8080"}'
+        values: '1x30'
+    alert_rule_test:
+      - {eval_time: 10m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+      - {eval_time: 15m, alertname: envoy_fanout_quiet_copies_held_down, exp_alerts: []}
+
   # The next connection meets a server that keeps the numbers in memory, just before the 10 minutes are over.
   - name: 'envoy_fanout_quiet_copies_held_down: a limit that the next connection lifts'
     interval: 30s
@@ -6644,12 +6746,12 @@ tests:
       - series: 'envoy_fanout_quiet_copies_limit{pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '1x19 4x4'
     promql_expr_test:
-      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+      - expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit)'
         eval_time: 9m30s
         exp_samples:
           - labels: '{}'
             value: 3
-      - expr: 'max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit)'
+      - expr: 'max(envoy_fanout_quiet_copies_setting - envoy_fanout_quiet_copies_limit)'
         eval_time: 10m
         exp_samples:
           - labels: '{}'
