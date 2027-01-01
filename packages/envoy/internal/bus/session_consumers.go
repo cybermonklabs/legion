@@ -37,6 +37,14 @@ const (
 	// SessionConsumerCallTimeout is how long one call on a session consumer waits for the server's
 	// answer. The server weighs every two filters of a consumer at each write of it, whichever
 	// setting the write changes, so a write of the longest filter list takes seconds.
+	// nats-server takes about 3.1 seconds for the longest list that the tests hold, 4,806 filters.
+	//
+	// With a wait of 2 seconds, each restart of such a session that has a message awaiting an
+	// acknowledgement would fail on its second update, and the session would receive nothing. The
+	// same still happens while nats-server takes longer than about 5 seconds for one update: each
+	// restart fails, and the relay tries again until an update is answered in its time. The
+	// session's messages wait in the stream meanwhile, unacknowledged, so this holds them back and
+	// loses none that the stream still keeps.
 	SessionConsumerCallTimeout = 5 * time.Second
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
@@ -115,6 +123,15 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 	return name, nil
 }
 
+// nats-server can still make a filter update that got no answer, so the listener remembers that
+// update's list for the consumer, and until it forgets the list the next registration, filter write
+// or restart that keeps the consumer sends its own update, even where the consumer already shows
+// its plan. nats-server starts on the updates of all connections in the order it received them, but
+// it checks several at a time and makes each one when its check ends, so it can make a short list
+// before a longer one that it received first.
+//
+// The reads of the stream's state are shared (streamState): a hub that does not answer is asked for
+// four stream reads a second for all sessions together, which share them.
 type SessionConsumers struct {
 	sessionTestHooks
 	consumersPullObserver
@@ -429,6 +446,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // or while the filter changes. While NATS names an end of the stream before the consumer's position
 // and nothing tells an old answer from a loss, it keeps the consumer and answers Unsettled, and the
 // caller asks again (SettleEnd).
+//
+// It sets the consumer's AckWait to requeueAckWait, waits requeueWait, and sets AckWait back. The
+// short AckWait can stay on the consumer in three ways: the listener crashes between the two
+// updates, the second update fails or gets no answer in its time, or nats-server makes an
+// unanswered first update after it answered the second.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
@@ -736,9 +758,10 @@ func (state sessionStreamState) firstStart() uint64 {
 
 // SessionConsumerDelete is what Delete did to a session's consumer, in either naming mode.
 type SessionConsumerDelete struct {
-	Floor   uint64
-	Deleted bool
-	Owed    uint64
+	Floor     uint64
+	CreatedAt time.Time
+	Deleted   bool
+	Owed      uint64
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
@@ -754,7 +777,8 @@ type SessionConsumerDelete struct {
 // The floor answered is the one this call recorded on the session's resume lane, and it is the one
 // floor anyone holds for the session from here on: the consumer it was read from is gone, so
 // nothing moves it again, and the caller that gives the consumer back to a session that registered
-// meanwhile creates it at the sequence after this floor (cmd/listener repairRegistered). It is the
+// meanwhile creates it at the sequence after this floor where that session's record names CreatedAt,
+// the consumer the floor was read from (cmd/listener registeredTarget). It is the
 // consumer's ack floor (ackFloor) for a consumer this call deleted, and the sequence before the
 // pending start for a missing consumer whose start this call dropped (recordDroppedStart); and
 // where that floor is past the stream's end, which a consumer an earlier build created there holds
@@ -838,7 +862,7 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 	s.setPendingStart(name, 0)
 	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
-	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
+	answer := SessionConsumerDelete{Floor: floor, CreatedAt: info.Created, Deleted: deleted}
 	if deleted {
 		answer.Owed = info.NumPending + uint64(info.NumAckPending)
 		s.forgetEnd(endOf{sessionID: sessionID})

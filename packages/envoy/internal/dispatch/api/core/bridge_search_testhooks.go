@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -672,6 +673,8 @@ func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results 
 	return nil
 }
 
+var ServerRunMeaningSearchWithFallbackForTest = (*Server).runMeaningSearchWithFallback
+
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
 
 func SearchTraceHttpStatusForTest(v *SearchTrace) **int { return &v.HttpStatus }
@@ -954,7 +957,7 @@ var MeaningQueueStopForTest = (*meaningQueue).stop
 
 var MeaningQueueTimingHoldForTest = (*meaningQueue).timingHold
 
-func MeaningQueueWaitForTest(v *meaningQueue) *sync.WaitGroup { return &v.wait }
+func MeaningQueueWaitForTest(v *meaningQueue) *duty.Work { return &v.wait }
 
 var MeaningQueueWalkDepthForTest = (*meaningQueue).walkDepth
 
