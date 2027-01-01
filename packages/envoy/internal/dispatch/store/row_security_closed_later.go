@@ -17,7 +17,7 @@ var rowSecurityClosedLater = map[string]string{
 	"doc_settlements_pending":       "every edit of a document owes a settlement there",
 	"duty_holds":                    "the command bar holds the person's short card there",
 	"embedding_queue":               "each save of a text queues its embedding there",
-	"event_recipients":              "each write of an event stores its recipients there, and the answers of an agent read them",
+	"event_recipients":              "each write of an event stores its recipients there, and the answers of an agent read them. Under the policies a write finds no follower and no author whose row its writer may not read, and says nothing of it, so first let it find them as the owner (events/static_recipients.go)",
 	"going_run_grants":              "a run of the command bar is recorded there",
 	"meaning_vectors":               "the search by meaning reads it",
 	"meaning_vectors_default":       "the search by meaning reads it",
