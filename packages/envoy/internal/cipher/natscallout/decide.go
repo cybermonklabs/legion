@@ -63,7 +63,7 @@ type Deps struct {
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
 	// the create and update of each stream of its table by name, since the topology Job makes those
-	// streams. It is for a hub whose every other program beside the auth service starts with
+	// streams, and the update of the log, to which it adds lanes. It is for a hub whose every other program beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
 	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
 	// calls its start sends.
