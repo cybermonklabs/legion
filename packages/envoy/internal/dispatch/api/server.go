@@ -826,8 +826,6 @@ func (s *server) routeLayers(route core.ApiRoute) http.HandlerFunc {
 	return s.throughLayers(routeLayerTable(), route)
 }
 
-// answers is routeLayers, and for a route with cases its switch, which gives each request to the
-// layers of an entry.
 func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
@@ -854,6 +852,7 @@ const (
 	credentialNone credentialLayer = iota
 	credentialGate
 	credentialRule
+	credentialNarrow
 )
 
 type routeLayer struct {
@@ -1053,10 +1052,12 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeCallerScopes(arg0, arg1, caller, step, arg4)
 		}},
-		{reads: credentialGate, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			if route.Judge != nil && route.Decoded() {
-				next = apiissues.Of(s.Server).HoldJudgeToQueries(route.Judge, usecases.MustV2Decoder(route).ReadQuery, next)
-			}
+		{applies: func(route core.ApiRoute) bool { return route.Judge != nil && route.Decoded() }, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return apiissues.Of(s.Server).HoldJudgeToQueries(route.Judge, usecases.MustV2Decoder(route).ReadQuery, next)
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
+		}},
+		{reads: credentialNarrow, applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return s.RefuseLimitedToken(route, next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeLimitedToken(arg0, arg1, caller, step, arg4)

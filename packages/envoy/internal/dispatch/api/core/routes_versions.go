@@ -178,6 +178,16 @@ type AuthorityRule struct {
 	Alternative ScopeRule
 }
 
+// AnyoneChanges states of each field of a body that a caller whom the row admits may change it,
+// whatever the scopes of its token are.
+func AnyoneChanges(fields ...string) []AuthorityRule {
+	rules := make([]AuthorityRule, 0, len(fields))
+	for _, field := range fields {
+		rules = append(rules, AuthorityRule{Where: AuthorityWhere{In: PartBody, Name: field}, Anyone: true})
+	}
+	return rules
+}
+
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
 type ProjectPath int
 

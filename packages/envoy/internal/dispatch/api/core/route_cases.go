@@ -39,7 +39,12 @@ type CaseChoice struct {
 	Finds  []string `json:"-" dispatch:"private"`
 	Pick   PickCase `json:"-" dispatch:"private"`
 	Value  string   `json:"-" dispatch:"private"`
+	bySent bool
 }
+
+// LooksUp reports whether the choice is made by a PickCase of the route's own, which can read what
+// the server stores, and not from the words of the request alone.
+func (by CaseChoice) LooksUp() bool { return by.Pick != nil && by.Value == "" && !by.bySent }
 
 // PickCase answers the name of the case that an admitted request is for. viewer reads what the
 // caller sees, once and only where it is called: a choice that looks a thing up asks with it, and
@@ -66,7 +71,7 @@ func caseBySent(none string, fields []string) CaseChoice {
 	if none != "" {
 		names = append(names, none)
 	}
-	return CaseChoice{Fields: fields, Names: names, Pick: func(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
+	return CaseChoice{Fields: fields, Names: names, bySent: true, Pick: func(_ *http.Request, sent *CaseFields, _ func() (model.Viewer, error)) (string, error) {
 		var given []string
 		for _, field := range fields {
 			if sent.Has(field) {
@@ -79,10 +84,15 @@ func caseBySent(none string, fields []string) CaseChoice {
 		case len(given) > 1:
 			return "", sent.Refuse(given[1], "a request names one of %s, and this one names %s", strings.Join(fields, ", "), strings.Join(given, " and "))
 		case none == "":
-			return "", sent.Refuse(fields[0], "a request names one of %s", strings.Join(fields, ", "))
+			return "", RefuseNoCase(sent, fields)
 		}
 		return none, nil
 	}}
+}
+
+// RefuseNoCase refuses a request that sends none of fields, one of which its case is named by.
+func RefuseNoCase(sent *CaseFields, fields []string) error {
+	return sent.Refuse(fields[0], "a request names one of %s", strings.Join(fields, ", "))
 }
 
 // CaseFields are the fields of a request that its route's choice of a case reads. A member of the
@@ -152,9 +162,6 @@ func (sent *CaseFields) Refuse(field, format string, args ...any) error {
 	return InputErrorf(field, apicode.InvalidQuery, format, args...)
 }
 
-// JSON is the member field of the body as it was sent, and nil for one that it does not hold.
-func (sent *CaseFields) JSON(field string) json.RawMessage { return sent.values[field] }
-
 // Find hands the entry a value of its path that the choice looked up.
 func (sent *CaseFields) Find(name, value string) { sent.found[name] = value }
 
@@ -171,6 +178,17 @@ func (sent *CaseFields) Refusal() error { return sent.refusal }
 // handler of its own.
 func (row RouteRow) HasCases() bool { return len(row.Cases) > 0 }
 
+// EntriesOfCases are the rows of the row's cases and of their dry runs.
+func (row RouteRow) EntriesOfCases() []RouteRow {
+	entries := make([]RouteRow, 0, len(row.Cases)+len(row.DryRun))
+	for _, cases := range []Cases{row.Cases, row.DryRun} {
+		for _, name := range slices.Sorted(maps.Keys(cases)) {
+			entries = append(entries, cases[name].Entry)
+		}
+	}
+	return entries
+}
+
 // CaseEntry is an entry as its route mounts it, for the requests of the case Name or for their dry
 // runs. Path holds the field of each wildcard of the entry's pattern.
 type CaseEntry struct {
@@ -182,12 +200,13 @@ type CaseEntry struct {
 }
 
 // MountCases gives a mounted route the entries of its cases and then those of their dry runs, in
-// the order of their names, and the largest of their limits of a body.
+// the order of their names, and the largest of their limits of a body where the row states none.
 func (route *ApiRoute) MountCases() {
 	route.Entries = nil
-	for _, stated := range []Cases{route.Cases, route.DryRun} {
-		for _, name := range slices.Sorted(maps.Keys(stated)) {
-			held := stated[name]
+	stated := !route.BodyLimit.Code.IsZero()
+	for _, cases := range []Cases{route.Cases, route.DryRun} {
+		for _, name := range slices.Sorted(maps.Keys(cases)) {
+			held := cases[name]
 			entry := CaseEntry{Name: name, DryRun: len(route.Entries) >= len(route.Cases), Path: map[string]string{}, Takes: held.Takes}
 			entry.Route = ApiRoute{RouteRow: held.Entry, Version: ApiV2, Columns: true, Ref: RouteRef{Entry: true}}
 			entry.Route.Versions = OnlyV2
@@ -200,7 +219,7 @@ func (route *ApiRoute) MountCases() {
 			for _, wildcard := range PatternWildcards(held.Entry.Pattern) {
 				entry.Path[wildcard] = cmp.Or(held.Path[wildcard], wildcard)
 			}
-			if entry.Route.BodyLimit.Bytes > route.BodyLimit.Bytes || len(route.Entries) == 0 {
+			if !stated && entry.Route.BodyLimit.Bytes > route.BodyLimit.Bytes {
 				route.BodyLimit = entry.Route.BodyLimit
 			}
 			route.Entries = append(route.Entries, entry)

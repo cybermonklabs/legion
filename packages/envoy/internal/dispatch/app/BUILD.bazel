@@ -10,6 +10,7 @@ go_library(
         "compose.go",
         "modules.go",
         "modules_testhooks.go",
+        "table_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],

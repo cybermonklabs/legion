@@ -50,6 +50,7 @@ type V2DecoderKey struct {
 	BodyLimit   core.RouteBodyLimit   `json:"-" dispatch:"private"`
 	NoSession   bool                  `json:"-" dispatch:"private"`
 	Sensitive   bool                  `json:"-" dispatch:"private"`
+	Case        bool                  `json:"-" dispatch:"private"`
 }
 
 var (

@@ -60,7 +60,7 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive,
+		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry,
 	}, route.Body)
 }
 
@@ -288,10 +288,33 @@ func (d *V2Decoder) armOf(path core.PathValues, data []byte) (reflect.Type, erro
 	return d.arms[kind], nil
 }
 
+// NamesDryRun reports whether name is dry_run in any spelling. At an address with cases, a request
+// that writes it where nothing reads it would write in place of the try that it asks for.
+func NamesDryRun(name string) bool {
+	return strings.EqualFold(strings.NewReplacer("_", "", "-", "").Replace(name), "dryrun")
+}
+
+// DryRunOutsideTheQuery refuses such a request.
+func DryRunOutsideTheQuery(name string) error {
+	return core.InputErrorf(name, apicode.InvalidBody, "dry_run is a parameter of the query, and nothing was written")
+}
+
+func (d *V2Decoder) refuseDryRunIn(names []string) error {
+	for _, name := range names {
+		if d.Case && NamesDryRun(name) && !core.DeclaresMember(core.MembersDeclaredBy(d.BodyType), name) {
+			return DryRunOutsideTheQuery(name)
+		}
+	}
+	return nil
+}
+
 func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	contentType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if contentType != "multipart/form-data" {
-		return d.readJSON(r, decoded)
+		if err := d.readJSON(r, decoded); err != nil {
+			return err
+		}
+		return d.refuseDryRunIn(slices.Sorted(maps.Keys(decoded.Members)))
 	}
 	limit := d.BodyLimit
 	r.Body = http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)
@@ -339,6 +362,9 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	if len(ignored) > 0 {
 		slices.Sort(ignored)
+		if err := d.refuseDryRunIn(ignored); err != nil {
+			return err
+		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
 	decoded.Body = body

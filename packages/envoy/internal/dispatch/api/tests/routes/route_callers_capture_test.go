@@ -398,6 +398,7 @@ const passBase = "pass (a): each answer is the base's"
 
 type callerRun struct {
 	capture  bool
+	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
 	want     map[callerRow]callerAnswer
@@ -457,7 +458,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerWorld, mount callerMount, b
 		answer := mount.answer(w.server, kind.id)
 		answer.Status, answer.Code, answer.WWWAuthenticate, answer.Connection = reply.status, reply.code, reply.challenge, reply.connection
 		answer.CacheControl, answer.NamesKey, answer.NamesExpiry, answer.NamedCaller = reply.cacheControl, reply.namesKey, reply.namesExpiry, reply.caller
-		if want, ok := run.Take(answer); ok && callerRuleChecks != nil {
+		if want, ok := run.Take(answer); ok && callerRuleChecks != nil && !run.switched {
 			callerRuleChecks.judge(t, run, selected, bound, kind, call, want)
 		}
 	}
@@ -498,6 +499,18 @@ func (w *callerWorld) Send(t *testing.T, mount callerMount, request *http.Reques
 		w.handler.ServeHTTP(response, request)
 		return callerReplyOf(t, sent, response.Code, response.Result().Header, response.Body, key)
 	}
+	var reply callerReply
+	open := func() { reply = w.openSocket(t, mount, request, sent, key) }
+	if w.aroundSocket != nil {
+		w.aroundSocket(t, open)
+	} else {
+		open()
+	}
+	return reply
+}
+
+func (w *callerWorld) openSocket(t *testing.T, mount callerMount, request *http.Request, sent, key string) callerReply {
+	t.Helper()
 	conn, response, err := apitest.DialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(w.listener.URL, "http")+request.URL.RequestURI(), request.Header)
 	if conn != nil {
 		_ = conn.Close()

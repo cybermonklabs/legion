@@ -270,7 +270,7 @@ func TestTheServerStartsWithNoListThatNamesAnUnservedCall(t *testing.T) {
 			tc.row.Path = map[string]string{}
 			table := maps.Clone(goingtools.WritesV2())
 			table["dispatch_state"] = []goingtools.Route{tc.row}
-			_, err := going.BuildGoingCatalogueWithForTest(routes, core.ApiV2ForTest, table, nil)
+			_, err := going.BuildGoingCatalogueWithForTest(routes, table)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), "dispatch_state: "+tc.want)) {
 				t.Errorf("a catalogue with %s was built with %v, want %q", tc.row.Address(), err, tc.want)
 			}
@@ -286,9 +286,29 @@ func TestTheServerStartsWithNoListThatNamesAnUnservedCall(t *testing.T) {
 		if got := going.GoingWriteRoutes.Uncallable(routes); len(got) > 0 {
 			t.Errorf("no route answers %q of the writes that a run may make", got)
 		}
-		_, err := going.BuildGoingCatalogueForTest(gone, core.ApiV2ForTest)
+		_, err := going.BuildGoingCatalogueWithForTest(gone, goingtools.WritesV2())
 		if want := "dispatch_claim: DELETE /api/v2/issues/{key}/claim is no row of the route table"; err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("a catalogue that calls the address of an entry alone was built with %v, want %q", err, want)
+		}
+	})
+	t.Run("an address whose one case is the entry of that address", func(t *testing.T) {
+		inPlace := func(entry string) []core.ApiRouteForTest {
+			row := core.RouteRow{Method: http.MethodDelete, Pattern: "/issues/{key}/claim", Versions: core.OnlyV2ForAPI,
+				Cases: core.Cases{"one": {Entry: rowServedAs(&core.Server{}, http.MethodDelete, entry)}}}
+			others := slices.DeleteFunc(slices.Clone(routes), func(route core.ApiRouteForTest) bool {
+				return route.Method == http.MethodDelete && route.Pattern == "/api/v2/issues/{key}/claim"
+			})
+			return append(others, requestkit.MountRowForTest(row)...)
+		}
+		asBefore := inPlace("/issues/{key}/claim")
+		if got := going.GoingWriteRoutes.Uncallable(asBefore); len(got) > 0 {
+			t.Errorf("no route answers %q, though the one case of each address is the call that it was", got)
+		}
+		if _, err := going.BuildGoingCatalogueWithForTest(asBefore, goingtools.WritesV2()); err != nil {
+			t.Errorf("a catalogue that calls an address with one case, its own entry, was not built: %v", err)
+		}
+		if got := going.GoingWriteRoutes.Uncallable(inPlace("/issues/{key}/subscribers/{session_id}")); !slices.Equal(got, []string{"DELETE /api/v2/issues/{key}/claim"}) {
+			t.Errorf("the calls that no route answers are %q, want the address whose one case is another call", got)
 		}
 	})
 	t.Run("a read of an agent", func(t *testing.T) {
