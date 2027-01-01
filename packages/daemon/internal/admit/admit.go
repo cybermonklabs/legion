@@ -1169,6 +1169,9 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 		}
 	}
 	outcome := summaryApplied
+	if hold && len(summary.ReopenedAncestors) != 0 {
+		return summaryHeld, nil
+	}
 	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
 		if stored == nil || !summary.LinksKnown || !summaryLevel(*stored, summary) {
 			return summaryHeld, nil
@@ -1187,7 +1190,7 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 }
 
 func listedAncestorReopen(stored record.Issue, summary intake.DispatchIssue) bool {
-	return summary.AncestorReopened() && summary.Parent == "" && stored.Parent == nil && stored.Readmittable() &&
+	return summary.HasAncestorReopen() && stored.Parent == nil && stored.Readmittable() &&
 		stored.StoppedBy == "" && stored.Behind(summary.AncestorReopenSeq)
 }
 
@@ -1205,7 +1208,7 @@ func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bo
 	if stored == nil || stored.Outdates(record.ReadSeq, summary.Seq) {
 		return false
 	}
-	return stored.Status != summary.Status || stored.RepoChange != nil ||
+	return len(summary.ReopenedAncestors) != 0 || stored.Status != summary.Status || stored.RepoChange != nil ||
 		summary.HandedOver && stored.Readmittable() || summary.RepositoryRead != nil || summary.RepositoryRefusal != "" ||
 		listingMovesTodoChild(*stored, summary)
 }
@@ -1261,6 +1264,35 @@ const (
 	summaryAwaitingReopen
 )
 
+// ApplyReopenedAncestors takes the ancestor facts the child's read returned, root first, under the
+// admission lock. Both a listing and the child's event use the ordinary listing rules.
+func (a *Admission) ApplyReopenedAncestors(ctx context.Context, tx pgx.Tx, child intake.DispatchIssue) error {
+	if len(child.ReopenedAncestors) == 0 {
+		return nil
+	}
+	stored, err := a.store.Issue(ctx, tx, child.Key)
+	if err != nil || stored == nil {
+		return err
+	}
+	if !stored.Behind(child.Seq) || stored.StoppedBy != "" || intake.ParentKey(stored.Parent) != child.Parent {
+		return nil
+	}
+	for _, fact := range child.ReopenedAncestors {
+		ancestor, err := a.store.Issue(ctx, tx, fact.Key)
+		if err != nil {
+			return err
+		}
+		if ancestor == nil || ancestor.Project != a.project || ancestor.Tree != stored.Tree ||
+			!listedAncestorReopen(*ancestor, fact) && !listedMemberReopen(*ancestor, fact) {
+			continue
+		}
+		if _, err := a.applySummary(ctx, tx, fact, nil, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, stored *record.Issue, live map[string]struct{}) error {
 	handed := summary.HandedOver
 	if stored == nil {
@@ -1289,6 +1321,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
+	}
+	if err := a.ApplyReopenedAncestors(ctx, tx, summary); err != nil {
+		return err
 	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
@@ -1358,7 +1393,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
 		return a.recordObservation(ctx, tx, *stored, o)
 	}
-	decision, err := a.orphan(ctx, tx, *stored, summary.Status, handed, false, false)
+	decision, err := a.orphan(ctx, tx, *stored, summary.Status, handed, false)
 	if err != nil {
 		return err
 	}
@@ -1535,8 +1570,8 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		}
 		return a.readmit(ctx, tx, stored, o, false)
 	}
-	decision, err := a.orphan(ctx, tx, stored, observation.Status, handed, workflow.TodoMoveClearsStop(stored, observation), observation.ClosedRootReopened)
-	if err != nil || decision == awaitsReopenedRoot {
+	decision, err := a.orphan(ctx, tx, stored, observation.Status, handed, workflow.TodoMoveClearsStop(stored, observation))
+	if err != nil {
 		return err
 	}
 	if decision == isOrphan && !proven {
@@ -1621,19 +1656,12 @@ type orphanDecision uint8
 const (
 	notOrphan orphanDecision = iota
 	isOrphan
-	awaitsReopenedRoot
 )
 
 // orphan is a handed-over child's todo under a tree that is not live (a lingering or ended root): it
 // re-admits the child as its own tree. A child whose record already reads todo re-admits so only on
-// its own authorized move back to todo (ownMove), such as the one that clears its hold. A todo whose
-// closed root Dispatch's parent-status rule reopened in the same write (rootReopened,
-// intake.DispatchIssue.ClosedRootReopened) waits for the root (INFRA-3570 R41): admission records
-// nothing of it, so the child's record stays behind Dispatch, and the issue reconcile reads the root
-// again. A later read of the child decides its todo again: the child re-enters the root's tree once the
-// root is re-admitted, and if a person took the root out of admission first, the read finds no
-// reopened root and re-admits the child as its own tree.
-func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed, ownMove, rootReopened bool) (orphanDecision, error) {
+// its own authorized move back to todo (ownMove), such as the one that clears its hold.
+func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed, ownMove bool) (orphanDecision, error) {
 	if status != "todo" || !handed || claim.IsTreeRoot(stored.Key, stored.Tree) || (stored.Status == "todo" && stored.HandedOver && !ownMove) {
 		return notOrphan, nil
 	}
@@ -1651,15 +1679,8 @@ func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, 
 	if live {
 		return notOrphan, nil
 	}
-	if rootReopened && root.Readmittable() {
-		a.logOnCommit(ctx, reopenedRootChildLine, "issue", stored.Key, "root", root.Key)
-		a.engine.RereadOnCommit(ctx, root.Key)
-		return awaitsReopenedRoot, nil
-	}
 	return isOrphan, nil
 }
-
-const reopenedRootChildLine = "admission: a child's todo waits for the re-admission of the closed root Dispatch reopened with it"
 
 type observed struct {
 	Title, Parent, Rank, Status, Shown string

@@ -40,3 +40,23 @@ func TestARootTheParentStatusRuleReopenedTakesThePriorityOfItsListing(t *testing
 		t.Errorf("the re-admitted %s holds priority %v of revision %d, want %v of the listing's revision 5", key, got.Priority, got.PrioritySeq, record.P1)
 	}
 }
+
+func TestC16AnOldReopenProofCannotReadmitAClosedRootAgain(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	seedNoRankRoute(t, pool)
+	lingers := fixedNow.Add(time.Hour)
+	putIssue(t, pool, record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Rank: "A", HandedOver: true, Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done, Generation: 2, Status: record.DoneStatus,
+		DispatchStatus: record.DoneStatus, LastDispatchSeq: 5, LingerUntil: &lingers, ReadmittedGeneration: 2, ReadmittedSeq: 4})
+	confirmNeverMerged(t, pool, key)
+	listed := intake.ListedIssue(dispatch.IssueSummary{Key: key, ResolvedRepo: "acme/widgets", Title: key, Status: "in_progress",
+		Rank: "A", HandedOver: true, LastSeq: 6})
+	listed.AncestorReopenSeq = 4
+	reconcileListed(t, pool, newAdmissionWithGate(t, 3, config.DesignGateRootIssues, silent()), []intake.DispatchIssue{listed}, 6, 6, true)
+	got := issue(t, pool, key)
+	if got.Generation != 2 || got.ReadmittedSeq != 4 {
+		t.Fatalf("the prior reopen proof changed the root's generation to %d (reopen sequence %d), want generation 2 at 4", got.Generation, got.ReadmittedSeq)
+	}
+}

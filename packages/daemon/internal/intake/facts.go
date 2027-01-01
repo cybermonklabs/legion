@@ -117,13 +117,7 @@ type DispatchIssue struct {
 
 	AncestorReopenSeq int64
 
-	// ClosedRootReopened is the issue worker's read of Dispatch, made before a recorded handed-over
-	// child's todo applies, that Dispatch's parent-status rule reopened the closed root of the child's
-	// tree past the root's record. The rule reopens a closed root in the write that reopens its child
-	// (INFRA-3570 R41), and the bus can deliver the child's todo first: admission does not apply that
-	// todo, so it neither takes the child out of the tree as its own nor records it, and the next read of
-	// the child decides it again (admit.Admission.orphan).
-	ClosedRootReopened bool
+	ReopenedAncestors []DispatchIssue
 
 	LabelSetter string
 
@@ -221,10 +215,12 @@ func (i DispatchIssue) AdmissionBound() bool {
 // admission at that status and reruns no completed work (INFRA-3570 R41): the root's slot comes from
 // admission alone (R48), and a member re-enters its tree once the tree's root is re-admitted.
 func (i DispatchIssue) AncestorReopened() bool {
-	if i.AncestorReopenSeq <= 0 || i.AncestorReopenSeq > i.Seq || !dispatch.ActiveStatus(i.Status) {
-		return false
-	}
-	return i.HandedOver || i.UnderParentOfItsProject()
+	return i.HasAncestorReopen() && (i.HandedOver || i.UnderParentOfItsProject())
+}
+
+// HasAncestorReopen reports whether the issue's current active status carries a reopen from its history.
+func (i DispatchIssue) HasAncestorReopen() bool {
+	return i.AncestorReopenSeq > 0 && i.AncestorReopenSeq <= i.Seq && dispatch.ActiveStatus(i.Status)
 }
 
 func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {

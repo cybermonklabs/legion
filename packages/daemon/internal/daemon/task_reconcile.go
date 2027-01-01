@@ -1154,41 +1154,32 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 	})
 }
 
-// closedRootReopened reads, before a handed-over child's todo applies, whether Dispatch's parent-status
-// rule reopened the closed root of the child's tree in the same write (INFRA-3570 R41): the bus can
-// deliver the child's todo before the root's move. It is true when the root's record is re-admittable,
-// parentless, handed over and not stopped, Dispatch shows the root at an active status past that record,
-// still with the legion label and no parent (the only roots the listing re-admits on the rule's reopen,
-// takesAncestorReopen), and the root's history after the record holds the rule's reopen
-// (intake.ReadTaskAncestorReopen), the move that re-admits the root. Only such a todo reads Dispatch
-// (intake.DispatchIssue.ClosedRootReopened). When it is true, admission records nothing of the todo and
-// reads the root again (admit.Admission.orphan), so a later read of the child decides its todo again,
-// against the root as it then stands. When it is false the todo waits for no root, and admission takes
-// it as any child's todo under a tree that is not live.
-func (q *taskIssueQueue) closedRootReopened(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
-	if fact.Status != "todo" || !fact.HandedOver {
-		return false, nil
+func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, fact intake.DispatchIssue) ([]intake.DispatchIssue, error) {
+	w := q.work
+	if w.admission == nil || fact.Status != "todo" || !fact.UnderParentOfItsProject() {
+		return nil, nil
 	}
-	child, err := q.readTaskIssue(ctx, "read the child whose todo may wait for its reopened root", fact.Key)
-	if err != nil || child == nil || claim.IsTreeRoot(child.Key, child.Tree) {
-		return false, err
-	}
-	root, err := q.readTaskIssue(ctx, "read the closed root of a child's todo", child.Tree)
-	if err != nil || root == nil || !root.Readmittable() || root.Parent != nil || !root.HandedOver || root.StoppedBy != "" {
-		return false, err
-	}
-	shown, err := q.work.dispatch.IssueRow(ctx, root.Key)
+	records, err := store.ReadOnly(ctx, w.pool, "read the recorded ancestors of a child's todo",
+		func(ctx context.Context, tx pgx.Tx) (map[string]*record.Issue, error) {
+			rows, err := w.records.AncestorsOf(ctx, tx, w.dispatchProject, []string{fact.Key})
+			if err != nil {
+				return nil, err
+			}
+			records := recordsByKey(rows)
+			child := records[fact.Key]
+			if child != nil && records[child.Tree] == nil {
+				root, err := w.records.Issue(ctx, tx, child.Tree)
+				if err != nil {
+					return nil, err
+				}
+				records[child.Tree] = root
+			}
+			return records, nil
+		})
 	if err != nil {
-		return false, fmt.Errorf("read %s from Dispatch, the closed root of %s's todo: %w", root.Key, fact.Key, err)
+		return nil, err
 	}
-	if !dispatch.ActiveStatus(shown.Status) || !shown.HandedOver || shown.Parent != nil && *shown.Parent != "" || !root.Behind(shown.LastSeq) {
-		return false, nil
-	}
-	reopen, err := intake.ReadTaskAncestorReopen(ctx, q.work.dispatch.EventsPage, root.Key, root.LastDispatchSeq, shown.LastSeq)
-	if err != nil {
-		return false, fmt.Errorf("read whether Dispatch's parent-status rule reopened %s, the closed root of %s's todo: %w", root.Key, fact.Key, err)
-	}
-	return reopen > 0, nil
+	return w.readReopenedAncestors(ctx, fact, records, w.taskAncestorReopenReader(nil))
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
@@ -1336,7 +1327,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.PositionalPlan() {
 		fact.Blockers = nil
 	}
-	if fact.ClosedRootReopened, err = q.closedRootReopened(ctx, fact); err != nil {
+	if fact.ReopenedAncestors, err = q.readTaskReopenedAncestors(ctx, fact); err != nil {
 		return false, err
 	}
 	records := q.work.records
@@ -1418,7 +1409,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			changed, err = records.ResumeStopped(ctx, tx, hint.Issue)
 			askedResumed = asked && len(changed) != 0
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		if issue, ok := settled.(intake.DispatchIssue); ok && len(issue.ReopenedAncestors) != 0 {
+			return q.work.admission.ApplyReopenedAncestors(ctx, tx, issue)
+		}
+		return nil
 	})
 	// Apply the issue fact in the same transaction as its stop marker so
 	// the mirror and admission see the status even after a restart.
