@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  When a person moves a root issue back to Todo after Dispatch verified its close, Legion waits for
+  the root architect to finish a turn or select a plan for the next change before asking Dispatch
+  to close the issue again. This also applies when the person reopens the issue to Backlog first.
+time: 2027-01-01T12:56:49Z
+custom:
+  Issue: INFRA-3570

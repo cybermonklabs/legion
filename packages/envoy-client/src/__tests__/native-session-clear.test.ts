@@ -285,6 +285,30 @@ test("SU20: finished messages that no receipt covers hold up no read after a rec
   await mail.close(0);
 });
 
+test.each([
+  ["the newest first", [A, E]],
+  ["the oldest first", [E, A]],
+] as const)(
+  "SU20: a message in the mailboxes of two replaced sessions comes, whatever was handled behind one of its copies: %s",
+  async (_, sessions) => {
+    const bench = new Bench();
+    for (const session of sessions) bench.service.predecessor(session, "ended", RIGHTS);
+    for (let n = 1; n <= 17; n++) bench.store(n);
+    bench.service.store(E, { id: id(1), body: envelopeText("m1"), project: "ACME" });
+    const opening = bench.opening(C);
+    const handledBefore = Array.from({ length: 16 }, (_, n) => id(n + 2));
+    const replaced = sessions.map((session) => ({ session }));
+    const start = { ...opening.start, replaced, handledBefore };
+    const mail = openSessionMail({ ...opening, start });
+    await bench.run(1_000);
+    storeAtC(bench, 18);
+    await bench.run(10_000);
+    expect(bench.seen).toEqual(["m1", "m18"]);
+    expect(lastPlaces(bench).get(A)?.seq).toBe(17n);
+    await mail.close(0);
+  }
+);
+
 describe("a message that nobody holds any more is read again", () => {
   test("SU3: where it waited in the mailbox of a session that runs again, and lies in the own one too", async () => {
     const bench = new Bench();

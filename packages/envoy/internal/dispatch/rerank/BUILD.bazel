@@ -6,6 +6,7 @@ go_library(
     name = "rerank",
     srcs = [
         "azure.go",
+        "kept_order_testhooks.go",
         "rerank.go",
         "reverse_testhooks.go",
     ],

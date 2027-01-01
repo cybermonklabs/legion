@@ -225,7 +225,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	if !bytes.Equal(recorded, lowest.Text()) {
 		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest bound\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations",
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "$(seq 7)", "a baseline of 3 migrations",
 		"A test of store_test, readiness_test or embedqueue_test that", "A test of one of these three that fails here again and not on main: read", "     - The target baseline_prove_test is no test of the command",
 		"A test in the package store cannot import storetest: it must leave out each baseline that pgmigrate.BaselinesCovering names.")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -290,11 +292,11 @@ func TestEachCallUnderV1StillGoesThere(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(callsUnderV1)) {
 		t.Run(name, func(t *testing.T) {
 			var sent []string
-			client := dispatch.New("http://dispatch", 1, roundTripper(func(r *http.Request) *http.Response {
+			client := dispatch.New("http://dispatch", 1, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				sent = append(sent, r.URL.Path)
 				w := httptest.NewRecorder()
 				http.NotFound(w, r)
-				return w.Result()
+				return w.Result(), nil
 			}))
 			call := reflect.ValueOf(client).MethodByName(name)
 			args := []reflect.Value{reflect.ValueOf(t.Context())}
