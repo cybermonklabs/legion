@@ -54,17 +54,15 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"qualified_need_activation.fence",
 	"search_records.acting_session",
 	"session_moves.prior_registration_key_thumbprint",
-	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
-	"workflow_run_report_acceptances.original_reply",
-	"workflow_run_report_acceptances.request_digest",
-	"workflow_run_report_acceptances.request_key",
-	"workflow_run_report_refusals.request_digest",
-	"workflow_run_report_refusals.request_key",
+	"workflow_run_launches.task_text",
+	"workflow_run_report_answers.original_reply",
+	"workflow_run_report_answers.request_digest",
+	"workflow_run_report_answers.request_key",
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants, readerFormerInvocationGrants)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerColumnsOfTheOldNames)
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
@@ -75,14 +73,28 @@ var readerFormerInvocationGrants = []string{
 
 var readerTaskWorkflowWithheld = []string{
 	"qualified_need_activation.fence",
-	"workflow_run_report_acceptances.original_reply",
-	"workflow_run_report_acceptances.request_digest",
-	"workflow_run_report_acceptances.request_key",
-	"workflow_run_report_refusals.request_digest",
-	"workflow_run_report_refusals.request_key",
+	"workflow_run_launches.task_text",
+	"workflow_run_report_answers.original_reply",
+	"workflow_run_report_answers.request_digest",
+	"workflow_run_report_answers.request_key",
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
+}
+
+var readerColumnsOfTheOldNames = []string{
+	"workflow_launch_task_texts.bound_at", "workflow_launch_task_texts.issue_key",
+	"workflow_launch_task_texts.launch", "workflow_launch_task_texts.plan_id",
+	"workflow_launch_task_texts.plan_version", "workflow_launch_task_texts.read_at",
+	"workflow_launch_task_texts.run_id", "workflow_launch_task_texts.text",
+	"workflow_run_report_acceptances.key_owner", "workflow_run_report_acceptances.original_reply",
+	"workflow_run_report_acceptances.receipt_id", "workflow_run_report_acceptances.request_digest",
+	"workflow_run_report_acceptances.request_key", "workflow_run_report_acceptances.submitter_session",
+	"workflow_run_report_refusals.code", "workflow_run_report_refusals.issue_key",
+	"workflow_run_report_refusals.key_owner", "workflow_run_report_refusals.launch",
+	"workflow_run_report_refusals.reason", "workflow_run_report_refusals.request_digest",
+	"workflow_run_report_refusals.request_key", "workflow_run_report_refusals.run_id",
+	"workflow_run_report_refusals.status", "workflow_run_report_refusals.submitter_session",
 }
 
 var readerColumnsOfReplacedTexts = []string{
@@ -90,7 +102,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "session_moves.prior_registration_key_thumbprint", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants, readerColumnsOfTheOldNames)...)
 
 // readerSessionMoveLegacyColumns are the columns of 20261224082125_session_move_legacy_receipt that
 // only 20261230035003_dispatch_reader_session_move_legacy_columns grants, so fresh version order
@@ -735,8 +747,8 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			for _, query := range []string{
 				"select status from public.request_keys limit 1",
 				"select activated_at, singleton from public.qualified_need_activation",
-				"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
-				"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
+				"select code, issue_key, key_owner, launch, reason, receipt_id, run_id, status, submitter_session from public.workflow_run_report_answers limit 1",
+				"select task_text_plan_id, task_text_plan_version, task_text_bound_at, task_text_read_at from public.workflow_run_launches limit 1",
 				"select issue_key, run_id from public.workflow_task_import_continuations limit 1",
 				"select import_id, imported_at, issue_key, plan_id from public.workflow_task_imports limit 1",
 				"select original_repository_id, original_pull_request_id from public.workflow_task_pull_requests limit 1",
@@ -787,7 +799,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			for _, name := range []string{
 				"workflow_run_launches.placement",
-				"workflow_run_report_refusals.submitter_session",
+				"workflow_run_report_answers.submitter_session",
 				"workflow_task_pull_requests.original_repository_id",
 				"workflow_task_pull_requests.original_pull_request_id",
 			} {

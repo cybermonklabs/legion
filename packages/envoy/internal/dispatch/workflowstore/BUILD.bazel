@@ -16,6 +16,7 @@ go_library(
         "pull_request_acceptance.go",
         "qualified_need_edges.go",
         "read.go",
+        "report_answers.go",
         "reports.go",
         "task_approval.go",
         "task_check_rerun.go",

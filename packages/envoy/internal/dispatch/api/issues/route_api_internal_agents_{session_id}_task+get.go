@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionWorker}},
 		Sight:    core.SightOwnForAPI,
 		Read: core.ReadEntry{Writes: core.ReadWritesStateForAPI, AsOf: core.AsOfNoHistoryForAPI,
-			WriteNote: "The first read of a launch's text records its time in workflow_launch_task_texts.read_at."},
+			WriteNote: "The first read of a launch's text records its time in workflow_run_launches.task_text_read_at."},
 		Description: "Read the task of the session the path names, with that session's own proven credential: its issue, its key in the plan, " +
 			"the attempt, the launch, the binding, the team's run and the text that the daemon saved when it confirmed the launch. " +
 			"A launch is open while it may still work on its task and no report of it stands. " +

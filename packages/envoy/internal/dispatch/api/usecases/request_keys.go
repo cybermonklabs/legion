@@ -271,7 +271,7 @@ func (s *Server) ClaimRequestKey(
 			}
 		}
 		if err != nil {
-			if route.ReplayBeforeClaim != nil && (apiissues.IsReportRefusalKey(err) || apiissues.IsReportAcceptanceKey(err)) &&
+			if route.ReplayBeforeClaim != nil && apiissues.IsReportAnswerKey(err) &&
 				route.ReplayBeforeClaim(w, r, login, claim.Key, digest) {
 				return claim, true
 			}

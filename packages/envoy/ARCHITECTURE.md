@@ -1347,6 +1347,9 @@ The four share one module, which pins their dependency versions, and one image; 
   At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.
   The executing daemon can save the text of the task with that launch, in the confirmation's transaction and only while its plan and review inputs are the launch's own; a saved text never changes.
   The bound worker reads it, and the recorded time of that first read is no evidence that the worker started.
+  Each fact of a run stands in one place: the run itself in `workflow_task_attempts`, its start with the text in `workflow_run_launches`, the judgement in `workflow_run_reports`, the text of a report in `handoffs`, and the answer that a report got in `workflow_run_report_answers`.
+  `workflowstore` creates each of these rows but the handoff, which `api/issues` creates, and each write of them holds the lock of the source issue.
+  `workflow_launch_task_texts`, `workflow_run_report_refusals` and `workflow_run_report_acceptances` are views of these rows for an older build, and no statement of this one names them.
   A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
@@ -1370,6 +1373,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
   An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
+  The kept answer lives as long as the run, not as long as the request key, and it is one row for each key: a receipt with the reply that its sender got, or a refusal.
   A proven worker session may submit its bound report while its daemon is unavailable.
   A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
   For a late tester report, Dispatch uses the applicable results at its tested revision once.

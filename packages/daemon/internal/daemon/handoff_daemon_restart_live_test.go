@@ -86,7 +86,7 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	}
 	defer db.Close(ctx)
 	var originalReply []byte
-	if err := db.QueryRow(ctx, `select original_reply from workflow_run_report_acceptances where receipt_id = $1::uuid`,
+	if err := db.QueryRow(ctx, `select original_reply from workflow_run_report_answers where receipt_id = $1::uuid`,
 		receipt.ID).Scan(&originalReply); err != nil {
 		t.Fatalf("read the committed response to %s: %v", receipt.ID, err)
 	}

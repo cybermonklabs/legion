@@ -451,7 +451,7 @@ user_sessions none issues
 user_threads project content
 word_questions link content
 word_records_cursor server content
-workflow_launch_task_texts project repositories
+workflow_launch_task_texts asker repositories
 workflow_merge_inclusions open repositories
 workflow_nodes owned repositories
 workflow_people_waits open repositories
@@ -459,8 +459,9 @@ workflow_plan_cancellation_answers open repositories
 workflow_review_checks_owed open repositories
 workflow_run_launch_seals project repositories
 workflow_run_launches project repositories
-workflow_run_report_acceptances open repositories
-workflow_run_report_refusals open repositories
+workflow_run_report_acceptances asker repositories
+workflow_run_report_answers open repositories
+workflow_run_report_refusals asker repositories
 workflow_run_reports project repositories
 workflow_step_counts asker repositories
 workflow_step_fill server repositories

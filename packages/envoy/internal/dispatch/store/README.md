@@ -460,7 +460,7 @@ A migration that stops the reads of a table in `busy_tables.txt` locks no other 
 Many functions go into a file of their own ahead of the one that installs their triggers, as `20261229080210` and `20261229080211` do, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
 The tables of `contentStampedAlone` get their triggers in a file each, from `20261229080212` on, since their writers seldom leave them free at one moment.
-In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
+In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the same-name view replacements below.
 
 - Add a `NOT NULL` column with a default and have the release that ships it write the column on every insert.
   A constant default does not rewrite the table.
@@ -488,6 +488,47 @@ In the release of that code, do not drop or rename a table or column, change a c
   Keep the column names, order, types, collations and grants, and list the `security_invoker` view as an asker repository in `table_classes.txt`.
   Test the roll and image rollback with a shipped build that reads the relation, including a read through a prepared statement opened before the migration.
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
+
+- An old table may become a view with its name while older builds still read and write it, if the table that stays can hold each of its rows.
+  Each of these must hold:
+
+  - Each row is in the table that stays, and committed, before the migration that makes the view.
+    Each transaction that was open when the last copied row was committed has ended before the migration that makes the view runs.
+    Such a transaction would read none of the copied rows, and get no error.
+    Either the copy job waits for them before it records that the copy is complete, or a migration that stands before this one waits for a limited time and then refuses.
+    Both find them in `pg_locks` (`virtualxid`, `ExclusiveLock`), which every login can read.
+    `pg_stat_activity` hides `xact_start` of other logins from a login without `pg_read_all_stats`, so a check on it would find none and pass.
+    An empty table needs neither.
+
+  - `ANALYZE` ran on the table that stays after the copy.
+
+  - The migration locks the old table first and refuses a held lock.
+    In one transaction it compares the rows that can change, drops the table and makes the view.
+    Rows that never change may be compared before it.
+
+  - The view has `security_invoker`, and `table_classes.txt` lists it as an asker.
+    It keeps the names, the order, the types, the collations and the defaults of the columns, and the grants.
+    A number that the table that stays gives by itself has no default in the view.
+    Each role that reads it has the right to every column that the view names, not only to those that its query asks for.
+    A role that may not read one of these columns gets no grant on the view.
+    It reads the new columns, and the change names who read the old name with this role and how they go on.
+
+  - An `instead of` trigger does each write that PostgreSQL cannot pass through the view.
+    A refused write fails with the constraint name that the older build looks for.
+
+  - Each `on conflict` of an older build works on the view.
+    Without a trigger, its columns are a unique key of the table that stays.
+    With a trigger, it names no columns, and the trigger itself skips the duplicate.
+
+  - No older build reads `xmin` or `ctid` of the old table, copies into it with `COPY`, or locks the whole table.
+
+  - The triggers, the foreign keys and the functions of the database that name the old table work on the table that stays.
+    Each such trigger has a condition for the rows of the old table.
+
+  - The previous release and the build at the rollback floor pass their own reads and writes through the view, with a statement that was prepared before the change.
+    The test also rolls the image back after the change.
+
+  - The shipped readers' queries, with representative parameters, still bound their scans of the table that stays.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.

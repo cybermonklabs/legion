@@ -1101,7 +1101,7 @@ func (r *handoffRecordsLive) assertOnlyRecoveredReport() {
 		t.Fatalf("%s has report IDs %v, %v, want only %s", r.a10, ids, err, r.recovered.ID)
 	}
 	var raw []byte
-	err = db.QueryRow(t.Context(), `select original_reply from workflow_run_report_acceptances
+	err = db.QueryRow(t.Context(), `select original_reply from workflow_run_report_answers
 		where receipt_id = $1::uuid and convert_from(original_reply, 'UTF8')::jsonb->>'status' = 'accepted'`, r.recovered.ID).Scan(&raw)
 	var original report.Receipt
 	if err != nil {

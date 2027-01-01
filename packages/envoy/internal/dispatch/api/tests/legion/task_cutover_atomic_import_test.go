@@ -375,11 +375,11 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	})
 
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		create table test_report_acceptance_after_claim (like workflow_run_report_acceptances);
+		create table test_report_acceptance_after_claim (like workflow_run_report_answers);
 		create function test_restore_report_acceptance_after_claim() returns trigger
 		language plpgsql as $$
 		begin
-			insert into workflow_run_report_acceptances
+			insert into workflow_run_report_answers
 			select kept.* from test_report_acceptance_after_claim kept
 			where kept.key_owner = new.login and kept.request_key = new.idempotency_key;
 			return new;
@@ -392,7 +392,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	}
 	moved, err := rig.Database.Pool.Exec(t.Context(), `
 		with hidden as (
-			delete from workflow_run_report_acceptances where request_key = $1 returning *
+			delete from workflow_run_report_answers where request_key = $1 returning *
 		)
 		insert into test_report_acceptance_after_claim select * from hidden`, key)
 	if err != nil || moved.RowsAffected() != 1 {

@@ -733,14 +733,18 @@ type runReportRefusal struct {
 	message string
 }
 
-func IsReportRefusalKey(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.ConstraintName == "workflow_run_report_refusal_key"
+// IsReportAnswerKey says that the claim of a request key failed because Dispatch keeps an answer to a
+// report with that key. The trigger raises the first two names, which an older build looks for. The third
+// stands for both kinds, so that a later migration can raise it while this build still runs.
+func IsReportAnswerKey(err error) bool {
+	var refused *pgconn.PgError
+	return errors.As(err, &refused) && slices.Contains([]string{
+		"workflow_run_report_refusal_key", "workflow_run_report_acceptance_key", "workflow_run_report_answer_key",
+	}, refused.ConstraintName)
 }
 
-func IsReportAcceptanceKey(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.ConstraintName == "workflow_run_report_acceptance_key"
+func reportKeyOf(claim core.RequestKeyClaim) workflowstore.ReportKey {
+	return workflowstore.ReportKey{Owner: claim.Login, Key: claim.Key, Attempt: claim.Attempt, CreatedAt: claim.CreatedAt}
 }
 
 func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, error) {
@@ -755,28 +759,13 @@ func (write *runReportWrite) keepRefusal(launch int64, decision error) (any, err
 		refusal.Code != apicode.DecisionBlockInBody && refusal.Code != apicode.CapExceeded {
 		return nil, decision
 	}
-	held, err := store.ExecLockWaitTag(ctx, write.tx, `
-		select request_digest from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
-		for update
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	kept, err := workflowstore.KeepReportRefusal(ctx, write.tx, reportKeyOf(claim),
+		workflowstore.ReportedStart{Issue: write.Issue, Run: write.Run, Launch: launch, Session: write.writer.Caller.ID},
+		workflowstore.ReportRefusal{Status: status, Code: code, Reason: refusal.Message})
 	if err != nil {
-		return nil, fmt.Errorf("lock the refused report's request key: %w", err)
+		return nil, err
 	}
-	if held.RowsAffected() != 1 {
-		return nil, core.ErrRequestKeyTakenOver
-	}
-	tag, err := write.tx.Exec(ctx, `
-		insert into workflow_run_report_refusals
-			(key_owner, request_key, request_digest, issue_key, run_id, launch, submitter_session, status, code, reason)
-		select login, idempotency_key, request_digest, $4, $5, $6, $7, $8, $9, $10
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $11 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, write.Issue, write.Run, launch, write.writer.Caller.ID, status, code, refusal.Message, claim.CreatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("keep the refused report answer: %w", err)
-	}
-	if tag.RowsAffected() != 1 {
+	if !kept {
 		return nil, core.ErrRequestKeyTakenOver
 	}
 	return runReportRefusal{code: refusal.Code, message: refusal.Message}, nil
@@ -792,17 +781,11 @@ func (write *runReportWrite) keepAcceptance(receipt report.Receipt) error {
 	if err != nil {
 		return fmt.Errorf("encode the accepted report answer: %w", err)
 	}
-	tag, err := write.tx.Exec(ctx, `
-		insert into workflow_run_report_acceptances
-			(key_owner, request_key, request_digest, submitter_session, receipt_id, original_reply)
-		select login, idempotency_key, request_digest, $4, $5, $6
-		from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, write.writer.Caller.ID, receipt.ID, answer, claim.CreatedAt)
+	kept, err := workflowstore.KeepReportReceipt(ctx, write.tx, reportKeyOf(claim), write.writer.Caller.ID, receipt.ID, answer)
 	if err != nil {
-		return fmt.Errorf("keep the accepted report answer: %w", err)
+		return err
 	}
-	if tag.RowsAffected() != 1 {
+	if !kept {
 		return core.ErrRequestKeyTakenOver
 	}
 	return nil
@@ -814,23 +797,7 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	var target core.RunReportTarget
-	var launch uint64
-	var submitter, keptDigest, receipt string
-	var originalReply []byte
-	var refusalStatus int
-	var refusalBody core.ErrorBody
-	err = pool.QueryRow(r.Context(), `
-		select issue_key, run_id::text, launch, submitter_session, request_digest, status, code, reason, '', null::bytea
-		from workflow_run_report_refusals where key_owner = $1 and request_key = $2
-		union all
-		select receipt.issue_key, receipt.run_id::text, receipt.launch, accepted.submitter_session,
-		       accepted.request_digest, 0, '', '', receipt.id::text, accepted.original_reply
-		from workflow_run_report_acceptances accepted
-		join workflow_run_reports receipt on receipt.id = accepted.receipt_id
-		where accepted.key_owner = $1 and accepted.request_key = $2
-	`, owner, key).Scan(&target.Issue, &target.Run, &launch, &submitter, &keptDigest,
-		&refusalStatus, &refusalBody.Code, &refusalBody.Error, &receipt, &originalReply)
+	kept, err := workflowstore.ReadReportAnswer(r.Context(), pool, owner, key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
@@ -848,24 +815,24 @@ func (s *Server) replayRunReportDecision(w http.ResponseWriter, r *http.Request,
 		s.WriteAuthenticationError(w, r, err)
 		return true
 	}
-	if writer.Caller.ID != submitter {
+	if writer.Caller.ID != kept.Session {
 		s.WriteHandlerError(w, r, core.ErrReportSession)
 		return true
 	}
 	if sent, _, err := core.RequestKeyHeader(r); err == nil {
 		sent.Echo(w)
 	}
-	if requested != target || core.V2Body[report.Submission](r).Launch != launch || digest != keptDigest {
+	if requested != (core.RunReportTarget{Issue: kept.Issue, Run: kept.Run}) || core.V2Body[report.Submission](r).Launch != uint64(kept.Launch) || digest != kept.Digest {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.KeyReused, "this report key holds a different request: send the changed request under a new key"))
 		return true
 	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	if receipt != "" {
-		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: receipt}, originalReply)
+	if kept.Refusal == nil {
+		s.replayRunReport(w, r, core.RunReportRecovery{Receipt: kept.Receipt}, kept.Reply)
 		return true
 	}
-	code, _ := apicode.ByName(refusalBody.Code)
-	core.WriteError(w, r, code, refusalBody.Error)
+	code, _ := apicode.ByName(kept.Refusal.Code)
+	core.WriteError(w, r, code, kept.Refusal.Reason)
 	return true
 }
 
@@ -1146,13 +1113,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 }
 
 func originalRunReportAnswer(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (report.Receipt, error) {
-	var stored []byte
-	err := tx.QueryRow(ctx, `
-		select original_reply from workflow_run_report_acceptances
-		where receipt_id = $1
-		order by (convert_from(original_reply, 'UTF8')::jsonb->>'status' = 'accepted') desc nulls last
-		limit 1
-	`, receipt.ID).Scan(&stored)
+	stored, err := workflowstore.OriginalReportReply(ctx, tx, receipt.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if receipt.Status != report.Historical {
 			receipt.Status, receipt.Reason = report.Accepted, ""

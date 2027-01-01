@@ -123,7 +123,7 @@ func TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot(t *testing.T) {
 			}
 			requireTextRefusal(t, "the same read for a launch that is named as reported", rig.AgentTask(t, rig.Bound.Token, rig.Bound, rig.Attempt+":1"), apicode.NoTaskReady)
 			var read *time.Time
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select read_at from workflow_launch_task_texts where issue_key = $1`, rig.Issue.Key).Scan(&read); err != nil || read != nil {
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select task_text_read_at from workflow_run_launches where issue_key = $1`, rig.Issue.Key).Scan(&read); err != nil || read != nil {
 				t.Fatalf("a refused read was recorded at %v (%v)", read, err)
 			}
 		})
