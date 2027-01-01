@@ -1,0 +1,208 @@
+//go:build testhooks
+
+package timesearch
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+// The whole package on a small database, its start script included: TIMED_PACKAGE holds the two binaries and the
+// script. Every secret word of the planted items, and every word of a search, must be absent from what leaves.
+func TestTimedProof(t *testing.T) {
+	from := os.Getenv("TIMED_PACKAGE")
+	if os.Getenv("TIMED_ROLE") != "seed" || from == "" {
+		t.Skip("TIMED_ROLE is not seed")
+	}
+	embedder := &apitest.FakeEmbedder{}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LAMPS", "name": "Lamps"}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create the project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	parent := ""
+	for n := range 12 {
+		parent = apitest.CreateSearchIssue(t, handler, "LAMPS", fmt.Sprintf("Harrier count %d", n), fmt.Sprintf("The harrier survey %d counts nests along the shore.", n))
+	}
+	testserver.AwaitBackgroundWrites(t, served)
+	apitest.SeedExec(t, database, "write comments of two authors", `
+		insert into comments (id, issue_key, author, body)
+		select gen_random_uuid(), $1, jsonb_build_object('kind', 'user', 'id', case when n % 4 = 0 then 'bob' else 'alice' end), 'The harrier lamp needs a new wick, note '||n
+		  from generate_series(1, 400) n`, parent)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	apitest.ProcessAllPending(t, database, embedder)
+	config := database.Pool.Config().ConnConfig
+	plain, err := pgconn.ConnectConfig(t.Context(), config.Config.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close(context.Background())
+	run := func(what, sql string) {
+		if _, err := plain.Exec(t.Context(), sql).ReadAll(); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	run("a login that only reads", `create role timed_reader login bypassrls password 'timed'; grant pg_read_all_data to timed_reader`)
+
+	root := t.TempDir()
+	for _, dir := range []string{"bin", "searches", "search-vectors", "compare/timesearch", "authorfilter", "results", "compare-stay"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"timesearch-before", "timesearch-after"} {
+		if err := os.Symlink(filepath.Join(from, name), filepath.Join(root, "bin", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name string, lines ...any) {
+		var text bytes.Buffer
+		for _, line := range lines {
+			raw, _ := json.Marshal(line)
+			text.Write(append(raw, '\n'))
+		}
+		if err := os.WriteFile(filepath.Join(root, name), text.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type line = map[string]any
+	words := map[string]string{"s-one": "harrier wick", "s-two": "nests shore", "s-three": "harrier"}
+	var texts, args, vectors []any
+	for _, id := range []string{"s-one", "s-two", "s-three"} {
+		texts = append(texts, line{"id": id, "text": words[id]})
+		args = append(args, line{"id": id, "ranked": "yes"})
+		vectors = append(vectors, line{"id": id, "vector": apitest.QueryVector()})
+	}
+	texts, args = append(texts, line{"id": "s-left", "text": "left out"}), append(args, line{"id": "s-left"})
+	write("searches/searches.jsonl", texts...)
+	write("searches/args.jsonl", args...)
+	write("search-vectors/vectors.jsonl", vectors...)
+	write("authorfilter/author-searches-all.jsonl", line{"id": "a-1", "q": "harrier wick", "author": "bob", "kinds": []string{"comment", "message"}},
+		line{"id": "a-2", "q": "harrier", "author": "alice", "project": "LAMPS", "since": "2020-01-01T00:00:00Z"},
+		line{"id": "a-3", "q": "wick", "author": "bob", "kinds": "comment", "keywords_only": true})
+	run("take away the function that the copy does not have", `drop function public.search_author_words`)
+	added, err := os.ReadFile(filepath.Join(from, "timesearch_add.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("add it in its own schema", string(added))
+
+	values := url.Values{"host": {config.Host}, "user": {"timed_reader"}, "password": {"timed"}}
+	if config.Port != 0 {
+		values.Set("port", fmt.Sprint(config.Port))
+	}
+	address := "postgres:///" + config.Database + "?" + strings.ReplaceAll(values.Encode(), "+", "%20")
+	var raw []byte
+	for _, group := range []string{"author", "saved"} {
+		command := exec.Command("bash", filepath.Join(from, "timesearch.sh"), group, time.Now().Add(4*time.Minute).UTC().Format(time.RFC3339))
+		command.Env = []string{"PATH=" + os.Getenv("PATH"), "DATABASE_URL=" + address, "TIMED_ROOT=" + root, "TIMED_ROUNDS=4"}
+		said, err := command.CombinedOutput()
+		t.Logf("%s: the script said:\n%s", group, said)
+		if err != nil {
+			kept, _ := filepath.Glob(filepath.Join(root, "compare-stay/timesearch", "*"))
+			for _, path := range kept {
+				if text, readErr := os.ReadFile(path); readErr == nil {
+					t.Logf("%s:\n%s", filepath.Base(path), text[:min(len(text), 3000)])
+				}
+			}
+			t.Fatalf("the script failed: %v", err)
+		}
+		left, err := os.ReadFile(filepath.Join(root, "results/timesearch-"+group+".jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, left...)
+	}
+	for _, word := range []string{"harrier", "wick", "nests", "shore", "alice", "bob", "lamps", "timed_reader"} {
+		if bytes.Contains(bytes.ToLower(raw), []byte(word)) {
+			t.Errorf("the files that leave hold the word %q", word)
+		}
+	}
+	type key struct{ search, mode, list string }
+	rows, reads, asked := map[key]map[string]answered{}, map[string]map[string]bool{}, 0
+	lines := bufio.NewScanner(bytes.NewReader(raw))
+	lines.Buffer(nil, 1<<20)
+	for lines.Scan() {
+		var one struct {
+			Search, Mode, List, Side, Stopped string
+			Got                               answered
+		}
+		if err := json.Unmarshal(lines.Bytes(), &one); err != nil {
+			t.Fatal(err)
+		}
+		if one.Stopped != "" {
+			t.Errorf("the run stopped early: %s", one.Stopped)
+		}
+		if one.Search == "" {
+			t.Logf("%s", lines.Text())
+			continue
+		}
+		asked++
+		if one.Got.Code != http.StatusOK || one.Got.Hits == 0 || one.Got.Pages != 1 || one.Got.PageReadyMS <= 0 || one.Got.ReadMS <= 0 || one.Got.Counts > 1 {
+			t.Errorf("an answer is not whole: %s", lines.Text())
+		}
+		at := key{one.Search, one.Mode, one.List}
+		if rows[at] == nil {
+			rows[at] = map[string]answered{}
+		}
+		rows[at][one.Side] = one.Got
+		if one.Side != "delayed" {
+			if reads[one.List] == nil {
+				reads[one.List] = map[string]bool{}
+			}
+			reads[one.List][one.Search+one.Mode+one.Got.ReadText] = true
+		}
+	}
+	if want := 4*3*2*2*2 + 3 + 4*(2*2*2+2) + 3; asked != want {
+		t.Errorf("the driver asked %d times, want %d", asked, want)
+	}
+	counted, late := map[string]int{}, 0
+	for at, sides := range rows {
+		before, after := sides["before"], sides["after"]
+		counted[at.search[:1]] += after.Counts
+		if planted, asked := sides["delayed"]; asked && planted.Counts == 1 {
+			late++
+			if author := strings.HasPrefix(at.search, "a-"); planted.CountMS < 50 || !author && planted.MS < planted.PageReadyMS+50 || author && planted.PageReadyMS < 50 {
+				t.Errorf("%v: the planted delay is not in the count, or the count is not where this search has it: %+v", at, planted)
+			}
+		}
+		if strings.HasPrefix(at.search, "a-") {
+			continue
+		}
+		if before.HitsHash != after.HitsHash || before.RanksHash != after.RanksHash || before.Total != after.Total || before.Reachable != after.Reachable || before.Capped != after.Capped {
+			t.Errorf("%v answers other hits before and after: %+v, %+v", at, before, after)
+		}
+		if before.ReadText != after.ReadText {
+			t.Errorf("%v reads its keywords by another statement before and after", at)
+		}
+	}
+	for read := range reads["one"] {
+		if reads["kinds"][read] {
+			t.Errorf("the one list and the list for each kind read by the same statement: %s", read)
+		}
+	}
+	if counted["s"] == 0 || counted["a"] == 0 || late == 0 {
+		t.Errorf("UNKNOWN: no count was timed for a saved search (%d), a search by author (%d) or the planted delay (%d)", counted["s"], counted["a"], late)
+	}
+	removed, err := os.ReadFile(filepath.Join(from, "timesearch_remove.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("take the schema away", string(removed))
+	t.Logf("asked %d times; counts timed: %v, with the delay: %d", asked, counted, late)
+}
