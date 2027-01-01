@@ -1,0 +1,24 @@
+# nats-topics-unjudged-is-left-out: a topic that needs an unread list gets no verdict, which refuses the whole call.
+# package: ./internal/catchup/topics/
+# must fail: TestEachTopicHasAVerdict
+--- a/packages/envoy/internal/catchup/topics/topics.go
++++ b/packages/envoy/internal/catchup/topics/topics.go
+@@ -29,13 +29,15 @@
+ // whole. A text that is no topic is refused for good, whatever could be read, and one that is longer than a subject
+ // can be is not read at all.
+ func Judge(session string, scope native.CanonicalScope, allowed []string, private visible.PrivateList, named []string) []mailrules.TopicVerdict {
+-	verdicts := make([]mailrules.TopicVerdict, len(named))
+-	for i, topic := range named {
++	verdicts := make([]mailrules.TopicVerdict, 0, len(named))
++	for _, topic := range named {
+ 		var facts mailrules.TopicFacts
+ 		if len(topic) <= native.SubjectMaxBytes {
+ 			facts = factsOf(topic, session, scope, allowed, private)
+ 		}
+-		verdicts[i] = mailrules.JudgeTopic(topic, facts)
++		if verdict := mailrules.JudgeTopic(topic, facts); !verdict.Later {
++			verdicts = append(verdicts, verdict)
++		}
+ 	}
+ 	return verdicts
+ }

@@ -114,7 +114,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 			}
 		}
 		again = true
-		made := rebuiltDocument{text: text, from: FromStoredUpdates, seed: text.held.seed}
+		made := rebuiltDocument{rebuildReading: text.rebuildReading, from: FromStoredUpdates, seed: text.held.seed}
 		switch {
 		case markdown != nil:
 			made.from = FromMarkdown
@@ -230,7 +230,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	report.Source = rebuilt.from
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
-	if err := storeRetiredClients(ctx, tx, artifactID, rebuilt.text.clients); err != nil {
+	if err := storeRetiredClients(ctx, tx, artifactID, rebuilt.clients); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
 	if rebuilt.from == FromStoredUpdates || rebuilt.wroteClosedStates {
@@ -246,7 +246,7 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if rebuilt.from == FromStoredUpdates {
 		ledger.owedSettlements = append(ledger.owedSettlements, artifactID)
 	}
-	clients, refused, waiting := len(rebuilt.text.clients), rebuilt.text.refused, rebuilt.text.waiting
+	clients, refused, waiting := len(rebuilt.clients), rebuilt.refused, rebuilt.waiting
 	ledger.AfterPublish(func() { s.logRebuild(artifactID, report, clients, refused, waiting) })
 	if markdown == nil || latest.holds(canonical) {
 		if err := s.endWithoutVersion(ctx, tx, artifactID, tree, actor, false); err != nil {
@@ -342,8 +342,6 @@ func (s *Service) rejudgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID
 	return cause, err
 }
 
-// refuseLiveRebuild refuses the rebuild where cause names who may hold the document, or where a
-// process of another build serves: that process takes no notice of a replaced history.
 func (s *Service) refuseLiveRebuild(ctx context.Context, tx pgx.Tx, artifactID, cause string) error {
 	oneBuild, err := processes.EveryLiveServes(ctx, tx, s.buildCommit)
 	if err != nil {
@@ -407,7 +405,7 @@ func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string)
 }
 
 type rebuiltDocument struct {
-	text              rebuildText
+	rebuildReading
 	from              RebuildFrom
 	rendered          renderedTree
 	seed              []byte

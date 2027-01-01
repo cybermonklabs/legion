@@ -1,0 +1,14 @@
+# nats-lists-gap-from-when-it-was-noted: the gap for the end of a store begins when it is noted
+# package: ./internal/catchup/lists/
+# must fail: TestANewMailboxCutsTheRecordWithItsGap
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -174,7 +174,7 @@
+ 
+ func (c *call) start(known bool, now stores.Identity) (since int64, openStart bool) {
+ 	if known {
+-		return int64(now.Loss.At), false
++		return c.now, false
+ 	}
+ 	return mailrules.LostGapStart(c.now, nil)
+ }

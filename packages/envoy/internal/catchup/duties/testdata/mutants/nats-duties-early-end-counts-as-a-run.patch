@@ -1,0 +1,18 @@
+# nats-duties-early-end-counts-as-a-run: a pass that ended early since the log takes nothing moves the time of the last run.
+# package: ./internal/catchup/duties/
+# must fail: TestAPassEndsOnceTheLogTakesNothing
+# must fail: TestAnEntryThatTheLogTakesBeginsTheCountAnew
+# must fail: TestTheCountOfTheLogsRefusalsOutlivesALogin
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -83,9 +83,7 @@
+ 			if ctx.Err() != nil {
+ 				return nil
+ 			}
+-			if !log.ended() {
+-				held.ran()
+-			}
++			held.ran()
+ 		}
+ 	}
+ }
