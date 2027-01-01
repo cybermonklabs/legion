@@ -31,16 +31,18 @@ import {
 import { messageItem, readSessionCopy } from "./read-session-copy";
 import { ownMailHeldUntil } from "./replaced-names";
 import {
-  forgetFrom,
   giveNext,
   holdBack,
+  isInMemory,
   leave,
+  leaveOut,
   PUT_OFF_MS,
   put,
   putBefore,
   putNext,
   type Row,
   reached,
+  readAgain,
   takeWord,
 } from "./row";
 import { allEntries, giveAgain, wordAgain } from "./session-again";
@@ -198,8 +200,8 @@ function turnsAway(turn: Turn, item: Queued): boolean {
 
 export function takeCapabilities(turn: Turn, capabilities: readonly string[]): void {
   update(turn, { capabilities });
-  for (const { item, place } of turn.state.row.entries)
-    if (place.kind === "waiting" || place.kind === "put-off") turnsAway(turn, item);
+  for (const entry of turn.state.row.entries)
+    if (entry.place.kind !== "open" && isInMemory(entry)) turnsAway(turn, entry.item);
 }
 
 function shownByPage(turn: Turn, copies: readonly SessionMailCopy[]): void {
@@ -336,16 +338,12 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
 
 /** @internal A live copy that goes over the number of a message that the library no longer holds does not wait for it. */
 function forgetPassed(turn: Turn, store: string, { message_id, seq }: SessionMailCopy): void {
-  const { row } = turn.state;
-  const entries = row.entries.filter(
-    ({ item, key, place }) =>
-      place.kind !== "gone" ||
-      !("mail" in item) ||
-      key === message_id ||
-      item.store !== store ||
-      item.mail.seq > seq
+  const row = leaveOut(
+    turn.state.row,
+    ({ item, key }) =>
+      "mail" in item && key !== message_id && item.store === store && item.mail.seq <= seq
   );
-  update(turn, { row: { ...row, entries } });
+  update(turn, { row });
 }
 
 export function word(turn: Turn, call: number, answer: HostWord): void {
@@ -415,7 +413,7 @@ export function word(turn: Turn, call: number, answer: HostWord): void {
     update(turn, {
       ...inEach(turn.state, reread),
       hostPause: isOfPresent ? turn.now + PUT_OFF_MS : hostPause,
-      row: forgetFrom(turn.state.row, 0, (entry) => "mail" in entry),
+      row: readAgain(turn.state.row, (entry) => "mail" in entry),
     });
     later(turn, turn.now + PUT_OFF_MS);
   }
