@@ -4,13 +4,13 @@
 # must fail: TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation/the_same_message_while_another_project_protects_it_too
 --- a/packages/envoy/cmd/listener/edge_frame_rules.go
 +++ b/packages/envoy/cmd/listener/edge_frame_rules.go
-@@ -123,9 +123,6 @@
+@@ -131,9 +131,6 @@
  			r.need(project)
  		}
  	}
 -	for _, project := range text.Protected {
 -		r.need(project)
 -	}
- }
- 
- func (r *edgeRules) subject() {
+ 	for _, rule := range edgeLoginRules(text.Login) {
+ 		r.add(rule)
+ 	}
