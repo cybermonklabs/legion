@@ -12,7 +12,7 @@ import { importedNames, lineOf, moduleNames, readSource } from "../lists-read";
 
 const WEB = "packages/dispatch/web/src";
 const KINDS = `${WEB}/features/writes/kinds.ts`;
-const DRAFT_STORE = `${WEB}/features/inbox/draft-store.ts`;
+const DRAFT_STORE = `${WEB}/features/writes/draft-store.ts`;
 const SETUP = `${WEB}/__tests__/setup.ts`;
 const SETTINGS_PAGE = `${WEB}/features/settings/SettingsPage.tsx`;
 const FEATURES = `${WEB}/features/`;

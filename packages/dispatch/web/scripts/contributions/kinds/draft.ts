@@ -1,7 +1,7 @@
 // A draft store: a top-level `export const` whose value is a `defineDraftStore({ … })` call
 // (web/src/contributions/draft.ts), with `id` and `names` as literals. The kind fails on a store
 // name that two stores give. It writes DRAFT_STORE_NAMES and the type DraftStoreName into
-// web/src/contributions/ids.generated.ts, which features/inbox/draft-store.ts reads, and
+// web/src/contributions/ids.generated.ts, which features/writes/draft-store.ts reads, and
 // web/src/drafts.generated.ts, which exports DRAFT_STORES for AuthGate (app.tsx) and the tests.
 
 import { type Contribution, type ContributionKind, importPath } from "../kind";

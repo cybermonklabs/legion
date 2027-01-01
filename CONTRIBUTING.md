@@ -118,7 +118,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A draft that is marked ready runs `ci` on the merge that GitHub stored at its last push or reopening, which can stand on an older `main`.
   If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
 
-- The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
+- The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
   It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
@@ -139,7 +139,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
-  The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
+  The merge bot's GitHub tester pushes a group to `automation/merge-bot/<staging>/<n>`, where `ci` compares it with the `main` commit it is built on; the build-service prefix starts no workflow.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
@@ -277,6 +277,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
+  On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.
+  A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
+  The check prints each such name as left out, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
   It reports identical failures on both schemas as uncovered cases.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
   For a test that fails on both schemas, the comparison keeps every line the test writes: its result lines, the `t.Log`, `t.Error`, `t.Fatal` and `T.Output` lines that start with four spaces, and all panic or timeout output from its first `panic: ` or `fatal error: ` line on.

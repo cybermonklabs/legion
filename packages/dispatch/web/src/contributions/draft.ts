@@ -1,5 +1,5 @@
 // A draft store: the drafts a feature keeps for the signed-in person in the tab's storage. A
-// module that makes a store (`createDraftStore` or `draftStore` of features/inbox/draft-store.ts)
+// module that makes a store (`createDraftStore` or `draftStore` of features/writes/draft-store.ts)
 // declares it as a top-level `export const` whose value is a `defineDraftStore({ … })` call, with
 // `id` and `names` as literals. web/scripts/contributions/kinds/draft.ts finds each call, fails on
 // a store name that two stores give, writes DRAFT_STORE_NAMES into ids.generated.ts and

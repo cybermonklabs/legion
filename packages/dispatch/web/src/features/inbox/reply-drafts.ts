@@ -1,7 +1,7 @@
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 
 import { defineDraftStore } from "../../contributions/draft";
-import { type DraftKind, draftStore } from "./draft-store";
+import { type DraftKind, draftStore } from "../writes/draft-store";
 
 export interface ReplyDraft {
   readonly text: string;

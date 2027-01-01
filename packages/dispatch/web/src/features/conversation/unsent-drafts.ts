@@ -2,7 +2,7 @@ import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { defineDraftStore } from "../../contributions/draft";
 import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
-import { createDraftStore } from "../inbox/draft-store";
+import { createDraftStore } from "../writes/draft-store";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
   type ComposerAnchor,

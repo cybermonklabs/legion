@@ -1,4 +1,4 @@
-import { Button, CONTROL_GAP, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
+import { Button, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -27,7 +27,7 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -132,13 +132,14 @@ import {
   useMediaQuery,
 } from "./features/shell/useDialog";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
+import { NAV_GROUPS, NAV_INSET, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import "./writes.generated";
-import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
+import { doubtedNote } from "./features/writes/keyed-write";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
@@ -197,10 +198,13 @@ function Mounts({ place }: { place: ShellMountPlace }): ReactNode {
   return MOUNTS[place].map(({ id, Mount }) => <Mount key={id} />);
 }
 
-async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
-  if (!navigator.serviceWorker) return api.logout();
+async function signOutWithDeviceCleanup(
+  login: string,
+  bounds: Pick<WriteBounds, "sent">
+): Promise<{ ok: true }> {
+  if (!navigator.serviceWorker) return api.logout(bounds);
   let revocation: Promise<{ ok: true }> | undefined;
-  const revoke = () => (revocation ??= api.logout());
+  const revoke = () => (revocation ??= api.logout(bounds));
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {
@@ -385,7 +389,7 @@ function ShellSkeleton(): ReactNode {
       </header>
       <aside
         // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-        className={`hidden p-5 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
+        className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
       >
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <span className="text-lg font-semibold">Dispatch</span>
@@ -409,11 +413,14 @@ function ShellSkeleton(): ReactNode {
 }
 
 function signOutFailure(error: Error): string {
-  return error instanceof SendStoppedError
-    ? stoppedWriteNote("the sign-out", "made", {
-        anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
-      })
-    : "The sign-out did not go through. You are still signed in, with every change.";
+  return (
+    doubtedNote(
+      error,
+      "the sign-out",
+      "made",
+      "Every change is still here. Retry ends your session, or finds it ended, and signs you out here."
+    ) ?? "The sign-out did not go through. You are still signed in, with every change."
+  );
 }
 
 function NavigationContents({
@@ -440,7 +447,7 @@ function NavigationContents({
   const [, setInboxDrawerOpen] = useShellMount("inbox-drawer");
   return (
     <PaletteScope name="rail">
-      <div className={`flex flex-col bg-surface text-text ${CONTROL_GAP}`} data-palette="rail">
+      <div className={`bg-surface text-text ${NAV_GROUPS}`} data-palette="rail">
         <AccountMenu
           closeButtonRef={closeButtonRef}
           compact={compact}
@@ -450,25 +457,28 @@ function NavigationContents({
           pending={signOutPending}
           refusal={signOutError}
         />
-        <RailButton
-          ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
-          className="mt-4"
-          label="Search"
-          onOpen={() => {
-            onClose();
-            setSearchOpen(true);
-          }}
-          shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
-        />
-        <RailButton
-          ariaKeyshortcuts="C"
-          label="New issue"
-          onOpen={() => {
-            onClose();
-            setCreateOpen(true);
-          }}
-          shortcut="c"
-        />
+        <div className={`${NAV_ROWS} any-pointer-coarse:mt-4`}>
+          <RailButton
+            ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
+            icon="search"
+            label="Search"
+            onOpen={() => {
+              onClose();
+              setSearchOpen(true);
+            }}
+            shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
+          />
+          <RailButton
+            ariaKeyshortcuts="C"
+            icon="plus"
+            label="New issue"
+            onOpen={() => {
+              onClose();
+              setCreateOpen(true);
+            }}
+            shortcut="c"
+          />
+        </div>
         <Sidebar
           onHide={compact ? undefined : onHideSidebar}
           onNavigate={onClose}
@@ -807,8 +817,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       signIns.signedOut(signingOut);
     },
     method: "POST",
-    write: (signingOut) =>
-      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
+    stored: false,
+    write: (signingOut, bounds) =>
+      signOutWithDeviceCleanup(signingOut, bounds).catch((error: unknown) =>
         isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
       ),
   });
@@ -969,7 +980,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               aria-label="Navigation"
               aria-modal="true"
               // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-50 flex ${NAV_WIDTH} max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b ${NAV_INSET} shadow-2xl ${railBorder} ${railBg} ${railText}`}
               onClick={(event) => {
                 if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
                 const link = event.target instanceof Element && event.target.closest("a[href]");
@@ -999,7 +1010,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           sidebarHidden ? null : (
             <div
               aria-hidden="true"
-              className={`hidden order-1 w-80 xl:block ${workspace.shown ? "box-content border-r" : ""}`}
+              className={`hidden order-1 ${NAV_WIDTH} xl:block ${workspace.shown ? "box-content border-r" : ""}`}
             />
           )
         ) : sidebarHidden ? (
@@ -1021,11 +1032,14 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         ) : (
           <aside
             aria-label="Navigation"
-            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
+            className={`relative hidden order-1 ${NAV_WIDTH} max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {}
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5" tabIndex={-1}>
+            <div
+              className={`sticky top-0 flex h-dvh flex-col overflow-y-auto ${NAV_INSET}`}
+              tabIndex={-1}
+            >
               {navigation}
             </div>
           </aside>

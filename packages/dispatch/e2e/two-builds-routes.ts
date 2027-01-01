@@ -1,4 +1,4 @@
-import { ROUTES, routePage } from "../web/src/route-data";
+import { ROUTES, type RoutePath, routePage } from "../web/src/route-data";
 
 export interface WalkRoute {
   readonly path: string;
@@ -9,7 +9,7 @@ export const walkRoutes = ROUTES.flatMap((route) =>
   route.paths.map((path) => ({ page: routePage(route), path }))
 ) satisfies readonly WalkRoute[];
 
-export type WalkRoutePath = (typeof ROUTES)[number]["paths"][number];
+export type WalkRoutePath = RoutePath;
 
 export const lazyPieces = {
   "answer-card":

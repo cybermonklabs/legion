@@ -2,7 +2,8 @@
 // runs, it renders again whenever a contribution file, a file that a kind reads (its `reads`) or a
 // file of this script is added, changed or removed. That render runs render.ts in a new process: a
 // kind imports modules such as web/src/route-data.ts, and this process keeps the copy it loaded
-// first. The triggers themselves are the kinds' as the dev server started.
+// first. After a change to a file of this script, such as a kind added or removed, a new process
+// also gives the triggers again (`render.ts --triggers`).
 //
 // Vite bundles the config and the files it imports into a temporary module, so render.ts is loaded
 // at run time from its own path under the config's root: bundled, it would look for `kinds/` and the
@@ -14,6 +15,21 @@ import { join, resolve, sep } from "node:path";
 import type { Plugin } from "vite";
 
 type Render = typeof import("./render");
+type WatchTriggers = import("./render").WatchTriggers;
+
+interface Run {
+  readonly failed: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function runScript(script: string, args: readonly string[]): Promise<Run> {
+  const { promise, resolve: done } = Promise.withResolvers<Run>();
+  execFile(process.execPath, [script, ...args], (error, stdout, stderr) => {
+    done({ failed: error !== null, stderr: stderr.trim() || (error?.message ?? ""), stdout });
+  });
+  return promise;
+}
 
 export function contributionsIndex(): Plugin {
   let render: Promise<Render> | undefined;
@@ -37,49 +53,84 @@ export function contributionsIndex(): Plugin {
     configureServer(server) {
       const logger = server.config.logger;
       const script = join(scriptDir(), "render.ts");
-      const triggers = loadRender().then(async ({ isContributionFile, loadKinds, PACKAGE_DIR }) => {
-        const kinds = await loadKinds();
-        const reads = new Set(
-          kinds.flatMap((kind) => kind.reads ?? []).map((file) => resolve(PACKAGE_DIR, file))
-        );
-        const ownFiles = `${scriptDir()}${sep}`;
-        return (path: string): boolean =>
-          isContributionFile(kinds, path) ||
-          reads.has(resolve(path)) ||
-          resolve(path).startsWith(ownFiles);
-      });
-      const renderOnce = (): Promise<void> => {
-        const { promise, resolve: done } = Promise.withResolvers<void>();
-        execFile(process.execPath, [script], (error, stdout, stderr) => {
-          for (const line of stdout.split("\n")) {
-            if (line !== "") logger.info(`contributions: ${line}`, { timestamp: true });
-          }
-          if (error !== null) logger.error(stderr.trim() || error.message, { timestamp: true });
-          done();
+      const ownFiles = `${scriptDir()}${sep}`;
+      const isOwnFile = (path: string): boolean => resolve(path).startsWith(ownFiles);
+      const fail = (what: string, error: unknown): void => {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error(`contributions: ${what}: ${message}`, { timestamp: true });
+      };
+      // Vite watches its root; a file a kind reads may lie outside it, so the plugin adds each.
+      const watchReads = (next: WatchTriggers): WatchTriggers => {
+        if (next.reads.length > 0) server.watcher.add([...next.reads]);
+        return next;
+      };
+      let watch: Promise<WatchTriggers> = loadRender()
+        .then(async ({ loadKinds, watchTriggers }) => watchReads(watchTriggers(await loadKinds())))
+        .catch((error: unknown) => {
+          fail("the kinds did not load, so no file but the script's makes a render", error);
+          return { anyScript: false, reads: [], suffixes: [] };
         });
-        return promise;
+      const refreshTriggers = async (): Promise<void> => {
+        const run = await runScript(script, ["--triggers"]);
+        if (run.failed) {
+          logger.error(run.stderr, { timestamp: true });
+          return;
+        }
+        // The triggers are the last line: a kind may print lines of its own as it loads.
+        const last = run.stdout.trimEnd().split("\n").at(-1) ?? "";
+        try {
+          watch = Promise.resolve(watchReads(JSON.parse(last) as WatchTriggers));
+        } catch (error) {
+          fail("render.ts --triggers gave no triggers; the earlier ones stay", error);
+        }
+      };
+      const renderOnce = async (scriptChanged: boolean): Promise<void> => {
+        if (scriptChanged) await refreshTriggers();
+        const run = await runScript(script, []);
+        for (const line of run.stdout.split("\n")) {
+          if (line !== "") logger.info(`contributions: ${line}`, { timestamp: true });
+        }
+        if (run.failed) logger.error(run.stderr, { timestamp: true });
       };
       // One render at a time, then one more for the changes made while it ran, so that an older
-      // render cannot write after a newer one.
+      // render cannot write after a newer one. A failed render does not stop the next one.
       let running = false;
       let again = false;
+      let scriptChanged = false;
       const renderAgain = async (): Promise<void> => {
         if (running) {
           again = true;
           return;
         }
         running = true;
-        do {
-          again = false;
-          await renderOnce();
-        } while (again);
-        running = false;
+        try {
+          do {
+            again = false;
+            const changed = scriptChanged;
+            scriptChanged = false;
+            try {
+              await renderOnce(changed);
+            } catch (error) {
+              fail("the render failed", error);
+            }
+          } while (again);
+        } finally {
+          running = false;
+        }
       };
       const onChange = async (path: string): Promise<void> => {
-        if ((await triggers)(path)) await renderAgain();
+        const { triggers } = await loadRender();
+        if (isOwnFile(path)) {
+          scriptChanged = true;
+          await renderAgain();
+        } else if (triggers(await watch, path)) {
+          await renderAgain();
+        }
       };
       for (const event of ["add", "change", "unlink"] as const) {
-        server.watcher.on(event, (path: string) => void onChange(path));
+        server.watcher.on(event, (path: string) => {
+          onChange(path).catch((error: unknown) => fail(`a change to ${path}`, error));
+        });
       }
     },
   };

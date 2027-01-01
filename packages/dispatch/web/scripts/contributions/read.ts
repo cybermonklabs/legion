@@ -183,6 +183,13 @@ function importsOf(
         (ts.isIdentifier(node.expression) && node.expression.text === "require"))
     ) {
       loads += 1;
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteral(node.argument.literal)
+    ) {
+      // `typeof import("module")` and `import("module").Name` in a type.
+      add(node.argument.literal.text, true);
     }
     ts.forEachChild(node, visit);
   };

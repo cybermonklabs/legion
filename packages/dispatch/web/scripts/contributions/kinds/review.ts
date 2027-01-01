@@ -33,8 +33,9 @@ function aliases(files: readonly string[]): Map<string, string> {
   for (const file of files) {
     const stem = (file.split("/").at(-1) ?? file).replace(/\.review\.ts$/, "");
     const base = `${stem.replace(/[^A-Za-z0-9]+([A-Za-z0-9])?/g, (_, next: string | undefined) => (next ?? "").toUpperCase())}Reviews`;
-    let name = /^[A-Za-z]/.test(base) ? base : `review${base}`;
-    for (let suffix = 2; taken.has(name); suffix += 1) name = `${base}${suffix}`;
+    const start = /^[A-Za-z]/.test(base) ? base : `review${base}`;
+    let name = start;
+    for (let suffix = 2; taken.has(name); suffix += 1) name = `${start}${suffix}`;
     taken.add(name);
     names.set(file, name);
   }
@@ -92,19 +93,58 @@ export const kind: ContributionKind = {
     );
     const entries = contributions.map((contribution) => {
       const name = alias.get(contribution.file);
-      return contribution.index === undefined ? `  ${name},` : `  ${name}[${contribution.index}],`;
+      const entry = contribution.index === undefined ? `${name}` : `${name}[${contribution.index}]`;
+      const at =
+        contribution.index === undefined
+          ? contribution.file
+          : `${contribution.file}: contributions[${contribution.index}]`;
+      const read = Object.keys(kind.fields ?? {})
+        .sort()
+        .map((field) => {
+          const value = contribution.fields[field];
+          return `${field}: ${value === undefined ? "undefined" : JSON.stringify(value)}`;
+        })
+        .join(", ");
+      return `  asRead(${entry}, ${JSON.stringify(at)}, { ${read} }),`;
     });
-    const names = contributions.map((contribution) =>
-      JSON.stringify(stringField(contribution, "name"))
-    );
+    const union = (names: readonly string[]) =>
+      names.length === 0 ? " never" : names.map((name) => `\n  | ${JSON.stringify(name)}`).join("");
+    const names = contributions.map((contribution) => stringField(contribution, "name"));
+    const reviewed = contributions
+      .filter((contribution) => contribution.fields.kind === "reviewed")
+      .map((contribution) => stringField(contribution, "name"));
     return [
       {
         body:
+          "// Each entry as the script read it. A file that changes an entry after its literal fails\n" +
+          "// here as the index loads. The index holds a frozen copy with the literal's values, so a\n" +
+          "// change to the file's object after that, as a callback runs, does not reach the index,\n" +
+          "// and the index and `--print-sets` cannot disagree.\n" +
+          "function asRead(\n" +
+          "  entry: ReviewRoute,\n" +
+          "  at: string,\n" +
+          "  read: Readonly<Record<string, unknown>>\n" +
+          "): ReviewRoute {\n" +
+          "  const copy: Record<string, unknown> = { ...entry };\n" +
+          "  for (const [field, value] of Object.entries(read)) {\n" +
+          "    const now = copy[field];\n" +
+          "    if (JSON.stringify(now) !== JSON.stringify(value)) {\n" +
+          "      throw new Error(\n" +
+          `        \`\${at}: \${field} is \${JSON.stringify(now)} as the file runs, not \${JSON.stringify(value)} as its literal reads\`\n` +
+          "      );\n" +
+          "    }\n" +
+          "    if (Array.isArray(value)) copy[field] = Object.freeze([...value]);\n" +
+          "  }\n" +
+          "  return Object.freeze(copy) as unknown as ReviewRoute;\n" +
+          "}\n\n" +
           "export const reviewContributions: readonly ReviewRoute[] = [\n" +
           entries.map((entry) => `${entry}\n`).join("") +
           "];\n\n" +
-          "// Each entry's name, so that a reader that names an entry fails the typecheck once it is renamed.\n" +
-          `export type ReviewName =${names.length === 0 ? " never" : names.map((name) => `\n  | ${name}`).join("")};\n`,
+          "// The names, so that a reader that names an entry fails the typecheck once it is renamed.\n" +
+          `export type ReviewName =${union(names)};\n\n` +
+          "// The names of the reviewed entries, so that a reader that needs one fails the typecheck\n" +
+          "// once it is excluded.\n" +
+          `export type ReviewedName =${union(reviewed)};\n`,
         imports: [
           `import type { ReviewRoute } from "${importPath(MODULE, KIT)}";`,
           ...files.map(
