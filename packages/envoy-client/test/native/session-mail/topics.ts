@@ -51,11 +51,8 @@ export const isClosedLane = (topic: string): boolean =>
   !topic.startsWith(OPEN_LANE) && CLOSED_LANES.some((lane) => topic.startsWith(lane));
 
 function isOwnName(session: string, topic: string): boolean {
-  const lanes = [
-    `${DISPATCH_AGENT_PREFIX}*.${session}`,
-    `notifications.envoy.notice.*.${session}`,
-    `${GITHUB_MERGE_STATE_PREFIX}${session}.>`,
-  ];
+  if (topic.startsWith(`${GITHUB_MERGE_STATE_PREFIX}${session}.`)) return true;
+  const lanes = [`${DISPATCH_AGENT_PREFIX}*.${session}`, `notifications.envoy.notice.*.${session}`];
   if (perSessionForm(topic)?.session === session || lanes.includes(topic)) return true;
   return topicForms(topic)
     .filter((form) => form.startsWith(AGENT_TOPIC_PREFIX))

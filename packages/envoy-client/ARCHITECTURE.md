@@ -1182,7 +1182,8 @@ The notice that all follows are gone takes every topic out for the same reason, 
 In the running program it counts as an empty list of the stay that the last `no_list` named, also where the host had saved none, so a topic that the service has after all is told.
 A topic that another program ended stays with that program's list, which already lacks it.
 The session's own names are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
-They are its direct name and those of its subagents, and its own lanes of Dispatch's comments, merge states, Envoy's notices and the broker's wakes.
+They are its direct name and those of its subagents, and its own lanes of Dispatch, merge states, Envoy's notices and the broker's wakes.
+A limited member is refused its own merge states, and the host hears that as any other refusal.
 
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 Its `origin_subject` is handed on as it was stored, and a subject of a private project begins with `private.<KEY>.`.

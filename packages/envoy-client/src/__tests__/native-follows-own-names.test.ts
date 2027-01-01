@@ -31,13 +31,14 @@ const names = [
   `notifications.envoy.brokerwake.${SESSION}`,
   `notifications.github._._.merge_state.${SESSION}.acme.widgets.7`,
   `notifications.github._._.merge_state.${SESSION}.>`,
+  `notifications.github._._.merge_state.${SESSION}.acme.>`,
+  `notifications.github._._.merge_state.${SESSION}.*.widgets.7`,
 ];
 const others = [
   "notifications.agent.other",
   `notifications.agent.${taskSubagentAddress("other", "child")}`,
   `notifications.github.acme.${SESSION}`,
   "notifications.dispatch.agent.ACME.other",
-  `notifications.github._._.merge_state.${SESSION}.acme.>`,
   "notifications.github._._.merge_state.other.acme.widgets.7",
 ];
 const elsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;

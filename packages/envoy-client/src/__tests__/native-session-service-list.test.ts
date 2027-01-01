@@ -114,13 +114,14 @@ describe("the list", () => {
       `notifications.envoy.brokerwake.${session}`,
       `notifications.github._._.merge_state.${session}.acme.widgets.7`,
       `notifications.github._._.merge_state.${session}.>`,
+      `notifications.github._._.merge_state.${session}.acme.>`,
+      `notifications.github._._.merge_state.${session}.*.widgets.7`,
     ]);
     await program.list({ new_session: true });
-    const closed = [...others, `notifications.github._._.merge_state.${SESSION}.acme.>`];
-    const add = [...own, ...closed, A];
+    const add = [...own, ...others, A];
     expect(await program.stored({ whole: true, new_session: true, add })).toMatchObject({
       list: { topics: [A] },
-      refused: closed.map((topic) => ({ topic, reason: "private_lane" })),
+      refused: others.map((topic) => ({ topic, reason: "private_lane" })),
     });
   });
 
