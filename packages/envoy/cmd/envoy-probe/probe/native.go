@@ -101,6 +101,10 @@ func (p *Probe) nativeServers() ([]string, error) {
 }
 
 func nativeDials(urls []string, session string, lookup func(string) (string, bool)) []nativeclient.Dial {
+	asListed := []nats.Option{nats.IgnoreDiscoveredServers()}
+	if slices.ContainsFunc(urls, natsurl.AsksForTLS) {
+		asListed = append(asListed, nats.Secure())
+	}
 	dials := make([]nativeclient.Dial, len(urls))
 	for i, url := range natsurl.Named(urls) {
 		config := nativeclient.NATSConfig{Servers: []string{url}, Session: session, Name: pluginName + "-native"}
@@ -110,9 +114,7 @@ func nativeDials(urls []string, session string, lookup func(string) (string, boo
 		}
 		dial := nativeclient.NATS(config)
 		dials[i] = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
-			if slices.ContainsFunc(urls, natsurl.AsksForTLS) {
-				rights.NATS = append(slices.Clip(rights.NATS), nats.Secure())
-			}
+			rights.NATS = slices.Concat(rights.NATS, asListed)
 			return dial(ctx, rights, events)
 		}
 	}
