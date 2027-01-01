@@ -57,11 +57,12 @@ Coverage from an applied copy stays.
 The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
 Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
 A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.
-A read that settles a receipt records the delivery's GUID, object, and context.
-Matching receipt rows use that record across copy stream incarnations, including when GitHub redelivers after `ENVOY_CI_COPIES` is replaced.
-A status receipt stays owed until an answer proves its status version.
+A read that settles a receipt settles its delivery: it marks the delivery's receipt rows of the same object in the other copy stream incarnations (`delivery_settled_at`), as when GitHub redelivers after `ENVOY_CI_COPIES` is replaced.
+A delete of an answered row marks the same rows (the trigger `ci_receipt_debts_settle`), so the prune at the end of the receipt window keeps them settled, the prune of a release before this one included.
+A status receipt stays owed until an answer proves its status version: the mark covers no row whose receipt names a later version, and a receipt that names a marked row's version clears the mark.
 A newer answer can extend that proof at the same copy boundary.
-Each row of a settled delivery keeps the answered sequence it had, so a later delivery's receipt into that incarnation takes no answer from one of them, and no other delivery reads the record.
+Each row of a settled delivery keeps the answered sequence it had, so a later delivery's receipt into that incarnation takes no answer from one of them, and the mark settles no other delivery.
+A receipt that GitHub redelivers after every row of its delivery was deleted, 72 hours after it was received, is owed again.
 
 A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
 Dispatch takes that proof only from the receipt durable `dispatch-ci-receipts` as the topology declares it, delivering every retained receipt (`DeliverAll`) with explicit acknowledgements and no delivery limit; a durable re-created with `DeliverNew`, another acknowledgement policy or a delivery limit can show a floor past receipts it never delivered or that Dispatch never applied, so no range covers until it is created as declared.

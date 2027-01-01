@@ -1277,19 +1277,23 @@ func TestAnEarlierReleasesStatusWriteDropsTheConfirmedFreshness(t *testing.T) {
 
 // A delivery taken again after its copy stream was replaced holds a receipt row in each copy
 // stream incarnation. A read that settles its row in one incarnation was made after the delivery
-// reached the listener, so it settles the delivery: its row in the replaced incarnation reads
-// settled too, and the context reads the status the read holds. It settles no other delivery:
-// another delivery's row of the context in the replaced incarnation stays unread, and so does a
-// later delivery's receipt into that incarnation, which takes no answered sequence from it there.
-// An answer a build before this one applies during the roll records no settlement, and its
-// answered row settles the delivery all the same.
-// Mutants: only the answered incarnation's row settled (the replaced row keeps ci/x
-// ci_copy_not_applied; fails); every row of the context settled whatever its delivery (the other
-// delivery reads settled; fails); the delivery's replaced row answered through the read's boundary
-// (the later delivery takes that sequence and reads settled; fails); an answered row of the
-// delivery read as settling only itself (the rolled delivery stays unread; fails); the settlement
-// record never written (the row of the settled delivery reads unread once its answered sibling is
-// gone; fails).
+// reached the listener, so it settles the delivery: it marks the delivery's row of the same object
+// in the replaced incarnation (delivery_settled_at), and the context reads the status the read
+// holds. It marks no row whose receipt names a status version the read did not prove, and no other
+// delivery's row: another delivery's row of the context in the replaced incarnation stays unread,
+// and so does a later delivery's receipt into that incarnation, which takes no answered sequence
+// from it there. An answer a build before this one applies during the roll marks nothing, and its
+// answered row settles the delivery all the same; a delete of an answered row marks its delivery's
+// other rows (ci_receipt_debts_settle), and a receipt that later names a marked row's status
+// version clears the mark.
+// Mutants: no row marked in the other incarnations (taken-again@5 stays unmarked and ci/x unread;
+// fails); every row of the object marked whatever its delivery (bystander@5 reads marked; fails);
+// a row marked whatever its status version (taken-again@5 reads marked after the read of 102;
+// fails); the delivery's replaced row answered through the read's boundary (the later delivery
+// takes that sequence and reads settled; fails); an answered row of the delivery read as settling
+// only itself (the rolled delivery stays unread; fails); no delete trigger (rolled@5 reads unread
+// once its answered sibling is gone; fails); a receipt that names the status version keeping the
+// mark (rolled@5 stays settled; fails).
 func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
@@ -1305,35 +1309,44 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 			t.Fatalf("apply the message at %d: %+v", raw.StreamSeq, r)
 		}
 	}
-	receipt := func(delivery, context string, epoch int64, rawSeq uint64) {
+	receiptNaming := func(delivery, context string, epoch int64, rawSeq uint64, version string) {
 		t.Helper()
-		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":%q,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true}`,
-			sha, context, cievidence.CopiesStream, epoch, rawSeq)
+		payload := fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},"head_sha":%q,"kind":"status","context":%q,"raw_stream":%q,"raw_epoch":%d,"raw_sequence":%d,"receipt_first":true%s}`,
+			sha, context, cievidence.CopiesStream, epoch, rawSeq, version)
 		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.success",
 			Payload: payload, DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, testEpoch+200, seq.take())
 		raw.Stream = cievidence.ReceiptsStream
 		apply(raw)
 	}
-	unread := func() string {
+	receipt := func(delivery, context string, epoch int64, rawSeq uint64) {
+		t.Helper()
+		receiptNaming(delivery, context, epoch, rawSeq, "")
+	}
+	listed := func(where string) string {
 		t.Helper()
 		var got string
 		if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '@' || (stream_epoch - $2), ' ' order by delivery_guid, stream_epoch), '')
-			from ci_receipt_uncovered where head_sha = $1`, sha, testEpoch).Scan(&got); err != nil {
+			from `+where, sha, testEpoch).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		return got
 	}
+	unread := func() string { t.Helper(); return listed(`ci_receipt_uncovered where head_sha = $1`) }
+	marked := func() string {
+		t.Helper()
+		return listed(`ci_receipt_debts where head_sha = $1 and delivery_settled_at is not null`)
+	}
 	receipt("taken-again", "ci/x", replaced, 6)
 	receipt("taken-again", "ci/x", current, 3)
-	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = $2, status_id = 102
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = $2, status_id = 103
 		where delivery_guid = 'taken-again' and stream_epoch = $1`, replaced, stamp(50)); err != nil {
 		t.Fatal(err)
 	}
+	receipt("bystander", "ci/x", replaced, 5)
 	receipt("present", "ci/other", replaced, 7)
-	if got := unread(); got != "present@5 taken-again@5 taken-again@6" {
-		t.Fatalf("control: the receipts read unread as %q, want one row of the delivery in each incarnation and the other delivery's", got)
+	if got := unread(); got != "bystander@5 present@5 taken-again@5 taken-again@6" {
+		t.Fatalf("control: the receipts read unread as %q, want one row of the delivery in each incarnation and the other deliveries'", got)
 	}
-	newer := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
 	read := func(observed testStatus, readAt time.Time) {
 		t.Helper()
 		answer := envelopeRaw(t, contracts.GithubCIRepairEnvelope(contracts.RepairInput{
@@ -1344,38 +1357,27 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		answer.Stream = bus.Stream
 		apply(answer)
 	}
-	read(newer, stamp(60))
-	head := readHead(t, pool, testRepo, sha)
-	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newer.served()}) {
-		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
-			gap, ok, statusesOf(head, "ci/x"), unread())
-	}
-	var settled string
-	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '/' || context, ' ' order by delivery_guid), '')
-		from ci_receipt_settlements where head_sha = $1`, sha).Scan(&settled); err != nil {
-		t.Fatal(err)
-	}
-	if settled != "taken-again/ci/x" {
-		t.Errorf("the read recorded the settlements %q, want the answered delivery's object alone", settled)
-	}
-	if _, err := pool.Exec(ctx, `update ci_receipt_debts set status_created_at = $2, status_id = 103
-		where delivery_guid = 'taken-again' and stream_epoch = $1`, replaced, stamp(50)); err != nil {
-		t.Fatal(err)
-	}
-	if got := unread(); !strings.Contains(got, "taken-again@5") {
-		t.Errorf("the settlement covered an unproved status version, unread %q", got)
+	read(testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}, stamp(60))
+	if got, marks := unread(), marked(); got != "bystander@5 present@5 taken-again@5" || marks != "" {
+		t.Errorf("a read of status 102 left unread %q and marked %q; want taken-again@5, whose receipt names status 103, unread and unmarked", got, marks)
 	}
 	newest := testStatus{sha, "ci/x", "success", 103, stamp(50), botA}
 	read(newest, stamp(70))
-	head = readHead(t, pool, testRepo, sha)
+	if got := marked(); got != "taken-again@5" {
+		t.Errorf("the read of status 103 marked %q settled, want the answered delivery's row in the replaced incarnation alone", got)
+	}
+	if _, err := pool.Exec(ctx, `delete from ci_receipt_debts where delivery_guid = 'bystander'`); err != nil {
+		t.Fatal(err)
+	}
+	head := readHead(t, pool, testRepo, sha)
 	if gap, ok := head.Touched("ci/x"); ok || !reflect.DeepEqual(statusesOf(head, "ci/x"), []cievidence.Status{newest.served()}) {
-		t.Errorf("a newer answer at the same copy boundary left gap %+v (%t) and statuses %+v, unread %q",
+		t.Errorf("a read that settles the delivery in one incarnation left gap %+v (%t) and statuses %+v, unread %q; want the status it read",
 			gap, ok, statusesOf(head, "ci/x"), unread())
 	}
 	receipt("other", "ci/x", replaced, 4)
 	receipt("later", "ci/x", replaced, 2)
 	if got := unread(); got != "later@5 other@5 present@5" {
-		t.Errorf("after the read settled taken-again, the unread receipts are %q; want the other deliveries' and the one stored before the read", got)
+		t.Errorf("after the read settled taken-again, the unread receipts are %q; want the other deliveries' and the ones stored before the read", got)
 	}
 	receipt("rolled", "ci/rolled", replaced, 9)
 	receipt("rolled", "ci/rolled", current, 5)
@@ -1384,13 +1386,17 @@ func TestAnAnswerSettlesEveryReceiptRowOfItsDeliveryAndNoOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := unread(); strings.Contains(got, "rolled") {
-		t.Errorf("an answer a build before this one writes, which records no settlement, left %q unread; want the delivery settled by its answered row", got)
+		t.Errorf("an answer a build before this one writes, which marks nothing, left %q unread; want the delivery settled by its answered row", got)
 	}
-	if _, err := pool.Exec(ctx, `delete from ci_receipt_debts where delivery_guid = 'taken-again' and stream_epoch = $1`, current); err != nil {
+	if _, err := pool.Exec(ctx, `delete from ci_receipt_debts where delivery_guid in ('taken-again', 'rolled') and stream_epoch = $1`, current); err != nil {
 		t.Fatal(err)
 	}
-	if got := unread(); strings.Contains(got, "taken-again") {
-		t.Errorf("the row of the settled delivery reads unread as %q once its answered sibling is gone; want the settlement record keeping it settled", got)
+	if got, marks := unread(), marked(); strings.Contains(got, "taken-again") || strings.Contains(got, "rolled") || marks != "rolled@5 taken-again@5" {
+		t.Errorf("once the answered rows are deleted the unread receipts are %q and the marked %q; want the settled deliveries' rows marked and not unread", got, marks)
+	}
+	receiptNaming("rolled", "ci/rolled", replaced, 9, fmt.Sprintf(`,"status_created_at":%q,"status_id":104`, stamp(80).Format(time.RFC3339)))
+	if got, marks := unread(), marked(); !strings.Contains(got, "rolled@5") || marks != "taken-again@5" {
+		t.Errorf("a receipt that names rolled@5's status version left unread %q and marked %q; want the mark cleared and the row unread", got, marks)
 	}
 
 	receipt("timestamp-only", "ci/clock", replaced, 18)

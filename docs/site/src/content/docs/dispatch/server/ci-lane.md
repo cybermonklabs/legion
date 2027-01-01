@@ -197,7 +197,7 @@ When the copies are to carry every delivery again:
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
    A lost earlier attempt of a run, or a receipt that the repair could not read, also keeps its head not whole on every run.
 
-5. Verify every Dispatch replica runs the release that records CI settlements by delivery and can prove receipt coverage.
+5. Verify every Dispatch replica runs the release that settles CI receipts by delivery and can prove receipt coverage.
    Verify every webhook receiver stores the lane message and its receipt before writing the CI record, including when the record write is refused.
    Verify every receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
    Keep verification on until the guarded listener is deployed:
@@ -212,13 +212,13 @@ When the copies are to carry every delivery again:
    `serve` exits 2 and leaves the current mode in place for any refusal below.
    It exits 1 if it cannot reach the database or NATS.
 
-   - Another operation holds the lane control lock or is updating the record of receipts stored after their copies.
+   - Another operation holds the lane control lock or is writing the receipt intake's position (`ci_event_positions`, durable `dispatch-ci-receipts`).
      Retry after the operation finishes.
 
    - Generation `<N>` is not the latest activation, or it has no completed full backfill.
      Read `ci-lane status` and run the full backfill for the latest activation.
 
-   - The activation was not published more than 5 minutes after the receipt-first migration, or its generation is at or below the one recorded at migration.
+   - The activation was not published more than 5 minutes after the receipt-first migration (`20261228151437` in `schema_migrations`).
      Suspend the lane, activate it again, and run the full backfill.
 
    - A listener stored a receipt without `receipt_first` during the activation or within 5 minutes before it.

@@ -1,6 +1,6 @@
 set local lock_timeout = '3s';
 
-create or replace view ci_receipt_uncovered as
+create or replace view ci_receipt_uncovered with (security_invoker = on) as
 select d.repo, d.repository_id, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch,
     d.raw_seq, d.received_at, d.claimed_through, d.answered_through, d.receipt_seq, d.recovery_checked, d.raw_stream
 from ci_receipt_debts d

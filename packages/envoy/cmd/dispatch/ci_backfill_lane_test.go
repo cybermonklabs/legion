@@ -98,7 +98,7 @@ func (r *backfillRig) storeReceipt(sha string) {
 
 func (r *backfillRig) proveReceiptCoverage() {
 	r.t.Helper()
-	r.exec(`update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`)
+	r.exec(`update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20261228151437`)
 	r.storeReceipt(backfillSHA(999))
 }
 
@@ -137,7 +137,7 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	run("--steady-hour", "acme=5400", "--statuses-only")
 	serve(3, 2)
 	run(full...)
-	rig.exec(`delete from ci_lane_copy_first`)
+	rig.exec(`update ci_event_positions set copy_first_at = null where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	serve(3, 0)
 
 	rig.suspend(4, "cutover-suspended")
@@ -188,13 +188,13 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 		return on
 	}
 	serve("with the activation published just after the migration", "more than 5 minutes after the migration")
-	rig.exec(`update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`)
+	rig.exec(`update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20261228151437`)
 	serve("without any stored receipt", "UNKNOWN: ENVOY_CI_RECEIPTS retains no receipt")
 	if serving() {
 		t.Fatal("an empty receipt stream selected event evidence")
 	}
 	rig.storeReceipt(backfillSHA(999))
-	rig.exec(`delete from ci_lane_copy_first`)
+	rig.exec(`update ci_event_positions set copy_first_at = null where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	receipts := func(set string) {
 		t.Helper()
 		rig.exec(`update ci_event_positions set `+set+` where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
@@ -204,12 +204,12 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 	receipts(`ledger_from = 0, ack_unproved_at = clock_timestamp()`)
 	serve("with the receipt durable's floor past an uncommitted receipt", "passed a receipt the intake never committed")
 	receipts(`ack_unproved_at = null`)
-	rig.exec(`insert into ci_lane_copy_first (one, published_at) values (true, clock_timestamp())`)
+	rig.exec(`update ci_event_positions set copy_first_at = clock_timestamp() where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	serve("with a copy-first receipt under the activation", "stores copies before their receipts")
 	if serving() {
 		t.Fatal("a refused serve selected event evidence")
 	}
-	rig.exec(`delete from ci_lane_copy_first`)
+	rig.exec(`update ci_event_positions set copy_first_at = null where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	serve("with every proof", "")
 	if !serving() {
 		t.Error("the served activation does not select event evidence")

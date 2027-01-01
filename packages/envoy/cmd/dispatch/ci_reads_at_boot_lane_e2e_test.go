@@ -188,7 +188,7 @@ func (l *bootReadsLane) awaitApplied(seq uint64) {
 func (s *bootReadsServer) proveReceiptCoverage() {
 	s.t.Helper()
 	ctx := testwait.Context(s.t)
-	if _, err := s.database.Pool.Exec(ctx, `update ci_lane_receipt_first set migrated_at = migrated_at - interval '1 hour'`); err != nil {
+	if _, err := s.database.Pool.Exec(ctx, `update schema_migrations set applied_at = applied_at - interval '1 hour' where version = 20261228151437`); err != nil {
 		s.t.Fatalf("move the receipt-first migration an hour back: %v", err)
 	}
 	bootReadsAwait(s.t, "the receipt intake to start its ledger", func() (string, bool) {

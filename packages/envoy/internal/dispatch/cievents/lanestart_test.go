@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func laneEvidence() *contracts.LaneEvidence {
@@ -113,13 +115,15 @@ func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
 	if err := control(t, pool, contracts.LaneActivate, 1, "serve", 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `update ci_lane_receipt_first set generation = 0,
-		migrated_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)`); err != nil {
+	if _, err := pool.Exec(ctx, `update schema_migrations
+		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
+		where version = 20261228151437`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions
 		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 10, now(), now())`, cievidence.NotificationsDurable, testEpoch); err != nil {
+		values ($1, 0, $2, 10, now(), now()), ($3, 0, $2, 0, now(), now())`,
+		cievidence.NotificationsDurable, testEpoch, cievidence.ReceiptsDurable); err != nil {
 		t.Fatal(err)
 	}
 	if err := RecordFullBackfill(ctx, pool, 1, cievidence.NotificationsDurable); err != nil {
@@ -164,8 +168,9 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 	if err := control(t, pool, contracts.LaneActivate, 1, "copy-first-race", 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `update ci_lane_receipt_first set generation = 0,
-		migrated_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)`); err != nil {
+	if _, err := pool.Exec(ctx, `update schema_migrations
+		set applied_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)
+		where version = 20261228151437`); err != nil {
 		t.Fatal(err)
 	}
 	const receiptEpoch, created = int64(700), int64(900)
@@ -220,20 +225,43 @@ func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
 	legacy()
 
 	probe.reads = 0
+	applied := make(chan error, 1)
 	probe.duringRead = func() {
 		raw := splitReceipt(t, 91, "copy-first-during-serve", 701, 2, 2, receiptEpoch)
 		raw.PublishedAt = activatedAt
-		if result := applyCommitted(t, pool, NewRegistry(), raw)[0]; result.Err != nil || len(result.Applied) != 1 {
-			t.Fatalf("apply the copy-first receipt during the coverage read: %+v", result)
-		}
-		if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 2, ledger_checked_seq = 2
-			where durable = $1 and worker = 0`, cievidence.ReceiptsDurable); err != nil {
-			t.Fatal(err)
-		}
-		probe.stream.LastSeq, probe.consumer.AckFloorStreamSeq = 2, 2
+		go func() {
+			applied <- func() error {
+				tx, err := pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				results, err := ApplyBatch(ctx, tx, NewRegistry(), []Raw{raw})
+				if err != nil {
+					return err
+				}
+				if len(results) != 1 || results[0].Err != nil || len(results[0].Applied) != 1 {
+					return fmt.Errorf("the copy-first receipt applied as %+v", results)
+				}
+				return tx.Commit(ctx)
+			}()
+		}()
+		testwait.Until(t, "the copy-first receipt's apply to wait for serve's lock on the receipt intake's position", func() (bool, bool) {
+			var waiting bool
+			err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+				where datname = current_database() and wait_event_type = 'Lock' and query like '%copy_first_at%')`).Scan(&waiting)
+			return waiting, err == nil && waiting
+		})
 	}
+	if err := SetServing(ctx, pool, probe, 1, true); err != nil {
+		t.Fatalf("serve while a copy-first receipt waits for the receipt intake's position returned %v, want it served from the position it locked", err)
+	}
+	if err := testwait.Receive(t, "the copy-first receipt's apply after serve commits", applied); err != nil {
+		t.Fatal(err)
+	}
+	legacy()
 	if err := SetServing(ctx, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "stores copies before their receipts") {
-		t.Errorf("serve with a copy-first receipt applied during the coverage read returned %v, want a copy-first refusal", err)
+		t.Errorf("serve after the copy-first receipt committed returned %v, want a copy-first refusal", err)
 	}
 	if serving, err := Serving(ctx, pool); err != nil || serving {
 		t.Errorf("the copy-first receipt left serving=%t, err=%v, want legacy mode", serving, err)
