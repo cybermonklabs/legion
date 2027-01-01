@@ -1,11 +1,14 @@
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 
+import type { Result } from "../../../web/src/api/paths";
 import type { Actor, AskRead, CommentWithTrees, MyReplyRow } from "../../../web/src/api/types";
+import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
   answers,
   type Endpoint,
   getEndpoint,
+  jsonBody,
   named,
   singleQuery,
   UnmodelledQuery,
@@ -52,22 +55,21 @@ function previewLine(body: string): string {
   return characters.length > 160 ? `${characters.slice(0, 159).join("")}…` : preview;
 }
 
-/** Each world's read marks by thread id: the `read_through` a person's `PUT
- *  /api/v1/me/threads/{id}/read` last set, which the Inbox and the reply rows read after it. */
 const readMarks = new WeakMap<World, Map<string, string>>();
 
-/** Each world's replies a person posted on an ask thread (`POST /api/v1/issues/{key}/comments`
- *  with an `ask_id`), by thread id, which the ask, its Inbox row and the issue read after it. */
 const posted = new WeakMap<World, Map<string, ThreadReply[]>>();
+const postedReplies = new WeakSet<ThreadReply>();
 
 function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
-  return [...thread.replies, ...(posted.get(world)?.get(thread.id) ?? [])];
+  const added = posted.get(world)?.get(thread.id);
+  if (added === undefined) return thread.replies;
+  return [...thread.replies, ...added].sort((left, right) => compareTimestamps(left.at, right.at));
 }
 
 function laterOf(left: string | null, right: string | undefined): string | null {
   if (right === undefined) return left;
   if (left === null) return right;
-  return Date.parse(right) > Date.parse(left) ? right : left;
+  return compareTimestamps(right, left) > 0 ? right : left;
 }
 
 function row(world: World, thread: AskThread, login: string) {
@@ -90,7 +92,7 @@ function row(world: World, thread: AskThread, login: string) {
     },
     answer,
     ...repliesOf(world, thread).map((reply) => ({ ...reply, kind: "reply" })),
-  ].sort((left, right) => Date.parse(left.at) - Date.parse(right.at));
+  ].sort((left, right) => compareTimestamps(left.at, right.at));
   const joinIndex = writes.findIndex(({ author }) => isOwnWrite(author, login));
   const joined = writes[joinIndex];
   if (joined === undefined) return undefined;
@@ -101,16 +103,16 @@ function row(world: World, thread: AskThread, login: string) {
   );
   const last = replies.at(-1);
   if (last === undefined) return undefined;
-  if (canonicalLogin(answer.author.id) === login && Date.parse(last.at) < Date.parse(answer.at)) {
+  if (canonicalLogin(answer.author.id) === login && compareTimestamps(last.at, answer.at) < 0) {
     return undefined;
   }
 
   let through = laterOf(thread.readThrough, marked) ?? joined.at;
   for (const { at, author } of [joined, ...later]) {
-    if (isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)) through = at;
+    if (isOwnWrite(author, login) && compareTimestamps(at, through) > 0) through = at;
   }
   const unread = writes.filter(
-    ({ at, author }) => !isOwnWrite(author, login) && Date.parse(at) > Date.parse(through)
+    ({ at, author }) => !isOwnWrite(author, login) && compareTimestamps(at, through) > 0
   ).length;
   const firstLine = previewLine(last.body);
   return {
@@ -146,7 +148,7 @@ function replyRows(world: World, issue?: string) {
     .filter((thread) => issue === undefined || thread.issue.key === issue)
     .map((thread) => row(world, thread, login))
     .filter((row) => row !== undefined)
-    .sort((left, right) => Date.parse(right.reply.created_at) - Date.parse(left.reply.created_at));
+    .sort((left, right) => compareTimestamps(right.reply.created_at, left.reply.created_at));
 }
 
 export const myReplies = getEndpoint(
@@ -234,7 +236,7 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     ask_id: thread.id,
     author: actor(given.author),
     body: given.body,
-    body_tree: tree(given.body),
+    ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
     created_at: given.at,
     deleted_at: null,
     deleted_by: null,
@@ -330,7 +332,8 @@ const issueDetail: Endpoint = getEndpoint(
       );
     }
     const { key } = named(issueDetail, ask);
-    const thread = world.threads.find((held) => held.issue.key === key);
+    const threads = world.threads.filter((held) => held.issue.key === key);
+    const thread = threads[0];
     if (thread === undefined) throw new UnmodelledRequest("issue absent from the fixture");
     const { issue } = thread;
     return {
@@ -345,7 +348,7 @@ const issueDetail: Endpoint = getEndpoint(
       children: [],
       claim: null,
       closed_at: null,
-      comment_count: repliesOf(world, thread).length,
+      comment_count: threads.reduce((count, held) => count + repliesOf(world, held).length, 0),
       components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
       conversation_nodes: false,
       created_at: thread.at,
@@ -398,54 +401,50 @@ export const threadEndpoints: readonly Endpoint[] = [
   issueSubscribers,
 ];
 
-/** A person's read mark on a thread they joined: `{ "read_through": <time> }`, kept for the
- *  world, so the Inbox and the reply rows count the thread read through that time. */
 export const threadReadMark: Endpoint = {
   answer: (world, ask) => {
     const { id } = named(threadReadMark, ask);
-    if (id === undefined || !world.threads.some((thread) => thread.id === id)) {
+    const thread = world.threads.find((held) => held.id === id);
+    if (thread === undefined) {
       throw new UnmodelledRequest(`no thread ${id ?? ""} in this world`);
     }
-    let through: unknown;
-    try {
-      through = (JSON.parse(ask.body?.toString("utf8") ?? "") as { read_through?: unknown })
-        .read_through;
-    } catch {
-      throw new UnmodelledRequest("expected a JSON body");
+    const { read_through: through } = jsonBody(ask);
+    if (typeof through !== "string" || !isTimestamp(through)) {
+      throw new UnmodelledRequest("expected read_through as an RFC 3339 timestamp");
     }
-    if (typeof through !== "string" || Number.isNaN(Date.parse(through))) {
-      throw new UnmodelledRequest("expected read_through as a time");
+    const now = Date.now();
+    if (Date.parse(through) > now + 60_000) {
+      throw new UnmodelledRequest("read_through must not be in the future");
     }
+    const login = canonicalLogin(world.signedInAs.login);
+    const authors = [thread.author, ...repliesOf(world, thread).map(({ author }) => author)];
+    if (thread.answer !== null) authors.push({ id: thread.answer.by, kind: "user" });
+    if (!authors.some((author) => isOwnWrite(author, login))) return answers(undefined, 204);
+
+    const clock = new Date(now).toISOString();
+    const cutoff = compareTimestamps(through, clock) > 0 ? clock : through;
     const marks = readMarks.get(world) ?? new Map<string, string>();
     readMarks.set(world, marks);
-    marks.set(id, laterOf(marks.get(id) ?? null, through) ?? through);
+    marks.set(thread.id, laterOf(marks.get(thread.id) ?? null, cutoff) ?? cutoff);
     return answers(undefined, 204);
   },
   method: "PUT",
   path: "/api/v1/me/threads/{id}/read",
 };
 
-/** A person's reply on an ask thread of the issue, `{ "ask_id": <id>, "body": <text> }`, as the
- *  Inbox's Reply sends it: kept for the world, so the ask, its Inbox row and the issue read it. */
 export const askReply: Endpoint = {
   answer: (world, ask) => {
     const { key } = named(askReply, ask);
-    let input: unknown;
-    try {
-      input = JSON.parse(ask.body?.toString("utf8") ?? "");
-    } catch {
-      throw new UnmodelledRequest("expected a JSON body");
-    }
-    if (typeof input !== "object" || input === null || Array.isArray(input)) {
-      throw new UnmodelledRequest("expected a JSON object");
-    }
-    const { ask_id: askId, body, ...rest } = input as Record<string, unknown>;
+    const { ask_id: askId, body, ...rest } = jsonBody(ask);
     const extra = Object.keys(rest).sort();
     if (extra.length > 0)
       throw new UnmodelledRequest(`unmodelled comment field: ${extra.join(", ")}`);
+    if (typeof askId !== "string" || askId.trim() === "") {
+      throw new UnmodelledRequest("expected ask_id as a nonempty string");
+    }
     const thread = world.threads.find((held) => held.id === askId && held.issue.key === key);
     if (thread === undefined) {
-      throw new UnmodelledRequest(`no ask ${String(askId)} on ${key ?? ""} in this world`);
+      throw new UnmodelledRequest(`no ask ${askId} on ${key ?? ""} in this world`);
     }
     if (typeof body !== "string" || body.trim() === "") {
       throw new UnmodelledRequest("expected a body with text");
@@ -453,13 +452,15 @@ export const askReply: Endpoint = {
     const given: ThreadReply = {
       at: new Date().toISOString(),
       author: { id: world.signedInAs.login, kind: "user" },
-      body,
+      body: body.replace(/\r\n?/gu, "\n"),
       id: crypto.randomUUID(),
     };
+    postedReplies.add(given);
     const replies = posted.get(world) ?? new Map<string, ThreadReply[]>();
     posted.set(world, replies);
     replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
-    return answers(reply(thread, given), 201);
+    const answer: Result<"/api/v1/issues/{key}/comments", "post"> = reply(thread, given);
+    return answers(answer, 201);
   },
   method: "POST",
   path: "/api/v1/issues/{key}/comments",

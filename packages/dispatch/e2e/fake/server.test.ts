@@ -24,7 +24,6 @@ function fake(
   return running;
 }
 
-/** A write as the page sends it: from the fake's own origin. */
 function write(running: Fake, path: string, init: RequestInit): Promise<Response> {
   return fetch(`${running.url}${path}`, {
     ...init,
@@ -387,7 +386,6 @@ test("a refusal under /api/v2 is a problem in Go's form, and the report reads it
 
   expect(refused.status).toBe(403);
   expect(refused.headers.get("content-type")).toBe("application/problem+json");
-  // The body the local real Dispatch sent for this request on 2027-01-01.
   expect(await refused.text()).toBe(
     '{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused","title":"Forbidden","status":403,"detail":"invalid request origin","code":"ORIGIN_REFUSED","error":"invalid request origin"}'
   );
