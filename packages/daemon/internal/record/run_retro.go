@@ -295,20 +295,24 @@ func (s *Postgres) NewestRunRetro(ctx context.Context, tx pgx.Tx, issue string) 
 		fmt.Sprintf("read the newest run of %s", issue))
 }
 
-// RunBeganAfter reports whether a new run of the issue started its first step after at. The date of the run does not
-// say so where the record learned of a merge late, since the run is then dated back to that merge. A run that
-// CarryRunRetro carried is no new run. It is always in a tree of the issue's own, and PutHandedOverRoot marks it. An
-// issue keeps its newest mark alone, so each run in a tree of its own up to that mark counts as carried. A start with no
-// date counts as one from before at.
-func (s *Postgres) RunBeganAfter(ctx context.Context, tx pgx.Tx, issue string, at time.Time) (bool, error) {
+// RunBeganAfter reports whether a new run of the issue began after at, where newest is what NewestRunRetro reads for
+// the issue. A new run began where the issue is at a later run than newest, where newest has a date after at, or where
+// a new run started its first step after at. An earlier date does not say that the run began before at, since a run is
+// dated back to a merge that the record learned of late. A run that CarryRunRetro carried is no new run. It is always in
+// a tree of the issue's own, and PutHandedOverRoot marks it. An issue keeps its newest mark alone, so each run in a tree
+// of its own up to that mark counts as carried. A start with no date counts as one from before at.
+func (s *Postgres) RunBeganAfter(ctx context.Context, tx pgx.Tx, issue Issue, newest *RunRetro, at time.Time) (bool, error) {
+	if newest != nil && (newest.Generation < issue.Generation || newest.StartedAt.After(at)) {
+		return true, nil
+	}
 	var began bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from run_retros run
 		where run.issue = $1
 		and exists (select 1 from run_retros earlier where earlier.issue = run.issue and earlier.generation < run.generation)
 		and not (run.tree = run.issue and exists (select 1 from handed_over_roots carried where carried.issue = run.issue and carried.generation >= run.generation))
 		and (select min(coalesce(started_at, '-infinity')) from retained_runs where issue = run.issue and generation = run.generation) > $2)`,
-		issue, at).Scan(&began); err != nil {
-		return false, fmt.Errorf("read whether a new run of %s began after %s: %w", issue, at.UTC().Format(time.RFC3339), err)
+		issue.Key, at).Scan(&began); err != nil {
+		return false, fmt.Errorf("read whether a new run of %s began after %s: %w", issue.Key, at.UTC().Format(time.RFC3339), err)
 	}
 	return began, nil
 }

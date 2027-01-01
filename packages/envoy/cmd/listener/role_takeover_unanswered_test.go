@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,4 +61,23 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	if len(records) != 0 {
 		t.Fatalf("the stream holds %d takeover records of %s, want none: the relay dropped the record's write", len(records), role)
 	}
+}
+
+func requireClaimFaultAnswered(t *testing.T, recorder *httptest.ResponseRecorder, logs, code, text, role, previous, claimant, failure string) {
+	t.Helper()
+	if answer := requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, text, previous, claimant); answer.Code != code {
+		t.Errorf("the claim answered the code %q, want %s", answer.Code, code)
+	}
+	for line := range strings.Lines(logs) {
+		var record struct {
+			Role     string `json:"role"`
+			Previous string `json:"previous_session_id"`
+			Claimant string `json:"session_id"`
+			Error    string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Previous == previous && record.Claimant == claimant && strings.Contains(record.Error, failure) {
+			return
+		}
+	}
+	t.Errorf("no log line names role %s, the session %s it is taken from, the claimant %s and %q, so nobody can tell what failed:\n%s", role, previous, claimant, failure, logs)
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -42,12 +43,13 @@ type SearchParameters struct {
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
-	hiddenProject  bool
 	Reading        *searchReading      `json:"-" dispatch:"private"`
 	Engine         *searchEngine       `json:"-" dispatch:"private"`
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	lists          searchKeywordLists
+	wideRows       int
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
@@ -73,6 +75,10 @@ func (p SearchParameters) namesProjects() bool {
 	return p.Project != "" || p.projectScope() == searchSeveralProjects
 }
 
+func (p SearchParameters) everyProjectOfARestrictedMember() bool {
+	return p.Viewer.Restricted && !p.namesProjects()
+}
+
 func (p SearchParameters) projectArgument() any {
 	if p.projectScope() == searchSeveralProjects {
 		if readable := p.readableProjects(); len(readable) > 0 {
@@ -95,6 +101,11 @@ func (p SearchParameters) readableProjects() []string {
 		return named
 	}
 	return slices.DeleteFunc(slices.Clone(named), func(project string) bool { return !p.Viewer.Reads(project) })
+}
+
+func (p SearchParameters) findNothing(ctx context.Context) displaymodel.SearchResponse {
+	p.noteShape(ctx, searchShapeNone)
+	return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: p.Limit, Offset: p.Offset}
 }
 
 func (p SearchParameters) numberScope() string {

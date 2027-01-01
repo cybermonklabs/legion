@@ -319,6 +319,26 @@ bun_test(
 )
 
 bun_test(
+    name = "stub_replay_test",
+    size = "small",
+    srcs = ["e2e/stub/replay.test.ts"],
+    bun_args = ["e2e/stub/replay.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "api_path_test",
+    size = "small",
+    srcs = ["e2e/api-path.test.ts"],
+    bun_args = ["e2e/api-path.test.ts"],
+    data = _LANE_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
     name = "stub_known_misses_test",
     size = "small",
     srcs = ["e2e/stub/known-misses.test.ts"],
@@ -801,6 +821,7 @@ filegroup(
     srcs = [
         "e2e/agents.ts",
         "e2e/api.ts",
+        "e2e/archive-clock.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
@@ -867,7 +888,6 @@ filegroup(
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
         "scripts/dispatch-log-line.ts",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -1743,11 +1763,7 @@ _MULTIPROCESS_PHASES = [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + [
-            "e2e/multiprocess-shard-weights.json",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
     )
     for shard in range(
         1,
@@ -1757,11 +1773,7 @@ _MULTIPROCESS_PHASES = [
     (
         "define_recovery_" + case,
         ["define-recovery-" + case.replace("_", "-")],
-        [
-            "e2e/define-lost-answer.multiprocess.e2e.ts",
-            ":layout_postgres_template",
-        ],
-        ["tar"],
+        ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     )
     for case in [
         "committed_answer",
@@ -1772,19 +1784,19 @@ _MULTIPROCESS_PHASES = [
         "define_repeated_recovery",
         ["define-repeated-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
-        [],
     ),
     (
         "disk_stall",
         ["disk-stall"],
-        ["e2e/read-marker-disk-stall.multiprocess.e2e.ts"],
-        ["cc"],
+        [
+            "e2e/read-marker-disk-stall.multiprocess.e2e.ts",
+            ":fsync-stall.so",
+        ],
     ),
     (
         "sign_in",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
-        [],
     ),
 ] + [
     (
@@ -1795,7 +1807,6 @@ _MULTIPROCESS_PHASES = [
             shell.quote(pattern),
         ],
         [_MULTIPROCESS_RELEASE],
-        [],
     )
     for shard, filter_flag, pattern in _RELEASE_WEB_PHASES
 ]
@@ -1811,19 +1822,22 @@ _MULTIPROCESS_PHASES = [
             "//packages/contracts:dist",
         ] if phase.startswith("two_builds_") else _MULTIPROCESS_DATA + [
             ":cross-build-chromium-netlink.so",
+            ":layout_postgres_template",
         ]) + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
-        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else {
+        env = _UTF8_LOCALE | _BUILT_RUNFILES | (_RELEASE_BROWSER_ENV if phase.startswith("two_builds_") else _PG_TEMPLATE_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_CHROMIUM_NETLINK": "$(rlocationpath :cross-build-chromium-netlink.so)",
-        }) | (_PG_TEMPLATE_RUNFILE if ":layout_postgres_template" in inputs else {}),
+        }) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_PG_STALL_LIBRARY": "$(rlocationpath :fsync-stall.so)",
+        } if ":fsync-stall.so" in inputs else {}),
         overlay = ":e2e_release_web_closure" if phase.startswith("two_builds_") else API_GENERATED,
         tags = [
             "cpu:2",
             "x86_64",
         ],
-        tools = _HOST_BROWSER_TOOLS + tools,
+        tools = _HOST_BROWSER_TOOLS + ([] if phase.startswith("two_builds_") else ["tar"]),
     )
-    for phase, args, inputs, tools in _MULTIPROCESS_PHASES
+    for phase, args, inputs in _MULTIPROCESS_PHASES
 ]
 
 test_suite(
@@ -1836,7 +1850,7 @@ test_suite(
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
 )
 
 _VERIFIED_GITHUB_LANES = {
@@ -1967,6 +1981,13 @@ cc_binary(
     name = "cross-build-chromium-netlink.so",
     testonly = True,
     srcs = ["e2e/chromium-netlink.c"],
+    linkshared = True,
+)
+
+cc_binary(
+    name = "fsync-stall.so",
+    testonly = True,
+    srcs = ["e2e/fsync-stall.c"],
     linkshared = True,
 )
 
@@ -2347,7 +2368,6 @@ e2e_import_closure(
         "e2e/verified-identity.ts",
         "package.json",
         "tsconfig.json",
-        "web/src/api/every-row.ts",
         "web/src/api/paths.ts",
     ],
     reads = {

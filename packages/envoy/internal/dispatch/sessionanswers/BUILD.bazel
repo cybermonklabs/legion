@@ -33,6 +33,7 @@ go_test(
         "answers_by_destination_test.go",
         "answers_fixture_test.go",
         "changes_test.go",
+        "direct_messages_test.go",
         "main_query_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",

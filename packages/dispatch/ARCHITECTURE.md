@@ -11,6 +11,8 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
 
 - `e2e/` is the Playwright suite, which runs against a real Dispatch server and its fakes.
   The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from typed fixtures or recorded traffic.
+  By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+  With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
@@ -56,7 +58,7 @@ Each concern goes through one module (paths under `web/src/`):
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
   An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
 
-- Whole lists: `everyRow` in `api/every-row-by-key.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
+- Whole lists: `everyRow` in `@legion/contracts/whole-list` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
   Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
   That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
 
@@ -77,6 +79,9 @@ Each concern goes through one module (paths under `web/src/`):
 - Reader queries: `api/query-client.ts` removes the previous reader's queries before the shell draws a changed signed-in login, including a login change from another tab that sends no sign-out response.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+
+- A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.
+  A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
   A delivery view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
@@ -108,7 +113,7 @@ Each concern goes through one module (paths under `web/src/`):
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
-- Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines, as around the Agents page's list and the Conversation's turns.
+- Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines and its three views, as around the Agents page's list and the Conversation's turns.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
@@ -188,21 +193,31 @@ Each concern goes through one module (paths under `web/src/`):
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
-  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the three places that the next item names.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the places that the item on focus without a press names.
   A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
 
 - A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
-  Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
+  An item takes a repeat of its own send at once, so that a Retry works, also on a row that leaves during its send and comes back refused.
+  When the reader pressed at that spot or with the same keys again after the item left and before it came back, that press can have opened it anew, so a Retry then waits out the second as any other press does.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
   The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
 
+- Focus of the button for more rows, in Waiting on you, a tile of Progress and Threads: it goes away once no row is left, after the reader's press or because another person took the last rows away.
+  Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
+  The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the button stands outside the window.
+
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
-  In the issue page's facts, the focus on a failed action's line goes to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).
+  The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
+  The focus on the Retry of a comment thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
+  The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
+
+- When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
 
 ## Layout
 

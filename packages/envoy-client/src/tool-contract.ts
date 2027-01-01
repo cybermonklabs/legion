@@ -105,7 +105,6 @@ const TOPIC_GUIDE =
   "Read `head_sha` and `base_ref` to identify the conflict.\n" +
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
-  "`ci-results.yaml` and `ci-results-push.yaml` also get workflow events for pull-request runs. " +
   "If the listener publishes CI copies, use `github.<owner>.<repo>.ci.>` or `github.<owner>.<repo>.ci.<event>.<token>`. " +
   "The last token is the action, or the state for a `status` event. A copy holds only the body fields Dispatch's CI intake reads. " +
   "A repository-wide wildcard alone does not receive CI copies.\n" +
@@ -233,8 +232,9 @@ export const envoyToolSpecs = [
   {
     name: "envoy_subscribe",
     description:
-      "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
-      "On a returned `registrationError`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
+      "Subscribe this session to Envoy topics. The result lists the topics as `added`, `already` followed, or `refused` with a reason. Read the refusals and `warnings`. " +
+      "A registered topic receives nothing until a stream captures it. " +
+      "On a returned `registration_error`, the session retries registration for topics it still follows. A project refusal removes only the refused topics. " +
       "If registration throws in an Oh My Pi task subagent, the tool drops its new follows. " +
       "A thrown error does not confirm a follow. " +
       "A local follow is not proof of registration. " +
@@ -248,7 +248,10 @@ export const envoyToolSpecs = [
     name: "envoy_unsubscribe",
     description:
       "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
-      "Omit `topics` to remove all subscriptions you can remove. The result lists subscriptions held by another plugin as `kept`.",
+      "Removing `<subject>.>` also removes `<subject>`, unless you subscribed to `<subject>` by its own name. " +
+      "Omit `topics` to remove all subscriptions you can remove. " +
+      "The result lists the topics as `removed` or `kept`. The session's own inbox and the topics of its role are `kept`. " +
+      "On a returned `registration_error`, the removal is saved and the session retries it.",
     arguments: (schema) => ({ topics: schema.array(schema.string()).optional() }),
     operation: EnvoyToolOperation.unsubscribe,
   },

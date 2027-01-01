@@ -125,6 +125,7 @@ const tables = [
   "priority_members",
   "search_items",
   "search_items_queue",
+  "search_items_unwritten",
   "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",
@@ -165,6 +166,7 @@ const tables = [
   "session_reached_projects",
   "route_roster",
   "access_groups",
+  "access_losses",
   "machine_login_revocations",
   "dpop_proofs",
   "going_requests",
@@ -636,7 +638,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   index_build_declarations: {
     class: "server",
     reason:
-      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes them again, since it applies no version it holds",
+      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go), and the version-zero row of a search or meaning-vector build's first try or of the meaning graphs' queue (internal/dispatch/store/background_first_try.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes a step's row again, since it applies no version it holds, while a first try's row would come back with a later time",
   },
   agent_activity_fill: { class: "server", reason: keptFillOwed },
   user_agent_unread_fill: { class: "server", reason: keptFillOwed },

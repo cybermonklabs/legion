@@ -6,7 +6,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -67,7 +66,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.SeparatePool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
 		roomCtx, cancel := s.clock.WithTimeout(ctx, publishedLossRoomTimeout)

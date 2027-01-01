@@ -125,7 +125,11 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	ctx := context.Background()
 	requireMissing := func(want []string, when string) {
 		t.Helper()
-		missing, err := store.MissingSearchIndexes(ctx)
+		ranking, err := store.SearchRanking(ctx, store.Pool)
+		if err != nil {
+			t.Fatalf("%s: read the search ranking: %v", when, err)
+		}
+		missing, err := missingSearchIndexes(ctx, store.Pool, ranking)
 		if err != nil {
 			t.Fatalf("%s: read which search indexes are missing: %v", when, err)
 		}
@@ -136,10 +140,10 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 			}
 		}
 		if !slices.Equal(named, want) || (missing == 0) != (len(want) == 0) {
-			t.Fatalf("%s: MissingSearchIndexes answered %b, naming %q; want %q", when, missing, named, want)
+			t.Fatalf("%s: missingSearchIndexes answered %b, naming %q; want %q", when, missing, named, want)
 		}
 		if missing.Has("search_items_pkey") {
-			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
+			t.Fatalf("%s: missingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
 		}
 	}
 	present := make([]string, len(searchIndexesOfThePresent))
@@ -162,7 +166,7 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 		t.Fatalf("the build with %s alone dropped returned %+v, %v; want %+v", passIndex, rebuilt, err, want)
 	}
 	requireSearchIndexesReady(t, store, true, "once "+passIndex+" is built again")
-	dropped := []string{searchIndexesOfThePresent[1].Name, searchIndexesOfThePresent[len(searchIndexesOfThePresent)-1].Name}
+	dropped := []string{"search_items_name_bm25_issue", "search_items_bm25"}
 	for _, name := range dropped {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)
@@ -1356,9 +1360,7 @@ func TestASearchIndexBuildSendsItsClientNoMessage(t *testing.T) {
 			notices = append(notices, notice.Message)
 		}
 	})
-	if _, err := recording.Pool.Exec(ctx, `do $$ begin raise notice 'the record sees a notice'; end $$`); err != nil {
-		t.Fatalf("raise the notice that shows the record works: %v", err)
-	}
+	execScript(t, ctx, recording, "raise the notice that shows the record works", `do $$ begin raise notice 'the record sees a notice'; end $$`)
 	mu.Lock()
 	seen := slices.Clone(notices)
 	notices = nil
@@ -1382,17 +1384,9 @@ const killedBuildChildEnv, killedBuildIndexEnv = "STORE_KILLED_SEARCH_INDEX_BUIL
 func TestASearchIndexBuildsSessionNeverChecksForItsClient(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	opened := openTestStore(t)
-	config := opened.Pool.Config()
-	config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool whose sessions check for their client: %v", err)
-	}
-	t.Cleanup(func() {
-		testwait.Returns(t, "every connection of the checking pool to come back, so the pool closes", pool.Close)
+	store := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["client_connection_check_interval"] = "100ms"
 	})
-	store := &Store{Pool: NewPool(pool), storeSettings: opened.storeSettings}
 	conns, err := store.backgroundBuildConns()
 	if err != nil {
 		t.Fatal(err)

@@ -30,8 +30,6 @@ func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bo
 		return s.projectOfMessage, true
 	case core.ProjectPathResultForAPI:
 		return s.projectOfCheckResult, true
-	case core.ProjectPathMarkedDocument:
-		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
@@ -72,13 +70,6 @@ func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bo
 		left join public.projects p on p.key = a.project_key
 		where a.id = $1
 	`, id))
-}
-
-func (s *server) projectOfMarkedDocument(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	if path.PathValue("kind") != "document" {
-		return "", false, nil
-	}
-	return artifactProject(ctx, q, path.PathValue("id"))
 }
 
 func (s *server) projectOfAsk(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
@@ -188,7 +179,9 @@ func (s *server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
-	credential := callerProject.Credential((token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly)
+	reader := reads
+	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
+	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)
 	stop()

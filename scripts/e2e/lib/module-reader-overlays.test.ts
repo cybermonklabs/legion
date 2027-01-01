@@ -409,6 +409,7 @@ import "testing"
 func TestApprovedVersionOwnSeams(t *testing.T) {
   if got := versionNewsPluginContract(); got != 371 { t.Fatal(got) }
   if got := versionNewsPhase(); got != "verifying" { t.Fatal(got) }
+  if got := "/api/v2/projects"; got[len("/api/"):] != "v1"+"/projects" { t.Fatal(got) }
 }
 `
       );
