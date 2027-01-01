@@ -42,9 +42,11 @@ paths:
   - packages/envoy/internal/cistore/verify_window_test.go
   - packages/envoy/internal/cistore/marks.go
   - packages/envoy/internal/cistore/marks_test.go
-  - packages/envoy/internal/dispatch/api/deps_checks.go
+  - packages/envoy/internal/dispatch/api/checks/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/deps_checks.go
-  - packages/envoy/internal/dispatch/api/server_results_state.go
+  - packages/envoy/internal/dispatch/api/checks/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/checkkit/server_results_state.go
+  - packages/envoy/internal/dispatch/api/delivery/server_results_state.go
   - packages/envoy/internal/dispatch/api/core/server_results_nohooks.go
   - packages/envoy/internal/dispatch/api/core/server_results_state.go
   - packages/envoy/internal/dispatch/api/core/server_results_testhooks.go

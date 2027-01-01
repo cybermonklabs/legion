@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -533,7 +535,7 @@ func requireNextChangeWithdrawn(t *testing.T, w workflowstore.TaskWorkflow, stag
 func requireNoOpenDefect(t *testing.T, closing testserver.CloseRig, stage string) {
 	t.Helper()
 	state := closing.CloseState(t, closing.Daemon)
-	if slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+	if slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 		return blocker.Rule == apicode.CloseDefectOpen.Name()
 	}) {
 		t.Fatalf("%s close still holds a defect open: %+v", stage, state.Blockers)
@@ -740,7 +742,7 @@ func selectRemedyCustodyPlan(t *testing.T, f testserver.TaskSettlementFixture, d
 
 func readRemedyCustodyWorkflow(t *testing.T, f testserver.TaskSettlementFixture, caller testserver.TourCaller, plan string, defect report.TaskDefect) workflowstore.TaskWorkflow {
 	t.Helper()
-	view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
+	view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the original issue's workflow",
 		f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 	if view.TaskWorkflow == nil || view.TaskWorkflow.Issue != f.Issue.Key || view.Plan == nil || view.Plan.ID != plan ||
 		!slices.ContainsFunc(view.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "x" && task.FixesDefect == defect.Receipt }) ||

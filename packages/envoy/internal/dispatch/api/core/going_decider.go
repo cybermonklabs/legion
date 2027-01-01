@@ -23,7 +23,7 @@ func (d *Decider) Record() going.Record {
 	return d.RecordForAPI
 }
 
-func (d *Decider) decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
+func (d *Decider) DecideForAPI(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage, authorize func(context.Context) error) (agentloop.DecideResult, error) {
 	model := d.ModelForAPI
 	read := model.Endpoint.Token
 	var unread, unauthorized error
