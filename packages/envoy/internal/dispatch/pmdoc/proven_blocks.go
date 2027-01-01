@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // ReadBacksOf is the WrittenReadBack of one edit of the document start, where rendered is a rendering
@@ -237,7 +239,10 @@ func differingBlocks(before, after []*Node) (changed []changedWindow, ok bool) {
 	var was, now listMarkers
 	old, next := 0, 0
 	for old < len(before) || next < len(after) {
-		if old < len(before) && next < len(after) && before[old] == after[next] {
+		if old < len(before) && next < len(after) && isSameBlock(before[old], after[next]) {
+			if (old == 0) != (next == 0) && isWrittenOtherwiseFirst(after[next]) {
+				return nil, false
+			}
 			if was != now {
 				if class := writtenClass(after[next]); was.next(class) != now.next(class) {
 					return nil, false
@@ -254,16 +259,24 @@ func differingBlocks(before, after []*Node) (changed []changedWindow, ok bool) {
 	return changed, true
 }
 
+func isSameBlock(before, after *Node) bool {
+	return before == after || before.ID() != "" && before.ID() == after.ID() && before.EqualWithBlockIDs(after)
+}
+
+func isWrittenOtherwiseFirst(block *Node) bool {
+	return block.Type == "hr" || strings.HasPrefix(TextContent(block), text.ByteOrderMark)
+}
+
 func nextSharedBlock(before, after []*Node) (skippedOld, skippedNext int) {
 	for distance := 1; distance <= sharedBlockReach; distance++ {
 		for old := max(0, distance-len(after)+1); old <= min(distance, len(before)-1); old++ {
-			if before[old] == after[distance-old] {
+			if isSameBlock(before[old], after[distance-old]) {
 				return old, distance - old
 			}
 		}
 	}
 	old, next := len(before), len(after)
-	for old > 0 && next > 0 && before[old-1] == after[next-1] {
+	for old > 0 && next > 0 && isSameBlock(before[old-1], after[next-1]) {
 		old, next = old-1, next-1
 	}
 	return old, next
