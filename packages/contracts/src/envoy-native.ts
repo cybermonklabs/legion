@@ -20,4 +20,9 @@ export * from "./envoy-native-session-list";
 export * from "./envoy-native-session-mail";
 export * from "./envoy-native-subjects";
 export * from "./envoy-native-token";
+export type {
+  EnvoyTransferBack,
+  EnvoyTransferEndOwed,
+  EnvoyTransferLeft,
+} from "./envoy-native-transfer-back";
 export * from "./publisher-source";

@@ -55,6 +55,7 @@ go_library(
         "token_generated.go",
         "tokenanswer.go",
         "transfer.go",
+        "transfer_back.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
     visibility = ["//visibility:public"],
