@@ -41,6 +41,7 @@ const (
 	consumerDaemon
 	consumerProofFrontier
 	consumerFanout
+	consumerSessionWatch
 )
 
 type consumerCalls uint8
@@ -99,6 +100,7 @@ const (
 	ownerTopology
 	ownerFanout
 	ownerCatchupStore
+	ownerSessionWatch
 )
 
 type ConsumerOwner struct {
@@ -162,6 +164,10 @@ func FanoutOwner() ConsumerOwner {
 // nothing.
 func CatchupStoreOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerCatchupStore}
+}
+
+func SessionWatchOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerSessionWatch}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -234,7 +240,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 87+2*len(listenerMachineIDs)+25*len(projects)),
+		names:              make([]protectedConsumer, 0, 88+2*len(listenerMachineIDs)+25*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
@@ -247,6 +253,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
+	pc.add(SessionWatchDurable, consumerSessionWatch, "", 0)
 	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
 	for _, name := range topology.CatchupTopicDurables() {
 		pc.add(name, consumerCatchupTopic, "", 0)
@@ -383,6 +390,10 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 			return consumerCreate | consumerPull | consumerDelete
 		case consumerCatchupOldMail:
 			return consumerReset | consumerPull
+		}
+	case ownerSessionWatch:
+		if name.family == consumerSessionWatch {
+			return consumerReaderCalls
 		}
 	}
 	return 0

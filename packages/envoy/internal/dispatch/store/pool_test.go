@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -420,6 +421,104 @@ func TestListenerIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 		if err := listener.Close(waitCtx); err != nil {
 			t.Fatalf("round %d: close: %v", round, err)
 		}
+	}
+}
+
+// callerLeavesDuringLogin asks Listener for a connection whose login is held, ends the caller's
+// context, lets the login finish, and returns the store and the backend of that login.
+func callerLeavesDuringLogin(t *testing.T, ctx context.Context, leave func(), want error) (*Store, uint32) {
+	t.Helper()
+	abandoned, release := make(chan uint32, 1), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	defer letGo()
+	var hold atomic.Bool
+	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		connected := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if hold.CompareAndSwap(true, false) {
+				abandoned <- conn.PgConn().PID()
+				<-release
+			}
+			return connected(ctx, conn)
+		}
+	})
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the store's pools to come back, so they close", database.Pool.Close)
+	})
+	listen, err := database.Pool.listenerPool()
+	if err != nil {
+		t.Fatalf("open the listener pool: %v", err)
+	}
+
+	hold.Store(true)
+	ended := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Listener(ctx)
+		ended <- err
+	}()
+	pid := testwait.Receive(t, "the first dial to log in", abandoned)
+	leave()
+	if err := testwait.Receive(t, "Listener to end once its caller left", ended); !errors.Is(err, want) {
+		t.Fatalf("Listener whose caller left: %v, want %v", err, want)
+	}
+	letGo()
+	testwait.Until(t, "the abandoned dial to end", func() (int32, bool) {
+		stat := listen.Stat()
+		dialing := stat.ConstructingConns() + stat.AcquiredConns()
+		return dialing, dialing == 0
+	})
+	return database, pid
+}
+
+// The connection that a cancelled caller's dial opens is closed, unless another caller already
+// waits and the dial ends before the pool is reset: that caller can get it.
+func TestListenerHandsOutNoConnectionOfACancelledCaller(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	database, pid := callerLeavesDuringLogin(t, ctx, cancel, context.Canceled)
+
+	listener, err := database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("Listener after a caller was cancelled: %v", err)
+	}
+	defer listener.Close(context.Background())
+	if got := listener.PgConn().PID(); got == pid {
+		t.Fatalf("Listener handed out backend %d, which a cancelled caller had dialled, want a new one", got)
+	}
+}
+
+// timedContext runs out of time when its channel closes.
+type timedContext struct {
+	context.Context
+	over <-chan struct{}
+}
+
+func (c timedContext) Done() <-chan struct{} { return c.over }
+
+func (c timedContext) Err() error {
+	select {
+	case <-c.over:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
+// A caller with a time limit gets a connection even while each login takes longer than the limit:
+// its next call takes the one that its last dial opened.
+func TestListenerKeepsTheConnectionOfACallerWhoseTimeRanOut(t *testing.T) {
+	t.Parallel()
+	over := make(chan struct{})
+	database, pid := callerLeavesDuringLogin(t, timedContext{t.Context(), over}, func() { close(over) }, context.DeadlineExceeded)
+
+	listener, err := database.Pool.Listener(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("Listener after a caller's time ran out: %v", err)
+	}
+	defer listener.Close(context.Background())
+	if got := listener.PgConn().PID(); got != pid {
+		t.Fatalf("Listener handed out backend %d, want %d, whose login outlasted the last caller's time", got, pid)
 	}
 }
 
