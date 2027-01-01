@@ -37,20 +37,10 @@ func TryAgainCode(nth int) apicode.Code {
 	return apicode.DatabaseBusy
 }
 
-// RequireWaitRefused checks that response refuses a wait for a database connection, under either code.
-func RequireWaitRefused(t testing.TB, what string, response *http.Response) {
-	t.Helper()
-	code := apicode.DatabaseBusy
-	if response.StatusCode == apicode.Overloaded.Status() {
-		code = apicode.Overloaded
-	}
-	RequireTryAgain(t, what, response, code)
-}
-
 // RefuseEachWait sends the request that request makes once for each of its waits for a database
 // connection, each time with another wait refused, and then once more with none. It hands each answer
-// to answered.
-func RefuseEachWait(t *testing.T, handler http.Handler, request func(nth int) *http.Request, answered func(what string, refused bool, response *httptest.ResponseRecorder)) {
+// to answered with the number of the wait that was refused, or 0.
+func RefuseEachWait(t *testing.T, handler http.Handler, request func(nth int) *http.Request, answered func(what string, refused int, response *httptest.ResponseRecorder)) {
 	t.Helper()
 	const mostWaits = 200
 	for nth := 1; nth <= mostWaits; nth++ {
@@ -58,14 +48,14 @@ func RefuseEachWait(t *testing.T, handler http.Handler, request func(nth int) *h
 		ctx, refused := connwait.RefuseWait(sent.Context(), nth)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, sent.WithContext(ctx))
-		reached := refused.Reached()
-		answered(fmt.Sprintf("the request that has its wait %d refused", nth), reached, response)
-		if reached {
+		if refused.Reached() {
+			answered(fmt.Sprintf("the request that has its wait %d refused", nth), nth, response)
 			continue
 		}
 		if nth == 1 {
 			t.Fatal("the request waited for no connection")
 		}
+		answered("the request that has no wait refused", 0, response)
 		return
 	}
 	t.Fatalf("the request still waits for a connection after %d waits", mostWaits)
@@ -75,10 +65,10 @@ func RefuseEachWait(t *testing.T, handler http.Handler, request func(nth int) *h
 // connection is refused, and status where none is.
 func RequireEachWaitRefused(t *testing.T, handler http.Handler, status int, request func(nth int) *http.Request) {
 	t.Helper()
-	RefuseEachWait(t, handler, request, func(what string, refused bool, response *httptest.ResponseRecorder) {
+	RefuseEachWait(t, handler, request, func(what string, refused int, response *httptest.ResponseRecorder) {
 		t.Helper()
-		if refused {
-			RequireWaitRefused(t, what, response.Result())
+		if refused != 0 {
+			RequireTryAgain(t, what, response.Result(), TryAgainCode(refused))
 			return
 		}
 		WantStatus(t, what, response, status)

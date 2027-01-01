@@ -62,13 +62,7 @@ func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool)
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	answers, joined, leave := m.refreshes.DoChan(ctx, email, func(ctx context.Context) (any, error) {
-		c := m.Clock
-		if c == nil {
-			c = clock.Real()
-		}
-		refreshCtx, cancel := c.WithTimeout(ctx, refreshTimeout)
-		defer cancel()
-		return m.refresh(refreshCtx, email)
+		return m.refresh(ctx, email)
 	})
 	defer leave()
 	var answer singleflight.Result
@@ -102,7 +96,13 @@ func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func
 }
 
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
-	membership, found, err := m.People.Membership(ctx, email)
+	c := m.Clock
+	if c == nil {
+		c = clock.Real()
+	}
+	asking, cancel := c.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	membership, found, err := m.People.Membership(asking, email)
 	if err != nil {
 		return 0, err
 	}
@@ -113,10 +113,10 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return 0, m.end(ctx, email, membership, "the address's sign-in recorded no Google account to confirm")
+		return 0, m.end(asking, email, membership, "the address's sign-in recorded no Google account to confirm")
 	}
 	connwait.NoteOutsideCall(ctx)
-	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
+	session, err := m.SignIn.Refresh(asking, membership.RefreshToken)
 	if err == nil {
 		connwait.Unbound(ctx)
 	}

@@ -295,6 +295,9 @@ func (rec *recorder) log() *slog.Logger {
 // request's first connection, and db_later_wait_ms, after it, are the waits that connwait bounds, the
 // wait of a shared read that the request joined included, which db_wait_ms leaves out;
 // db_wait_after_commit_ms began after the request had committed.
+//
+// A request that the server sends itself for another request, on that one's context, has a Timing of
+// its own. What it commits is the outer request's work too, so neither waits under a bound after it.
 type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
@@ -313,6 +316,8 @@ type Timing struct {
 	outside         atomic.Bool
 	unbounded       atomic.Bool
 	refusedWait     atomic.Bool
+
+	outer *Timing
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -385,18 +390,16 @@ func (t *Timing) UnconnectedWait() time.Duration {
 	return time.Duration(t.unconnectedWait.Load())
 }
 
-// NoteCommit notes that the request sends a commit of its own work. TakeBackCommit undoes it where
-// the database proves that the commit stored nothing.
-func (t *Timing) NoteCommit() {
-	if t != nil {
-		t.commits.Add(1)
-	}
-}
+// NoteCommit notes that the request sends a commit of its own work, and that the request it was sent
+// for does. TakeBackCommit undoes it where the database proves that the commit stored nothing.
+func (t *Timing) NoteCommit() { t.addCommits(1) }
 
 // TakeBackCommit undoes one NoteCommit.
-func (t *Timing) TakeBackCommit() {
-	if t != nil {
-		t.commits.Add(-1)
+func (t *Timing) TakeBackCommit() { t.addCommits(-1) }
+
+func (t *Timing) addCommits(sent int64) {
+	for ; t != nil; t = t.outer {
+		t.commits.Add(sent)
 	}
 }
 
@@ -419,8 +422,11 @@ func (t *Timing) Unbound() {
 }
 
 // Unbounded reports whether the request's waits for a pooled connection have no bound: it has
-// committed, its answer has begun, or it is background work (AsBackground).
-func (t *Timing) Unbounded() bool { return t != nil && (t.unbounded.Load() || t.Committed()) }
+// committed, its answer has begun, it is background work (AsBackground), or it was sent for a request
+// whose own waits have none.
+func (t *Timing) Unbounded() bool {
+	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
+}
 
 // NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
 func (t *Timing) NoteRefusedWait() {
@@ -827,6 +833,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, shown fun
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
 	}
+	rec.timing.outer = TimingOf(r.Context())
 	if r.Context().Value(backgroundKey{}) != nil {
 		rec.timing.Unbound()
 	}

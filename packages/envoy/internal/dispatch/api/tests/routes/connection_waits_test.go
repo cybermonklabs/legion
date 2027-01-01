@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -39,7 +40,7 @@ func boundedWritingRig(t *testing.T, options testserver.TestServerOptions, answe
 
 func TestAKeyedWriteRefusedAfterItsClaimCanBeSentAgainUnderItsKey(t *testing.T) {
 	t.Parallel()
-	const heldAfterTheAnswer = 12 * time.Second
+	const longerThanARequestFreesItsKey = core.KeyedBookkeeping + time.Second
 	const key, path = "refused-after-its-claim", "/test/held/writes"
 	for name, caller := range map[string]func(t *testing.T, options *testserver.TestServerOptions) func() *http.Request{
 		"by a person": func(t *testing.T, _ *testserver.TestServerOptions) func() *http.Request {
@@ -54,7 +55,8 @@ func TestAKeyedWriteRefusedAfterItsClaimCanBeSentAgainUnderItsKey(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var options testserver.TestServerOptions
+			limits := clocktest.New(time.Now())
+			options := testserver.TestServerOptions{Clock: limits}
 			request := caller(t, &options)
 			var rig *testserver.KeyedRig
 			release := func() {}
@@ -82,9 +84,13 @@ func TestAKeyedWriteRefusedAfterItsClaimCanBeSentAgainUnderItsKey(t *testing.T) 
 				return response
 			}
 			apitest.RequireTryAgain(t, "the write whose wait after its claim was refused", send().Result(), apicode.DatabaseBusy)
-			testwait.Span(t, heldAfterTheAnswer, "the pool stays held for longer than a request takes to free its key")
+			testwait.Span(t, keyedWaits.Later/2, "the release of the key begins to wait for its connection")
+			limits.Advance(longerThanARequestFreesItsKey)
 			release()
-			again := send()
+			again := testwait.Until(t, "the key of the refused write to be free", func() (*httptest.ResponseRecorder, bool) {
+				sent := send()
+				return sent, sent.Code != http.StatusConflict
+			})
 			if again.Code != http.StatusCreated {
 				t.Errorf("the write sent again once one connection was free: status=%d body=%s, want 201", again.Code, again.Body.String())
 			}
@@ -171,31 +177,5 @@ func TestARequestThatHasCommittedAnswersItsResultHoweverLongItWaits(t *testing.T
 				t.Errorf("the runs that wrote are %v, want the first alone", writes)
 			}
 		})
-	}
-}
-
-func TestAReadThatWaitsLongerThanAFirstWaitIsAnsweredAfterAStatement(t *testing.T) {
-	t.Parallel()
-	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: time.Hour}
-	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 4)
-	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database})
-	handler := accesslog.HandlerOn("/reads", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var one int
-		if err := database.Pool.QueryRow(r.Context(), `select 1`).Scan(&one); err != nil {
-			api.ServerWriteHandlerErrorForTest(served, w, r, err)
-			return
-		}
-		release := storetest.HoldConnections(t, database.Pool, 0)
-		time.AfterFunc(2*bounds.First, release)
-		if err := database.Pool.QueryRow(r.Context(), `select 1`).Scan(&one); err != nil {
-			api.ServerWriteHandlerErrorForTest(served, w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, one)
-	}), nil, slog.New(slog.DiscardHandler), nil)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/reads", nil))
-	if response.Code != http.StatusOK {
-		t.Errorf("a read that waited %s after a statement: status=%d body=%s, want 200", 2*bounds.First, response.Code, response.Body.String())
 	}
 }

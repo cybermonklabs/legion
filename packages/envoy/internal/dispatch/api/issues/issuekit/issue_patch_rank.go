@@ -11,8 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -67,7 +67,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		return IssueWriteResult{}, err
 	}
 	if waited && !contended {
-		return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, apirefusal.ErrDatabaseSlow)
+		return IssueWriteResult{}, fmt.Errorf("open the transaction of the close of %s: %w", call.Key, &connwait.RefusedError{Later: true})
 	}
 	return IssueWriteResult{}, CloseCheckInputsChanged(call.Key)
 }

@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var shortWaits = connwait.Bounds{First: 100 * time.Millisecond, Later: 400 * time.Millisecond}
+var shortWaits = connwait.Bounds{First: 50 * time.Millisecond, Later: 100 * time.Millisecond}
 
 func openShortWaits(t *testing.T, conns int32) *Store {
 	t.Helper()
@@ -45,7 +45,7 @@ func holdEveryConnection(t *testing.T, pool *pgxpool.Pool) (release func()) {
 	}
 	return func() {
 		for _, conn := range held {
-			conn.Release()
+			ReleaseAsNew(context.Background(), conn)
 		}
 		held = nil
 	}
@@ -94,6 +94,7 @@ func TestARequestIsRefusedAConnectionByWhatItHasDone(t *testing.T) {
 		}
 		return tx.Commit(ctx)
 	}
+	longWait := shortWaits.First + shortWaits.Later
 	refused, later := connwait.RefusedError{}, connwait.RefusedError{Later: true}
 	for _, row := range []struct {
 		name string
@@ -189,10 +190,10 @@ func TestARequestIsRefusedAConnectionByWhatItHasDone(t *testing.T) {
 				began, answered := time.Now(), make(chan error, 1)
 				go func() { answered <- readOne(ctx, pool) }()
 				if row.want == nil {
-					testwait.Pause(2 * shortWaits.Later)
+					testwait.Pause(longWait)
 					release()
 					if err := testwait.Receive(t, "the read that must not be refused", answered); err != nil {
-						t.Errorf("a wait of %s ended with %v, want its connection", 2*shortWaits.Later, err)
+						t.Errorf("a wait of %s ended with %v, want its connection", longWait, err)
 					}
 					return
 				}

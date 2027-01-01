@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -36,7 +35,7 @@ func (s *Server) meaningHelperMarks(ctx context.Context, parameters SearchParame
 		if err != nil {
 			break
 		}
-		marks = append(marks, connwait.Apart(mark))
+		marks = append(marks, mark)
 	}
 	return marks
 }

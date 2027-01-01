@@ -3,17 +3,21 @@
 package access_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -121,23 +125,38 @@ func TestAnIssuerThatAnswersSlowlyRefusesNoRequest(t *testing.T) {
 	}
 }
 
+type heldRenewal struct {
+	identity.Refresher
+	answered, proceed chan struct{}
+}
+
+func (r heldRenewal) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
+	session, err := r.Refresher.Refresh(ctx, refreshToken)
+	r.answered <- struct{}{}
+	<-r.proceed
+	return session, err
+}
+
 func TestARenewedLoginIsStoredHoweverLongItWaitsForAConnection(t *testing.T) {
 	t.Parallel()
 	bounds := connwait.Bounds{First: 200 * time.Millisecond, Later: 400 * time.Millisecond}
 	process := newRevocationProcess(t, boundedStore(t, bounds))
+	process.issuer.RotateRefreshTokens()
 	cookie := process.signIn(t, "google-subject-a")
 	lapseConfirmation(t, process)
-	process.issuer.DelayToken(time.Second)
+	renewal := heldRenewal{process.membership.SignIn, make(chan struct{}, 2), make(chan struct{})}
+	limits := clocktest.New(time.Now())
+	process.membership.SignIn, process.membership.Clock = renewal, limits
 	answers := answering(func() *httptest.ResponseRecorder { return process.serve(withCookie(cookie)) })
-	testwait.Eventually(t, "the issuer to be asked for the renewal", func() bool { return len(process.issuer.TokenRequests()) > 1 })
+	testwait.Receive(t, "the issuer to have renewed the login", renewal.answered)
 	release := storetest.HoldConnections(t, process.served.Pool, 0)
-	testwait.Eventually(t, "the issuer to have renewed the login", func() bool { return process.issuer.Refreshes() == 1 })
+	limits.Advance(time.Hour)
+	close(renewal.proceed)
 	time.Sleep(3 * bounds.Later)
 	release()
 	if answer := testwait.Receive(t, "the answer of the request that renewed the login", answers); answer.response.Code != http.StatusOK {
 		t.Errorf("the request that renewed the login: status=%d body=%s, want 200", answer.response.Code, answer.response.Body.String())
 	}
-	process.issuer.DelayToken(0)
 	lapseConfirmation(t, process)
 	if response := process.serve(withCookie(cookie)); response.Code != http.StatusOK {
 		t.Errorf("the person's next request, which renews with the token that was stored: status=%d body=%s, want 200", response.Code, response.Body.String())

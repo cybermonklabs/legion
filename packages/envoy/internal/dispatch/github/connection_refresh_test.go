@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
@@ -205,6 +206,81 @@ func TestARefreshIsRefusedAConnectionOnlyBeforeItAsksGitHub(t *testing.T) {
 	after := testwait.Receive(t, "the refresh that waited to store its token", done)
 	if after.err != nil || after.next.State != "connected" || after.next.TokenGeneration != c.TokenGeneration+1 {
 		t.Errorf("the refresh that waited to store its token: %+v, %v, want connected at token generation %d", after.next, after.err, c.TokenGeneration+1)
+	}
+}
+
+type acquireLimits struct {
+	answered       atomic.Bool
+	waits, limited atomic.Int64
+}
+
+func (a *acquireLimits) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if a.answered.Load() {
+		a.waits.Add(1)
+		if _, limited := ctx.Deadline(); limited {
+			a.limited.Add(1)
+		}
+	}
+	return ctx
+}
+
+func (*acquireLimits) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+func (*acquireLimits) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*acquireLimits) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestTheStoreOfARefreshedTokenWaitsForAConnectionUnderNoTimeLimit(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	linked, c := expiredConnection(t, database)
+	acquires := &acquireLimits{}
+	connections := &Connections{seal: linked.seal, pool: storetest.Traced(t, database.Pool, acquires, nil)}
+	next, err := connections.Refresh(t.Context(), c, &heldProvider{answer: func(n int) (githuboauth.Tokens, error) {
+		acquires.answered.Store(true)
+		return rotatedPair(n)
+	}})
+	if err != nil || next.TokenGeneration != c.TokenGeneration+1 {
+		t.Fatalf("the refresh: %+v, %v, want token generation %d", next, err, c.TokenGeneration+1)
+	}
+	if waits, limited := acquires.waits.Load(), acquires.limited.Load(); waits == 0 || limited != 0 {
+		t.Errorf("%d of the %d waits for a connection after GitHub's answer had a time limit, want none of at least one", limited, waits)
+	}
+}
+
+func TestARefreshWhoseLeaseEndsWhileItWaitsStillStoresItsToken(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	connections, c := expiredConnection(t, database)
+	provider := &heldProvider{arrived: make(chan struct{}, 1), release: make(chan struct{}), answer: rotatedPair}
+	done := make(chan error, 1)
+	go func() {
+		_, err := connections.Refresh(t.Context(), c, provider)
+		done <- err
+	}()
+	testwait.Receive(t, "GitHub to be asked", provider.arrived)
+	exec(t, database, `update github_connections set refresh_claim_until = now() - interval '1 second' where subject = 'alice'`)
+	spent := &heldProvider{answer: func(int) (githuboauth.Tokens, error) {
+		return githuboauth.Tokens{}, fmt.Errorf("%w: bad_refresh_token", githuboauth.ErrRefused)
+	}}
+	if next, err := connections.Refresh(t.Context(), c, spent); err == nil || next.State != reconnectRequired {
+		t.Fatalf("the second process, whose refresh token GitHub had spent: %+v, %v, want %s and an error", next, err, reconnectRequired)
+	}
+	close(provider.release)
+	if err := testwait.Receive(t, "the first refresh to end", done); err != nil {
+		t.Errorf("the first refresh: %v", err)
+	}
+	stored, err := connections.Account(t.Context(), auth.Principal{Issuer: c.Issuer, Subject: c.Subject})
+	if err != nil || stored.State != Connected || stored.TokenGeneration != c.TokenGeneration+1 {
+		t.Fatalf("the connection: %+v, %v, want it connected at token generation %d", stored, err, c.TokenGeneration+1)
+	}
+	if token, err := connections.AccessToken(t.Context(), stored); err != nil || token != "rotated_access_not_a_secret" {
+		t.Errorf("the connection opens to %q, %v, want the token that GitHub gave the first refresh", token, err)
+	}
+	if _, revoked := provider.seen(); len(revoked) != 0 {
+		t.Errorf("revoked %q at GitHub, want nothing", revoked)
 	}
 }
 

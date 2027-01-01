@@ -198,28 +198,21 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
-		if apirefusal.IsWaitRefusal(answer.RefusalCode()) {
-			settled = true
-			if dropsAnswer.Load() {
-				w.Header().Del(contracts.IdempotencyKeyHeader)
-				answer.Header().Del(contracts.IdempotencyKeyHeader)
+		refusedWait := apirefusal.IsWaitRefusal(answer.RefusalCode())
+		if !refusedWait {
+			refusal, named := s.invocationRefusal(r, answer)
+			keepsSteps := len(refusal) <= core.KeyedAnswerKept
+			if named && keepsSteps {
+				answer.ReplaceBody(refusal)
 			}
-			answer.Deliver()
-			requestkit.Of(s.Server).ReleaseRequestKeyLater(detached, claim)
-			return
-		}
-		refusal, named := s.invocationRefusal(r, answer)
-		keepsSteps := len(refusal) <= core.KeyedAnswerKept
-		if named && keepsSteps {
-			answer.ReplaceBody(refusal)
-		}
-		requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
-			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
-			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
-			OutsideMayStand:         outsideMayStand.Load(),
-		})
-		if named && !keepsSteps {
-			answer.ReplaceBody(refusal)
+			refusedWait = !requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
+				KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
+				AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
+				OutsideMayStand:         outsideMayStand.Load(),
+			})
+			if named && !keepsSteps {
+				answer.ReplaceBody(refusal)
+			}
 		}
 		if dropsAnswer.Load() {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
@@ -227,6 +220,9 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		settled = true
 		answer.Deliver()
+		if refusedWait {
+			requestkit.Of(s.Server).ReleaseRequestKeyLater(detached, claim)
+		}
 	}
 }
 

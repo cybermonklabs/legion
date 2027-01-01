@@ -4,17 +4,21 @@ package issues_test
 
 import (
 	"bytes"
+	"cmp"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -27,22 +31,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestARefusedWaitGivesNoOtherAnswer(t *testing.T) {
+func TestARefusedWaitGivesNoOtherAnswerAndWritesNoWarning(t *testing.T) {
 	t.Parallel()
-	for name, build := range map[string]func(t *testing.T) (http.Handler, func(nth int) *http.Request){
-		"a close that moves the issue": func(t *testing.T) (http.Handler, func(int) *http.Request) {
-			handler := testserver.NewTestHandler(t)
+	const warnsOfEachCheckNotMade = "a related check"
+	for name, build := range map[string]func(t *testing.T, logger *slog.Logger) (http.Handler, func(nth int) *http.Request){
+		"a close that moves the issue": func(t *testing.T, logger *slog.Logger) (http.Handler, func(int) *http.Request) {
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 			keys := apitest.CreateListedIssues(t, handler, "CORE", 2)
 			return handler, func(int) *http.Request {
 				return apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[0],
 					map[string]any{"status": "done", "rank": map[string]string{"after": keys[1]}}, "alice")
 			}
 		},
-		"a write that names a session new to the server": func(t *testing.T) (http.Handler, func(int) *http.Request) {
-			handler := testserver.NewTestHandler(t)
+		"a write that names a session new to the server": func(t *testing.T, logger *slog.Logger) (http.Handler, func(int) *http.Request) {
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 			keys := apitest.CreateListedIssues(t, handler, "CORE", 1)
 			return handler, func(int) *http.Request {
 				request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+keys[0],
@@ -51,8 +57,8 @@ func TestARefusedWaitGivesNoOtherAnswer(t *testing.T) {
 				return request
 			}
 		},
-		"a token of the secrets broker": func(t *testing.T) (http.Handler, func(int) *http.Request) {
-			rig := testserver.NewBrokerTokenRig(t)
+		"a token of the secrets broker": func(t *testing.T, logger *slog.Logger) (http.Handler, func(int) *http.Request) {
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Logger: logger})
 			apitest.WantStatus(t, "create the token's project",
 				rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.BrokerTestProject, "name": "Broker"}), http.StatusCreated)
 			return rig.Handler, func(nth int) *http.Request {
@@ -64,15 +70,15 @@ func TestARefusedWaitGivesNoOtherAnswer(t *testing.T) {
 				return caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)
 			}
 		},
-		"a related check": func(t *testing.T) (http.Handler, func(int) *http.Request) {
-			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
+		warnsOfEachCheckNotMade: func(t *testing.T, logger *slog.Logger) (http.Handler, func(int) *http.Request) {
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}, Logger: logger})
 			apitest.CreateListedIssues(t, handler, "CORE", 1)
 			return handler, func(int) *http.Request {
 				return apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/projects/CORE/related?title=listed", nil, "alice")
 			}
 		},
-		"a GitHub snippet": func(t *testing.T) (http.Handler, func(int) *http.Request) {
-			rig := testserver.SnippetRigOn(t, testserver.TestServerOptions{})
+		"a GitHub snippet": func(t *testing.T, logger *slog.Logger) (http.Handler, func(int) *http.Request) {
+			rig := testserver.SnippetRigOn(t, testserver.TestServerOptions{Logger: logger})
 			apitest.CreateReferenceAPIProject(t, rig.Handler, "CORE")
 			apitest.SeedExec(t, rig.Database, "the project's default repository",
 				`update projects set default_repo = $1 where key = 'CORE'`, apitest.SnippetRepository)
@@ -88,8 +94,17 @@ func TestARefusedWaitGivesNoOtherAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			handler, request := build(t)
+			records, unwanted := &logtest.Recorder{}, slog.LevelWarn
+			if name == warnsOfEachCheckNotMade {
+				unwanted = slog.LevelError
+			}
+			handler, request := build(t, slog.New(records))
 			apitest.RequireEachWaitRefused(t, handler, http.StatusOK, request)
+			for _, record := range records.Records() {
+				if record.Level >= unwanted {
+					t.Errorf("a refused wait wrote the %s line %q", record.Level, record.Message)
+				}
+			}
 		})
 	}
 }
@@ -97,8 +112,11 @@ func TestARefusedWaitGivesNoOtherAnswer(t *testing.T) {
 func TestARefusedWaitGivesNoOtherAnswerToAResultOrAVerifiedClose(t *testing.T) {
 	t.Parallel()
 	const branch, repo, number = "main", "acme/widgets", 31
-	longerThanACloseRepeats := connwait.Bounds{First: 10 * time.Second, Later: 10 * time.Second}
+	const closeRepeats = 2 * time.Second
+	longerThanACloseRepeats := connwait.Bounds{First: time.Hour, Later: time.Hour}
 	options, github := testserver.AfterMergeGitHubOptions(t, nil)
+	clock := clocktest.New(time.Now())
+	options.Clock = clock
 	options.Store = storetest.WithConnectionWaits(t, storetest.Open(t), longerThanACloseRepeats, 6)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	rig := &testserver.AfterMergeRig{Handler: handler, Database: database, Github: github, Served: served}
@@ -141,11 +159,24 @@ func TestARefusedWaitGivesNoOtherAnswerToAResultOrAVerifiedClose(t *testing.T) {
 			held <- storetest.HoldConnections(t, rig.Database.Pool, 0)
 		}
 	})
+	registry := metrics.New()
 	waiting := closes(0)
-	response := httptest.NewRecorder()
-	rig.Handler.ServeHTTP(response, waiting)
-	testwait.Receive(t, "the connections that the close's transaction waited for", held)()
+	waiting = waiting.WithContext(accesslog.WithObserver(waiting.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
+	response, answered := httptest.NewRecorder(), make(chan struct{})
+	go func() {
+		defer close(answered)
+		rig.Handler.ServeHTTP(response, waiting)
+	}()
+	release := testwait.Receive(t, "the connections that the close's transaction waits for", held)
+	clock.AwaitArmedAt(t, "the end of the time to repeat the close", clock.Now().Add(closeRepeats))
+	clock.Advance(closeRepeats)
+	testwait.Receive(t, "the close's answer", answered)
+	release()
 	apitest.RequireTryAgain(t, "the close whose transaction got no connection", response.Result(), apicode.DatabaseBusy)
+	counted := accesslog.OverloadRefusalsMetric + `{method="POST",route="/api/v2/issues/{key}/close",code="5xx",error="DATABASE_BUSY",wait="later"} 1` + "\n"
+	if refusals := string(registry.Text(accesslog.OverloadRefusalsMetric)); !strings.Contains(refusals, counted) {
+		t.Errorf("the refusals read\n%s\nwant the line %s", refusals, counted)
+	}
 	beforeExactBranch(nil)
 
 	apitest.RequireEachWaitRefused(t, rig.Handler, http.StatusOK, closes)
@@ -159,12 +190,12 @@ func TestAnApprovalRequestWhoseWaitIsRefusedOpensNoAsk(t *testing.T) {
 		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+document+"/approval-requests", map[string]any{"actor": apitest.SessionActor()}, "")
 		request.Header.Set("Authorization", "Bearer agent-token")
 		return request
-	}, func(what string, refused bool, response *httptest.ResponseRecorder) {
-		if !refused {
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if refused == 0 {
 			apitest.WantStatus(t, what, response, http.StatusCreated)
 			return
 		}
-		apitest.RequireWaitRefused(t, what, response.Result())
+		apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
 		if read := apitest.ReadApproval(t, handler, document); read.Approval != nil && read.Approval.State == "awaiting" {
 			t.Errorf("%s left the approval of the spec %q, want no request", what, read.Approval.State)
 		}
@@ -180,9 +211,9 @@ func TestAMemberOfReferenceReadsSaysThatItsWaitWasRefused(t *testing.T) {
 	members := 0
 	apitest.RefuseEachWait(t, handler, func(int) *http.Request {
 		return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
-	}, func(what string, refused bool, response *httptest.ResponseRecorder) {
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
 		if response.Code != http.StatusOK {
-			apitest.RequireWaitRefused(t, what, response.Result())
+			apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
 			return
 		}
 		page := apitest.DecodeBody[core.Page[graph.ReferenceRead]](t, response)
@@ -190,16 +221,16 @@ func TestAMemberOfReferenceReadsSaysThatItsWaitWasRefused(t *testing.T) {
 			t.Fatalf("%s: body=%s, want one member", what, response.Body.String())
 		}
 		member := page.Items[0]
-		if !refused {
+		if refused == 0 {
 			if member.Status != http.StatusOK {
 				t.Errorf("%s: the member is %d %s, want 200", what, member.Status, member.Body)
 			}
 			return
 		}
 		members++
-		apitest.RequireWaitRefused(t, what, &http.Response{
+		apitest.RequireTryAgain(t, what, &http.Response{
 			StatusCode: member.Status, Header: http.Header{"Retry-After": {member.RetryAfter}}, Body: io.NopCloser(bytes.NewReader(member.Body)),
-		})
+		}, apitest.TryAgainCode(refused))
 	})
 	if members == 0 {
 		t.Error("no refused wait was a member's own")
@@ -236,7 +267,7 @@ func TestARefusedStatusChangeWaitsForNoConnectionToAnswer(t *testing.T) {
 	ctx, refused := connwait.RefuseWait(core.WithHeldViewerForTest(t.Context(), hidesRows), 1)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v2/issues/CORE-1/status-change", nil).WithContext(ctx))
-	apitest.RequireWaitRefused(t, "the refused status change", response.Result())
+	apitest.RequireTryAgain(t, "the refused status change", response.Result(), apicode.Overloaded)
 	if refused.Reached() {
 		t.Error("the answer to a refused wait waited for a connection")
 	}
@@ -245,24 +276,90 @@ func TestARefusedStatusChangeWaitsForNoConnectionToAnswer(t *testing.T) {
 	}
 }
 
-func TestACreateWhoseWaitIsRefusedLogsNoError(t *testing.T) {
+func TestACreateWhoseWaitIsRefusedLogsNoErrorAndGoesOnOnlyWithoutItsNearCopyCheck(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: slog.New(records)})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	wentOn := 0
 	apitest.RefuseEachWait(t, handler, func(int) *http.Request {
 		return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": uuid.NewString()}, "alice")
-	}, func(what string, refused bool, response *httptest.ResponseRecorder) {
-		if refused && response.Code != http.StatusCreated {
-			apitest.RequireWaitRefused(t, what, response.Result())
+	}, func(what string, refused int, response *httptest.ResponseRecorder) {
+		if refused != 0 && response.Code != http.StatusCreated {
+			apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
 			return
 		}
 		apitest.WantStatus(t, what, response, http.StatusCreated)
+		_, skipped := apitest.DecodeBody[struct {
+			Advice struct {
+				Suggestions map[string]json.RawMessage `json:"suggestions"`
+			} `json:"advice"`
+		}](t, response).Advice.Suggestions["near_copy_check"]
+		if skipped != (refused != 0) {
+			t.Errorf("%s says that its near-copy check was not made: %t, want %t: %s", what, skipped, refused != 0, response.Body)
+		}
+		if skipped {
+			wentOn++
+		}
 	})
+	if wentOn == 0 {
+		t.Error("no create went on without its near-copy check")
+	}
 	for _, record := range records.Records() {
 		if record.Level >= slog.LevelError {
 			t.Errorf("a refused wait wrote the error line %q", record.Message)
 		}
+	}
+}
+
+//nolint:paralleltest // apitest.CaptureDebugLog replaces the process's default logger.
+func TestAKeyedWriteThatStoresNothingCanBeSentAgainAfterARefusedWait(t *testing.T) {
+	for _, row := range []struct {
+		name, api, issue, invocation string
+		body                         map[string]any
+		want                         int
+	}{
+		{name: "a value is refused", api: "v1", body: map[string]any{"status": "no-such-status"}, want: http.StatusBadRequest},
+		{name: "a value is refused in an invocation", api: "v2", invocation: "a-refused-step", body: map[string]any{"status": "no-such-status"}, want: http.StatusBadRequest},
+		{name: "no such issue", api: "v1", issue: "CORE-999", body: map[string]any{"title": "Renamed"}, want: http.StatusNotFound},
+		{name: "nothing changes", api: "v1", body: map[string]any{"title": "Kept"}, want: http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := apitest.CaptureDebugLog(t)
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			issue := apitest.CreateListedIssues(t, handler, "CORE", 1)[0]
+			apitest.WantStatus(t, "give the issue its title",
+				apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Kept"}, "alice"), http.StatusOK)
+			var key string
+			send := func() *http.Request {
+				request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/"+row.api+"/issues/"+cmp.Or(row.issue, issue), row.body, "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				if row.invocation != "" {
+					request.Header.Set(contracts.DispatchInvocationIDHeader, row.invocation)
+					request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+				}
+				return request
+			}
+			apitest.RefuseEachWait(t, handler, func(int) *http.Request {
+				key = uuid.NewString()
+				return send()
+			}, func(what string, refused int, response *httptest.ResponseRecorder) {
+				if refused == 0 {
+					apitest.WantStatus(t, what, response, row.want)
+					return
+				}
+				apitest.RequireTryAgain(t, what, response.Result(), apitest.TryAgainCode(refused))
+				again := testwait.Until(t, "the key of "+what+" to be free", func() (*httptest.ResponseRecorder, bool) {
+					sent := httptest.NewRecorder()
+					handler.ServeHTTP(sent, send())
+					return sent, sent.Code != http.StatusConflict
+				})
+				apitest.WantStatus(t, what+", sent again under its key", again, row.want)
+			})
+			for _, line := range apitest.ErrorLines(logged) {
+				t.Errorf("a refused wait wrote the error line %s", line)
+			}
+		})
 	}
 }
 

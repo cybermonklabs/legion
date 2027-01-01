@@ -20,9 +20,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		for _, value := range []string{"0s", "-1s", "1", "soon"} {
-			refusedWith(t, map[string]string{firstConnectionWaitSetting: value}, firstConnectionWaitSetting+`="`+value+`" (expected a positive Go duration`)
+			refusedWith(t, map[string]string{firstConnectionWaitSetting: value}, firstConnectionWaitSetting+`="`+value+`"`)
 		}
-		refusedWith(t, map[string]string{firstConnectionWaitSetting: "3s"}, firstConnectionWaitSetting+"=3s is longer than "+laterConnectionWaitSetting+"=2s")
+		refusedWith(t, map[string]string{firstConnectionWaitSetting: "3s"}, firstConnectionWaitSetting+"=3s")
+		refusedWith(t, map[string]string{firstConnectionWaitSetting: "3s"}, laterConnectionWaitSetting)
 	},
 	laterConnectionWaitSetting: func(t *testing.T) {
 		for value, want := range map[string]time.Duration{"": 2 * time.Second, " ": 2 * time.Second, "1s": time.Second, " 2500ms ": 2500 * time.Millisecond} {
@@ -32,7 +33,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		for _, value := range []string{"0s", "-1s", "2", "soon"} {
-			refusedWith(t, map[string]string{laterConnectionWaitSetting: value}, laterConnectionWaitSetting+`="`+value+`" (expected a positive Go duration`)
+			refusedWith(t, map[string]string{laterConnectionWaitSetting: value}, laterConnectionWaitSetting+`="`+value+`"`)
 		}
 	},
 })

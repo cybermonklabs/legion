@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -813,16 +814,18 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
+// SettleRequestKey stores the answer under the key of claim, or frees the key where it keeps none. It
+// reports false where its wait for a connection was refused: the request still holds the key, which
+// ReleaseRequestKeyLater frees.
 func (s *Server) SettleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
-) {
-	if !storedAnswer(answer) || !settlement.KeepsAnswer {
-		s.ReleaseRequestKey(ctx, claim)
-		return
-	}
-	status := answer.FinalStatus()
+) (settled bool) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
+	if !storedAnswer(answer) || !settlement.KeepsAnswer {
+		return s.freeRequestKey(bookkeeping, claim)
+	}
+	status := answer.FinalStatus()
 	headers := maps.Clone(answer.Header())
 	FilterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
@@ -846,7 +849,7 @@ func (s *Server) SettleRequestKey(
 			encoded, err := json.Marshal(answer.Recipients)
 			if err != nil {
 				slog.Error("dispatch: store a keyed request's recipients", "error", err)
-				return
+				return true
 			}
 			headers[core.StoredWriteRecipients] = []string{string(encoded)}
 		}
@@ -862,21 +865,28 @@ func (s *Server) SettleRequestKey(
 			}
 		}
 	}
-	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
+	_, err := s.Deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
 		       charged_session = nullif($7, ''), answered_before_read_check = $8,
 		       recovery = case when recovery ? '`+core.PointOutside+`' and ($4 between 200 and 299
 		           or not $10 and recovery->'`+core.PointOutside+`' = to_jsonb(attempt)) then null else recovery end
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), settlement.AnsweredBeforeReadCheck, claim.CreatedAt, settlement.OutsideMayStand)
+	if _, refused := connwait.Refused(err); refused {
+		return false
+	}
+	if err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
+	return true
 }
 
 func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
-	s.freeRequestKey(bookkeeping, claim)
+	if !s.freeRequestKey(bookkeeping, claim) {
+		s.ReleaseRequestKeyLater(ctx, claim)
+	}
 }
 
 // ReleaseRequestKeyLater frees the key of claim beside the request, and waits for a connection as long
@@ -888,8 +898,8 @@ func (s *Server) ReleaseRequestKeyLater(ctx context.Context, claim core.RequestK
 	}
 }
 
-func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
-	if _, err := s.Deps.Store.Pool.Exec(ctx, `
+func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim) (freed bool) {
+	_, err := s.Deps.Store.Pool.Exec(ctx, `
 		with released as (
 			update request_keys set leased_at = null
 			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
@@ -898,9 +908,14 @@ func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim)
 		delete from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 		  and recovery is null and committed_at is null
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	if _, refused := connwait.Refused(err); refused {
+		return false
+	}
+	if err != nil {
 		slog.Error("dispatch: release a keyed request's key", "error", err)
 	}
+	return true
 }
 
 func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string) store.BeforeCommit {

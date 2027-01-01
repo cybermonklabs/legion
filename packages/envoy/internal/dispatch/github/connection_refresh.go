@@ -59,7 +59,7 @@ func (s *Connections) Refresh(ctx context.Context, c Connection, provider Provid
 		case err != nil:
 			return s.endRefresh(ctx, claimed, claimant, err)
 		}
-		return s.commitRefresh(ctx, claimed, claimant, tokens, provider)
+		return s.commitRefresh(context.WithoutCancel(ctx), claimed, claimant, tokens, provider)
 	}
 }
 
@@ -90,18 +90,14 @@ var errRefreshCommit = errors.New("commit the refreshed GitHub token")
 func (s *Connections) commitRefresh(ctx context.Context, claimed Connection, claimant string, tokens githuboauth.Tokens, provider Provider) (Connection, error) {
 	access, refresh := s.sealTokens(connectionOwner(claimed.ReaderKey), tokens)
 	principal := auth.Principal{Issuer: claimed.Issuer, Subject: claimed.Subject}
-	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshOutcomeTimeout)
-	defer cancel()
-	wrote, err := s.writeRefresh(record, claimed, claimant, access, refresh, tokens)
+	wrote, err := s.writeRefresh(ctx, claimed, access, refresh, tokens)
 	if errors.Is(err, errRefreshCommit) {
-		settle, cancelSettle := context.WithTimeout(context.WithoutCancel(ctx), refreshOutcomeTimeout)
-		defer cancelSettle()
-		stands, readErr := s.refreshStands(settle, principal, access)
+		stands, readErr := s.refreshStands(ctx, principal, access)
 		if readErr != nil {
 			return claimed, fmt.Errorf("%w; read its outcome: %w", err, readErr)
 		}
 		if stands {
-			return s.Account(settle, principal)
+			return s.Account(ctx, principal)
 		}
 	}
 	if err != nil {
@@ -109,24 +105,24 @@ func (s *Connections) commitRefresh(ctx context.Context, claimed Connection, cla
 		return s.endRefresh(ctx, claimed, claimant, fmt.Errorf("record the refreshed GitHub token: %w", err))
 	}
 	if !wrote {
-		next, err := s.Account(record, principal)
+		next, err := s.Account(ctx, principal)
 		s.revokeToken(ctx, provider, claimed.GitHubUserID, tokens.AccessToken, "a refreshed GitHub token whose connection ended meanwhile")
 		return next, err
 	}
-	return s.Account(record, principal)
+	return s.Account(ctx, principal)
 }
 
-func (s *Connections) writeRefresh(ctx context.Context, claimed Connection, claimant, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
+func (s *Connections) writeRefresh(ctx context.Context, claimed Connection, access string, refresh *string, tokens githuboauth.Tokens) (bool, error) {
 	tx, err := s.pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	written, err := tx.Exec(ctx, `update github_connections set access_token = $4, refresh_token = $5,
-		access_expires_at = $6, refresh_expires_at = $7, token_generation = token_generation + 1,
+	written, err := tx.Exec(ctx, `update github_connections set state = 'connected', access_token = $5, refresh_token = $6,
+		access_expires_at = $7, refresh_expires_at = $8, token_generation = token_generation + 1,
 		refresh_claimant = null, refresh_claim_until = null, updated_at = clock_timestamp()
-		where issuer = $1 and subject = $2 and refresh_claimant = $3::uuid and state = 'connected'`,
-		claimed.Issuer, claimed.Subject, claimant,
+		where issuer = $1 and subject = $2 and connection_generation = $3 and token_generation = $4 and state <> 'unlinked'`,
+		claimed.Issuer, claimed.Subject, claimed.ConnectionGeneration, claimed.TokenGeneration,
 		access, refresh, expiresAfter(claimed.Now, tokens.AccessExpiresIn), expiresAfter(claimed.Now, tokens.RefreshExpiresIn))
 	if err != nil || written.RowsAffected() == 0 {
 		return false, err

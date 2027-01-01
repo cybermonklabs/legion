@@ -2869,13 +2869,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So `requestkit.AnswerRefusedWait` sends the refusal in the place of any other answer that a route begins after a refused wait.
   It stands around all the layers of a route, and again inside the keyed one (`usecases.KeyedWrites`), which would otherwise keep the other answer under the request's key.
   Outside the API's routes, each place that answers a client passes the refusal up.
-  `connwait.Apart` marks the exceptions: the near-copy check of a create, whose answer says that it was not made, each member of `reference-reads`, which has an answer of its own, the second connections of an Inbox read and of a search, which only make them faster, and the read of the stored display trees, which the request builds itself where it has none.
+  `connwait.Apart` marks the exceptions: the near-copy check of a create, whose answer says that it was not made, each member of `reference-reads`, which has an answer of its own, the second connection of an Inbox read, which only makes it faster, and the read of the stored display trees, which the request builds itself where it has none.
   `apirefusal.WaitRefusalOf` chooses the answer as it is written: `429 OVERLOADED` says that nothing ran, and `503 DATABASE_BUSY` every other case.
   Whatever still needs a connection after a refusal, such as the release of the request's key, runs once the answer is out.
+  A request that the server sends itself for another one, such as an undo's own calls, has a state of its own, and its commit ends the limit of the outer request too, which would otherwise answer that nothing was stored.
 
 - A read that several requests share runs under no request's limit (`connwait.Shared`, `connwait.Group`).
   Each request that waits for it has its own limit on the read's wait for a connection, so the request that began the read cannot take it from the others.
-  The renewal of a login or of a GitHub link ends the limit once the issuer has answered, because the old token is spent by then and a refused store would sign the person out.
+  The renewal of a login or of a GitHub link ends the limit once the issuer has answered, because the old token is spent by then and a store that does not happen would sign the person out.
+  For the same reason no other time limit holds on that store.
+  The store of a GitHub link can so outlast the claim on its refresh, and another process that takes the claim is refused for the spent token and records the link as lost.
+  The store therefore matches the generations of the link and of its token and not the claim: an unlink raises the link's generation, so the store undoes none.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
