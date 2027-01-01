@@ -103,30 +103,42 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   const pageChange = useRef<{ readonly from: Element | null } | null>(null);
   useEffect(() => {
     const change = pageChange.current;
-    if (change === null || query.data === undefined || heading.current === null) return;
+    if (
+      change === null ||
+      query.data === undefined ||
+      query.isFetching ||
+      heading.current === null
+    ) {
+      return;
+    }
     pageChange.current = null;
+    if (read.replaced) return;
     if (focusLost() || document.activeElement === change.from) focusOnMount(heading.current);
   });
   const denied =
     read.replaced &&
     read.error instanceof ApiError &&
     (read.error.status === 403 || read.error.status === 404);
-  useDocumentTitle("Finished · Dispatch", !denied && (read.replaced || page === undefined));
+  const loading = page === undefined && !read.replaced;
+  useDocumentTitle("Finished · Dispatch", loading);
   if (denied) {
     return <NotFoundPage reads={[read]} />;
   }
-  if (read.replaced) {
-    return <PageError message="Could not load this project's finished issues." reads={[read]} />;
-  }
-  if (page === undefined) {
+  if (loading) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  const step = asked.offset < page.offset ? "previous" : "next";
+  const step = page !== undefined && asked.offset < page.offset ? "previous" : "next";
   return (
     <ProjectPageContent
       finishedPages={{
-        page,
-        read,
+        page: read.replaced ? undefined : page,
+        read: {
+          ...read,
+          refetch: () => {
+            pageChange.current = { from: document.activeElement };
+            return read.refetch();
+          },
+        },
         setOffset: (offset) => {
           pageChange.current = { from: document.activeElement };
           setAsked({ id: crypto.randomUUID(), offset });

@@ -55,8 +55,10 @@ var (
 		"TestFilteredSearchAdmissionCoversBothKindsAndReleases",
 		"TestFilteredSliceUsesRemainingDeadlineShare",
 		"TestFilteredSlicesShareOnePreparationPass",
+		"TestHiddenRowsNearestTheQueryMoveNoPlaceOfAJoinedList",
 		"TestItemsThatAreNotLiveTakeNoneOfTheFilteredPasssRows",
 		"TestTheFilteredPassFindsAnAuthorsItemsByTheAuthorInItsIndex",
+		"TestTheFilteredPassReadsOneEntryPastItsRowLimit",
 		"TestTheFilteredPassVisitsNoItemOfAnotherProject",
 	}
 	keptBaseUsers = []string{

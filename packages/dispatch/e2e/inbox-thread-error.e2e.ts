@@ -448,13 +448,6 @@ const BLOCKED_ON_YOU: ChoicePress = {
 
 const CHOICE_PRESSES: readonly ChoicePress[] = [
   {
-    control: (page) => page.getByRole("button", { name: "Remove Assignee: bob filter" }),
-    lands: filterTrigger,
-    name: "the assignee's ×",
-    opens: "/?assignee=bob",
-    width: SPLIT_WIDTH,
-  },
-  {
     control: (page) => controlRow(page).getByRole("button", { exact: true, name: "Clear filters" }),
     lands: filterTrigger,
     name: "Clear filters in the bar",

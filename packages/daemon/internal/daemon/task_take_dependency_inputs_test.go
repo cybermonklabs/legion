@@ -1,16 +1,23 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing.T) {
@@ -109,5 +116,138 @@ func TestTaskTakeReplaysTheSavedDependencyEvidenceAfterLosingItsReply(t *testing
 	defer mu.Unlock()
 	if len(takes) != 2 || !reflect.DeepEqual(takes[0], takes[1]) {
 		t.Fatalf("Dispatch received %+v, want identical takes across the restart", takes)
+	}
+}
+
+type changedTaskTakeDispatch struct {
+	*pacedLaunchDispatch
+	takes       []dispatch.TaskTake
+	granted     dispatch.TaskTake
+	grantFirst  bool
+	refuseFresh bool
+}
+
+var errNoTaskTakeAnswer = &dispatch.TransientError{Err: errors.New("the take received no answer")}
+
+func (d *changedTaskTakeDispatch) TakeTask(_ context.Context, issue, key string, take dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.takes = append(d.takes, take)
+	first := len(d.takes) == 1
+	if first && !d.grantFirst {
+		return dispatch.TaskGrant{}, errNoTaskTakeAnswer
+	}
+	slot := &d.snapshot.Tasks[0]
+	if issue != d.snapshot.Issue || key != slot.Key {
+		return dispatch.TaskGrant{}, unknownLaunch
+	}
+	if slot.Attempt != "" && reflect.DeepEqual(take, d.granted) {
+		return dispatch.TaskGrant{Task: key, TeamRun: take.TeamRun, Attempt: slot.Attempt}, nil
+	}
+	if !slot.Ready || take.ReadinessRevision != slot.ReadinessRevision || (!first && d.refuseFresh) {
+		return dispatch.TaskGrant{}, staleLaunch
+	}
+	task := dispatch.WorkflowTask{ID: slot.ID, Role: slot.Role, Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull}
+	slot.Ready, slot.LaunchReady, slot.Attempt, slot.TeamRun = false, true, custodyTestAttempt, take.TeamRun
+	d.snapshot.Attempts = append(d.snapshot.Attempts, dispatch.WorkflowAttempt{
+		ID: slot.Attempt, TaskKey: key, TeamRun: take.TeamRun, TeamIssue: issue, TeamProject: "LEGION", Current: true, Definition: task,
+		PreparedPlacement: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: pacedLaunchRepo,
+			PullRequest: pacedLaunchPull, Revision: pacedLaunchHead},
+	})
+	d.granted = take
+	if first {
+		return dispatch.TaskGrant{}, errNoTaskTakeAnswer
+	}
+	return dispatch.TaskGrant{Task: key, TeamRun: take.TeamRun, Attempt: slot.Attempt}, nil
+}
+
+func TestTheLastReadinessEventStartsATaskAfterItsOldTakeIsRefused(t *testing.T) {
+	t.Parallel()
+	testTaskTakeAfterReadinessChange(t, false, false)
+}
+
+func TestTheLastReadinessEventRecoversTheGrantWhoseAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	testTaskTakeAfterReadinessChange(t, true, false)
+}
+
+func TestTheLastReadinessEventSettlesARefusalOfTheNewTake(t *testing.T) {
+	t.Parallel()
+	testTaskTakeAfterReadinessChange(t, false, true)
+}
+
+func testTaskTakeAfterReadinessChange(t *testing.T, grantFirst, refuseFresh bool) {
+	t.Helper()
+	const task = "joined-check"
+	const older, current = 6, 7
+	st := taskCustodyTestStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, "update issues set last_dispatch_seq = $2 where key = $1", custodyTestIssue, current); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := &dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress",
+		Labeled: true, Revision: older, Tasks: []dispatch.WorkflowTaskSlot{{
+			ID: task, Key: task, Role: "tester", Ready: true, ReadinessRevision: older,
+		}}}
+	r := runPacedLaunchRig(t, st, snapshot, task, func(ctx context.Context, r *pacedLaunchRig, read dispatch.WorkflowSnapshot) error {
+		return r.w.launchSelectedTask(ctx, read, read.Tasks[0])
+	})
+	board := &changedTaskTakeDispatch{pacedLaunchDispatch: r.dispatch, grantFirst: grantFirst, refuseFresh: refuseFresh}
+	r.w.dispatch, r.w.life = board, ctx
+	first := make(chan error, 1)
+	if !r.w.taskIssues.offer(ctx, intake.IssueHint{Issue: custodyTestIssue, Revision: older, Reload: true}, func(err error) { first <- err }) {
+		t.Fatal("the queue refused the first read")
+	}
+	testwait.Receive(t, "the first read to attempt the take", r.applied)
+	if err := testwait.Receive(t, "the first take to finish without an answer", first); !errors.Is(err, errNoTaskTakeAnswer) {
+		t.Fatalf("the first take returned %v, want no answer", err)
+	}
+	old, pending, err := st.PendingTaskTake(ctx, custodyTestIssue, task)
+	if err != nil || !pending || old.ReadinessRevision != older {
+		t.Fatalf("the first read left take %+v (pending %t, error %v), want a pending take at readiness %d", old, pending, err, older)
+	}
+	board.change(func() {
+		snapshot.Revision, snapshot.Tasks[0].ReadinessRevision = current, current
+		grantTeamPlan(snapshot, old.TeamRun)
+	})
+	settled := make(chan error, 1)
+	hint := intake.IssueHint{Issue: custodyTestIssue, Revision: current, Event: current, Kind: report.TaskChangedEvent, Reload: true}
+	if !r.w.taskIssues.offer(ctx, hint, func(err error) { settled <- err }) {
+		t.Fatal("the queue refused the readiness event")
+	}
+	testwait.Receive(t, "the readiness event to replay the pending take", r.applied)
+	if err := testwait.Receive(t, "the last readiness event to settle", settled); err != nil {
+		t.Fatal(err)
+	}
+	board.mu.Lock()
+	takes := slices.Clone(board.takes)
+	board.mu.Unlock()
+	if len(takes) < 2 || takes[0].RequestID != old.RequestID || !reflect.DeepEqual(takes[1], takes[0]) {
+		t.Fatalf("the last event left %d starts and takes %+v, want an exact replay of the unanswered request",
+			len(r.rt.CallsOf("Spawn")), takes)
+	}
+	if grantFirst {
+		if len(takes) != 2 {
+			t.Fatalf("the exact grant replay took the task again: %+v", takes)
+		}
+	} else if len(takes) != 3 || takes[2].RequestID == old.RequestID || takes[2].ReadinessRevision != current {
+		t.Fatalf("the last event left %d starts and takes %+v, want exactly one new request at readiness %d",
+			len(r.rt.CallsOf("Spawn")), takes, current)
+	}
+	if refuseFresh {
+		if pending, found, err := st.PendingTaskTake(ctx, custodyTestIssue, task); err != nil || found {
+			t.Fatalf("the refusal left an unanswered take %+v (found %t, error %v)", pending, found, err)
+		}
+		if spawns := len(r.rt.CallsOf("Spawn")); spawns != 0 || r.w.taskIssues.owesRetry() {
+			t.Fatalf("the refusal left %d starts and owes a paced read: %t", spawns, r.w.taskIssues.owesRetry())
+		}
+		return
+	}
+	testwait.Receive(t, "the saved grant's read to start the tester", r.applied)
+	r.started(pacedLaunchHead)
+	var grants int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from task_take_requests
+		where issue = $1 and task_key = $2 and attempt is not null and not refused`, custodyTestIssue, task).Scan(&grants); err != nil || grants != 1 {
+		t.Fatalf("recorded grants = %d (%v), want one", grants, err)
 	}
 }

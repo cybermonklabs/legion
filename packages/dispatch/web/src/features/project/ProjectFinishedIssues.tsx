@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { PageRead } from "../../api/page-error";
+import { PageError } from "../../components/PageError";
 import { ReadStepButton } from "../../components/ReadStepButton";
 import { readOut } from "../../components/read-button";
 import {
@@ -88,7 +89,7 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
-  page: PageOfFinishedIssue;
+  page: PageOfFinishedIssue | undefined;
   read: PageRead;
   setOffset: (offset: number) => void;
   step: "next" | "previous" | undefined;
@@ -100,6 +101,9 @@ export function ProjectFinishedIssues({
   setOffset,
   step,
 }: FinishedIssuePage): ReactNode {
+  if (page === undefined) {
+    return <PageError message="Could not load this project's finished issues." reads={[read]} />;
+  }
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
   const busy = step !== undefined && readOut(read);
