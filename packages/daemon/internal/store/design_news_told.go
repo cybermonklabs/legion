@@ -23,7 +23,7 @@ func (s *Store) QueueNewsLooks(queue func(ctx context.Context, tx pgx.Tx, tree s
 // stop, so there the look waits for the lift (LiftClaimStop).
 func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.Tx, tree string) error {
 	queue := s.newsLooks.Load()
-	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) || c.StopHolds() {
+	if queue == nil || c.Tree == "" || supervise.IsGone(c.State) {
 		return nil
 	}
 	return *queue
