@@ -633,6 +633,7 @@ type AsOfComparison struct {
 	World   *AsOfWorld
 	Window  func(cut asof.Cut, then, asOf any) []string
 	Removed bool
+	ByToken bool
 }
 
 func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
@@ -693,10 +694,34 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, c.Window(c.Cut, thenDoc, asOfDoc)...)
 	}
 	apitest.DropAbsent(thenDoc, asOfDoc, absent)
+	sent := c.Cut.String()
+	if c.ByToken {
+		sent = ""
+	}
+	if named, paged := takeTimeFromNext(asOfDoc); paged && named != sent {
+		problems = append(problems, fmt.Sprintf("its next names the time %q, want %q", named, sent))
+	}
+	takeTimeFromNext(thenDoc)
 	if difference, found := apitest.FirstDifference("", thenDoc, asOfDoc); found {
 		problems = append(problems, difference)
 	}
 	return problems
+}
+
+func takeTimeFromNext(doc any) (named string, paged bool) {
+	page, _ := doc.(map[string]any)
+	next, _ := page["next"].(string)
+	address, err := url.Parse(next)
+	if next == "" || err != nil {
+		return "", false
+	}
+	query := address.Query()
+	named = query.Get("as_of")
+	query.Del("as_of")
+	query.Del("page_token")
+	address.RawQuery = query.Encode()
+	page["next"] = address.String()
+	return named, true
 }
 
 func (c AsOfComparison) deletedPosts(then, asOf any, absent []string) []string {

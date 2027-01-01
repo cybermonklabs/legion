@@ -1823,7 +1823,8 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 	})
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	const task = "check"
-	rig.SetPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"})
+	rig.SetPlan(t, map[string]any{"id": task, "role": "checker", "workspace": "worktree"},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{task}})
 	team := uuid.NewString()
 	attempt := rig.Take(t, task, team)
 	path := "/runs/" + attempt + "/launches/1"
@@ -1878,6 +1879,61 @@ func TestTaskLaunchRecordsTheResolvedRoleTypeOnce(t *testing.T) {
 		}
 	}
 	t.Fatalf("no recorded attempt %s after retry", attempt)
+}
+
+func TestARecordedImplementationBindingSurvivesAnUpgradeBeforeSessionRegistration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		savedRoleType string
+		want          int
+	}{
+		{name: "recorded implementation", savedRoleType: "implementation", want: http.StatusOK},
+		{name: "untyped reservation", want: http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "build", "role": "repo-builder", "merges": false})
+			attempt := rig.Take(t, "build", rig.Team)
+			worker := rig.Worker(t, "session-repository-builder")
+			path := "/runs/" + attempt + "/launches/1" + apitest.DurableReportBind
+			body := report.Binding{TeamRun: rig.Team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt),
+				Repository: apitest.SettlementRepo, Revision: apitest.TaskWorkflowHead, AgentKey: worker.Token}
+			confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "reserve the launch before the worker registers",
+				rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK))
+			if confirmed.Placement == nil {
+				t.Fatal("the reserved launch has no placement")
+			}
+			body.Repository, body.Revision, body.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
+			if tc.savedRoleType != "" {
+				// The old server recorded the resolved type before the daemon started the worker.
+				apitest.SeedExec(t, rig.Database, "record type on the existing binding", `
+					update workflow_task_attempts
+					set task = jsonb_set(task, '{launch_role_types}', jsonb_build_object('1', $3::text))
+					where issue_key = $1 and id = $2::uuid`, rig.Issue.Key, attempt, tc.savedRoleType)
+			}
+			before := apitest.TaskAttemptIn(t, rig.Workflow(t), attempt)
+			if len(before.Launches) != 1 || before.Launches[0].RoleType != tc.savedRoleType || before.Launches[0].Session != "" {
+				t.Fatalf("wrong launch state before session registration: %+v", before.Launches)
+			}
+			body.RoleType, body.Session = "implementation", worker.Token
+			answer := rig.Call(t, http.MethodPut, path, rig.Daemon, body)
+			if tc.want == http.StatusConflict {
+				apitest.RequireRefused(t, answer, tc.want, "RUN_REPORT_CONFLICT")
+				after := apitest.TaskAttemptIn(t, rig.Workflow(t), attempt)
+				if !strings.Contains(answer.Body.String(), "no task checks build") || !reflect.DeepEqual(before, after) {
+					t.Fatalf("the refusal must name the missing checker and leave the reservation intact: %s, %+v", answer.Body, after.Launches)
+				}
+				return
+			}
+			apitest.WantStatus(t, "finish registering the already authorized launch", answer, tc.want)
+			receipt := rig.ReportFor(t, attempt, body.BindingID, worker,
+				report.Facts{Summary: "Built the package", Commit: apitest.TaskWorkflowHead})
+			if !receipt.ForLaunch(rig.Issue.Key, attempt, 1, worker.Token) || receipt.Commit != apitest.TaskWorkflowHead {
+				t.Fatalf("the report was attached to different work: %+v", receipt)
+			}
+		})
+	}
 }
 
 func TestTaskLaunchRejectsStaleOrAbsentAssignedPull(t *testing.T) {
