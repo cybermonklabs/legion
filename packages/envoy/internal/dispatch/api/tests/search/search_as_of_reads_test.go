@@ -1458,7 +1458,7 @@ func TestHistoricalGrowthScopeBatchKeepsSeededState(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	base := storetest.Filled{Key: "historical growth scope proof", Fill: func(ctx context.Context, database *store.Store) error {
 		for _, sql := range []string{
-			`insert into public.projects (key, name, next_number, created_at) values ('HSPF', 'Scope proof', 3, $1)`,
+			`insert into public.projects (key, name, default_assignee, next_number, created_at) values ('HSPF', 'Scope proof', 'alice', 3, $1)`,
 			`insert into public.issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
 				values ('HSPF-1', 'HSPF', 1, 'Seeded issue', '{"kind":"user","id":"alice"}', 'A', $1, $1),
 				       ('HSPF-2', 'HSPF', 2, 'Dependent issue', '{"kind":"user","id":"alice"}', 'B', $1, $1)`,
