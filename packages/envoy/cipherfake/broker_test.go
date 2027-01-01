@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -62,6 +64,39 @@ func TestAMintedTokenIsAnsweredAsItWasMinted(t *testing.T) {
 	ended := read(t, at, url.Values{"token": {broker.MintToken(cipherfake.Token{Person: "ada@example.com", ExpiresAt: time.Now().Unix()})}})
 	if ended.Active {
 		t.Errorf("a token whose expiry passed is answered %+v, want it not active", ended)
+	}
+}
+
+// The conformance table holds the token that a daemon's trade answers to the broker's.
+func TestADelegatedTokenIsAnsweredAsATradedOneIs(t *testing.T) {
+	t.Parallel()
+	b := openFake(t)(t).(*fakeHalf)
+	at, daemon, key, session := b.delegation(t)
+	traded := at.trade(t, internalciphertest.DelegationForm(session, daemon), at.proof(t, key)).member("access_token")
+	want := read(t, at, url.Values{"token": {traded}})
+	got := read(t, at, url.Values{"token": {b.MintDelegatedToken(daemon, cipherfake.Token{Session: session, Person: "agent@example.com"})}})
+	want.ExpiresAt, got.ExpiresAt = 0, 0
+	if !got.Active || !reflect.DeepEqual(got, want) {
+		t.Errorf("a minted delegated token is answered %+v, want the traded one's %+v", got, want)
+	}
+	b.RevokeToken(daemon)
+	defer func() {
+		if recover() == nil {
+			t.Error("a revoked daemon's token gave a delegated token")
+		}
+	}()
+	b.MintDelegatedToken(daemon, cipherfake.Token{Session: session, Person: "agent@example.com"})
+}
+
+// The fixture is the broker's own answer, captured from its server.
+func TestTheKeySetOutageIsTheBrokersAnswer(t *testing.T) {
+	t.Parallel()
+	captured := ciphertest.ReadUnreadableKeySet(t).JSONRoute
+	want := cipherfake.Answer{
+		Status: captured.Status, ContentType: captured.ContentType, RetryAfter: captured.RetryAfter, Body: string(captured.Body),
+	}
+	if got := cipherfake.KeySetOutage(captured.RetryAfter); got != want {
+		t.Errorf("the outage is\n\t%+v\nwant\n\t%+v", got, want)
 	}
 }
 
@@ -144,7 +179,7 @@ func TestABrokerThatStoppedAnsweringHangsUntilReleased(t *testing.T) {
 	}
 	answered := make(chan error, 1)
 	go func() {
-		_, err := at.approver().PendingCount(t.Context(), owner)
+		_, err := at.approver().PendingCount(t.Context(), owner, "")
 		answered <- err
 	}()
 	select {
@@ -156,7 +191,7 @@ func TestABrokerThatStoppedAnsweringHangsUntilReleased(t *testing.T) {
 	if err := <-answered; err != nil {
 		t.Fatalf("the call that hung ended with %v, want its answer once the broker was released", err)
 	}
-	if got := count(t, &fakeHalf{at: at}, owner).String(); got != "200 {pending:0}" {
+	if got := count(t, &fakeHalf{at: at}, owner, "").String(); got != "200 {pending:0}" {
 		t.Errorf("a call after the release answered %s", got)
 	}
 }
@@ -165,13 +200,13 @@ func TestABrokerThatStoppedAnsweringDropsConnectionsUntilReleased(t *testing.T) 
 	t.Parallel()
 	broker, at := serve(t)
 	release := broker.StopAnswering(cipherfake.Drop)
-	_, err := at.approver().PendingCount(t.Context(), owner)
+	_, err := at.approver().PendingCount(t.Context(), owner, "")
 	var refused *ciphercontrol.RefusedError
 	if err == nil || errors.As(err, &refused) {
 		t.Fatalf("a call to a broker that drops connections ended with %v, want no answer", err)
 	}
 	release()
-	if _, err := at.approver().PendingCount(t.Context(), owner); err != nil {
+	if _, err := at.approver().PendingCount(t.Context(), owner, ""); err != nil {
 		t.Fatalf("a call after the release ended with %v", err)
 	}
 }
@@ -222,6 +257,22 @@ func TestDecisionsAreReadBackRefusedOnesIncluded(t *testing.T) {
 	}
 }
 
+func TestLossesAreReadBackWhereTheBrokerTookThem(t *testing.T) {
+	t.Parallel()
+	b := openFake(t)(t).(*fakeHalf)
+	recorded := time.Date(2026, 9, 27, 8, 30, 0, 0, time.UTC)
+	inProject := cipherwire.AccessLoss{ID: "loss-1", Person: "ada@example.com", Project: "ACME", RecordedAt: recorded}
+	limited := cipherwire.AccessLoss{ID: "loss-2", Person: "ada@example.com", Limited: true, RecordedAt: recorded}
+	everybodys := cipherwire.AccessLoss{ID: "loss-3", Project: "ACME", RecordedAt: recorded}
+	tell(t, b, inProject, limited)
+	tell(t, b, manyLosses(cipherwire.MaxAccessLosses+1)...)
+	tell(t, b, everybodys)
+	tell(t, b, inProject)
+	if told, want := b.Losses(), []cipherwire.AccessLoss{inProject, limited, everybodys, inProject}; !slices.Equal(told, want) {
+		t.Errorf("the broker was told\n\t%+v\nwant\n\t%+v", told, want)
+	}
+}
+
 func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *testing.T) {
 	t.Parallel()
 	broker, at := serve(t)
@@ -229,10 +280,10 @@ func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *t
 		RecordID: unknownRecord, Kind: "agent_secret", State: "expired", RequestedAt: time.Now(),
 	}})
 	b := &fakeHalf{at: at}
-	if got := inbox(t, b, "eve@example.com", ciphercontrol.Page{}).ids("pending", "record_id"); len(got) != 0 {
+	if got := inbox(t, b, "eve@example.com").ids("pending", "record_id"); len(got) != 0 {
 		t.Errorf("another person's Inbox holds %v, want nothing", got)
 	}
-	if got := inbox(t, b, owner, ciphercontrol.Page{}).ids("pending", "record_id"); !slices.Equal(got, []string{unknownRecord}) {
+	if got := inbox(t, b, owner).ids("pending", "record_id"); !slices.Equal(got, []string{unknownRecord}) {
 		t.Errorf("the operator's Inbox holds %v, want the request", got)
 	}
 	if got := dismiss(t, b, unknownRecord, "eve@example.com"); got.status != http.StatusOK {
@@ -240,10 +291,43 @@ func TestARequestThatWaitsOnAnyoneIsInItsOperatorsInboxAndAnyoneDismissesIt(t *t
 	}
 }
 
+// The broker hides a request from a person only once it has read it, and no row of the conformance
+// table can have it hold one that it hides.
+func TestAPageReadsOnPastTheRequestsThatItHides(t *testing.T) {
+	t.Parallel()
+	const eve = "eve@example.com"
+	made := time.Now().Add(-time.Hour)
+	for name, row := range map[string]struct {
+		operators []string // of the requests, newest first
+		limit     int
+		ids       []string
+		sizes     []any
+	}{
+		"a page with one hidden is short":              {[]string{owner, eve, owner}, 2, []string{"request-0", "request-2"}, []any{1.0, 1.0}},
+		"a page with each one hidden is passed":        {[]string{eve, eve, owner, owner}, 1, []string{"request-2", "request-3"}, []any{1.0, 1.0}},
+		"a page with each one left hidden is the last": {[]string{owner, eve, eve}, 1, []string{"request-0"}, []any{1.0, 0.0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			broker, at := serve(t)
+			var rows []cipherfake.PendingRow
+			for i, operator := range row.operators {
+				rows = append(rows, cipherfake.PendingRow{Approver: cipherfake.Anyone, Operator: operator, PendingEntry: cipherwire.PendingEntry{
+					RecordID: fmt.Sprintf("request-%d", i), Kind: "agent_secret", State: "pending", RequestedAt: made.Add(-time.Duration(i) * time.Minute),
+				}})
+			}
+			broker.SetPending(rows...)
+			ids, sizes := readPages(t, &fakeHalf{at: at}, owner, ciphercontrol.PendingPage{Limit: row.limit})
+			if !slices.Equal(ids, row.ids) || !slices.Equal(sizes, row.sizes) {
+				t.Errorf("the pages hold %v of %v, want %v of %v", sizes, ids, row.sizes, row.ids)
+			}
+		})
+	}
+}
+
 func TestARefusalCarriesAnAnswerID(t *testing.T) {
 	t.Parallel()
 	_, at := serve(t)
-	_, err := at.approver().PendingCount(t.Context(), "")
+	_, err := at.approver().PendingCount(t.Context(), "", "")
 	var refused *ciphercontrol.RefusedError
 	if !errors.As(err, &refused) || refused.Refusal.AnswerID == "" {
 		t.Errorf("a refusal is %+v, want one with an answer_id", err)
@@ -262,11 +346,12 @@ func TestResetDropsWhatWasPutInAndKeepsTokens(t *testing.T) {
 	b.Hold(owner, true)
 	b.ServeDeviceGrant(false)
 	deny(t, b, login.recordID, decision("eve@example.com", login.code), false)
+	tell(t, b, loss(owner, "ACME"))
 
 	b.Reset()
 
 	for name, got := range map[string]string{
-		"200 {pending:[]}":     inbox(t, b, owner, ciphercontrol.Page{}).String(),
+		"200 {pending:[]}":     inbox(t, b, owner).String(),
 		"200 {grants:[]}":      grants(t, b, owner).String(),
 		"200 {credentials:[]}": machineLogins(t, b, owner).String(),
 		"200 {signins:[]}":     signIns(t, b, owner).String(),
@@ -278,6 +363,9 @@ func TestResetDropsWhatWasPutInAndKeepsTokens(t *testing.T) {
 	}
 	if sent := b.Decisions(); len(sent) != 0 {
 		t.Errorf("after a reset the decisions are %+v, want none", sent)
+	}
+	if told := b.Losses(); len(told) != 0 {
+		t.Errorf("after a reset the losses are %+v, want none", told)
 	}
 	if capabilities, err := b.at.approver().Capabilities(t.Context()); err != nil || !capabilities.DeviceGrant || capabilities.DispatchSignIn {
 		t.Errorf("after a reset the client reads %+v, %v; want the device grant alone", capabilities, err)

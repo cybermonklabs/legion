@@ -1,6 +1,7 @@
 package ciphercontrol_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/cipherwire"
@@ -71,31 +73,54 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 		method, path string
 		body         string
 		browser      []string
+		status       int
 		answer       string
 		read         any
 	}{
 		"pending": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
-				return of(a.Pending(ctx, "ada@example.com", ciphercontrol.Page{}))
+				return of(a.Pending(ctx, "ada@example.com"))
 			},
 			method: http.MethodGet, path: "/v1/pending?approver=ada%40example.com&state=pending&state=expired",
 			answer: `{"pending":[{"record_id":"r1","state":"expired"}]}`,
 			read:   cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{{RecordID: "r1", State: "expired"}}},
 		},
-		"a page of pending": {
+		"a page of both states": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
-				return of(a.Pending(ctx, "ada@example.com", ciphercontrol.Page{Limit: 20, After: "p+1"}))
+				return of(a.PendingPage(ctx, "ada@example.com", ciphercontrol.PendingPage{Limit: 20, After: "p+1"}))
 			},
 			method: http.MethodGet, path: "/v1/pending?after=p%2B1&approver=ada%40example.com&limit=20&state=pending&state=expired",
 			answer: `{"pending":[],"next_after":"p2"}`,
-			read:   cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{}, NextAfter: "p2"},
+			read:   cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{}, NextAfter: "p2"},
 		},
-		"count pending": {
+		"the oldest of one state": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
-				return of(a.PendingCount(ctx, "ada@example.com"))
+				return of(a.PendingPage(ctx, "ada@example.com", ciphercontrol.PendingPage{State: "pending", OldestFirst: true, Limit: 1}))
 			},
-			method: http.MethodGet, path: "/v1/pending/count?approver=ada%40example.com",
+			method: http.MethodGet, path: "/v1/pending?approver=ada%40example.com&limit=1&sort=requested_at&state=pending",
+			answer: `{"pending":[{"record_id":"r1","state":"pending"}]}`,
+			read:   cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{{RecordID: "r1", State: "pending"}}},
+		},
+		"a page with no limit, which the broker refuses": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return of(a.PendingPage(ctx, "ada@example.com", ciphercontrol.PendingPage{State: "expired"}))
+			},
+			method: http.MethodGet, path: "/v1/pending?approver=ada%40example.com&limit=0&state=expired",
+			answer: `{"pending":[]}`, read: cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{}},
+		},
+		"count one state": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return of(a.PendingCount(ctx, "ada@example.com", "pending"))
+			},
+			method: http.MethodGet, path: "/v1/pending/count?approver=ada%40example.com&state=pending",
 			answer: `{"pending":3}`, read: cipherwire.PendingCountResponse{Pending: 3},
+		},
+		"count both states": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return of(a.PendingCount(ctx, "ada@example.com", ""))
+			},
+			method: http.MethodGet, path: "/v1/pending/count?approver=ada%40example.com&state=pending&state=expired",
+			answer: `{"pending":5}`, read: cipherwire.PendingCountResponse{Pending: 5},
 		},
 		"approve in a browser": {
 			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
@@ -172,9 +197,19 @@ func TestEachCallSendsItsRouteAndItsWireBody(t *testing.T) {
 			method: http.MethodPost, path: "/v1/person-signins/s1/revoke", body: `{"person":"ada@example.com"}`,
 			answer: `{"state":"revoked","tokens_ended":2}`, read: cipherwire.PersonSignInRevokedResponse{State: "revoked", TokensEnded: 2},
 		},
+		"tell of losses": {
+			call: func(ctx context.Context, a *ciphercontrol.Approver) outcome {
+				return outcome{err: a.TellLosses(ctx, cipherwire.AccessLosses{Losses: []cipherwire.AccessLoss{{
+					ID: "l1", Person: "ada@example.com", Project: "PRIV", RecordedAt: time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC),
+				}}})}
+			},
+			method: http.MethodPost, path: "/v1/access-losses",
+			body:   `{"losses":[{"id":"l1","person":"ada@example.com","project":"PRIV","recorded_at":"2026-12-31T12:00:00Z"}]}`,
+			status: http.StatusNoContent,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			approver, got := broker(t, answering(http.StatusOK, row.answer))
+			approver, got := broker(t, answering(cmp.Or(row.status, http.StatusOK), row.answer))
 			answer := row.call(t.Context(), approver)
 			if answer.err != nil {
 				t.Fatal(answer.err)
@@ -228,6 +263,33 @@ func TestARefusalKeepsItsStatusItsBodyAndWhatItSays(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", refused.Error(), row.want)
 			}
 		})
+	}
+}
+
+func TestNoCallFollowsARedirectToAnotherAddress(t *testing.T) {
+	t.Parallel()
+	var reached atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		answering(http.StatusOK, `{"state":"revoked"}`)(w, r)
+	}))
+	defer elsewhere.Close()
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		approver, _ := broker(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", elsewhere.URL)
+			w.WriteHeader(status)
+		})
+		_, unread := approver.Grants(t.Context(), "ada@example.com")
+		_, unrevoked := approver.RevokeMachineLogin(t.Context(), "c1", "ada@example.com")
+		_, unserved := approver.Capabilities(t.Context())
+		for call, err := range map[string]error{"a read": unread, "a revoke": unrevoked, "the metadata": unserved} {
+			if refused, ok := errors.AsType[*ciphercontrol.RefusedError](err); !ok || refused.Status != status {
+				t.Errorf("a %d to %s answers %v, want a refusal with that status", status, call, err)
+			}
+		}
+		if calls := reached.Swap(0); calls != 0 {
+			t.Errorf("a %d took %d calls to another address, want none", status, calls)
+		}
 	}
 }
 

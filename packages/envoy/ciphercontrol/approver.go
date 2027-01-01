@@ -12,12 +12,18 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/cipherwire"
 )
 
-// Approver reads and decides what waits on a person. The broker takes the person's login on the
-// caller's word, so a caller names only a person it has authenticated itself.
+// LossesTimeout is TellLosses's own limit, in place of the client's. The broker can wait for a lock
+// before it ends anything, and a request that is cut off starts from the beginning.
+const LossesTimeout = 20 * time.Second
+
+// Approver reads and decides what waits on a person, and tells the broker who lost access. The
+// broker takes the person's login on the caller's word, so a caller names only a person it has
+// authenticated itself.
 type Approver struct {
 	url      string
 	token    func() (string, error)
@@ -27,9 +33,13 @@ type Approver struct {
 
 // NewApprover calls the broker at brokerURL as the service whose token the token function returns.
 // It asks for the token again before each call, since a projected token file is rewritten in place.
-// The client's timeout must stay above cipherwire.RelayedDeadline.
+// The client's timeout must stay above cipherwire.RelayedDeadline. No call follows a redirect: one
+// would take the account token and the request to another address, whose 2xx would then read as the
+// broker's yes.
 func NewApprover(brokerURL string, token func() (string, error), client *http.Client) *Approver {
-	return &Approver{url: strings.TrimSuffix(brokerURL, "/"), token: token, http: client}
+	direct := *client
+	direct.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Approver{url: strings.TrimSuffix(brokerURL, "/"), token: token, http: &direct}
 }
 
 // Answer is what the broker answered. Body is its bytes, for a caller that passes them on.
@@ -45,7 +55,8 @@ func (a Answer[T]) Read() (T, error) {
 	return read, nil
 }
 
-// RefusedError is an answer that is not 2xx.
+// RefusedError is an answer that is not 2xx. TellLosses also answers it, with Status alone, for a
+// 2xx that is no 204.
 type RefusedError struct {
 	Status int
 	// Refusal is empty where the body is no refusal of the broker's, such as a proxy's page.
@@ -70,30 +81,45 @@ func (e *RefusedError) RefusalLogFields() []any {
 	return fields
 }
 
-// Page is the part of a list to answer: at most Limit rows, after the page whose NextAfter was After.
-// The zero Page is the whole list, and a broker from before pages answers every Page with it.
-type Page struct {
-	Limit int
-	After string
-}
-
 // Pending lists the requests that wait on approver, and after them those that expired and were not
 // dismissed.
-func (a *Approver) Pending(ctx context.Context, approver string, page Page) (Answer[cipherwire.PendingResponse], error) {
-	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}}
-	if page.Limit > 0 {
-		query.Set("limit", strconv.Itoa(page.Limit))
+func (a *Approver) Pending(ctx context.Context, approver string) (Answer[cipherwire.PendingResponse], error) {
+	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", url.Values{"approver": {approver}, "state": pendingStates("")})
+}
+
+// PendingPage is the page of approver's requests to answer: at most Limit of them, by the time they
+// were requested, those after the page whose NextAfter was After. State and OldestFirst are the same
+// for each page of one list.
+type PendingPage struct {
+	State       string // "pending", "expired", or "" for both
+	OldestFirst bool
+	Limit       int // 1 to 200
+	After       string
+}
+
+// PendingPage answers one page. A broker from before pages answers the whole list, as Pending does.
+func (a *Approver) PendingPage(ctx context.Context, approver string, page PendingPage) (Answer[cipherwire.PendingPageResponse], error) {
+	query := url.Values{"approver": {approver}, "state": pendingStates(page.State), "limit": {strconv.Itoa(page.Limit)}}
+	if page.OldestFirst {
+		query.Set("sort", "requested_at")
 	}
 	if page.After != "" {
 		query.Set("after", page.After)
 	}
-	return list[cipherwire.PendingResponse](ctx, a, "/v1/pending", query)
+	return list[cipherwire.PendingPageResponse](ctx, a, "/v1/pending", query)
 }
 
-// PendingCount counts the requests that wait on approver, the expired ones left out. The broker reads
-// the whole list for it.
-func (a *Approver) PendingCount(ctx context.Context, approver string) (Answer[cipherwire.PendingCountResponse], error) {
-	return list[cipherwire.PendingCountResponse](ctx, a, "/v1/pending/count", url.Values{"approver": {approver}})
+// PendingCount counts approver's requests in state, or in both states where it is empty. The broker
+// reads the whole list for it.
+func (a *Approver) PendingCount(ctx context.Context, approver, state string) (Answer[cipherwire.PendingCountResponse], error) {
+	return list[cipherwire.PendingCountResponse](ctx, a, "/v1/pending/count", url.Values{"approver": {approver}, "state": pendingStates(state)})
+}
+
+func pendingStates(state string) []string {
+	if state == "" {
+		return []string{"pending", "expired"}
+	}
+	return []string{state}
 }
 
 // Approve decides for a person in a browser when browser is true; the broker refuses some
@@ -138,6 +164,23 @@ func (a *Approver) RevokeSignIn(ctx context.Context, signInID, person string) (A
 	return post[cipherwire.PersonSignInRevokedResponse](ctx, a, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", cipherwire.RevokePersonSignInRequest{Person: person}, false)
 }
 
+// TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is a
+// 204 alone: something else can answer any other success in its place.
+func (a *Approver) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
+	const path = "/v1/access-losses"
+	encoded, err := json.Marshal(losses)
+	if err != nil {
+		return fmt.Errorf("encode the body of POST %s: %w", path, err)
+	}
+	patient := *a.http
+	patient.Timeout = LossesTimeout
+	status, _, err := a.exchange(ctx, &patient, http.MethodPost, path, encoded, false)
+	if err == nil && status != http.StatusNoContent {
+		return &RefusedError{Status: status}
+	}
+	return err
+}
+
 func recordPath(recordID, action string) string {
 	return "/v1/credential-requests/" + url.PathEscape(recordID) + "/" + action
 }
@@ -157,13 +200,18 @@ func post[T any](ctx context.Context, a *Approver, path string, request any, bro
 }
 
 func (a *Approver) call(ctx context.Context, method, target string, body []byte, browser bool) (json.RawMessage, error) {
+	_, answer, err := a.exchange(ctx, a.http, method, target, body, browser)
+	return answer, err
+}
+
+func (a *Approver) exchange(ctx context.Context, client *http.Client, method, target string, body []byte, browser bool) (int, json.RawMessage, error) {
 	token, err := a.token()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	request, err := http.NewRequestWithContext(ctx, method, a.url+target, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
@@ -172,19 +220,23 @@ func (a *Approver) call(ctx context.Context, method, target string, body []byte,
 	if browser {
 		request.Header.Set(cipherwire.HeaderApproverBrowser, "true")
 	}
-	response, err := a.http.Do(request)
+	return answered(client, request)
+}
+
+func answered(client *http.Client, request *http.Request) (status int, answer json.RawMessage, err error) {
+	response, err := client.Do(request)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer response.Body.Close()
-	answer, err := io.ReadAll(response.Body)
+	answer, err = io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("read the broker's answer to %s %s: %w", method, target, err)
+		return 0, nil, fmt.Errorf("read the broker's answer to %s %s: %w", request.Method, request.URL.RequestURI(), err)
 	}
 	if response.StatusCode/100 != 2 {
 		// A body that is no refusal leaves Refusal empty, and Body still carries it.
 		refusal, _ := cipherwire.DecodeRefusal(answer)
-		return nil, &RefusedError{Status: response.StatusCode, Refusal: refusal, Body: answer, RetryAfter: response.Header.Get("Retry-After")}
+		return 0, nil, &RefusedError{Status: response.StatusCode, Refusal: refusal, Body: answer, RetryAfter: response.Header.Get("Retry-After")}
 	}
-	return answer, nil
+	return response.StatusCode, answer, nil
 }

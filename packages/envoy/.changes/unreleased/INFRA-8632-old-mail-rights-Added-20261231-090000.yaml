@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The topology declares `catchup-old-mail`, the one consumer of the mailboxes through which the read
+  service reads old messages in a row (`topology.CatchupOldMail`). The read service's storage login,
+  `catchup-store`, may read its state, reset it, pull from it and move its lead, each by its exact
+  name, and may neither make nor delete it. On a clustered hub, the topology step may make it from
+  login level 8 on.
+time: 2026-12-31T09:00:00Z
+custom:
+    Issue: INFRA-8632

@@ -4,92 +4,100 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// PendingCursor is the place in a pending list where a page of it ended.
+// PendingCursor is the record of a pending list after which its next page starts.
 type PendingCursor struct {
-	// AsOf is the store's clock when the first page was read. It fixes each record's place for the
-	// pages after it: one whose deadline passes between two pages stays among the pending ones, and
-	// is not listed a second time among the expired.
-	AsOf time.Time
-	// Late, RequestedAt and RecordID are the place of the last record the page read: whether its
-	// deadline had passed at AsOf, when it was made, and its id.
-	Late        bool
 	RequestedAt time.Time
 	RecordID    string
 }
 
-// pendingPageQuery reads records of the list pendingOrExpiredForApproverQuery reads whole, in its order
-// and then by record id: of the approvers $1 and the states $2 and $3, at most $4 of those whose
-// deadline had passed at $5, or, with $6 false, had not, that follow the record made at $7 with the
-// id $8, or the newest where those are null. Each approver's records are read newest first along
-// credential_requests_page and no further than the page needs, so its cost does not grow with the
-// records that wait. The filter on expires_at changes no answer: it passes over an approver's decided
-// records before their requests and events are read.
-var pendingPageQuery = `select p.*, p.created_at, p.id, count(*) over ()
+// PendingPage is the page of a pending list to read: at most Limit records, those after After or,
+// with none, the first.
+type PendingPage struct {
+	Limit       int
+	After       *PendingCursor
+	OldestFirst bool
+}
+
+// readOnRecords is how many records a page reads at a time once its first read showed none. Expired
+// requests that name another person stay hidden on a list until somebody dismisses them, so a page of
+// one record can have hundreds of them to pass.
+const readOnRecords = 200
+
+var (
+	newestPendingPageQuery = pendingPageQuery("<", "infinity", "desc")
+	oldestPendingPageQuery = pendingPageQuery(">", "-infinity", "asc")
+)
+
+// pendingPageQuery reads at most $4 records of the approvers $1 that are pending, with $2, or expired
+// and not dismissed, with $3, by creation time and then id: those that follow the record made at $5
+// with the id $6, or the first where those are null. Each approver's records are read along
+// credential_requests_page, in either direction, and no further than the page needs, so its cost does
+// not grow with the records that wait behind it. The condition on expires_at changes no answer, since
+// a record is pending only before its deadline and expired only after it: it saves a page of one state
+// the reads of the requests and events of the records that the deadline alone rules out, which for
+// the pending ones is every record decided longer ago than a request can wait.
+func pendingPageQuery(follows, start, direction string) string {
+	return `select p.*, p.created_at, p.id, count(*) over ()
 	from (select distinct unnest($1::text[]) as approver) asked
 	cross join lateral (` + pendingListFrom + `
 		where cr.approver = asked.approver
-			and (cr.created_at, cr.id) < (coalesce($7::timestamptz, 'infinity'), coalesce($8::text, ''))
-			and ($6::boolean or cr.expires_at > $5::timestamptz)
-			and (` + recordDeadlineSQL + ` <= $5::timestamptz) = $6::boolean
+			and (cr.created_at, cr.id) ` + follows + ` (coalesce($5::timestamptz, '` + start + `'), coalesce($6::text, ''))
+			and (cr.expires_at > now() and $2::boolean or cr.expires_at <= now() and $3::boolean)
 			and (s.state = 'pending' and $2::boolean
 				or s.state = 'expired' and $3::boolean and not exists (
 					select 1 from credential_request_dismissals d where d.record_id = cr.id))
-		order by cr.created_at desc, cr.id desc limit $4 + 1) p
-	order by p.created_at desc, p.id desc limit $4`
+		order by cr.created_at ` + direction + `, cr.id ` + direction + ` limit $4 + 1) p
+	order by p.created_at ` + direction + `, p.id ` + direction + ` limit $4`
+}
 
-// PendingPageForApprover is at most limit records of the list PendingForApprover answers for
-// states, those that follow after or, with none, the first. The rules that hide a record from
-// approver are read for the page's own records alone, so a page can hold fewer than limit, or none,
-// and still name where the next one starts. The last page names no next one.
-func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, limit int, after *PendingCursor) ([]PendingSummary, *PendingCursor, error) {
+// PendingPageForApprover is one page of the records PendingForApprover answers for states, in one
+// order by creation time and then id, whatever their state. The rules that hide a record from
+// approver are applied to the records a read found, so a page can hold fewer than its limit; it reads
+// on until it holds one, and is empty only where none follows. The last page names no next one.
+func (m *Machine) PendingPageForApprover(ctx context.Context, approver string, states PendingStates, page PendingPage) ([]PendingSummary, *PendingCursor, error) {
 	login := record.CanonicalLogin(approver)
 	approvers := append([]string{login, record.AnyoneApprover}, m.groupApprovers(login, true)...)
-	var at PendingCursor
-	if after != nil {
-		at = *after
-	} else if err := m.Store.Pool.QueryRow(ctx, `select now()`).Scan(&at.AsOf); err != nil {
-		return nil, nil, err
+	query := newestPendingPageQuery
+	if page.OldestFirst {
+		query = oldestPendingPageQuery
 	}
-	var out []PendingSummary
-	var reads []pendingSeen
-	left, more := limit, false
-	for _, late := range []bool{false, true} {
-		if late && !states.Expired || !late && (!states.Pending || at.Late) {
-			continue
-		}
-		if left == 0 {
-			more = true
-			break
-		}
-		var madeAt, id any
-		if at.RecordID != "" && at.Late == late {
-			madeAt, id = at.RequestedAt, at.RecordID
-		}
-		rows, err := m.Store.Pool.Query(ctx, pendingPageQuery, approvers, states.Pending, states.Expired, left, at.AsOf, late, madeAt, id)
+	var madeAt, id any
+	if page.After != nil {
+		madeAt, id = page.After.RequestedAt, page.After.RecordID
+	}
+	// Every visiblePending of the page keeps this clock (ownRowsClock), so a Dispatch that does not
+	// answer costs the page one wait and not one for each read.
+	own, cancel := m.ownRowsClock(projectaccess.AsOfNow(ctx))
+	defer cancel()
+	for size := page.Limit; ; size = max(page.Limit, readOnRecords) {
+		rows, err := m.Store.Pool.Query(ctx, query, approvers, states.Pending, states.Expired, size, madeAt, id)
 		if err != nil {
 			return nil, nil, err
 		}
-		last, found := PendingCursor{AsOf: at.AsOf, Late: late}, 0
-		listed, seen, err := m.readPending(rows, login, false, &last.RequestedAt, &last.RecordID, &found)
+		var last PendingCursor
+		found := 0
+		read, seen, err := m.readPending(rows, login, false, &last.RequestedAt, &last.RecordID, &found)
 		if err != nil {
 			return nil, nil, err
 		}
-		out, reads = append(out, listed...), append(reads, seen...)
-		if found > 0 {
-			at = last
+		visible, err := m.visiblePending(own, approver, read, seen)
+		if err != nil {
+			return nil, nil, err
 		}
-		if found > left {
-			more = true
-			break
+		if len(visible) > page.Limit {
+			end := visible[page.Limit-1]
+			return visible[:page.Limit], &PendingCursor{RequestedAt: end.RequestedAt, RecordID: end.RecordID}, nil
 		}
-		left -= found
+		if found <= size {
+			return visible, nil, nil
+		}
+		if len(visible) > 0 {
+			return visible, &last, nil
+		}
+		madeAt, id = last.RequestedAt, last.RecordID
 	}
-	visible, err := m.visiblePending(ctx, approver, out, reads)
-	if err != nil || !more {
-		return visible, nil, err
-	}
-	return visible, &at, nil
 }

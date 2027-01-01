@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import { disarm } from "../../__tests__/armed-press";
+import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -538,9 +539,7 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
     await user.keyboard("{Enter}");
     await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
     const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
-    const backdrop = dialog.parentElement?.previousElementSibling;
-    if (!(backdrop instanceof HTMLElement)) throw new Error("no dialog backdrop");
-    await user.click(backdrop);
+    await user.click(backdropOf(dialog));
 
     expect(dialog).not.toBeInTheDocument();
     expect(opener).toHaveFocus();
@@ -584,7 +583,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
     const getAsk = mockAskReads([only]);
     const getIssue = mockIssueReads();
-    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+    const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
       approval: { carries_version: null, latest_version: 4, state: "awaiting" },
       created_at: only.created_at,
       created_by: { id: "alice", kind: "user" },
@@ -657,7 +656,7 @@ test.each([PHONE_LAYOUT_WIDTH, 1280])(
       unmount();
       viewport.restore();
       answerAsk.mockRestore();
-      getArtifact.mockRestore();
+      getArtifactWithVersions.mockRestore();
       getVersion.mockRestore();
       getAsk.mockRestore();
       getInbox.mockRestore();
@@ -1647,6 +1646,7 @@ test("below the split width Escape on an answer option steps out to the view and
 });
 
 test("below the split width picking an option after j does not hand off the previous item's lost focus", async () => {
+  disarm();
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue("ask-b", "CORE-2", "Which format?", {
@@ -2913,7 +2913,12 @@ test("below the split width clearing the agent filter beside the column keeps a 
 
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Filter · \d+$/ }));
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: /^Remove Asks from .+ filter$/,
+      })
+    );
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 
@@ -3779,7 +3784,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
         const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
         const getAsk = mockAskReads([first, second]);
         const getIssue = mockIssueReads();
-        const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+        const getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockResolvedValue({
           approval: { carries_version: null, latest_version: 4, state: "awaiting" },
           created_at: first.created_at,
           created_by: { id: "alice", kind: "user" },
@@ -3870,7 +3875,7 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           setAnswerPick(second.id, { held: false, other: false, selected: [] });
           setAnswerDraft(second.id, "");
           answerAsk.mockRestore();
-          getArtifact.mockRestore();
+          getArtifactWithVersions.mockRestore();
           getVersion.mockRestore();
           getAsk.mockRestore();
           getInbox.mockRestore();

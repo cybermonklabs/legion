@@ -368,7 +368,7 @@ func decodeSessionAnswer[T any](what string, raw []byte, read func(result *recor
 		a.Result = &result
 	}
 	if err := r.failed(); err != nil {
-		return SessionCallAnswer[T]{}, err
+		return SessionCallAnswer[T]{RequestID: a.RequestID}, err
 	}
 	return a, nil
 }

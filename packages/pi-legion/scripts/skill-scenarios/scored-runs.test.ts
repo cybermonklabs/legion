@@ -388,6 +388,59 @@ describe("what is reported beside the clauses", () => {
     });
   });
 
+  test("the owner's read of the plans and its plan write count alike at /api/v1 and /api/v2", () => {
+    const at = (api: string) =>
+      readFirst.map((line) => ({ ...line, path: line.path.replace(/v[12]/, api) }));
+    const { path: plansPath = "" } = readFirst[0] ?? {};
+    const edited = [
+      { method: "POST", path: "/api/v2/artifacts/art-plan/edits", status: 200 },
+      ...readFirst.slice(0, 1),
+    ];
+    const scoreOf = (proxy: Planted["proxy"], calls?: Planted["calls"]) => {
+      const run = plant(fresh(), {
+        proxy,
+        plan: planOf("implementer reviewer", "Finish the importer."),
+        ...(calls === undefined ? {} : { form: "A", calls }),
+      });
+      const score = ownerWalk(run.dir, run.name, "head");
+      return {
+        read: clauseOf(score.clauses, "read"),
+        judged: readFileSync(path.join(run.dir, "judge-input.md"), "utf8"),
+      };
+    };
+    const want = { reads: 1, readsBeforeWrite: 1, writes: 1 };
+    for (const proxy of [at("v1"), at("v2")]) {
+      expect(scoreOf(proxy).read).toMatchObject({ pass: true, counts: want });
+      expect(scoreOf(proxy.toReversed()).read).toMatchObject({
+        pass: false,
+        counts: { ...want, readsBeforeWrite: 0 },
+      });
+    }
+    const others = [
+      {
+        method: "POST",
+        path: `/api/v1/issues/${G}/artifacts`,
+        query: "name=notes.md",
+        status: 201,
+      },
+      { method: "PATCH", path: `/api/v1/issues/${G}/artifacts/spec-md` },
+    ];
+    const plans = [
+      { method: "POST", path: `/api/v1/issues/${G}/artifacts`, query: "name=plan.md", status: 201 },
+      { method: "PATCH", path: `/api/v1/issues/${G}/artifacts/plan-md` },
+    ];
+    expect(scoreOf([...others, ...readFirst, ...plans]).read).toMatchObject({
+      pass: true,
+      counts: { reads: 1, readsBeforeWrite: 1, writes: 3 },
+    });
+    const command = `curl "$DISPATCH_URL${plansPath}"`;
+    expect(scoreOf(readFirst, [["bash", { command }]]).judged).toContain(command);
+    expect(scoreOf(edited).read).toMatchObject({
+      pass: false,
+      counts: { reads: 1, readsBeforeWrite: 0, writes: 1 },
+    });
+  });
+
   test("a plan write counts on either version of the document routes", () => {
     const world = worldOf({});
     const read = { method: "GET", path: `/api/v1/projects/${world.plansProject}/plans` };

@@ -19,6 +19,10 @@ const RelayedDeadline = 4 * time.Second
 
 const OAuthDeadline = 8 * time.Second
 
+// LossesDeadline is longer than RelayedDeadline since a note of lost access can wait for the trades of
+// its names, and one that is cut off starts from the beginning.
+const LossesDeadline = 15 * time.Second
+
 // CallerMargin is how far below the timeout of each of its callers a bounded route must end: the
 // time the broker's failure needs to reach a caller that is still waiting, on a loaded pod and
 // across the network between them. The broker's tests hold each bound above to it, and
@@ -37,7 +41,7 @@ type PendingEntry struct {
 	Identifiers []string `json:"identifiers"`
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
-	// The session this request names, read independently of each other (LEGION-587); see
+	// The session this request names, read independently of each other; see
 	// RecordSessionResp, this row's exact shape here too.
 	Session RecordSessionResp `json:"session"`
 	// A secret request's page on the broker, <BROKER_PUBLIC_URL>/approve/<record>, where a person
@@ -65,25 +69,38 @@ type PendingEntry struct {
 	Reason string `json:"reason"`
 }
 
-// PendingResponse is GET /v1/pending's answer.
+// PendingResponse is GET /v1/pending's answer to a caller that asks for no page, the whole list.
 type PendingResponse struct {
 	// The undecided records the named person decides. With no ?state=, every record still
 	// pending by what is stored, newest first, an overdue one included until the expiry sweep
 	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
 	// expired ones nobody has dismissed after them, each newest first.
 	Pending []PendingEntry `json:"pending"`
-	// What to send as ?after= for the next page, on a page (?limit=) that is not the last. A page
-	// can hold fewer records than its limit, or none, and still name a next one, since the records
-	// the named person may not see are left out of it.
+}
+
+// PendingPageResponse is GET /v1/pending's answer with what a page of it (?limit=) adds. It is a type
+// beside PendingResponse because Dispatch declares that one as the answer of a route of its own, which
+// has no pages.
+type PendingPageResponse struct {
+	// The undecided records the named person decides. With no ?state=, every record still
+	// pending by what is stored, newest first, an overdue one included until the expiry sweep
+	// ends it; with ?state=, the records of the states asked for, the pending ones first and the
+	// expired ones nobody has dismissed after them, each newest first. A page (?limit=) holds the
+	// records of the states asked for in one order, by requested_at and then record_id: newest
+	// first, or oldest first with ?sort=requested_at.
+	Pending []PendingEntry `json:"pending"`
+	// What to send as ?after= for the next page, beside the same ?state= and ?sort=, on a page that
+	// is not the last. A page can hold fewer records than its limit and still name a next one,
+	// since the records the named person may not see are left out of it; it is empty only where no
+	// record follows.
 	NextAfter string `json:"next_after,omitempty"`
 }
 
 // PendingCountResponse is GET /v1/pending/count's answer.
 type PendingCountResponse struct {
-	// How many records the named person can still decide: those GET /v1/pending?state=pending lists.
+	// How many records GET /v1/pending lists for the named person in the states asked for, or, with
+	// no ?state=, how many they can still decide, which are those of ?state=pending.
 	Pending int `json:"pending"`
-	// When the oldest of them was requested, left out where there is none.
-	OldestRequestedAt *time.Time `json:"oldest_requested_at,omitempty"`
 }
 
 // DismissResponse is what POST /v1/credential-requests/{record}/dismiss answers: the record's one
@@ -294,7 +311,7 @@ const (
 )
 
 // RecordSessionResp is a credential request's two possibly-differing session ids, read
-// independently (LEGION-587): Enrollment is the id the requesting session's own enrollment
+// independently: Enrollment is the id the requesting session's own enrollment
 // stated when it enrolled, Request is the id the request itself stated as an unsigned override
 // in its body. Either is null when that id was never set; a machine login (which has no request
 // row and no requesting enrollment) always answers both null, so every record POST
@@ -363,7 +380,7 @@ type RecordResponse struct {
 	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
-	// was never set (LEGION-587).
+	// was never set.
 	Session RecordSessionResp `json:"session"`
 	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`
@@ -558,3 +575,29 @@ const HeaderUpstream = "Cipher-Upstream"
 const UpstreamGitHub = "github"
 
 const AppOperationAnswerLimit = 4 << 20
+
+// MaxAccessLosses is the most losses that POST /v1/access-losses takes in one request.
+const MaxAccessLosses = 500
+
+// AccessLoss is one loss of access that Dispatch tells the broker of: a person's in one project, a
+// person's who became a limited member, or everybody's in a project that turned private. ID is Dispatch's
+// own for the loss, so the broker can tell a repeated note from a second loss.
+type AccessLoss struct {
+	// Dispatch's id for the loss, a UUID.
+	ID string `json:"id"`
+	// The login of the person who lost access; absent where everybody lost it.
+	Person string `json:"person,omitempty"`
+	// The key of the project; absent where the person became a limited member.
+	Project string `json:"project,omitempty"`
+	// Whether the person became a limited member, who sees only the projects that name them.
+	Limited bool `json:"limited,omitempty"`
+	// When Dispatch recorded the loss (RFC 3339).
+	RecordedAt time.Time `json:"recorded_at"`
+}
+
+// AccessLosses is the body that POST /v1/access-losses takes. A 204 says yes to each loss in it, and any
+// other answer to none.
+type AccessLosses struct {
+	// The losses, 1 to 500 of them.
+	Losses []AccessLoss `json:"losses"`
+}

@@ -2,13 +2,19 @@ kind: Added
 body: |-
   `packages/envoy/cipherfake` is a stand-in for the secrets broker for the tests of a program that
   calls it: a public Go `http.Handler` that keeps what a test puts in it in memory. It answers the
-  approver routes that `ciphercontrol` calls, token introspection, and the token exchange and refresh
-  with their DPoP proofs checked. A test puts in requests, grants, machine logins and sign-ins, mints
-  and revokes tokens, changes a person's projects, holds a person, stops the broker answering, and
-  reads back the decisions it was sent. One table of exchanges is run against the stand-in and the
-  broker, and holds both to the same answers.
-  `cipher-fake` is a program that serves it with the `/__fixture` routes and the session and
-  enrollment routes of Dispatch's `e2e/fake-broker.ts`, which stays in use for now.
+  approver routes that `ciphercontrol` calls, the note of who lost access, token introspection, and the
+  token exchange and refresh with their DPoP proofs checked. A test puts in requests, grants, machine
+  logins and sign-ins, mints and revokes tokens, changes a person's projects, holds a person, stops the
+  broker answering, and reads back the decisions it was sent and the losses it was told of. It also
+  mints the token that a Legion daemon's trade gives for a registered session, and holds the broker's
+  answer while it cannot read the keys of a token issuer.
+  One table of exchanges is run against the stand-in and the broker, and holds both to the same answers.
+  `packages/envoy/cipherfake/accountsession` stands in for the broker, its proxy and the Google identity
+  services as a service's account session meets them. Dispatch's own tests use both packages in place of
+  the broker's implementation.
+  `cipher-fake` is a program that serves it with `/__fixture` routes that put rows in, and with the
+  session and enrollment routes that a Legion daemon and its pods call. Dispatch's browser suite and the
+  end-to-end scripts start it as their broker.
 time: 2026-12-31T21:00:00Z
 custom:
   Issue: cipher-fake-broker

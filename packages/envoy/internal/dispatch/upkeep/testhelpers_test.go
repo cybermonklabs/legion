@@ -57,6 +57,13 @@ func openFixture(t *testing.T, dropped bool) *fixture {
 	return f
 }
 
+const upkeepSwitch = 20261230232000
+
+func openBeforeUpkeepSwitch(t *testing.T) *fixture {
+	t.Helper()
+	return &fixture{Store: storetest.OpenWithout(t, upkeepSwitch)}
+}
+
 func (f *fixture) api(t *testing.T, configure ...func(*api.DepsInput)) {
 	t.Helper()
 	f.registerAPI(t, configure...)
@@ -162,7 +169,16 @@ func (f *fixture) title(t *testing.T, key, title string) {
 
 func (f *fixture) upload(t *testing.T, key, name, body string) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": body}, http.StatusCreated)
+	upload := map[string]any{"name": name, "content": body}
+	var replaced string
+	err := f.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and name = $2`, key, name).Scan(&replaced)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		must(t, err)
+		_, token, err := f.documents.TextWithToken(t.Context(), replaced)
+		must(t, err)
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, http.StatusCreated)
 }
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {
@@ -329,8 +345,7 @@ func begin(t *testing.T, f *fixture, level pgx.TxIsoLevel) pgx.Tx {
 
 func sqlState(t *testing.T, err error, want string) {
 	t.Helper()
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) || pg.Code != want {
+	if !store.ReadSQLState(err).Is(want) {
 		t.Fatalf("%v, want SQLSTATE %s", err, want)
 	}
 }
@@ -363,5 +378,5 @@ func holdTitle(t *testing.T, f *fixture, title string, refuse bool) pgx.Tx {
 
 func txPID(t *testing.T, tx pgx.Tx) int32 {
 	t.Helper()
-	return int32(tx.Conn().PgConn().PID())
+	return int32(store.BackendPID(tx))
 }

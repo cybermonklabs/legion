@@ -2,19 +2,14 @@ package store_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -128,24 +123,13 @@ func requireRegisters(t *testing.T, pool *store.Pool, schemaVersion int) {
 // its message, word for word.
 func requireFloorRefusal(t *testing.T, err error, schemaVersion int) {
 	t.Helper()
-	if err == nil {
-		t.Fatalf("a process at block schema %d registered while a stored plan needs another issue; want SQLSTATE %s %q",
-			schemaVersion, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
-	}
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the registration at block schema %d failed with %v, which is no Postgres error; want SQLSTATE %s", schemaVersion, err, pgerrcode.CheckViolation)
-	}
-	if refusal.Code != pgerrcode.CheckViolation || refusal.Message != floorRefusal(schemaVersion) {
-		t.Fatalf("the registration at block schema %d failed with SQLSTATE %s %q; want SQLSTATE %s %q",
-			schemaVersion, refusal.Code, refusal.Message, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
-	}
+	requirePgError(t, fmt.Sprintf("the registration at block schema %d", schemaVersion), err, pgerrcode.CheckViolation, floorRefusal(schemaVersion))
 }
 
 var planWriter = model.Actor{Kind: "session", ID: "legion-daemon:LEG"}
 
 // taskPlanWith is the task plan of issue that Dispatch's plan route stores for one task, api, whose
-// needs name reference, which resolves to need (api's preparePlanDependencies keeps the reference
+// needs name reference, which resolves to need (api's PreparePlanDependencies keeps the reference
 // among the task's needs and appends what it resolves to its qualified needs), beside a task web.
 func taskPlanWith(issue, reference string, need workflowstore.TaskNeed) workflowstore.PlanWrite {
 	return workflowstore.PlanWrite{
@@ -357,15 +341,12 @@ func fleetRead(ctx context.Context, q rowQuerier, window any) (bool, error) {
 // the column) heartbeated within it, a lapsed row included. A null window counts every row. Each
 // step flips the answer of the one before, so a read that always answers one way fails.
 //
-// It runs on the schema just before migration 20261228190652_qualified_need_activation, the
-// window-only read of 20261228110421_qualified_need_reader_floor. From that migration on, the read
-// also answers false until the deployment activates
-// (TestTheFleetReadAnswersFalseUntilTheDeploymentActivates), and once the deployment fences, the
-// seal refuses the rows at block schema 22, 24 and 0 this test registers.
+// It runs on an activated rollout without its seal, which refuses the rows at block schema 22, 24
+// and 0 this test registers.
 func TestTheFleetReadCountsEveryProcessBelowBlockSchema25InThePruneWindow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openBeforeActivation(t).Pool
+	pool := openActivatedWithoutSeal(t).Pool
 	window := processes.PruneAge.Seconds()
 	require := func(step string, arg any, want bool) {
 		t.Helper()
@@ -431,17 +412,16 @@ type fleetAnswer struct {
 // into another issue do, waits; once the registration commits, its read answers false. So a
 // registration and a writer of such a need cannot both miss the other.
 //
-// It runs on the schema just before migration 20261228190652_qualified_need_activation: from that
-// migration on, the read of an empty registry answers false until the deployment activates, and
-// once the deployment fences, the seal refuses the registration at block schema 22.
+// It runs on an activated rollout without its seal, which refuses the registration at block schema
+// 22.
 //
-// Control: with the trigger's creation removed from the migration, or with only the function's
-// take of the deployment dependency lock removed, the writer waits for nothing and reads the fleet
+// Control: with the reader floor's trigger removed, or with only its function's take of the
+// deployment dependency lock removed, the writer waits for nothing and reads the fleet
 // before the row is committed, and the test fails at the wait.
 func TestAFleetReadUnderTheDependencyLockSeesARegistrationThatHeldIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool := openBeforeActivation(t).Pool
+	pool := openActivatedWithoutSeal(t).Pool
 	if shares, err := fleetRead(ctx, pool, processes.PruneAge.Seconds()); err != nil || !shares {
 		t.Fatalf("the fleet read of an empty registry answers %t, %v; want true", shares, err)
 	}
@@ -501,67 +481,6 @@ func TestAFleetReadUnderTheDependencyLockSeesARegistrationThatHeldIt(t *testing.
 	}
 }
 
-// activationVersion is migration 20261228190652_qualified_need_activation. It tracks every
-// registry identity below block schema 25, seals the floor once the deployment fences the rollout,
-// and makes the fleet read answer true only after the deployment finishes the activation.
-const activationVersion = 20261228190652
-
-// readerFloorVersion is migration 20261228110421_qualified_need_reader_floor, whose fleet read
-// counts only the prune window.
-const readerFloorVersion = 20261228110421
-
-// beforeActivation is the number of the shipped migration just before activationVersion. It fails
-// t when activationVersion is not shipped, or when the migration before it sorts before
-// readerFloorVersion.
-func beforeActivation(t *testing.T) int {
-	t.Helper()
-	entries, err := fs.ReadDir(store.Migrations(), "migrations")
-	if err != nil {
-		t.Fatalf("list the shipped migrations: %v", err)
-	}
-	shipped, before := false, 0
-	for _, entry := range entries {
-		digits, _, _ := strings.Cut(entry.Name(), "_")
-		number, err := strconv.Atoi(digits)
-		if err != nil {
-			t.Fatalf("%s: %v", entry.Name(), err)
-		}
-		if number == activationVersion && strings.HasSuffix(entry.Name(), ".up.sql") {
-			shipped = true
-		}
-		if number < activationVersion && number > before {
-			before = number
-		}
-	}
-	if !shipped {
-		t.Fatalf("no shipped migration is %d_*.up.sql", activationVersion)
-	}
-	if before < readerFloorVersion {
-		t.Fatalf("the shipped migration before %d is %d, which sorts before the reader floor %d", activationVersion, before, readerFloorVersion)
-	}
-	return before
-}
-
-// openBeforeActivation returns a store migrated through the shipped migration just before
-// activationVersion. It requires that the store holds no activation table and records that
-// migration as its newest.
-func openBeforeActivation(t *testing.T) *store.Store {
-	t.Helper()
-	before := beforeActivation(t)
-	db := store.OpenMigratedTestStoreForTest(t, before)
-	var activation *string
-	var newest int64
-	if err := db.Pool.QueryRow(context.Background(), `
-		select to_regclass('public.qualified_need_activation')::text, (select max(version) from schema_migrations)`).Scan(&activation, &newest); err != nil {
-		t.Fatalf("read the schema of the store migrated through %d: %v", before, err)
-	}
-	if activation != nil || newest != int64(before) {
-		t.Fatalf("the store migrated through %d holds public.qualified_need_activation: %t, and records %d as its newest migration; want false and %d",
-			before, activation != nil, newest, before)
-	}
-	return db
-}
-
 // sealRefusal is the refusal of migration 20261228190652_qualified_need_activation, once the
 // deployment fenced the rollout, of a process at block schema version.
 func sealRefusal(version int) string {
@@ -579,15 +498,8 @@ const earlierHeartbeat = `update server_processes set heartbeat_at = now() where
 // requirePgError requires err to be a Postgres error with SQLSTATE code and message, word for word.
 func requirePgError(t *testing.T, what string, err error, code, message string) {
 	t.Helper()
-	if err == nil {
-		t.Fatalf("%s succeeded; want SQLSTATE %s %q", what, code, message)
-	}
-	var refusal *pgconn.PgError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("%s failed with %v, which is no Postgres error; want SQLSTATE %s %q", what, err, code, message)
-	}
-	if refusal.Code != code || refusal.Message != message {
-		t.Fatalf("%s failed with SQLSTATE %s %q; want SQLSTATE %s %q", what, refusal.Code, refusal.Message, code, message)
+	if refusal := store.ReadSQLState(err); !refusal.Is(code) || refusal.PgError().Message != message {
+		t.Fatalf("%s answered %v; want SQLSTATE %s %q", what, err, code, message)
 	}
 }
 
@@ -627,6 +539,25 @@ func unregister(t *testing.T, pool *store.Pool, instance string) {
 // sortedIDs is ids in the order of the uuid type, which for lowercase uuid text is the text's order.
 func sortedIDs(ids ...string) []string {
 	return slices.Sorted(slices.Values(ids))
+}
+
+// openActivatedWithoutSeal returns a store with an empty registry whose rollout is activated, and
+// whose seal is off.
+func openActivatedWithoutSeal(t *testing.T) *store.Store {
+	t.Helper()
+	db := store.OpenLatestMigratedTestStore(t)
+	live, token := registerLive(t, db.Pool, 25), uuid.NewString()
+	if fenced, known := beginActivation(t, db.Pool, token); !fenced {
+		t.Fatalf("begin beside a live process at block schema 25 answers null (%v); want a fence", known)
+	}
+	if !finishActivation(t, db.Pool, token, []string{}) {
+		t.Fatal("finish with the fence token and the empty tracked set answers false; want true")
+	}
+	unregister(t, db.Pool, live)
+	if _, err := db.Pool.Exec(context.Background(), `alter table public.server_processes disable trigger server_processes_qualified_need_sealed_floor`); err != nil {
+		t.Fatalf("turn the seal off: %v", err)
+	}
+	return db
 }
 
 // beginActivation is public.begin_qualified_need_activation(token): whether it fenced, and the
@@ -780,37 +711,19 @@ func TestBeginFencesOnlyWithALiveReplicaAtBlockSchema25AndOneToken(t *testing.T)
 	requireActivation(t, pool, "another token's begin", token, false)
 }
 
-// TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt: a process at block schema 22 that
-// registered before migration 20261228190652_qualified_need_activation, which the migration's
-// snapshot tracks, and one at block schema 24 that registered after it, which its trigger tracks,
-// are both in begin's answer after the registry deleted their rows, as its prune does. A process at
-// block schema 25 that registered before the migration is not tracked. So the deployment must
-// certify the departure of an identity the registry no longer holds.
-//
-// Control: without the migration's snapshot insert the answer lacks the identity at block schema
-// 22; without the trigger's insert it lacks the one at 24.
+// TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt: the processes at block schema 22 and
+// 24 that registered stay tracked once the registry has deleted their rows, so begin returns both.
 func TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := openBeforeActivation(t)
-	pool := db.Pool
-	before := registerLive(t, pool, 22)
+	pool := store.OpenLatestMigratedTestStore(t).Pool
+	first, second := registerLive(t, pool, 22), registerLive(t, pool, 24)
 	registerLive(t, pool, 25)
-	if err := db.MigrateThrough(ctx, activationVersion); err != nil {
-		t.Fatalf("migrate through %d: %v", activationVersion, err)
-	}
-	if tracked, want := trackedInstances(t, pool), []string{before}; !slices.Equal(tracked, want) {
-		t.Fatalf("the migration tracks %v; want only the process at block schema 22 that registered before it, %v", tracked, want)
-	}
-	after := registerLive(t, pool, 24)
-	want := sortedIDs(before, after)
+	want := sortedIDs(first, second)
 	if tracked := trackedInstances(t, pool); !slices.Equal(tracked, want) {
-		t.Fatalf("after a process at block schema 24 registered, the store tracks %v; want %v", tracked, want)
+		t.Fatalf("with processes at block schema 22, 24 and 25 registered, the store tracks %v; want %v", tracked, want)
 	}
-	unregister(t, pool, before)
-	unregister(t, pool, after)
-
-	registerLive(t, pool, 25)
+	unregister(t, pool, first)
+	unregister(t, pool, second)
 	if fenced, known := beginActivation(t, pool, uuid.NewString()); !fenced || !slices.Equal(known, want) {
 		t.Fatalf("begin after the registry deleted both legacy rows answers fenced %t with %v; want fenced with %v", fenced, known, want)
 	}
@@ -1024,118 +937,4 @@ func TestTheFenceRefusesEveryRegistrationAndSchemaChangeBelowBlockSchema25(t *te
 		}
 		requireSealed(t, 22)
 	})
-}
-
-// TestTheActivationDownRefusesAFencedOrActivatedDatabase: the down file of migration
-// 20261228190652_qualified_need_activation, run as one script with its own begin and commit,
-// refuses a database whose rollout is fenced or activated with SQLSTATE 55000 and its message, and
-// changes nothing there. Once the fence is cancelled it runs: the activation tables, the four
-// functions, the seal's trigger and the migration's row are gone, the reader floor's trigger
-// stays, and the fleet read counts only the window again, true beside a live process at block
-// schema 25 and false once a live one at 22 registers.
-//
-// Control: with the down file's refusal removed, both refusals here fail.
-func TestTheActivationDownRefusesAFencedOrActivatedDatabase(t *testing.T) {
-	t.Parallel()
-	text, err := fs.ReadFile(store.Migrations(), fmt.Sprintf("migrations/%d_qualified_need_activation.down.sql", activationVersion))
-	if err != nil {
-		t.Fatalf("read the down file of %d: %v", activationVersion, err)
-	}
-	down := string(text)
-	const refusal = "qualified need activation is fenced or complete; retain the compatibility floor and roll back to a compatible image"
-
-	t.Run("fenced", func(t *testing.T) {
-		t.Parallel()
-		pool := store.OpenLatestMigratedTestStore(t).Pool
-		registerLive(t, pool, 25)
-		token := uuid.NewString()
-		if fenced, known := beginActivation(t, pool, token); !fenced {
-			t.Fatalf("begin beside a live process at block schema 25 answers null (%v); want a fence", known)
-		}
-		requirePgError(t, "the down file on a fenced rollout", runActivationDown(t, pool, down), pgerrcode.ObjectNotInPrerequisiteState, refusal)
-		requireActivationObjects(t, pool, "after the refused down", true)
-		requireActivation(t, pool, "after the refused down", token, false)
-
-		if !cancelActivation(t, pool, token) {
-			t.Fatal("cancel with the fence token answers false; want true")
-		}
-		if err := runActivationDown(t, pool, down); err != nil {
-			t.Fatalf("the down file once the fence was cancelled: %v", err)
-		}
-		requireActivationObjects(t, pool, "after the down", false)
-		window := processes.PruneAge.Seconds()
-		requireFleetRead(t, pool, "the window read beside a live process at block schema 25", window, true)
-		registerLive(t, pool, 22)
-		requireFleetRead(t, pool, "the window read beside a live process at block schema 22", window, false)
-	})
-	t.Run("activated", func(t *testing.T) {
-		t.Parallel()
-		pool := store.OpenLatestMigratedTestStore(t).Pool
-		registerLive(t, pool, 25)
-		token := uuid.NewString()
-		if fenced, known := beginActivation(t, pool, token); !fenced {
-			t.Fatalf("begin beside a live process at block schema 25 answers null (%v); want a fence", known)
-		}
-		if !finishActivation(t, pool, token, []string{}) {
-			t.Fatal("finish with the fence token and the empty tracked set answers false; want true")
-		}
-		requirePgError(t, "the down file on an activated rollout", runActivationDown(t, pool, down), pgerrcode.ObjectNotInPrerequisiteState, refusal)
-		requireActivationObjects(t, pool, "after the refused down", true)
-		requireActivation(t, pool, "after the refused down", token, true)
-	})
-}
-
-// runActivationDown runs down on one connection of pool as one simple-protocol query, so the
-// server stops at the first failed statement, and rolls back a transaction the failure left open.
-func runActivationDown(t *testing.T, pool *store.Pool, down string) error {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	_, ran := conn.Exec(ctx, down)
-	if conn.Conn().PgConn().TxStatus() != 'I' {
-		if _, err := conn.Exec(ctx, "rollback"); err != nil {
-			t.Fatalf("roll back the transaction the down file left open: %v", err)
-		}
-	}
-	return ran
-}
-
-// requireActivationObjects requires every object migration 20261228190652_qualified_need_activation
-// creates, and its schema_migrations row, present when present is true and absent otherwise, and
-// the reader floor's trigger present either way.
-func requireActivationObjects(t *testing.T, pool *store.Pool, step string, present bool) {
-	t.Helper()
-	trigger := func(name string) string {
-		return fmt.Sprintf(`select exists (select from pg_trigger where tgrelid = 'public.server_processes'::regclass and tgname = '%s')`, name)
-	}
-	objects := []struct {
-		name, query string
-		want        bool
-	}{
-		{"table qualified_need_activation", `select to_regclass('public.qualified_need_activation') is not null`, present},
-		{"table qualified_need_legacy_instances", `select to_regclass('public.qualified_need_legacy_instances') is not null`, present},
-		{"function qualified_need_track_legacy_instance()", `select to_regprocedure('public.qualified_need_track_legacy_instance()') is not null`, present},
-		{"function begin_qualified_need_activation(uuid)", `select to_regprocedure('public.begin_qualified_need_activation(uuid)') is not null`, present},
-		{"function finish_qualified_need_activation(uuid, uuid[])", `select to_regprocedure('public.finish_qualified_need_activation(uuid, uuid[])') is not null`, present},
-		{"function cancel_qualified_need_activation(uuid)", `select to_regprocedure('public.cancel_qualified_need_activation(uuid)') is not null`, present},
-		{"trigger server_processes_qualified_need_sealed_floor", trigger("server_processes_qualified_need_sealed_floor"), present},
-		{fmt.Sprintf("schema_migrations row %d", activationVersion), fmt.Sprintf(`select exists (select from schema_migrations where version = %d)`, activationVersion), present},
-		{"trigger server_processes_qualified_need_reader_floor", trigger("server_processes_qualified_need_reader_floor"), true},
-	}
-	for _, object := range objects {
-		var held bool
-		if err := pool.QueryRow(context.Background(), object.query).Scan(&held); err != nil {
-			t.Fatalf("%s: read whether the database holds %s: %v", step, object.name, err)
-		}
-		if held != object.want {
-			t.Errorf("%s: the database holds %s: %t; want %t", step, object.name, held, object.want)
-		}
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
 }

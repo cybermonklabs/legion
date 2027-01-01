@@ -44,6 +44,9 @@ type TaskGitHubReadinessWake struct {
 
 const CheckoutMismatch = "checkout_mismatch"
 
+// RepositoryCorrected records the end of a launch's authority when its issue changes repository.
+const RepositoryCorrected = "repository_corrected"
+
 type Facts struct {
 	Summary      string             `json:"summary" required:"true"`
 	Verdict      string             `json:"verdict,omitempty"`
@@ -110,10 +113,17 @@ type SavedTaskText struct {
 	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
-// TaskTextRead is the answer to the worker that a launch is bound to.
-type TaskTextRead struct {
-	Text   string    `json:"text"`
-	ReadAt time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
+// AgentTask is the task that a session's worker is to do now, with the identity that its report and its
+// wait name. ReadAt is the time of the first read.
+type AgentTask struct {
+	Issue     string    `json:"issue"`
+	TaskKey   string    `json:"task_key"`
+	Attempt   string    `json:"attempt" description:"The run of the task, a UUID. It is the run in the path of the report."`
+	Launch    uint64    `json:"launch" minimum:"1" description:"The number of this start of the worker in the attempt."`
+	BindingID string    `json:"binding_id"`
+	TeamRun   string    `json:"team_run" description:"The run of the team that took the task, a UUID. The team can be one of another project."`
+	Text      string    `json:"text"`
+	ReadAt    time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
 type Placement struct {
@@ -230,6 +240,10 @@ type Receipt struct {
 	HandoffVersion int    `json:"handoff_version,omitempty"`
 	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
+	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
+	// ReceivedAt is nil where Dispatch sends no time: json decodes a missing key to nil, and
+	// omitempty encodes nil as no key, so a reader never takes a zero time for a receipt time.
+	ReceivedAt *time.Time `json:"received_at,omitempty" description:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time."`
 	Facts
 }
 
@@ -239,7 +253,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	Retired bool     `json:"retired,omitempty"`
 }
 

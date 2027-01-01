@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "apiform",
     srcs = [
+        "routing_names.go",
         "session.go",
         "times.go",
         "unchanged.go",
@@ -14,6 +15,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "@com_github_google_uuid//:uuid",
     ],

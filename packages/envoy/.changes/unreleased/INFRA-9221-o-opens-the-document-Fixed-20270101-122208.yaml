@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Dispatch's Inbox, `o` on a decision, on a comment on a quote or on an approval of a
+  document opens that document at the item again, also for a reader who never chose a
+  Conversation page; before, it opened the item's thread on the Threads tab. A link to the item,
+  or its address pasted, still opens its thread. An item taller than the window now opens at
+  its start, not in its middle.
+time: 2027-01-01T12:22:08Z
+custom:
+  Issue: INFRA-9221

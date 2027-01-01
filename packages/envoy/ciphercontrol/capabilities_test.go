@@ -1,6 +1,7 @@
 package ciphercontrol_test
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -10,13 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/ciphercontrol"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-// brokerTransport answers each call in memory, since a synctest bubble's clock stands still while a
-// goroutine waits on a socket.
-type brokerTransport func(*http.Request) (*http.Response, error)
-
-func (answer brokerTransport) RoundTrip(r *http.Request) (*http.Response, error) { return answer(r) }
 
 func TestCapabilitiesAreReadOnceEveryFiveSecondsAndOutliveAnOutage(t *testing.T) {
 	const deviceOnly = `{"grant_types_supported":["urn:ietf:params:oauth:grant-type:device_code"],"scopes_supported":["agent-secrets"]}`
@@ -24,10 +20,15 @@ func TestCapabilitiesAreReadOnceEveryFiveSecondsAndOutliveAnOutage(t *testing.T)
 	synctest.Test(t, func(t *testing.T) {
 		var reads atomic.Int32
 		status, body := http.StatusOK, deviceOnly
-		approver := ciphercontrol.NewApprover("http://broker.example", token("account-token"), &http.Client{Transport: brokerTransport(func(r *http.Request) (*http.Response, error) {
+		noToken := func() (string, error) { return "", errors.New("the token file is empty") }
+		// Answered in memory: a synctest bubble's clock stands still while a goroutine waits on a socket.
+		approver := ciphercontrol.NewApprover("http://broker.example", noToken, &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			reads.Add(1)
 			if r.URL.Path != "/.well-known/oauth-authorization-server" {
 				t.Errorf("Capabilities read %s", r.URL.Path)
+			}
+			if got := r.Header.Get("Authorization"); got != "" {
+				t.Errorf("the public metadata page was asked for with Authorization %q, want none", got)
 			}
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}}, nil
 		})})

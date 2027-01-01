@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -144,16 +145,21 @@ func FollowerSessionOf(sent string, follows bool) (string, error) {
 	if follows && !native.ValidSubjectToken(session) {
 		return "", apicode.Refuse(apicode.FollowerInput, "follower session id must be one literal notification address token")
 	}
+	if follows && !graphstore.AddressFits(session) {
+		return "", apicode.Refuse(apicode.FollowerInput,
+			"follower session id is %d bytes, past the %d bytes the id of a follower may hold",
+			len(session), graphstore.MaxAddressBytes)
+	}
 	return session, nil
 }
 
 func (h *Routes) writeFollower(w http.ResponseWriter, r *http.Request, who model.Actor, follow asking.Follow, read asking.ReadBack) bool {
-	events, err := h.Asks.Follow(r.Context(), follow, who, read)
+	events, committed, err := h.Asks.Follow(r.Context(), follow, who, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return false
 	}
-	h.Kit.Wrote(r.Context(), follow.AskID, nil, events...)
+	h.Kit.Wrote(r.Context(), follow.AskID, nil, committed, events...)
 	return true
 }
 

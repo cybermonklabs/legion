@@ -41,28 +41,19 @@
     },
     "route": null,
     "title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolor sit amet ",
-    "labels": [
-      "lorem ip"
-    ],
+    "labels": ["lorem ip"],
     "number": 2093,
     "parent": "ACME-2",
     "status": "needs_review",
-    "changed": [
-      "blocked_by"
-    ],
+    "changed": ["blocked_by"],
     "project": "ACME",
     "advances": [],
     "assignee": "alice@example.com",
     "last_seq": 19,
     "priority": null,
-    "ancestors": [
-      "ACME-2",
-      "ACME-3"
-    ],
+    "ancestors": ["ACME-2", "ACME-3"],
     "closed_at": null,
-    "blocked_by": [
-      "ACME-4"
-    ],
+    "blocked_by": ["ACME-4"],
     "components": {
       "ids": [],
       "mode": "inherit",

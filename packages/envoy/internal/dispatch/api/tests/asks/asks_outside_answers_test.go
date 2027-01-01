@@ -30,8 +30,7 @@ func requireOutsideWinner(t *testing.T, answers []*httptest.ResponseRecorder, lo
 	if answers[0].Code != http.StatusOK {
 		t.Fatalf("the first answer: status=%d body=%s, want 200", answers[0].Code, answers[0].Body.String())
 	}
-	requireAgreementRefusal(t, "the second answer, on "+loser, answers[1], http.StatusConflict,
-		map[string]string{"v1": "ASK_CLOSED", "v2": "ASK_ANSWERED"}[loser])
+	apitest.RequireRefused(t, answers[1], http.StatusConflict, map[string]string{"v1": "ASK_CLOSED", "v2": "ASK_ANSWERED"}[loser])
 }
 
 func TestOfTwoAnswersSentAtOnceTheFirstStandsAndTheOtherIsRefused(t *testing.T) {
@@ -200,7 +199,7 @@ func TestAnAnswerQueuedBehindASaveThatRewordsItsQuestionIsRefused(t *testing.T) 
 			answers := rig.queue(t, issue.Key, outsideWriter{settles: issue.Spec},
 				outsideWriter{backend: backend, send: outsideAnswer(t, version, "alice", ask, map[string]any{"text": "West it is."})})
 
-			requireAgreementRefusal(t, "the answer to the old words", answers[1], http.StatusConflict, "ASK_EDITED")
+			apitest.RequireRefused(t, answers[1], http.StatusConflict, "ASK_EDITED")
 			rig.Settle(t, issue.Spec)
 			if read := outsideAskAt(t, rig.handler, ask); read.State != "open" || read.Question != "Which way back?" || read.Answer != nil {
 				t.Errorf("the refused answer leaves %s, want the open question in its new words", apitest.AsJSON(t, read))

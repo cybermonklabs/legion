@@ -132,3 +132,11 @@ func (b *Broker) Decisions() []Decision {
 	defer b.mu.Unlock()
 	return slices.Clone(b.decisions)
 }
+
+// Losses is what the broker was told of and answered 204 for, oldest first. A loss told twice is in it
+// twice. The broker ends tokens for a loss, and a Broker ends none: RevokeToken does.
+func (b *Broker) Losses() []cipherwire.AccessLoss {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.losses)
+}

@@ -4,30 +4,15 @@ import (
 	"log/slog"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
-		for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
-			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
-			if boot.SearchHedgeAfter != want {
-				t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: SearchHedgeAfter = %s, want %s", value, boot.SearchHedgeAfter, want)
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchHedgeAfter != want {
-				t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: the router is handed SearchHedgeAfter = %s, want %s", value, options.SearchHedgeAfter, want)
-			}
-		}
-		for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
-			refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
-				`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
-		}
-	},
 	"DISPATCH_MEANING_VECTOR_ARMS": func(t *testing.T) {
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value})
@@ -43,7 +28,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_MEANING_SLOTS": func(t *testing.T) {
-		for value, want := range map[string]int{"": 0, " ": 0, "2": 2, " 8 ": 8} {
+		for value, want := range map[string]int{"": 0, " ": 0, "2": 2, " 7 ": 7} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value})
 			if boot.MeaningSlots != want {
 				t.Errorf("DISPATCH_MEANING_SLOTS=%q: MeaningSlots = %d, want %d", value, boot.MeaningSlots, want)
@@ -80,34 +65,55 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value}, `DISPATCH_SEARCH_ADDED_ISSUES="`+value+`" (expected on or off)`)
 		}
 	},
+	"DISPATCH_SEARCH_KEYWORD_LIST": func(t *testing.T) {
+		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value})
+			if boot.SearchOneKeywordList != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: SearchOneKeywordList = %v, want %v", value, boot.SearchOneKeywordList, one)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchOneKeywordList != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: the router is handed SearchOneKeywordList = %v, want %v", value, options.SearchOneKeywordList, one)
+			}
+		}
+		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value}, `DISPATCH_SEARCH_KEYWORD_LIST="`+value+`" (expected one or kinds)`)
+		}
+	},
+	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": func(t *testing.T) {
+		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value})
+			if boot.SearchOneListRestricted != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=%q: SearchOneListRestricted = %v, want %v", value, boot.SearchOneListRestricted, one)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchOneListRestricted != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=%q: the router is handed SearchOneListRestricted = %v, want %v", value, options.SearchOneListRestricted, one)
+			}
+		}
+		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
+		}
+	},
+	"DISPATCH_SEARCH_KEYWORD_MEAN": func(t *testing.T) {
+		for value, live := range map[string]bool{"": false, "index": false, "live": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchLiveMean != live || options.SearchLiveMean != live {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_MEAN=%q: SearchLiveMean = %v, and the router is handed %v, want %v", value, boot.SearchLiveMean, options.SearchLiveMean, live)
+			}
+		}
+		for _, value := range []string{"Live", " live", "on", "one"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_MEAN": value}, `DISPATCH_SEARCH_KEYWORD_MEAN="`+value+`" (expected index or live)`)
+		}
+	},
 })
 
-// The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both
-// (errHedgeBesideTheArms): with the arms on, a search already runs its keyword read beside its
-// vector arms on a second connection, and the hedge's keyword read would take a third. The controls
-// are each setting alone, and the hedge beside the arms off, each of which boots.
-func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
-	t.Parallel()
-	refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": "9s", "DISPATCH_MEANING_VECTOR_ARMS": "on"},
-		"DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set")
-	for _, overrides := range []map[string]string{
-		{"DISPATCH_SEARCH_HEDGE_AFTER": "9s"},
-		{"DISPATCH_MEANING_VECTOR_ARMS": "on"},
-		{"DISPATCH_SEARCH_HEDGE_AFTER": "9s", "DISPATCH_MEANING_VECTOR_ARMS": "off"},
-	} {
-		if _, err := resolveBootConfig(bootEnvironment(overrides)); err != nil {
-			t.Errorf("control: resolveBootConfig(%v) refused the boot: %v, want it to boot", overrides, err)
-		}
-	}
-}
-
-func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
+func TestTheBootHoldsTheMeaningSlotsToTheSystemPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / core.MeaningSlotConnections
+	const besideTheSystemPool = store.IndexBuildConnections + 4
+	fits := (defaultSharedPoolSize - besideTheSystemPool) / searchkit.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
-	enough := (fits+1)*core.MeaningSlotConnections + store.IndexBuildConnections
-	defaults := core.DefaultMeaningSlots*core.MeaningSlotConnections + store.IndexBuildConnections
+	enough := (fits+1)*searchkit.MeaningSlotConnections + besideTheSystemPool
+	defaults := core.DefaultMeaningSlots*searchkit.MeaningSlotConnections + besideTheSystemPool
 	for _, row := range []struct {
 		name            string
 		env             map[string]string
@@ -142,13 +148,13 @@ func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 }
 
 // TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet: with neither setting given, no role set
-// is refused or warned. The most slots the boot then accepts is a fifth of the shared pool the
-// process opens, 48 connections, or 42 where the roles include worker.
+// is refused or warned. The most slots the boot then accepts is a fifth of the system pool the
+// process opens, 44 connections, or 38 where the roles include worker.
 func TestTheDefaultMeaningSlotsFitTheDefaultPoolOfEveryRoleSet(t *testing.T) {
 	t.Parallel()
 	const slots, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_ROLES"
 	for set, most := range map[string]int{
-		"api": 9, "api,rooms": 9, "api,worker": 8, "all": 8, "rooms": 0, "worker": 0, "rooms,worker": 0,
+		"api": 8, "api,rooms": 8, "api,worker": 7, "all": 7, "rooms": 0, "worker": 0, "rooms,worker": 0,
 	} {
 		t.Run(set, func(t *testing.T) {
 			t.Parallel()

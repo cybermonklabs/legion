@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -301,6 +302,10 @@ func shape(name string, value any) string {
 const (
 	unknownRecord = "0000000000000000000000000000000000000000000000000000000000000000"
 	unknownUUID   = "00000000-0000-4000-8000-000000000000"
+
+	accessLosses = "/v1/access-losses"
+	oneLoss      = `{"losses":[{"id":"` + unknownUUID + `","person":"loser-4@example.com","project":"LOST","recorded_at":"2026-09-27T00:00:00Z"}]}`
+	mostBytes    = 1 << 20
 )
 
 func decision(approver, code string, scopes ...string) cipherwire.DecideRequest {
@@ -331,14 +336,21 @@ func lookUp(t *testing.T, b half, code string, browser bool) reply {
 	return said[cipherwire.RecordResponse](t)(b.base().approver().MachineLookup(t.Context(), cipherwire.MachineLookupRequest{Code: code}, browser))
 }
 
-func inbox(t *testing.T, b half, approver string, page ciphercontrol.Page) reply {
+func inbox(t *testing.T, b half, approver string) reply {
 	t.Helper()
-	return said[cipherwire.PendingResponse](t)(b.base().approver().Pending(t.Context(), approver, page))
+	return said[cipherwire.PendingResponse](t)(b.base().approver().Pending(t.Context(), approver))
 }
 
-func count(t *testing.T, b half, approver string) reply {
+func count(t *testing.T, b half, approver, state string) reply {
 	t.Helper()
-	return said[cipherwire.PendingCountResponse](t)(b.base().approver().PendingCount(t.Context(), approver))
+	return said[cipherwire.PendingCountResponse](t)(b.base().approver().PendingCount(t.Context(), approver, state))
+}
+
+// counted is how many requests a count answered.
+func (r reply) counted() float64 {
+	members, _ := r.body.(map[string]any)
+	pending, _ := members["pending"].(float64)
+	return pending
 }
 
 func machineLogins(t *testing.T, b half, approver string) reply {
@@ -371,6 +383,27 @@ func revokeSignIn(t *testing.T, b half, signInID, person string) reply {
 	return said[cipherwire.PersonSignInRevokedResponse](t)(b.base().approver().RevokeSignIn(t.Context(), signInID, person))
 }
 
+func loss(person, project string) cipherwire.AccessLoss {
+	return cipherwire.AccessLoss{ID: uuid.NewString(), Person: person, Project: project, RecordedAt: time.Now()}
+}
+
+func manyLosses(count int) []cipherwire.AccessLoss {
+	many := make([]cipherwire.AccessLoss, count)
+	for i := range many {
+		many[i] = loss("loser-3@example.com", "LOST")
+	}
+	return many
+}
+
+func tell(t *testing.T, b half, losses ...cipherwire.AccessLoss) reply {
+	t.Helper()
+	encoded, err := json.Marshal(cipherwire.AccessLosses{Losses: losses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.base().post(t, accessLosses, string(encoded))
+}
+
 func workerTrade(t *testing.T, b half) url.Values {
 	t.Helper()
 	return ciphertest.PodExchangeForm(b.workerToken(t), "")
@@ -385,25 +418,32 @@ func with(form url.Values, name string, values ...string) url.Values {
 	return form
 }
 
-// pagesOf reads approver's Inbox a page at a time and says how the pages compare with the whole list.
-func pagesOf(t *testing.T, b half, approver string, limit int) reply {
+// readPages reads approver's pages to the last one: the record ids in the order read, and how many of
+// them each page holds.
+func readPages(t *testing.T, b half, approver string, page ciphercontrol.PendingPage) (ids []string, sizes []any) {
 	t.Helper()
-	whole := inbox(t, b, approver, ciphercontrol.Page{})
-	var sizes []any
-	var paged []string
-	for after := ""; ; {
-		page := inbox(t, b, approver, ciphercontrol.Page{Limit: limit, After: after})
-		ids := page.ids("pending", "record_id")
-		sizes, paged = append(sizes, float64(len(ids))), append(paged, ids...)
-		if after = page.member("next_after"); after == "" {
-			return reply{status: page.status, body: map[string]any{
-				"pages": sizes, "as_the_whole_list": slices.Equal(paged, whole.ids("pending", "record_id")),
-			}}
+	for range 100 {
+		answered := said[cipherwire.PendingPageResponse](t)(b.base().approver().PendingPage(t.Context(), approver, page))
+		if answered.status != http.StatusOK {
+			t.Fatalf("the page %+v answered %s", page, answered)
 		}
-		if len(sizes) > 100 {
-			t.Fatal("the pages never end")
+		listed := answered.ids("pending", "record_id")
+		ids, sizes = append(ids, listed...), append(sizes, float64(len(listed)))
+		if page.After = answered.member("next_after"); page.After == "" {
+			return ids, sizes
 		}
 	}
+	t.Fatal("the pages never end")
+	return nil, nil
+}
+
+// pagesOf says how approver's pages of limit compare with the whole list.
+func pagesOf(t *testing.T, b half, approver string, limit int) reply {
+	t.Helper()
+	ids, sizes := readPages(t, b, approver, ciphercontrol.PendingPage{Limit: limit})
+	return reply{status: http.StatusOK, body: map[string]any{
+		"pages": sizes, "as_the_whole_list": slices.Equal(ids, inbox(t, b, approver).ids("pending", "record_id")),
+	}}
 }
 
 const (
@@ -423,11 +463,11 @@ var conformance = []struct {
 	}},
 
 	{"pending: an empty Inbox", "200 {pending:[]}", func(t *testing.T, b half) reply {
-		return inbox(t, b, "nobody@example.com", ciphercontrol.Page{})
+		return inbox(t, b, "nobody@example.com")
 	}},
 	{"pending: a machine login", "200 {pending:[" + loginRow + "]}", func(t *testing.T, b half) reply {
 		b.login(t, "ada-1@example.com")
-		return inbox(t, b, "ADA-1@example.com ", ciphercontrol.Page{})
+		return inbox(t, b, "ADA-1@example.com ")
 	}},
 	{"pending: a secret request", "200 {pending:[" + fmt.Sprintf(secretRow, "pending") + "]}", func(t *testing.T, b half) reply {
 		return inboxRow(t, b, b.secret(t, false))
@@ -450,7 +490,7 @@ var conformance = []struct {
 		}
 		return pagesOf(t, b, "ada-2@example.com", 2)
 	}},
-	{"pending: the last page of both states is full of pending rows", "200 {as_the_whole_list:true pages:[2 2 0]}", func(t *testing.T, b half) reply {
+	{"pending: the last page of both states is full", "200 {as_the_whole_list:true pages:[2 2]}", func(t *testing.T, b half) reply {
 		for range 4 {
 			b.login(t, "ada-3@example.com")
 		}
@@ -465,18 +505,29 @@ var conformance = []struct {
 		second := b.base().get(t, page+"&after="+url.QueryEscape(first))
 		return reply{status: second.status, body: map[string]any{"next": []any{first != "", second.member("next_after") != ""}}}
 	}},
-	{"pending: expired rows are last, a page at a time", "200 {as_the_whole_list:true states:[pending expired]}", func(t *testing.T, b half) reply {
+	{"pending: the whole list has the expired rows last", "200 {states:[pending expired]}", func(t *testing.T, b half) reply {
 		b.secret(t, true)
 		b.secret(t, false)
 		b.secret(t, true)
-		pages := pagesOf(t, b, owner, 1).body.(map[string]any)
-		delete(pages, "pages")
 		var states []any
-		for _, state := range slices.Compact(inbox(t, b, owner, ciphercontrol.Page{}).ids("pending", "state")) {
+		for _, state := range slices.Compact(inbox(t, b, owner).ids("pending", "state")) {
 			states = append(states, state)
 		}
-		pages["states"] = states
-		return reply{status: http.StatusOK, body: pages}
+		return reply{status: http.StatusOK, body: map[string]any{"states": states}}
+	}},
+	{"pending: the pages of both states are in one order", "200 {newest_first:true oldest_first:true}", func(t *testing.T, b half) reply {
+		first, second, third := b.secret(t, true), b.secret(t, false), b.secret(t, true)
+		newest, _ := readPages(t, b, owner, ciphercontrol.PendingPage{Limit: 1})
+		oldest, _ := readPages(t, b, owner, ciphercontrol.PendingPage{OldestFirst: true, Limit: 2})
+		return reply{status: http.StatusOK, body: map[string]any{
+			"newest_first": slices.Equal(newest[:min(3, len(newest))], []string{third, second, first}),
+			"oldest_first": slices.Equal(oldest[max(0, len(oldest)-3):], []string{first, second, third}),
+		}}
+	}},
+	{"pending: the pages of one state, oldest first", "200 {expired:true}", func(t *testing.T, b half) reply {
+		first, _, third := b.secret(t, true), b.secret(t, false), b.secret(t, true)
+		ids, _ := readPages(t, b, owner, ciphercontrol.PendingPage{State: "expired", OldestFirst: true, Limit: 1})
+		return reply{status: http.StatusOK, body: map[string]any{"expired": slices.Equal(ids[max(0, len(ids)-2):], []string{first, third})}}
 	}},
 	{"pending: with no state asked for, newest first", "200 {the_expired_one_is_first:true}", func(t *testing.T, b half) reply {
 		live, late := b.secret(t, false), b.secret(t, true)
@@ -508,32 +559,49 @@ var conformance = []struct {
 	{"pending: a place that no page named", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
 		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&limit=2&after=e30")
 	}},
+	{"pending: an empty place", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
+		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&limit=2&after=")
+	}},
+	{"pending: an order with no limit", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
+		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&sort=requested_at")
+	}},
+	{"pending: an order there is none of", "400 PAGE_INVALID", func(t *testing.T, b half) reply {
+		return b.base().get(t, "/v1/pending?approver=ada@example.com&state=pending&limit=2&sort=-requested_at")
+	}},
 
-	{"count: two machine logins", "200 {oldest_is_the_first:true pending:2}", func(t *testing.T, b half) reply {
-		first := b.login(t, "ada-4@example.com")
+	{"count: two machine logins", "200 {pending:2}", func(t *testing.T, b half) reply {
 		b.login(t, "ada-4@example.com")
-		counted := count(t, b, "ada-4@example.com")
-		oldest := b.base().get(t, "/v1/pending?approver=ada-4@example.com").only(first.recordID).ids("pending", "requested_at")
-		return reply{status: counted.status, body: map[string]any{
-			"pending": counted.body.(map[string]any)["pending"], "oldest_is_the_first": len(oldest) == 1 && counted.member("oldest_requested_at") == oldest[0],
-		}}
+		b.login(t, "ada-4@example.com")
+		return count(t, b, "ada-4@example.com", "pending")
 	}},
 	{"count: none", "200 {pending:0}", func(t *testing.T, b half) reply {
-		return count(t, b, "ada-none@example.com")
+		return count(t, b, "ada-none@example.com", "")
 	}},
-	{"count: an expired row is listed and not counted", "200 {listed:1 pending:0}", func(t *testing.T, b half) reply {
-		listed := func() int { return len(inbox(t, b, owner, ciphercontrol.Page{}).ids("pending", "record_id")) }
-		countedBefore, listedBefore := count(t, b, owner), listed()
-		b.secret(t, true)
-		counted := count(t, b, owner)
-		more := func(after, before any) any {
-			one, _ := after.(map[string]any)["pending"].(float64)
-			other, _ := before.(map[string]any)["pending"].(float64)
-			return one - other
+	{"count: pending rows, expired rows, both, and with no state asked for", "200 {pending:[1 2 3 1]}", func(t *testing.T, b half) reply {
+		counts := func() [4]float64 {
+			return [...]float64{
+				count(t, b, owner, "pending").counted(), count(t, b, owner, "expired").counted(), count(t, b, owner, "").counted(),
+				b.base().get(t, "/v1/pending/count?approver="+owner).counted(),
+			}
 		}
-		return reply{status: counted.status, body: map[string]any{
-			"pending": more(counted.body, countedBefore.body), "listed": float64(listed() - listedBefore),
-		}}
+		before := counts()
+		b.secret(t, true)
+		b.secret(t, false)
+		b.secret(t, true)
+		var more []any
+		for i, after := range counts() {
+			more = append(more, after-before[i])
+		}
+		return reply{status: http.StatusOK, body: map[string]any{"pending": more}}
+	}},
+	{"count: a dismissed request is not counted", "200 {pending:-1}", func(t *testing.T, b half) reply {
+		id := b.secret(t, true)
+		before := count(t, b, owner, "expired").counted()
+		dismiss(t, b, id, owner)
+		return reply{status: http.StatusOK, body: map[string]any{"pending": count(t, b, owner, "expired").counted() - before}}
+	}},
+	{"count: a state there is none of", "400 STATE_INPUT", func(t *testing.T, b half) reply {
+		return b.base().get(t, "/v1/pending/count?approver=ada@example.com&state=granted")
 	}},
 	{"count: no approver", "400 APPROVER_REQUIRED", func(t *testing.T, b half) reply {
 		return b.base().get(t, "/v1/pending/count")
@@ -624,7 +692,7 @@ var conformance = []struct {
 	{"approve: an approved login leaves the Inbox", "200 {pending:[]}", func(t *testing.T, b half) reply {
 		login := b.login(t, "ada-21@example.com")
 		approve(t, b, login.recordID, decision("ada-21@example.com", login.code), false)
-		return inbox(t, b, "ada-21@example.com", ciphercontrol.Page{})
+		return inbox(t, b, "ada-21@example.com")
 	}},
 	{"deny: a machine login", "200 {state:denied}", func(t *testing.T, b half) reply {
 		login := b.login(t, "ada-22@example.com")
@@ -882,6 +950,49 @@ var conformance = []struct {
 		return revokeSignIn(t, b, unknownUUID, "")
 	}},
 
+	{"losses: a person's in a project, a limited person's and a project's", "204 null", func(t *testing.T, b half) reply {
+		limited := loss("loser-1@example.com", "")
+		limited.Limited = true
+		return tell(t, b, loss("loser-1@example.com", "LOST"), limited, loss("", "LOST"))
+	}},
+	{"losses: told a second time", "204 null", func(t *testing.T, b half) reply {
+		one := loss("loser-2@example.com", "LOST")
+		tell(t, b, one)
+		return tell(t, b, one)
+	}},
+	{"losses: one that names nobody, under an id that is no UUID", "204 null", func(t *testing.T, b half) reply {
+		odd := loss("", "")
+		odd.ID = "odd"
+		return tell(t, b, odd)
+	}},
+	{"losses: the most that one request tells", "204 null", func(t *testing.T, b half) reply {
+		return tell(t, b, manyLosses(cipherwire.MaxAccessLosses)...)
+	}},
+	{"losses: one more than the most", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return tell(t, b, manyLosses(cipherwire.MaxAccessLosses+1)...)
+	}},
+	{"losses: none", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return tell(t, b)
+	}},
+	{"losses: a member that no loss has", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, `{"losses":[{"team":"LOST"}]}`)
+	}},
+	{"losses: a body that is a list", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, `[]`)
+	}},
+	{"losses: two bodies", "400 INVALID_LOSSES", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, oneLoss+oneLoss)
+	}},
+	{"losses: a body of the most bytes", "204 null", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, oneLoss+strings.Repeat(" ", mostBytes-len(oneLoss)))
+	}},
+	{"losses: a body of one byte more", "413 REQUEST_TOO_LARGE", func(t *testing.T, b half) reply {
+		return b.base().post(t, accessLosses, oneLoss+strings.Repeat(" ", mostBytes+1-len(oneLoss)))
+	}},
+	{"losses: no bearer", "401 ACCOUNT_TOKEN_INVALID", func(t *testing.T, b half) reply {
+		return server{url: b.base().url}.post(t, accessLosses, oneLoss)
+	}},
+
 	{"metadata", "200 {device_authorization_endpoint:string dpop_signing_alg_values_supported:[ES256] " +
 		"grant_types_supported:[urn:ietf:params:oauth:grant-type:device_code refresh_token urn:ietf:params:oauth:grant-type:token-exchange] " +
 		"introspection_endpoint:string issuer:string response_types_supported:[] revocation_endpoint:string scopes_supported:[machine dispatch] " +
@@ -1057,7 +1168,7 @@ const (
 
 func inboxRow(t *testing.T, b half, recordID string) reply {
 	t.Helper()
-	return inbox(t, b, owner, ciphercontrol.Page{}).only(recordID)
+	return inbox(t, b, owner).only(recordID)
 }
 
 func approvedLogin(t *testing.T, b half, person string) (credentialID string) {

@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 
 import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import { api } from "./client";
+import { backgroundRead, readingAs } from "./read-purpose";
 
 export const githubAccountQuery = (principalKey: string | undefined) =>
   queryOptions({
@@ -36,7 +37,9 @@ export function useGitHubAccountSharing(
       const known = current.current;
       if (known === undefined || data.partition === accountPartition(known)) return;
       invalidateGitHubSnippets();
-      void queryClient.invalidateQueries({ queryKey: githubAccountQuery(principalKey).queryKey });
+      void readingAs(backgroundRead(), () =>
+        queryClient.invalidateQueries({ queryKey: githubAccountQuery(principalKey).queryKey })
+      );
     };
     return () => {
       channel.current = undefined;

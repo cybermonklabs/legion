@@ -19,6 +19,7 @@ go_test(
     name = "ciphercontrol_test",
     size = "small",
     srcs = [
+        "access_losses_test.go",
         "approver_test.go",
         "capabilities_test.go",
         "refusal_log_fields_test.go",
@@ -26,5 +27,6 @@ go_test(
     deps = [
         ":ciphercontrol",
         "//packages/envoy/cipherwire",
+        "//packages/envoy/roundtrip",
     ],
 )

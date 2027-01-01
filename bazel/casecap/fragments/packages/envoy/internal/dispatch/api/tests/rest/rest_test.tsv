@@ -49,7 +49,7 @@
 ["TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted"]	300
 ["TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine"]	300
 ["TestALateIndexPublishesTheMentionsNoReadCouldHaveListed"]	300
-["TestALateIndexThatLeavesNoMentionUnpublishedAppendsNoEvent"]	300
+["TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone"]	300
 ["TestALensOnARemovedBlockOrARetiredDocumentNamesItsParent"]	300
 ["TestAListInsertedAfterAListTheSameEditDeletesIsKept"]	300
 ["TestAListOfAnOwnerNoRowHoldsKeepsNothing"]	300
@@ -120,7 +120,6 @@
 ["TestASnippetLinkAtASHA256CommitNamesItsCommit"]	300
 ["TestASnoozeIsInTheFutureByTheDatabasesClock"]	300
 ["TestASocketOpenReadsTheIssueAndTheCallerOnce"]	300
-["TestASpecOfFrontMatterAndTheMostHeadingsIsTaken"]	300
 ["TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn"]	300
 ["TestATreesRequestAndOneWithoutNeverShareAListETag"]	300
 ["TestAVersionsBlocksCarryATasksWorkspace"]	300
@@ -155,7 +154,6 @@
 ["TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent"]	300
 ["TestAnUnauthenticatedReplaceCarryingAForeignMemberIsRefusedForItsIdentity"]	300
 ["TestAnUnchangedListAnswersNotModifiedToItsOwnETag"]	300
-["TestAnUnguardedReplacementIsCountedApartFromARepair"]	300
 ["TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk"]	300
 ["TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute"]	300
 ["TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry"]	300
@@ -164,7 +162,6 @@
 ["TestApprovalRequestSaysWhenTheSpecMarksNoRequirements"]	300
 ["TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold"]	300
 ["TestAskEventQueriesAvoidSequentialEventsScan"]	300
-["TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes"]	300
 ["TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding"]	300
 ["TestCheckRepositoryApplicabilityRoundTrips"]	300
 ["TestClosureBoundHitReadsTheBound"]	300
@@ -203,7 +200,6 @@
 ["TestMyAnswersFiltersByThroughToken"]	300
 ["TestMyAnswersFiltersByTime"]	300
 ["TestMyAnswersFiltersIncludeReplies"]	300
-["TestMyAnswersUnfilteredUnchanged"]	300
 ["TestNearCopyNotMadeReasonReadsATimeoutAndALeftCallerAsTheBound"]	300
 ["TestNoEventOutrunsItsNode"]	300
 ["TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount"]	300
@@ -225,8 +221,6 @@
 ["TestTheDefinitionsRoutesServeNoOtherPerson"]	300
 ["TestTheHistoricalApprovalReadKeepsItsAnswer"]	300
 ["TestTheHistoricalApprovalReadReadsOnlyMatchingAsks"]	300
-["TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain"]	300
-["TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree"]	300
 ["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300
 ["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300
 ["TestTheNewTypesAreWrittenWithTheirNodesInOneWrite"]	300
@@ -236,6 +230,7 @@
 ["TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID"]	300
 ["TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved"]	300
 ["TestTheRewriteEventsAreQuietAndReachNoSession"]	300
+["TestTheSchemaRoutesServeTheInstalledSchemaAndTheLensCatalogue"]	300
 ["TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey"]	300
 ["TestTheStoreHoldsNodesAndAppendedTuples"]	300
 ["TestTheTestModelHeaderIsRefusedWithoutTheTestHooks"]	300

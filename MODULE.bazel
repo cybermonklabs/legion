@@ -159,10 +159,6 @@ baseline_history_repository(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
-go_deps.module(
-    path = "go.ate.dev/substrate",
-    version = "v0.0.0-20261222091443-ef10c1dfc027",
-)
 go_deps.archive_override(
     patch_strip = 1,
     patches = ["//patches:substrate-fork-sources.patch"],
@@ -170,11 +166,6 @@ go_deps.archive_override(
     sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
     strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
     urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
-)
-go_deps.module(
-    path = "github.com/spiffe/go-spiffe/v2",
-    sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
-    version = "v2.8.1",
 )
 
 go_deps.gazelle_override(
@@ -244,6 +235,8 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_service_kms",
     "com_github_aws_aws_sdk_go_v2_service_s3",
     "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+    "com_github_aws_aws_sdk_go_v2_service_sns",
+    "com_github_aws_aws_sdk_go_v2_service_sqs",
     "com_github_aws_aws_sdk_go_v2_service_sso",
     "com_github_aws_aws_sdk_go_v2_service_ssooidc",
     "com_github_aws_aws_sdk_go_v2_service_sts",
@@ -251,9 +244,9 @@ use_repo(
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
+    "com_github_containerd_errdefs",
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
-    "com_github_docker_docker",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
@@ -274,6 +267,8 @@ use_repo(
     "com_github_jackc_pgx_v5",
     "com_github_jackc_puddle_v2",
     "com_github_klauspost_compress",
+    "com_github_moby_moby_api",
+    "com_github_moby_moby_client",
     "com_github_nats_io_jwt_v2",
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
@@ -313,6 +308,7 @@ use_repo(
     "com_google_cloud_go_compute_metadata",
     "com_google_cloud_go_iam",
     "com_google_cloud_go_kms",
+    "com_google_cloud_go_pubsub_v2",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
     "dev_ate_go_substrate",
@@ -391,6 +387,8 @@ bun_install(
 
 include("//bazel:archives.MODULE.bazel")
 
+include("//bazel/moto:moto.MODULE.bazel")
+
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
 wget_deb(
@@ -423,13 +421,6 @@ use_repo(
 postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
-
-prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
-
-prepush_strace_source(
-    name = "prepush_strace_source",
-    pin = "//bazel/tools:prepush-strace/source.json",
-)
 
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
@@ -532,6 +523,29 @@ change_base(
 )
 
 change_base(
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+    ],
+)
+
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
+# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+change_base(
+    name = "dispatch_ratchets_base",
+    archive = True,
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        "lint/biome-limits/",
+        "packages/dispatch/",
+        "packages/proof-editor/",
+        "tools/moves/registry/",
+    ],
+)
+
+change_base(
     name = "envoy_migrations_base",
     names = ["*.up.sql"],
     paths = [
@@ -556,6 +570,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/clock/",
         "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
@@ -660,8 +675,16 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
     pin = "PREVIOUS_RELEASE_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_recipient_order_previous_source",
+    commit = "175e90fbc9c371544dd8a0ee3032ca1a0b3d7705",
 )
 dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
@@ -676,6 +699,11 @@ dispatch_release_sources.release(
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
 dispatch_release_sources.release(
+    name = "dispatch_owner_source",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
+    include_pi_shared = True,
+)
+dispatch_release_sources.release(
     name = "dispatch_upgrade_older_writer_source",
     commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
 )
@@ -683,16 +711,24 @@ dispatch_release_sources.release(
     name = "dispatch_upgrade_newer_writer_source",
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
+dispatch_release_sources.release(
+    name = "dispatch_upkeep_expanded_source",
+    commit = "14607803e07e9c5fcbd8e69c7b49a65dbf7c75bf",
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
     "dispatch_composed_source",
+    "dispatch_earlier_page_release_source",
     "dispatch_issue_create_source",
+    "dispatch_owner_source",
     "dispatch_previous_release_source",
+    "dispatch_recipient_order_previous_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
+    "dispatch_upkeep_expanded_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")

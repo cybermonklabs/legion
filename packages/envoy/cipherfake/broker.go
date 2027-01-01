@@ -1,9 +1,9 @@
 // Package cipherfake is a stand-in for the secrets broker (Cipher) for the tests of a program that
 // calls it. A Broker is an http.Handler that keeps what a test puts in it in memory, and answers the
-// approver routes that ciphercontrol calls, token introspection and the token endpoint. It speaks
-// the broker's protocol and holds none of its policy: who may ask for which secret, and who a
-// workload is, are what the test put in. TestTheFakeAnswersAsTheBrokerDoes holds its answers to the
-// broker's own.
+// approver routes that ciphercontrol calls, the note of who lost access, token introspection and the
+// token endpoint. It speaks the broker's protocol and holds none of its policy: who may ask for which
+// secret, and who a workload is, are what the test put in. TestTheFakeAnswersAsTheBrokerDoes holds
+// its answers to the broker's own.
 package cipherfake
 
 import (
@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -45,6 +46,7 @@ type state struct {
 	machineLogins       []MachineLogin
 	signIns             []SignInRow
 	decisions           []Decision
+	losses              []cipherwire.AccessLoss
 	held                map[string]bool
 	projects            map[string][]string
 	subjects            map[subject]Token
@@ -79,6 +81,7 @@ func New() *Broker {
 		"POST /v1/launcher-credentials/{id}/revoke-by-approver": b.revokeLauncherCredential,
 		"GET /v1/person-signins":                                b.listSignIns,
 		"POST /v1/person-signins/{id}/revoke":                   b.revokeSignIn,
+		"POST /v1/access-losses":                                b.tellLosses,
 		"POST /v1/oauth/introspect":                             b.introspect,
 	} {
 		b.routes.HandleFunc(pattern, b.toAnAccount(answer))
@@ -103,7 +106,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.routes.ServeHTTP(w, r)
 }
 
-// Reset drops every row, decision, hold, project list, subject and refresh token, and turns the
+// Reset drops every row, decision, loss, hold, project list, subject and refresh token, and turns the
 // device grant on and the Dispatch sign-in off. An access token stays what it was, live or revoked,
 // as does a broker that stopped answering.
 func (b *Broker) Reset() {
@@ -219,7 +222,7 @@ func origin(r *http.Request) string {
 }
 
 // toAnAccount serves a route that only a listed service account may call. It takes any bearer: which
-// accounts a broker lists is its configuration.
+// accounts a broker lists is its configuration. A nil answer with no error is a 204.
 func (b *Broker) toAnAccount(answer func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); !bearer || token == "" {
@@ -232,6 +235,10 @@ func (b *Broker) toAnAccount(answer func(*http.Request) (any, error)) http.Handl
 		var refused *refusal
 		if errors.As(err, &refused) {
 			writeRefusal(w, refused)
+			return
+		}
+		if body == nil {
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		writeJSON(w, http.StatusOK, body)
@@ -266,20 +273,26 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_, _ = w.Write(append(encoded, '\n'))
 }
 
+// maxBody is the most bytes that the broker reads of a JSON body.
+const maxBody = 1 << 20
+
 func readBody[T any](r *http.Request, invalidCode string) (T, error) {
 	var body T
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
 	decoder.DisallowUnknownFields()
 	err := decoder.Decode(&body)
 	if err == nil {
-		if _, trailing := decoder.Token(); !errors.Is(trailing, io.EOF) {
+		if _, err = decoder.Token(); err == nil {
 			err = errors.New("it is followed by more text")
+		} else if errors.Is(err, io.EOF) {
+			return body, nil
 		}
 	}
-	if err != nil {
-		return body, refuse(http.StatusBadRequest, invalidCode, "body must be one valid JSON object: "+err.Error())
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return body, refuse(http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", fmt.Sprintf("the body exceeds %d bytes", maxBody))
 	}
-	return body, nil
+	return body, refuse(http.StatusBadRequest, invalidCode, "body must be one valid JSON object: "+err.Error())
 }
 
 // set points *p at a new value and returns it, for a wire type that no public package names.

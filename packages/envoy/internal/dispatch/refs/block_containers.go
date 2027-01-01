@@ -9,6 +9,16 @@ import (
 )
 
 func OutermostContainers(ctx context.Context, q store.Queryer, blocks []DocumentBlock) (Outermost, error) {
+	return outermostContainers(ctx, q, blocks, nil)
+}
+
+// OutermostContainersAt reads the text of each container at version. The block index can hold a later text of a
+// container than of a block in it, and the text of the block does not stand in that one.
+func OutermostContainersAt(ctx context.Context, q store.Queryer, blocks []DocumentBlock, version int) (Outermost, error) {
+	return outermostContainers(ctx, q, blocks, &version)
+}
+
+func outermostContainers(ctx context.Context, q store.Queryer, blocks []DocumentBlock, version *int) (Outermost, error) {
 	if len(blocks) == 0 {
 		return Outermost{}, nil
 	}
@@ -41,11 +51,12 @@ func OutermostContainers(ctx context.Context, q store.Queryer, blocks []Document
 		select array_agg(outermost.ordinality), outermost.artifact_id::text, outermost.block_id, (
 			select t.text from document_block_history t
 			where t.artifact_id = outermost.artifact_id and t.block_id = outermost.block_id
+			  and ($3::integer is null or t.version <= $3)
 			order by t.version desc limit 1
 		)
 		from outermost
 		group by outermost.artifact_id, outermost.block_id`,
-		artifactIDs, blockIDs)
+		artifactIDs, blockIDs, version)
 	if err != nil {
 		return Outermost{}, fmt.Errorf("read the outermost containers of document blocks: %w", err)
 	}

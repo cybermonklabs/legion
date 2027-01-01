@@ -84,8 +84,14 @@ func (m *brokerMetadata) keep(served Capabilities) {
 	m.read, m.served, m.until = true, served, time.Now().Add(metadataTTL)
 }
 
+// readMetadata sends no account token, since the page is public and can be read while the token
+// cannot.
 func (a *Approver) readMetadata(ctx context.Context) (Capabilities, error) {
-	body, err := a.call(ctx, http.MethodGet, metadataPath, nil, false)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.url+metadataPath, nil)
+	if err != nil {
+		return Capabilities{}, err
+	}
+	_, body, err := answered(a.http, request)
 	if err != nil {
 		return Capabilities{}, err
 	}

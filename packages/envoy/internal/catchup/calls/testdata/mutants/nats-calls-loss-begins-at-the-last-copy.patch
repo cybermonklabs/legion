@@ -1,0 +1,14 @@
+# nats-calls-loss-begins-at-the-last-copy: a loss begins at the last copy although no later one names it.
+# package: ./internal/catchup/calls/
+# must fail: TestALossBeginsWhereALaterEntryNamesTheLastOne
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -247,7 +247,7 @@
+ 		return j.Run.Behind
+ 	case j.After == 0:
+ 		return 0
+-	case j.After < number && len(entries) != 0 && entries[0].Header.MailboxBefore == j.After:
++	case j.After < number:
+ 		return j.After
+ 	}
+ 	if at := j.entryAt(j.After); at != nil && at.Readable && at.SessionMatches && at.Before < number {

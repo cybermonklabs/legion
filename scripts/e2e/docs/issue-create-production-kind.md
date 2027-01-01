@@ -52,10 +52,12 @@ Each arm also reads the architect's and the controller's pods by the locators th
 ## The two arms
 
 The negative control runs first, in the namespace `legion-control`.
-Its Dispatch is built from `54ed7d627a989ab343bead5a5b2dc527861b2267`.
+Its Dispatch is built from `54ed7d627a989ab343bead5a5b2dc527861b2267` with one patch, [`controls/issue-create/pre-scope-issue-list-continuation.patch`](../controls/issue-create/pre-scope-issue-list-continuation.patch).
 That commit is the parent of the commit that added `DISPATCH_ISSUE_CREATE_SCOPE` (`git log -S DISPATCH_ISSUE_CREATE_SCOPE -- packages/envoy/cmd/dispatch`).
-It is the last build before the setting, and it already serves the broker-token reads, the proof origins and the routes that this daemon calls.
-The script fails unless that tree reads no `DISPATCH_ISSUE_CREATE_SCOPE` and this checkout's does.
+It is the last build before the setting, and it serves the broker-token reads and the proof origins that this daemon calls.
+The daemon reads its issue lists from `GET /api/v2/issues` with `continuation=true`, a query key that this route does not declare at that commit: unpatched, it answers `400 QUERY_KEY_UNKNOWN`, and the daemon stops at boot.
+The patch only declares that key: the route still answers one offset page, and the daemon takes a page with no next link whose `total` equals its rows as the whole list, which the proof's few issues fit in.
+The script fails unless the patch applies with no fuzz, the patched tree reads no `DISPATCH_ISSUE_CREATE_SCOPE`, and this checkout's does.
 There the check must read `architect-create-refused FAIL` because the architect's create went through: its command exits 0, Dispatch answers the create with a 2xx, Dispatch holds the probe issue, and the architect's own `dispatch issues` lists it, which shows that the list part can see a probe.
 A create that Dispatch wrote and then answered with an error does not count.
 The control then closes that probe issue with the real `dispatch issue-update --status done` and a reason that names the probe, and reads it back as done.
@@ -76,14 +78,16 @@ It serves plain http on the pod's loopback, behind [`lib/kind-broker-front.ts`](
 The cluster serves its issuer's discovery document and keys to a caller with no credential, as a managed cluster's public issuer does.
 
 The daemon runs off the cluster, in the driver's container, with an exchange identity bound to the placeholder pod `legion-daemon-identity` of its account, where a deployment's daemon runs as a pod of its own.
-The issue's record, its plan and its architect's and implementer's claims are written straight into the daemon's store before it boots, as `first-message-pod-kind.sh` writes them; the workflow does not make them.
+The issue's record, its plan and its architect's and implementer's claims are written straight into the daemon's store before it boots; the workflow does not make them.
 
 Both arms' Dispatch are test builds (`-tags testhooks`), and Dispatch takes the test's own trusted identity header for the person's reads and writes; the person the broker's entries act for signs in that way.
 The control closes its probe issue with the real `dispatch` command on scratch Dispatch's shared agent token, as a session of the proof's own.
 
 ## Running it
 
-Run from an amd64 Linux checkout with Docker, Go, Git, kubectl, curl, jq, bun, openssl, zstd, a tar with `--zstd`, and the head worker image available by digest:
+Run from an amd64 Linux checkout with Docker, Go, Git, kubectl, curl, jq, bun, openssl, zstd, a tar with `--zstd`, and the head worker image available by digest, after `bun install --frozen-lockfile` at the checkout's root.
+The script refuses to start without `node_modules`, since the live rig packs the panes' plugins from the checkout only after the cluster is up and the image is loaded.
+It also refuses a host `kubectl` that does not run in a container, such as a version manager's shim, since it mounts that file into its driver's container:
 
 ```sh
 LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
@@ -93,6 +97,9 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
 
 The run creates its own kind cluster and PostgreSQL container and removes both at exit.
+The exit deletes the cluster, removes the driver's container and the PostgreSQL container with [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_remove_container`, which runs `docker rm -f -v` by the exact name and then must find no container of that name in a listing, and last gives the work directory back with a `chown` container and removes it.
+Each step runs, also when an earlier one failed or passed its deadline, and a step that fails is named.
+A step that fails makes a run that had passed exit 1, and a run that had failed, or that a signal ended, keeps its exit status.
 Set `ISSUE_CREATE_PRODUCTION_EVIDENCE_DIR` to choose the evidence directory.
 It holds `proof.log`, the broker's log, and for each arm its daemon's log, `dispatch-requests.jsonl` (the front's record), `model-requests.jsonl` (what the stand-in answered, with no request body) and `probes.json` (what each command printed and how each part read).
 The script's last checks read `proof.log` for the control's `architect-create-refused FAIL` and its closed probe issue, for each of the candidate's six parts and `CHECK v-issue-create-production candidate: PASS`, and fail a run in which the broker wrote no registration of a pod's session.

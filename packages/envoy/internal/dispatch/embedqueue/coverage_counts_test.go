@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -13,14 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -453,12 +453,12 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		name, markdown string
 		blocks         []pmdoc.BlockOffset
 	}{
-		{"a document's windows inserted (refs.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
-		{"a document's window rewritten (refs.WriteDocumentWindows)", rewritten, rewrittenBlocks},
-		{"a document's window dropped (refs.WriteDocumentWindows)", oneSection, oneSectionBlocks},
+		{"a document's windows inserted (refsindex.WriteDocumentWindows)", twoSections, twoSectionsBlocks},
+		{"a document's window rewritten (refsindex.WriteDocumentWindows)", rewritten, rewrittenBlocks},
+		{"a document's window dropped (refsindex.WriteDocumentWindows)", oneSection, oneSectionBlocks},
 	} {
 		checkWrite(write.name, func(tx pgx.Tx) int64 {
-			if err := refs.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
+			if err := refsindex.WriteDocumentWindows(ctx, tx, notes, write.markdown, write.blocks); err != nil {
 				t.Fatalf("%s: %v", write.name, err)
 			}
 			return 0
@@ -587,14 +587,21 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		}
 		return 0
 	})
-	checkWrite("a title edit three hours old, of the one issue that waits", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `update issues set title = 'The one issue that waits', created_at = now() - interval '5 hours' where key = 'EVRY-2'`)
-		mustExec(t, tx, `update search_upkeep_marks set written_at = now() - interval '3 hours' where source = 'issue_text' and key = 'EVRY-2'`)
+	var edited time.Time
+	checkWrite("two title edits, four and three hours old, of the one issue that waits", func(tx pgx.Tx) int64 {
+		mustExec(t, tx, `update issues set title = 'The first new title', created_at = now() - interval '5 hours' where key = 'EVRY-2'`)
+		mustExec(t, tx, `update issues set title = 'The one issue that waits' where key = 'EVRY-2'`)
+		mustExec(t, tx, `update search_upkeep_marks set written_at = now() - interval '4 hours' where source = 'issue_text' and key = 'EVRY-2'`)
+		if err := tx.QueryRow(ctx, `update search_upkeep_marks set written_at = now() - interval '3 hours'
+			where id = (select max(id) from search_upkeep_marks where source = 'issue_text' and key = 'EVRY-2') returning written_at`).Scan(&edited); err != nil {
+			t.Fatalf("give the newest edit its age: %v", err)
+		}
 		return 0
 	})
-	if age := readHeadCoverage(t, database, configuredIdentity).Kinds.Issue; age.Lacking != 1 || age.OldestLackingSeconds == nil || *age.OldestLackingSeconds < 3*60*60 {
-		t.Errorf("one issue waits since an edit three hours ago, and the report says %+v", age)
+	if waiting := readHeadCoverage(t, database, configuredIdentity).Kinds.Issue; waiting.Lacking != 1 {
+		t.Errorf("one issue waits, and the report says %+v", waiting)
 	}
+	requireHeadAge(t, database, edited, configuredIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.Issue })
 
 	checkWrite("a stored window old enough to win the age probe before truncation", func(tx pgx.Tx) int64 {
 		headWindowVector(t, tx, "before-truncate#1", configuredIdentity, "very old stored text", "2025-01-01")
@@ -627,9 +634,8 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	requireHeadAge(t, database, written, foreignIdentity, func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock })
 	requireHeadAnswer(t, database, "after the new window store")
 	_, err := q.Exec(ctx, `truncate embedding_queue`)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
-		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE 55000", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) {
+		t.Fatalf("truncate embedding_queue returned %v, want SQLSTATE %s", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requireHeadAnswer(t, database, "after the refused queue truncate")
 	if running {
@@ -647,7 +653,7 @@ func TestTheNextRecountFollowsEveryRowWrittenWithTriggersOff(t *testing.T) {
 		t.Run(configured.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			database := storetest.Open(t)
+			database := openBeforeUpkeepSwitch(t)
 			q := database.Pool
 			states := seedEveryCoverageState(t, database)
 			const project = "OFFT"
@@ -1059,7 +1065,7 @@ func TestTheCountsLoopRecountsAtLeastEveryElevenMinutes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			database := storetest.Open(t)
+			database := openBeforeUpkeepSwitch(t)
 			const titled = "ORCL-1"
 			seedIssue(t, database, "ORCL", titled, "A title written again with its trigger off")
 			embedRowAs(t, database.Pool, "issue", titled, configuredIdentity)
@@ -1127,6 +1133,8 @@ var countsHolds = []struct{ group, kind string }{
 	{"a not-indexed group", "component"},
 }
 
+const countsBaseWrite = "insert into search_coverage_counts (kind, model, matched, dead, items)"
+
 func requireCountsBesideLiveWrites(t *testing.T, empty bool, run func(CountsDeps, context.Context) error) {
 	t.Helper()
 	for _, held := range countsHolds {
@@ -1158,6 +1166,8 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(Counts
 		deleteWindow: [2]string{"ask_part", "ask_part/oracle#current"},
 		editIssue:    "ORCL-2", embedIssue: "ORCL-12", deleteIssue: "LIVE-00", deleteComponent: "live-00"}
 
+	statements := storetest.NewRunningStatements(countsBaseWrite)
+	runStore := storetest.TracedStore(t, database, statements)
 	begin := func(what string) pgx.Tx {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -1185,8 +1195,10 @@ func requireCountsBesideLiveWritesHeld(t *testing.T, empty bool, run func(Counts
 	}
 
 	ran := make(chan error, 1)
-	go func() { ran <- run(CountsDeps{Store: database}, ctx) }()
-	storetest.WaitForLockWaiters(t, hold, 1)
+	go func() { ran <- run(CountsDeps{Store: runStore}, ctx) }()
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, hold, statements, ran); early {
+		t.Fatalf("the statement ended (%v) before it queued behind the hold", err)
+	}
 	committed := make(chan error, 1)
 	go func() { committed <- open.Commit(ctx) }()
 	if err := testwait.Receive(t, "the second writer's commit, which waits on neither the statement nor the hold", committed); err != nil {
@@ -1246,6 +1258,8 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			seedComponentsArchitecture(t, database.Pool, "TURN", 904)
 			recountCounts(t, database)
 			insertComponent(t, database.Pool, "TURN", "turns", 904)
+			first := storetest.NewRunningStatements(countsBaseWrite)
+			firstStore := storetest.TracedStore(t, database, first)
 			hold, err := database.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin the hold: %v", err)
@@ -1254,18 +1268,16 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 			mustExec(t, hold, `select 1 from search_coverage_counts where kind = 'component' for update`)
 
 			ended := make(chan error, 2)
-			go func() { ended <- ops[order[0]](CountsDeps{Store: database}, ctx) }()
-			storetest.WaitForLockWaiters(t, hold, 1)
+			go func() { ended <- ops[order[0]](CountsDeps{Store: firstStore}, ctx) }()
+			firstPID, err, early := storetest.WaitForRunningQueuedBehind(t, hold, first, ended)
+			if early {
+				t.Fatalf("the %s ended (%v) before it queued behind the hold", order[0], err)
+			}
 			var waiting, blockers []int32
 			var holders int
 			if err := database.Pool.QueryRow(ctx, countsLockWaits).Scan(&waiting, &blockers, &holders); err != nil || holders != 1 || len(waiting) != 0 {
 				t.Fatalf("while the %s is held, the counts lock is held by %d sessions and waited for by %v (%v), want held by it alone",
 					order[0], holders, waiting, err)
-			}
-			var holderPID int32
-			if err := database.Pool.QueryRow(ctx, `select pid from pg_locks where locktype = 'advisory' and granted
-				and database = (select oid from pg_database where datname = current_database())`).Scan(&holderPID); err != nil {
-				t.Fatalf("read the counts lock's holder: %v", err)
 			}
 			go func() { ended <- ops[order[1]](CountsDeps{Store: database}, ctx) }()
 			testwait.Until(t, "the "+order[1]+" waiting for the counts lock (the waiting backends last read)", func() ([]int32, bool) {
@@ -1274,8 +1286,8 @@ func TestAFoldAndARecountTakeTurnsOnOneTransactionLock(t *testing.T) {
 				}
 				return waiting, len(waiting) == 1
 			})
-			if blockers[0] != holderPID {
-				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], holderPID)
+			if uint32(blockers[0]) != firstPID {
+				t.Errorf("the %s waits for the counts lock on backend %d, want the %s's backend %d", order[1], blockers[0], order[0], firstPID)
 			}
 			if err := hold.Rollback(ctx); err != nil {
 				t.Fatalf("end the hold: %v", err)
@@ -1387,7 +1399,8 @@ func TestAFailedRecountBacksOffExponentiallyWithFullJitter(t *testing.T) {
 	const failures = backoffWaitsThroughTheCapTwice
 	fake := clocktest.New(time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC))
 	statements := &clockedStatements{clock: fake}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, statements, nil)}
+	finds := storetest.NewRunningStatements(staleIssueKeys)
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, multitracer.New(statements, finds), nil)}
 	hold, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the hold: %v", err)
@@ -1401,7 +1414,7 @@ func TestAFailedRecountBacksOffExponentiallyWithFullJitter(t *testing.T) {
 		event := loop.next(t)
 		if event.recount {
 			if held {
-				storetest.WaitForLockWaiters(t, hold, 1)
+				storetest.WaitForRunningQueuedBehind[struct{}](t, hold, finds, nil)
 				deadline := event.at.Add(coverageRecountTimeout)
 				fake.AwaitArmedAt(t, "the recount's bound", deadline)
 				fake.Set(deadline)

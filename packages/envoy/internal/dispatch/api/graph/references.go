@@ -20,11 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,6 +39,7 @@ import (
 )
 
 func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, referencesReadBound)
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -63,22 +68,22 @@ func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readReferences(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
-) (core.GraphReferencesRead, bool) {
+) (GraphReferencesRead, bool) {
 	r = core.RequestWithViewer(r, caller)
 	who, err := s.GraphReader(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return core.GraphReferencesRead{}, false
+		return GraphReferencesRead{}, false
 	}
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
-			return core.GraphReferencesRead{}, false
+			return GraphReferencesRead{}, false
 		}
 		ref = resolved
 		target, _ := refs.TargetOf(ref)
@@ -89,23 +94,23 @@ func (s *Server) readReferences(
 		if ref.Item != "" {
 			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
 		} else {
-			node, err = s.BlockReferenceNode(r.Context(), who, query, ref)
+			node, err = graphkit.Of(s.Server).BlockReferenceNode(r.Context(), who, query, ref)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return GraphReferencesRead{}, false
 		}
 	} else {
 		var found bool
 		if query.Direction == "out" && ref.Kind == "artifact" {
 			address := query.ID
-			if node, found, err = core.DocumentAtAddress(r.Context(), s.Deps.Store.Pool, who, address); err != nil {
+			if node, found, err = graphkit.DocumentAtAddress(r.Context(), s.Deps.Store.Pool, who, address); err != nil {
 				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+				return GraphReferencesRead{}, false
 			}
 			if !found {
 				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no document at %s", address))
-				return core.GraphReferencesRead{}, false
+				return GraphReferencesRead{}, false
 			}
 			query.ID = node.ID
 		} else {
@@ -115,16 +120,16 @@ func (s *Server) readReferences(
 			}
 			if node, found, err = refs.Node(nodeCtx, s.Deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
 				s.WriteHandlerError(w, r, err)
-				return core.GraphReferencesRead{}, false
+				return GraphReferencesRead{}, false
 			}
 			if !found {
 				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-				return core.GraphReferencesRead{}, false
+				return GraphReferencesRead{}, false
 			}
 			if query.Direction == "in" && ref.Kind == "artifact" {
 				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
 					s.WriteHandlerError(w, r, err)
-					return core.GraphReferencesRead{}, false
+					return GraphReferencesRead{}, false
 				}
 			}
 		}
@@ -132,10 +137,10 @@ func (s *Server) readReferences(
 	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
 	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
 	if readEdges && query.Since != nil {
-		safe, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+		safe, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return GraphReferencesRead{}, false
 		}
 		query.Through = &safe
 	}
@@ -144,32 +149,32 @@ func (s *Server) readReferences(
 	if readEdges {
 		if listed, err = s.inReferencesListRead(r.Context(), who, query, trees); err != nil {
 			s.WriteHandlerError(w, r, err)
-			return core.GraphReferencesRead{}, false
+			return GraphReferencesRead{}, false
 		}
 	}
 	read, edges, err := s.shapeGraphReads(r.Context(), node, listed, listed.edges, trees)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return core.GraphReferencesRead{}, false
+		return GraphReferencesRead{}, false
 	}
-	return core.GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, true
+	return GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, true
 }
 
-func (s *Server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (core.GraphNodeRead, []core.GraphEdgeRead, error) {
+func (s *Server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (GraphNodeRead, []GraphEdgeRead, error) {
 	if core.ViewerHidesRows(ctx) {
 		projectStatusReference(&node, core.ProjectSeen(ctx))
 	}
-	prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
+	prefixes, err := graphkit.Of(s.Server).ReadGraphPrefixes(ctx, node, trees)
 	if err != nil {
-		return core.GraphNodeRead{}, nil, err
+		return GraphNodeRead{}, nil, err
 	}
-	footnotes, err := s.ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
+	footnotes, err := graphkit.Of(s.Server).ReadGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
 	if err != nil {
-		return core.GraphNodeRead{}, nil, err
+		return GraphNodeRead{}, nil, err
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
 	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
-	read := core.GraphNodeRead{GraphNode: node}
+	read := GraphNodeRead{GraphNode: node}
 	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()
 	return read, edges, nil
@@ -277,7 +282,7 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if kind != "artifact" {
 		w.Header().Add("Vary", sourceQuestionsVary)
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readQuestionMapWithTag(
@@ -288,7 +293,7 @@ func (s *Server) readQuestionMapWithTag(
 	if !ok {
 		return displaymodel.ReferenceQuestions{}, nil, false
 	}
-	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller.Recorded(), kind, id)
+	scope, mapMeta, err := s.readSourceQuestionMap(r.Context(), caller, kind, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return displaymodel.ReferenceQuestions{}, nil, false
@@ -305,14 +310,14 @@ func (s *Server) readQuestionMapWithTag(
 }
 
 func (s *Server) answerQuestionMap(kind, id string, scope refs.ScopeMeta, found refs.QuestionMapMeta) (displaymodel.ReferenceQuestions, error) {
-	if err := s.AskUses().RefuseQuestions(asking.Source{Kind: kind, ID: id}, scope, found); err != nil {
+	if err := conversationkit.Of(s.Server).AskUses().RefuseQuestions(asking.Source{Kind: kind, ID: id}, scope, found); err != nil {
 		return displaymodel.ReferenceQuestions{}, err
 	}
 	return displaymodel.ReferenceQuestions{Document: scope.Document, Questions: found.Sorted()}, nil
 }
 
-func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
-	hooks := s.QuestionMapHooks
+func (s *Server) readSourceQuestionMap(ctx context.Context, caller model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
+	who := caller.Recorded()
 	var (
 		scope   refs.ScopeMeta
 		mapMeta refs.QuestionMapMeta
@@ -324,24 +329,20 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, nil
 		}
 		scope.Document = parsed.String()
-		mapMeta, err = refs.QuestionMap(ctx, s.Deps.Store.Pool, who, scope.Document, s.QuestionBlocksCache)
+		s.QuestionMapHooks.RunBeforeDocument()
+		var viewer model.Viewer
+		mapMeta, viewer, err = refs.QuestionMapSeen(ctx, s.Deps.Store.Pool, caller, scope.Document, s.QuestionBlocksCache)
 		if err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 		if !mapMeta.HasPendingCopies() {
-			if mapMeta.ProjectKey == "" {
-				return scope, mapMeta, nil
-			}
-			viewer, err := s.RequestViewer(ctx)
-			if err != nil {
+			if _, viewer, err = core.WithSnapshotViewer(ctx, viewer); err != nil {
 				return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 			}
 			scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)
 			return scope, mapMeta, nil
 		}
-		if hooks != nil && hooks.BeforeCopySnapshot != nil {
-			hooks.BeforeCopySnapshot()
-		}
+		s.QuestionMapHooks.RunBeforeCopySnapshot()
 		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta)
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
 		return scope, refs.QuestionMapMeta{}, nil
@@ -359,19 +360,15 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		if scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, nil
 		}
-		if hooks != nil && hooks.AfterScope != nil {
-			hooks.AfterScope()
-		}
+		s.QuestionMapHooks.RunAfterScope()
 		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.QuestionBlocksCache); err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 	}
 	last := &pgx.Batch{}
 	if mapMeta.HasPendingCopies() {
-		if hooks != nil && hooks.BeforeCopy != nil {
-			hooks.BeforeCopy()
-		}
-		refs.QueueQuestionMapCopies(last, who, &mapMeta)
+		s.QuestionMapHooks.RunBeforeCopy()
+		refs.QueueQuestionMapCopies(last, viewer, who, &mapMeta)
 	}
 	if err := snapshot.Commit(ctx, last); err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
@@ -554,7 +551,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	if from != "" {
 		raw, direction = from, "out"
 	}
-	ref, err := core.ParseRequestRef(raw, origins)
+	ref, err := graphkit.ParseRequestRef(raw, origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}
@@ -613,4 +610,22 @@ func (list *graphEdgeList) readExcerpts(ctx context.Context, tx pgx.Tx, who mode
 		return refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges)
 	}
 	return nil
+}
+
+func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
+	if !mentions.IsIDPrefix(id) {
+		return id, true
+	}
+	r = core.RequestWithViewer(r, caller)
+	projects, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return "", false
+	}
+	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return "", false
+	}
+	return whole, true
 }

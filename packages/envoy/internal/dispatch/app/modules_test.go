@@ -3,15 +3,17 @@
 package app_test
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var everyRouteDeps core.Deps
+var everyRouteDeps = core.Deps{TestHooks: core.TestHooks{Enabled: true}}
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks
 // among them, to a resolved policy: a GET states its read class and a write its write scope, with
@@ -46,6 +48,49 @@ func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 		_, faults := app.Compose(renamed, everyRouteDeps)
 		requireFault(t, faults, "scratch: POST /api/v2/issues is a route of module api")
 	})
+}
+
+func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
+	t.Parallel()
+	composed, _ := app.Compose(app.Modules(), everyRouteDeps)
+	served := routeOf(t, composed, "POST /api/v2/issues/{key}/handoffs").Route
+	compose := func(entry core.RouteRow) []string {
+		route := served
+		route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
+		route.Route.RouteRow = core.RouteRow{
+			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
+		}
+		route.Route.MountCases()
+		_, faults := app.Compose([]app.Module{{Name: "scratch", Bindings: func(core.Deps) []core.Route { return []core.Route{route} }}}, everyRouteDeps)
+		return faults
+	}
+	if faults := compose(served.Route.RouteRow); len(faults) > 0 {
+		t.Errorf("a route whose entry states all is refused: %q", faults)
+	}
+	bare := served.Route.RouteRow
+	bare.Handler, bare.Scope = nil, ""
+	faults := compose(bare)
+	requireFault(t, faults, "scratch: the case issue of POST /api/v2/scratch-handoffs has no handler")
+	requireFault(t, faults, "scratch: the case issue of POST /api/v2/scratch-handoffs is a write with no write scope")
+}
+
+// What a read class is asked by is the name of a route, and the name of an entry that no address
+// serves any more is such a name too.
+func TestTheCompositionKnowsTheReadClassOfAnEntry(t *testing.T) {
+	t.Parallel()
+	composed, _ := app.Compose(app.Modules(), everyRouteDeps)
+	route := routeOf(t, composed, "GET /api/v2/issues/{key}/comments").Route
+	entry := route.Route.RouteRow
+	entry.Pattern = "/issues/{key}/scratch-comments"
+	route.ModuleForAPI, route.Defaults = "scratch", routing.Policy{}
+	route.Route.RouteRow = core.RouteRow{
+		Method: http.MethodGet, Pattern: "/api/v2/scratch-comments", Cases: core.Cases{"issue": {Entry: entry}},
+	}
+	route.Route.MountCases()
+	deps := app.ComposedDepsForTest([]app.Module{{Name: "scratch", Bindings: func(core.Deps) []core.Route { return []core.Route{route} }}}, everyRouteDeps)
+	if read := deps.Reads("GET /api/v2/issues/{key}/scratch-comments"); read != entry.Read || read == (routing.Read{}) {
+		t.Errorf("the class of the entry reads %+v, want %+v", read, entry.Read)
+	}
 }
 
 func routeOf(t *testing.T, composed []app.ComposedRoute, key string) app.ComposedRoute {

@@ -5,6 +5,7 @@ package acpview
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,11 +13,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -302,6 +305,89 @@ func TestEarlierRowsMayTakeLongerThanTheRequestAllows(t *testing.T) {
 	held.Advance(readTimeout)
 	if err := testwait.Receive(t, "the end of the reading", ended); err == nil {
 		t.Error("an agent that stopped to answer gave earlier rows")
+	}
+}
+
+func TestViewersWhoComeDuringAJoinShareIt(t *testing.T) {
+	t.Parallel()
+	const stay = 5
+	l := startLauncher(t)
+	l.say(programSession, claudeTurn...)
+	var held chan struct{}
+	var refusal error
+	var dials atomic.Int32
+	source := New(func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+		dials.Add(1)
+		select {
+		case <-held:
+			if refusal != nil {
+				return nil, refusal
+			}
+			return l.dial(ctx, sessionID)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, agentstream.NewMemory(), clocktest.Held())
+	t.Cleanup(source.Close)
+	watch(t, source)
+
+	type answer struct {
+		frame string
+		err   error
+	}
+	waits := make(chan struct{}, 1+stay)
+	open := func(ctx context.Context) <-chan answer {
+		answers := make(chan answer, 1)
+		go func() {
+			frame, err := source.Replay(testwait.WaitedOn(ctx, func() { waits <- struct{}{} }), dispatchSession)
+			answers <- answer{string(frame), err}
+		}()
+		testwait.Receive(t, "a viewer to wait for the join", waits)
+		return answers
+	}
+	join := func() (stayed []answer) {
+		t.Helper()
+		held = make(chan struct{})
+		dials.Store(0)
+		leaving, leave := context.WithCancel(t.Context())
+		defer leave()
+		left := open(leaving)
+		var staying []<-chan answer
+		for range stay {
+			staying = append(staying, open(t.Context()))
+		}
+		leave()
+		if got := testwait.Receive(t, "the end of the viewer that left", left); !errors.Is(got.err, context.Canceled) {
+			t.Errorf("the viewer that left got %.300s, %v, want its own cancel", got.frame, got.err)
+		}
+		close(held)
+		for _, answers := range staying {
+			stayed = append(stayed, testwait.Receive(t, "the answer of a viewer that stayed", answers))
+		}
+		if n := dials.Load(); n != 1 {
+			t.Errorf("%d viewers at once cost %d connections, want 1", 1+stay, n)
+		}
+		return stayed
+	}
+
+	refusal = errors.New("the agent's machine refused the connection")
+	for _, got := range join() {
+		if !errors.Is(got.err, refusal) {
+			t.Errorf("a viewer that stayed for a join that failed got %.300s, %v, want the join's error", got.frame, got.err)
+		}
+	}
+	refusal = nil
+	for _, got := range join() {
+		if got.err != nil || !strings.Contains(got.frame, "Two files.") {
+			t.Errorf("a viewer that came after the failed join got %.300s, %v, want the conversation", got.frame, got.err)
+		}
+	}
+	// A viewer that found no connection just before the join ended makes this call.
+	if err := source.view(dispatchSession).connect(); err != nil {
+		t.Errorf("a join beside a standing connection: %v", err)
+	}
+	if n := dials.Load(); n != 1 {
+		t.Errorf("a join beside a standing connection cost %d connections more, want none", n-1)
 	}
 }
 
@@ -1029,6 +1115,10 @@ func TestLinesWithoutATimeStandWhereTheyCame(t *testing.T) {
 	}
 }
 
+func endWaits(v *view, reason string) bool {
+	return len(goroutinetest.ParkedIn(reason, fmt.Sprintf("acpview.(*view).waitForLoss(%p", v))) > 0
+}
+
 func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -1064,7 +1154,9 @@ func TestTheEndDoesNotOvertakeTheLastWords(t *testing.T) {
 	testwait.Receive(t, "the last words are on their way", arrived)
 	l.dropClients()
 	testwait.Receive(t, "the end of the connection", conn.Drained())
-	time.Sleep(100 * time.Millisecond)
+	testwait.Eventually(t, "the end to wait for the last words, or to overtake them", func() bool {
+		return len(came) > 0 || endWaits(view, "sync.Mutex.Lock")
+	})
 	close(taken)
 	if first := testwait.Receive(t, "a frame", came); first != "the words" {
 		t.Errorf("%s came before the last words", first)
@@ -1092,7 +1184,11 @@ func TestTheLastWordsBeforeTheConnectionEndsAreShown(t *testing.T) {
 		said("m2", "Goodbye."), turnEnded("t1", "end_turn"))
 	l.dropClients()
 	testwait.Receive(t, "the end of the connection", agent.conn.Done())
-	time.Sleep(100 * time.Millisecond)
+	testwait.Eventually(t, "the view to wait for the lines that came, or to end without them", func() bool {
+		viewer.mu.Lock()
+		defer viewer.mu.Unlock()
+		return viewer.ended > 0 || endWaits(view, "chan receive")
+	})
 	agent.mu.Unlock()
 	testwait.Eventually(t, "the view ends", func() bool {
 		viewer.mu.Lock()

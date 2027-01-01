@@ -1,11 +1,15 @@
 kind: Added
 body: |-
   `packages/envoy/ciphercontrol` is a public Go client of the broker's approver routes, for a service
-  that relays people's decisions: `Approver` lists what waits for a person, approves, denies and
-  dismisses it, and lists and ends the person's grants, machine logins and sign-ins.
+  that relays people's decisions: `Approver` lists what waits for a person, whole or page by page,
+  counts it, approves, denies and dismisses it, and lists and ends the person's grants, machine
+  logins and sign-ins.
   Each answer carries its typed body and the broker's own bytes, and each refusal its status, code
-  and `Retry-After`. `Approver.Capabilities` reads from the broker's OAuth metadata whether it serves
-  the device grant and the Dispatch sign-in, and keeps the last good answer while a read fails.
+  and `Retry-After`. No call follows a redirect, which would take the account token to another address.
+  `Approver.Capabilities` reads from the broker's public OAuth metadata, without the account token,
+  whether it serves the device grant and the Dispatch sign-in, and keeps the last good answer while a
+  read fails. `Approver.TellLosses` tells the broker who lost access: it waits up to 20 seconds, and
+  takes only the broker's 204 as a yes.
   `cipherwire` gains the request bodies of these routes. `cipher-devrelay` uses the client.
 time: 2026-12-31T20:06:00Z
 custom:

@@ -12,16 +12,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
@@ -87,12 +87,15 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
 		problems.file(credentialErr)
 	}
+	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
+	problems.invalid(config.NativeNATSURLsVariable, err)
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
-	if !boot.NATSDisabled && boot.MachineID != "" && !natsgrant.DispatchMachineID(boot.MachineID) {
-		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space, a percent sign, a double quote, a character that does not print or a byte that is not UTF-8, or makes a durable name over NATS's 255-byte limit, "+
-			"so it names no machine a NATS grant is built for, or spells an outbox inbox that collides with another machine or whose refusal by the server the outbox could not read"))
+	if !boot.NATSDisabled && boot.MachineID != "" {
+		if refusal := natsgrant.DispatchMachineIDRefusal(boot.MachineID); refusal != "" {
+			problems.invalid(machineIDSetting, errors.New(machineIDSetting+" "+refusal))
+		}
 	}
 	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
 	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
@@ -106,7 +109,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot = collectBootDocumentsCore(env, boot, problems)
 	boot = collectBootVersionsCore(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
-	boot = collectBootSearchHedge(env, boot, problems)
 	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
@@ -154,47 +156,31 @@ func credentialURLRefusal(setting, what, raw string) error {
 }
 
 func fillOff(env settingValues, name string) (bool, error) {
-	switch value := env.get(name); value {
-	case "", "on":
-		return false, nil
-	case "off":
-		return true, nil
-	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
-	}
+	value, err := onOffSetting(env, name)
+	return value == "off", err
 }
-
-func meaningVectorArms(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
-	}
-}
-
-var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 func settingOn(env settingValues, name string) (bool, error) {
+	value, err := onOffSetting(env, name)
+	return value == "on", err
+}
+
+func onOffSetting(env settingValues, name string) (string, error) {
 	switch value := env.get(name); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
+	case "", "on", "off":
+		return value, nil
 	default:
-		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
+		return "", fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
 
-func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+func roleHolderWindows(env settingValues, problems *settingProblems) roleresolution.Windows {
 	lookup := env.lookup
-	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	live, horizon, err := roleresolution.SessionWindows(problems.logger, lookup)
 	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
 		const name = "ENVOY_SESSION_LIVE_WINDOW"
 		problems.invalid(name, err)
-		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+		live, horizon, err = roleresolution.SessionWindows(problems.logger, func(key string) (string, bool) {
 			if key == name {
 				return "", false
 			}
@@ -202,7 +188,7 @@ func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windo
 		})
 	}
 	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
-	return roles.Windows{Live: live, Horizon: horizon}
+	return roleresolution.Windows{Live: live, Horizon: horizon}
 }
 
 var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}

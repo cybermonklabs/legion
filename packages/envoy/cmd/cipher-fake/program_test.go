@@ -308,7 +308,7 @@ func TestFixtureRowsAreServed(t *testing.T) {
 		"machine_account":"boxes@example-project.iam.gserviceaccount.com","reason":"","record_id":"record-box","requested_at":"2026-09-27T00:00:00Z","rules_version":"",
 		"session":{"enrollment":null,"request":null},"service":null,"state":"pending","thumbprint":"`+thumbprint+`"}}]`)
 
-	pending, err := approver.Pending(t.Context(), "alice", ciphercontrol.Page{})
+	pending, err := approver.Pending(t.Context(), "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +357,7 @@ func TestFixtureRowsAreServed(t *testing.T) {
 		t.Errorf("a path that is none answered %s", got.said())
 	}
 	c.put(t, "reset", "")
-	if after, err := approver.Pending(t.Context(), "alice", ciphercontrol.Page{}); err != nil || strings.TrimSpace(string(after.Body)) != `{"pending":[]}` {
+	if after, err := approver.Pending(t.Context(), "alice"); err != nil || strings.TrimSpace(string(after.Body)) != `{"pending":[]}` {
 		t.Errorf("after a reset alice's Inbox is %s, %v; want it empty", after.Body, err)
 	}
 }
@@ -414,6 +414,19 @@ func TestAPaneTradesUnderItsOwnLiveRegistrationAlone(t *testing.T) {
 	if traded["session"] != "pane-1" || traded["jkt"] != jkt || traded["scope"] != nil || traded["person"] != operator || traded["project_scope"] != "named" {
 		t.Errorf("the pane's token is %+v, want its session's own", traded)
 	}
+	for member, value := range map[string]string{"scope": "read", "actor_token": "an-actor"} {
+		asks := func(session string, key *ecdsa.PrivateKey) string {
+			form := paneTrade(machine, session)
+			form.Set(member, value)
+			if member == "actor_token" {
+				form.Set("actor_token_type", "urn:ietf:params:oauth:token-type:access_token")
+			}
+			return c.trade(t, form, key).said()
+		}
+		if own, otherKeys, otherName := asks("pane-1", key), asks("pane-1", otherKey), asks("pane-2", key); own != "200" || otherKeys != "400 invalid_grant" || otherName != "400 invalid_grant" {
+			t.Errorf("with a %s the pane's trade answered %s, another key's %s and another name's %s; want its registration to decide each", member, own, otherKeys, otherName)
+		}
+	}
 
 	const refused = "400 invalid_grant"
 	c.holdsPane(t, machine, "pane-1", otherKey, refused)
@@ -443,6 +456,9 @@ func TestAPaneTradesUnderItsOwnLiveRegistrationAlone(t *testing.T) {
 		t.Errorf("the machine's release released %v", got)
 	}
 	c.holdsPane(t, machine, "pane-1", otherKey, refused)
+	if got := release(bearer, 4); got != 1.0 {
+		t.Errorf("the same release again released %v, want the row that it ended", got)
+	}
 	c.registerPane(t, bearer, "pane-1", jkt, 0)
 	c.holdsPane(t, machine, "pane-1", key, "200")
 }
@@ -451,21 +467,28 @@ func TestAPaneSessionNameBelongsToAPerson(t *testing.T) {
 	t.Parallel()
 	c := start(t, listing)
 	key, jkt := newKey(t)
+	secondKey, secondJKT := newKey(t)
 	boxes := func(account string) string { return tokenOf(t, account, podAudience, "", nil) }
 	graceBox := boxes(graces)
 	machine := c.registerPane(t, graceBox, "pane-1", jkt, 1)
 	for who, bearer := range map[string]string{"another person's machine": boxes(adas), "a machine that nobody lists": uuid.NewString()} {
 		got := c.pane(t, "", bearer, "machine", paneBody("pane-1", jkt, 9))
-		if got.said() != "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" || strings.Contains(got.text("error"), machine) {
-			t.Errorf("%s was answered %s %s, want a refusal that does not name the holder", who, got.said(), got.text("error"))
+		if got.said() != "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" || strings.Contains(got.text("error"), machine) || !strings.Contains(got.text("error"), "pane-1") {
+			t.Errorf("%s was answered %s %s, want a refusal that names the session and not its holder", who, got.said(), got.text("error"))
 		}
 	}
-	if second := c.registerPane(t, boxes(graces), "pane-1", jkt, 0); second == machine {
+	second := c.registerPane(t, boxes(graces), "pane-1", secondJKT, 0)
+	if second == machine {
 		t.Error("two machines of one person have one name")
 	}
+	c.holdsPane(t, machine, "pane-1", key, "200")
+	c.holdsPane(t, second, "pane-1", secondKey, "200")
+	c.holdsPane(t, second, "pane-1", key, "400 invalid_grant")
 	c.registerPane(t, boxes(adas), "pane-2", jkt, 1)
 	c.registerPane(t, boxes(adasPod), "pane-2", jkt, 1)
 	c.pane(t, "/release", graceBox, "machine", `{"session":"pane-1","generation":1}`)
+	c.holdsPane(t, machine, "pane-1", key, "400 invalid_grant")
+	c.holdsPane(t, second, "pane-1", secondKey, "200")
 	if got := c.pane(t, "", boxes(adas), "machine", paneBody("pane-1", jkt, 9)).said(); got != "409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR" {
 		t.Errorf("after the holder's release another person's machine was answered %s", got)
 	}
@@ -486,12 +509,16 @@ func TestAPaneSessionsBodyIsRefusedAsTheBrokerRefusesIt(t *testing.T) {
 		"no subject token type":        {"", "box", "", paneBody("pane", jkt, 1), "401 MACHINE_TOKEN_INVALID"},
 		"a member there is none of":    {"", "box", "machine", `{"session":"pane","thumbprint":"` + jkt + `","pane":"x"}`, "400 INVALID_REQUEST"},
 		"a generation with a fraction": {"", "box", "machine", `{"session":"pane","thumbprint":"` + jkt + `","generation":1.5}`, "400 INVALID_REQUEST"},
-		"no session":                   {"", "box", "machine", paneBody("", jkt, 1), "400 INVALID_REQUEST"},
+		"no session":                   {"", "box", "machine", `{"thumbprint":"` + jkt + `"}`, "400 INVALID_REQUEST"},
+		"an empty session":             {"", "box", "machine", paneBody("", jkt, 1), "400 INVALID_REQUEST"},
+		"a null session":               {"", "box", "machine", `{"session":null,"thumbprint":"` + jkt + `"}`, "400 INVALID_REQUEST"},
+		"a session that is a number":   {"", "box", "machine", `{"session":7,"thumbprint":"` + jkt + `"}`, "400 INVALID_REQUEST"},
 		"a session with white space":   {"", "box", "machine", paneBody("a pane", jkt, 1), "400 INVALID_REQUEST"},
 		"a session with a wildcard":    {"", "box", "machine", paneBody("pane-*", jkt, 1), "400 INVALID_REQUEST"},
 		"a session of 201 bytes":       {"", "box", "machine", paneBody(strings.Repeat("p", 201), jkt, 1), "400 INVALID_REQUEST"},
 		"a pod's prefix alone":         {"", "box", "machine", paneBody("pod/", jkt, 1), "400 INVALID_REQUEST"},
 		"no thumbprint":                {"", "box", "machine", `{"session":"pane"}`, "400 INVALID_REQUEST"},
+		"a null thumbprint":            {"", "box", "machine", `{"session":"pane","thumbprint":null}`, "400 INVALID_REQUEST"},
 		"a thumbprint that is none":    {"", "box", "machine", paneBody("legion-daemon:ACME", "short", 1), "400 INVALID_REQUEST"},
 		"a generation below 0":         {"", "box", "machine", paneBody("pane", jkt, -1), "400 INVALID_REQUEST"},
 		"a daemon's session":           {"", "box", "machine", paneBody("legion-daemon:ACME", jkt, 1), "400 SESSION_INVALID"},
@@ -499,10 +526,21 @@ func TestAPaneSessionsBodyIsRefusedAsTheBrokerRefusesIt(t *testing.T) {
 		"a release with no bearer":     {"/release", "", "machine", `{"session":"pane"}`, "401 MACHINE_TOKEN_INVALID"},
 		"a release with sessions":      {"/release", "box", "machine", `{"session":"pane","sessions":[]}`, "400 INVALID_REQUEST"},
 		"a release below 0":            {"/release", "box", "machine", `{"session":"pane","generation":-1}`, "400 INVALID_REQUEST"},
+		"a release of a string":        {"/release", "box", "machine", `{"session":"pane","generation":"1"}`, "400 INVALID_REQUEST"},
+		"no generation":                {"", "box", "machine", `{"session":"pane","thumbprint":"` + jkt + `"}`, "200"},
+		"a release of no generation":   {"/release", "box", "machine", `{"session":"unheld"}`, "200"},
+		"a release with white space":   {"/release", "box", "machine", `{"session":"a pane","generation":1}`, "200"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got := c.pane(t, row.action, row.bearer, row.tokenType, row.body).said(); got != row.want {
-				t.Errorf("answered %s, want %s", got, row.want)
+			got := c.pane(t, row.action, row.bearer, row.tokenType, row.body)
+			if got.said() != row.want {
+				t.Errorf("answered %s, want %s", got.said(), row.want)
+			}
+			if of := strings.HasPrefix(got.text("error"), "body must be one valid JSON object: "); of != (row.want == "400 INVALID_REQUEST") {
+				t.Errorf("the refusal says %q, want the body named where the body is refused and only there", got.text("error"))
+			}
+			if row.want == "200" && (row.action == "" && got.body["generation"] != 0.0 || row.action != "" && got.body["released"] != 0.0) {
+				t.Errorf("answered %+v, want generation 0 of a registration and no row released", got.body)
 			}
 		})
 	}

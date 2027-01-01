@@ -22,16 +22,12 @@
     "number": 568,
     "parent": "ACME-2",
     "status": "testing",
-    "changed": [
-      "status"
-    ],
+    "changed": ["status"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 69,
     "priority": 1,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

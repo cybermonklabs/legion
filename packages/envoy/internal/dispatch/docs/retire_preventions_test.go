@@ -8,7 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -52,15 +54,15 @@ func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
 	at := time.Date(2026, 11, 18, 9, 46, 0, 0, time.UTC)
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			Project: "RET", MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
 	}
 	tuple := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{
-			FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
-		}
+		})
 	}
 	write := func(what string, nodes []graphstore.Node, tuples []graphstore.Tuple) {
 		t.Helper()
@@ -94,7 +96,7 @@ func TestARetirementRetractsThePreventedByOfItsChecks(t *testing.T) {
 	var retirement Retirement
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		var err error
-		retirement, err = RetireDocument(ctx, tx, retiredID, alice, "The test retires the document that holds the check.")
+		retirement, err = RetireDocument(ctx, tx, events.NewBroker(), retiredID, alice, "The test retires the document that holds the check.")
 		return err
 	}); err != nil {
 		t.Fatalf("retire the document: %v", err)

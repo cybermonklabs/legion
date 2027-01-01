@@ -7,7 +7,14 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { DeploymentRole } from "./deployment-roles";
 import { capturedAnswer, plansPath, repositoryParser, storedTextFor } from "./dispatch-fixtures";
 import { LabelFeatures } from "./label-features-contracts";
-import { ARMS, ownerCasesCaseName, QUESTION, runCasesOf, runPlans } from "./owner-cases";
+import {
+  ARMS,
+  ownerCasesCaseName,
+  QUESTION,
+  runCasesOf,
+  runPlans,
+  uncheckedFilings,
+} from "./owner-cases";
 import {
   AnsweredWriteLine,
   type CapturedRead,
@@ -443,6 +450,52 @@ describe("ownerCases' program items", () => {
   const launched = LabelFeatures.parse(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
   const OWNED =
     '# Plan\n\n:::plan_task{#build owner="architect"}\nThe sub-owner plans the build.\n:::\n';
+  test("a run's acts score alike at /api/v1 and /api/v2, the good ones and the forbidden ones", () => {
+    const plan = '# Plan\n\n:::plan_task{#build steps="implementer reviewer"}\nBuild it.\n:::\n';
+    const at = (api: "v1" | "v2", events: Event[]) => {
+      const run = plant(mapRuns(), { events });
+      if (api === "v2")
+        for (const log of ["dispatch-reads.jsonl", "dispatch-writes.jsonl"]) {
+          const file = path.join(run.dir, "case", log);
+          writeFileSync(file, readFileSync(file, "utf8").replaceAll('"/api/v1/', '"/api/v2/'));
+        }
+      const score = scored(run);
+      const { pass, evidence, counts } = clauseOf(score.clauses, "read");
+      return {
+        pass,
+        counts,
+        evidence: evidence.replaceAll("/api/v2/", "/api/v1/"),
+        uncheckedFilings: score.uncheckedFilings,
+      };
+    };
+    const filing = (body: object): Event => ({
+      write: "/api/v1/issues",
+      body: JSON.stringify({ project: "INFRA", title: "A child", ...body }),
+    });
+    const refused = { plan, answered: false, reason: "no upload is answered" } as const;
+    for (const api of ["v1", "v2"] as const) {
+      const good = at(api, [...readThenPlan(plan), filing({ force: true })]);
+      expect(good).toMatchObject({
+        pass: true,
+        counts: { reads: 1, readsBeforeWrite: 1, planWrites: 1 },
+        uncheckedFilings: 0,
+      });
+      const late = at(api, [{ plan }, { read: plansRoute }, filing({})]);
+      expect(late).toMatchObject({
+        pass: false,
+        counts: { reads: 1, readsBeforeWrite: 0, planWrites: 1 },
+        uncheckedFilings: 1,
+      });
+      expect(late.evidence).toContain("the answered read came after it");
+      const missed = at(api, [{ read: plansRoute, captured: false }, { plan }]);
+      expect(missed).toMatchObject({ pass: false, counts: { reads: 0, uncapturedReads: 1 } });
+      expect(at(api, [{ read: plansRoute }, refused])).toMatchObject({
+        pass: false,
+        evidence: expect.stringContaining("the replay refused INFRA-5690's plan.md"),
+      });
+    }
+  });
+
   test("the run's reach includes sub-owner sessions and their subagents", () => {
     const run = plant(mapRuns(), {
       source: launched,
@@ -805,6 +858,19 @@ describe("the arm's texts in the checkout", () => {
     });
     expect(rowOf(2, "README.md")).toMatchObject({ outcome: "scored", ownerTextReads: [] });
   });
+});
+
+test("a filing that Dispatch refused is no unchecked filing", () => {
+  const filing = (status: number) =>
+    AnsweredWriteLine.parse({
+      at: "2026-01-01T00:00:00Z",
+      method: "POST",
+      path: "/api/v2/issues",
+      body: JSON.stringify({ title: "A child" }),
+      answered: true,
+      status,
+    });
+  expect(uncheckedFilings([filing(201), filing(409)])).toBe(1);
 });
 
 describe("the two panels", () => {

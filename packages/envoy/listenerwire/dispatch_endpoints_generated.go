@@ -7,12 +7,14 @@ import "regexp"
 
 // Why an endpoint for Dispatch answers unavailable: its bound of requests in flight is full, a store
 // or the message bus failed it, the copy it reads is refilling, or the answer is past the message
-// size that NATS takes. Generated from DISPATCH_ENDPOINT_UNAVAILABLE_REASONS.
+// size that NATS takes. A request to act gets maybe_stored where the stream may hold its hand-off.
+// Generated from DISPATCH_ENDPOINT_UNAVAILABLE_REASONS.
 const (
-	DispatchUnavailableBusy      = "busy"
-	DispatchUnavailableFailed    = "failed"
-	DispatchUnavailableRefilling = "refilling"
-	DispatchUnavailableTooLarge  = "too_large"
+	DispatchUnavailableBusy        = "busy"
+	DispatchUnavailableFailed      = "failed"
+	DispatchUnavailableMaybeStored = "maybe_stored"
+	DispatchUnavailableRefilling   = "refilling"
+	DispatchUnavailableTooLarge    = "too_large"
 )
 
 // DispatchRetryAfterMs is the retry_after_ms of each unavailable. Generated from
@@ -30,9 +32,10 @@ const (
 
 // The words a resolve reads for, each a form of its own. Generated from RESOLVE_READS.
 const (
-	ResolveReadSend        = "send"
-	ResolveReadLiveMove    = "live_move"
-	ResolveReadStoppedMove = "stopped_move"
+	ResolveReadSend                    = "send"
+	ResolveReadLiveMove                = "live_move"
+	ResolveReadStoppedMove             = "stopped_move"
+	ResolveReadStoppedMoveRegistration = "stopped_move_registration"
 )
 
 // The states of a session that a resolve for the word send answers. Generated from
@@ -47,23 +50,25 @@ const (
 
 // The outcomes of an answer of an endpoint for Dispatch. Generated from each answer's outcomes.
 const (
-	DispatchOutcomeInterests       = "interests"
-	DispatchOutcomeBadRequest      = "bad_request"
-	DispatchOutcomeUnavailable     = "unavailable"
-	DispatchOutcomeRemoved         = "removed"
-	DispatchOutcomeConnected       = "connected"
-	DispatchOutcomeNoReceiver      = "no_receiver"
-	DispatchOutcomeStopped         = "stopped"
-	DispatchOutcomeHandedOff       = "handed_off"
-	DispatchOutcomeUnknown         = "unknown"
-	DispatchOutcomeRefused         = "refused"
-	DispatchOutcomeOutsideProjects = "outside_projects"
-	DispatchOutcomeSession         = "session"
-	DispatchOutcomeRegistration    = "registration"
-	DispatchOutcomeOwner           = "owner"
-	DispatchOutcomeNotFound        = "not_found"
-	DispatchOutcomeSuccessors      = "successors"
-	DispatchOutcomeRoles           = "roles"
+	DispatchOutcomeInterests           = "interests"
+	DispatchOutcomeBadRequest          = "bad_request"
+	DispatchOutcomeUnavailable         = "unavailable"
+	DispatchOutcomeRemoved             = "removed"
+	DispatchOutcomeConnected           = "connected"
+	DispatchOutcomeNoReceiver          = "no_receiver"
+	DispatchOutcomeStopped             = "stopped"
+	DispatchOutcomeHandedOff           = "handed_off"
+	DispatchOutcomeUnknown             = "unknown"
+	DispatchOutcomeRefused             = "refused"
+	DispatchOutcomeOutsideProjects     = "outside_projects"
+	DispatchOutcomeSession             = "session"
+	DispatchOutcomeRegistration        = "registration"
+	DispatchOutcomeOwner               = "owner"
+	DispatchOutcomeStoppedRegistration = "stopped_registration"
+	DispatchOutcomeNotFound            = "not_found"
+	DispatchOutcomeStillRegistered     = "still_registered"
+	DispatchOutcomeSuccessors          = "successors"
+	DispatchOutcomeRoles               = "roles"
 )
 
 // dispatchRequestIDPattern is a request's id. Generated from DISPATCH_ENDPOINT_REQUEST_ID_PATTERN.
@@ -133,19 +138,21 @@ type ResolvedSession struct {
 	Capabilities []string `json:"capabilities"`
 	LastSeen     int64    `json:"last_seen"`
 	Handoff      bool     `json:"handoff"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 // SendsResolveAnswer is generated from SendsResolveAnswerSchema.
 type SendsResolveAnswer struct {
-	RequestID    string                `json:"request_id"`
-	Outcome      string                `json:"outcome"`
-	DirectSend   *DirectSendReceiver   `json:"direct_send,omitzero"`
-	Error        string                `json:"error,omitzero"`
-	Session      *ResolvedSession      `json:"session,omitzero"`
-	Registration *LiveMoveRegistration `json:"registration,omitzero"`
-	Owner        *StoppedMoveOwner     `json:"owner,omitzero"`
-	Reason       string                `json:"reason,omitzero"`
-	RetryAfterMs int64                 `json:"retry_after_ms,omitzero"`
+	RequestID           string                   `json:"request_id"`
+	Outcome             string                   `json:"outcome"`
+	DirectSend          *DirectSendReceiver      `json:"direct_send,omitzero"`
+	Error               string                   `json:"error,omitzero"`
+	Session             *ResolvedSession         `json:"session,omitzero"`
+	Registration        *LiveMoveRegistration    `json:"registration,omitzero"`
+	Owner               *StoppedMoveOwner        `json:"owner,omitzero"`
+	StoppedRegistration *StoppedMoveRegistration `json:"stopped_registration,omitzero"`
+	Reason              string                   `json:"reason,omitzero"`
+	RetryAfterMs        int64                    `json:"retry_after_ms,omitzero"`
 }
 
 // SendsResolveMoveRequest is generated from SendsResolveMoveRequestSchema.
@@ -184,12 +191,13 @@ type SessionRoles struct {
 
 // SessionsRolesAnswer is generated from SessionsRolesAnswerSchema.
 type SessionsRolesAnswer struct {
-	RequestID    string         `json:"request_id"`
-	Outcome      string         `json:"outcome"`
-	Sessions     []SessionRoles `json:"sessions,omitzero"`
-	Error        string         `json:"error,omitzero"`
-	Reason       string         `json:"reason,omitzero"`
-	RetryAfterMs int64          `json:"retry_after_ms,omitzero"`
+	RequestID    string                `json:"request_id"`
+	Outcome      string                `json:"outcome"`
+	Registered   []SessionRoles        `json:"registered,omitzero"`
+	Unregistered []UnregisteredSession `json:"unregistered,omitzero"`
+	Error        string                `json:"error,omitzero"`
+	Reason       string                `json:"reason,omitzero"`
+	RetryAfterMs int64                 `json:"retry_after_ms,omitzero"`
 }
 
 // SessionsRolesRequest is generated from SessionsRolesRequestSchema.
@@ -217,6 +225,15 @@ type SessionsSuccessorsRequest struct {
 type UnfollowAsker struct {
 	Kind      string `json:"kind"`
 	SessionID string `json:"session_id,omitzero"`
+}
+
+// UnregisteredSession is generated from UnregisteredSessionSchema.
+type UnregisteredSession struct {
+	SessionID    string   `json:"session_id"`
+	Title        string   `json:"title"`
+	Capabilities []string `json:"capabilities"`
+	LastSeen     int64    `json:"last_seen"`
+	Roles        []string `json:"roles"`
 }
 
 // DecodeDispatchBadRequest reads a body that DispatchBadRequestSchema declares, and refuses any other.
@@ -357,13 +374,14 @@ var liveMoveRegistrationShape = bodyShape{kind: bodyObject, required: []string{"
 	"registration_principal": {kind: bodyString},
 }}
 
-var resolvedSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "state", "title", "capabilities", "last_seen", "handoff"}, fields: map[string]bodyShape{
+var resolvedSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "state", "title", "capabilities", "last_seen", "handoff", "from_record"}, fields: map[string]bodyShape{
 	"session_id":   {kind: bodyString, least: 1},
 	"state":        {kind: bodyWord, words: []string{"\"live\"", "\"unresponsive\"", "\"stopped\"", "\"gone\"", "\"unknown\""}},
 	"title":        {kind: bodyString},
 	"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
 	"last_seen":    {kind: bodyInteger},
 	"handoff":      {kind: bodyBoolean},
+	"from_record":  {kind: bodyBoolean},
 }}
 
 var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
@@ -414,9 +432,19 @@ var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: [
 		"outcome":    {kind: bodyWord, words: []string{"\"owner\""}},
 		"owner":      stoppedMoveOwnerShape,
 	}},
+	{kind: bodyObject, required: []string{"request_id", "outcome", "stopped_registration"}, fields: map[string]bodyShape{
+		"request_id":           {kind: bodyString, pattern: dispatchRequestIDPattern},
+		"outcome":              {kind: bodyWord, words: []string{"\"stopped_registration\""}},
+		"stopped_registration": stoppedMoveRegistrationShape,
+	}},
 	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
 		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
 		"outcome":    {kind: bodyWord, words: []string{"\"not_found\""}},
+		"error":      {kind: bodyString, least: 1},
+	}},
+	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
+		"outcome":    {kind: bodyWord, words: []string{"\"still_registered\""}},
 		"error":      {kind: bodyString, least: 1},
 	}},
 	dispatchBadRequestShape,
@@ -425,7 +453,7 @@ var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: [
 
 var sendsResolveMoveRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id"}, fields: map[string]bodyShape{
 	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"read_only":  {kind: bodyWord, words: []string{"\"live_move\"", "\"stopped_move\""}},
+	"read_only":  {kind: bodyWord, words: []string{"\"live_move\"", "\"stopped_move\"", "\"stopped_move_registration\""}},
 	"session_id": {kind: bodyString, least: 1},
 }}
 
@@ -453,7 +481,7 @@ var sendsResolveRequestShape = bodyShape{kind: bodyObject, closed: true, require
 
 var sessionRolesShape = bodyShape{kind: bodyObject, required: []string{"session_id", "roles"}, fields: map[string]bodyShape{
 	"session_id": {kind: bodyString, least: 1},
-	"roles":      {kind: bodyArray, least: 1, items: &bodyShape{kind: bodyString, least: 1}},
+	"roles":      {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
 }}
 
 var sessionSuccessorsShape = bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "successors"}, fields: map[string]bodyShape{
@@ -464,10 +492,11 @@ var sessionSuccessorsShape = bodyShape{kind: bodyObject, required: []string{"ses
 }}
 
 var sessionsRolesAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome", "sessions"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"roles\""}},
-		"sessions":   {kind: bodyArray, items: &sessionRolesShape},
+	{kind: bodyObject, required: []string{"request_id", "outcome", "registered", "unregistered"}, fields: map[string]bodyShape{
+		"request_id":   {kind: bodyString, pattern: dispatchRequestIDPattern},
+		"outcome":      {kind: bodyWord, words: []string{"\"roles\""}},
+		"registered":   {kind: bodyArray, items: &sessionRolesShape},
+		"unregistered": {kind: bodyArray, items: &unregisteredSessionShape},
 	}},
 	dispatchBadRequestShape,
 	dispatchUnavailableShape,
@@ -499,6 +528,12 @@ var stoppedMoveOwnerShape = bodyShape{kind: bodyObject, required: []string{"sess
 	"unsupported": {kind: bodyBoolean},
 }}
 
+var stoppedMoveRegistrationShape = bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "key_thumbprint"}, fields: map[string]bodyShape{
+	"session_id":     {kind: bodyString, least: 1},
+	"principal":      {kind: bodyString},
+	"key_thumbprint": {kind: bodyString},
+}}
+
 var unfollowAskerShape = bodyShape{kind: bodyUnion, tag: "kind", arms: []bodyShape{
 	{kind: bodyObject, closed: true, required: []string{"kind"}, fields: map[string]bodyShape{
 		"kind": {kind: bodyWord, words: []string{"\"person\""}},
@@ -507,4 +542,12 @@ var unfollowAskerShape = bodyShape{kind: bodyUnion, tag: "kind", arms: []bodySha
 		"kind":       {kind: bodyWord, words: []string{"\"session\""}},
 		"session_id": {kind: bodyString, least: 1},
 	}},
+}}
+
+var unregisteredSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "title", "capabilities", "last_seen", "roles"}, fields: map[string]bodyShape{
+	"session_id":   {kind: bodyString, least: 1},
+	"title":        {kind: bodyString},
+	"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
+	"last_seen":    {kind: bodyInteger},
+	"roles":        {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
 }}

@@ -325,38 +325,6 @@ func stringList(t *testing.T, v any) []string {
 	return out
 }
 
-func TestClusteredNatsHubChartRendersWaitingItemsMetrics(t *testing.T) {
-	t.Parallel()
-	keys := newLiveHubKeys(t)
-	accounts := accountLayoutArgs()
-	accounts.AccountLayout = string(natslayout.StepFirstHold)
-	for _, row := range []struct {
-		name, account, volume string
-		args                  *gcp.ClusteredNatsHubArgs
-	}{
-		{"without accounts", "$G", "config", liveHubArgs(keys)},
-		{"with accounts", "JETSTREAM", hubfile.OwnVolume, accounts},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			args := row.args
-			args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
-			render := renderClusteredHubArgs(t, keys, args)
-			container := render.container(t, "waiting-items-metrics")
-			require.Equal(t, args.WaitingItemsMetricsImage, container["image"])
-			require.Equal(t, []string{"/usr/local/bin/envoy-infra"}, stringList(t, container["command"]))
-			require.Equal(t, []string{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", row.account, "--listen", ":7778"}, stringList(t, container["args"]))
-			require.Equal(t, []any{map[string]any{"name": "waiting-metrics", "containerPort": 7778}}, container["ports"])
-			require.Equal(t, "25m", dig(t, container, "resources", "requests", "cpu"))
-			require.Equal(t, "64Mi", dig(t, container, "resources", "limits", "memory"))
-			require.Equal(t, true, dig(t, container, "securityContext", "readOnlyRootFilesystem"))
-			require.Equal(t, true, dig(t, container, "securityContext", "runAsNonRoot"))
-			require.NotContains(t, container, "env")
-			require.NotContains(t, container, "volumeMounts")
-			requireTheChartMountsTheHubsFile(t, render, row.volume)
-		})
-	}
-}
-
 // hubfile finds the hub's file only by the volume's name, one for each form of the file. So the servers
 // must run what that volume holds, and a chart that mounts it in another form would make each read refuse
 // every hub. The test's server names each object's namespace, as the API server does and the chart does not.
@@ -777,6 +745,25 @@ func awaitReady(t *testing.T, name string, p *cmdtest.Process, ready func(*cmdte
 		err := ready(p)
 		return err, err == nil
 	})
+}
+
+func (s *hubServer) startReloader(t *testing.T, reloader string, args []string) {
+	t.Helper()
+	pid := s.proc.Cmd.Process.Pid
+	s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
+	t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
+	s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", pid))
+}
+
+func (s *hubServer) stop(t *testing.T) {
+	t.Helper()
+	if s.reloader != nil {
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.reloader = nil
+	}
+	s.proc.Terminate(t)
+	s.proc.WaitExit(t, "SIGTERM")
 }
 
 func (s *hubServer) kill(t *testing.T) {
@@ -1499,32 +1486,18 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	reloaderArgs := stringList(t, r.container(t, "reloader")["args"])
 	startReloader := func(s *hubServer) {
 		t.Helper()
-		pid := s.proc.Cmd.Process.Pid
-		args := podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"})
-		s.reloader = startLogged(t, s.name+" reloader", exec.Command(reloader, args...))
-		t.Logf("%s: nats-server-config-reloader %s, watching pid %d", s.name, strings.Join(args, " "), pid)
-	}
-	awaitReloader := func(s *hubServer) {
-		t.Helper()
-		s.reloader.WaitForOutput(t, fmt.Sprintf("Live, ready to kick pid %d", s.proc.Cmd.Process.Pid))
+		s.startReloader(t, reloader, podArgs(t, reloaderArgs, map[string]string{"/var/run/nats/": s.dir + "/", "/etc/nats-config/": s.dir + "/"}))
 	}
 	pids := make([]int, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
 		startReloader(s)
 	}
-	for _, s := range servers {
-		awaitReloader(s)
-	}
 	restartPod := func(s *hubServer) {
 		t.Helper()
-		s.reloader.Terminate(t)
-		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
-		s.proc.Terminate(t)
-		s.proc.WaitExit(t, "SIGTERM")
+		s.stop(t)
 		s.start(t)
 		startReloader(s)
-		awaitReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,

@@ -14,7 +14,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -103,25 +106,37 @@ type EventListOptions struct {
 	ExcludeTypes []string `json:"-" dispatch:"private"`
 }
 
-func (options EventListOptions) excludeTypesCondition(arguments ...any) (string, []any) {
+func (options EventListOptions) excludeTypesCondition(ctx context.Context, arguments ...any) (string, []any) {
 	if len(options.ExcludeTypes) == 0 {
 		return "", arguments
 	}
-	arguments = append(arguments, options.ExcludeTypes)
-	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
+	kept, arguments := keptTypesSQL(ctx, options.ExcludeTypes, arguments)
+	return " and " + kept, arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+func keptTypesSQL(ctx context.Context, excluded []string, arguments []any) (string, []any) {
+	arguments = append(arguments, excluded)
+	place := len(arguments)
+	shown, arguments := ShownEventTypeSQL(ctx, arguments)
+	return fmt.Sprintf("not (%s = any($%d))", shown, place), arguments
+}
 
-func ChildEventVisibility(ctx context.Context, arguments []any) (string, []any) {
+var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
+
+// ShownEventTypeSQL is the type that an issue's event list shows the reader of ctx for the event e: contracts.DispatchWithheldEvent for
+// a child event whose child they may not see and for one that tells what became of a delivery that they may not hear of
+// (access.ReadsDelivery), and else the event's own.
+func ShownEventTypeSQL(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) {
-		return "", arguments
+		return "e.type", arguments
 	}
-	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
+	arguments = append(arguments, contracts.DispatchReceiptEventTypes(), contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
 	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
-	return ` and (not (e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[])) or ` +
-		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
+	return `(case when e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[]) and not coalesce(` +
+		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `, false)
+		or e.type = any($` + strconv.Itoa(len(arguments)-3) + `::text[]) and not ` + receiptSightSQL("$"+strconv.Itoa(len(arguments))) + `
+		then '` + contracts.DispatchWithheldEvent + `' else e.type end)`, arguments
 }
 
 func EventPage(ctx context.Context, owner Owner, options EventListOptions) (string, []any, error) {
@@ -134,16 +149,8 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 	default:
 		return "", nil, Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	conditions := func(arguments ...any) (string, []any) {
-		exclude, arguments := options.excludeTypesCondition(arguments...)
-		if owner.IssueKey == nil {
-			return exclude, arguments
-		}
-		visible, arguments := ChildEventVisibility(ctx, arguments)
-		return exclude + visible, arguments
-	}
 	if len(options.Ids) > 0 {
-		exclude, arguments := conditions(ownerValue, options.Ids)
+		exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.Ids)
 		return `
 			where ` + predicate + ` and e.id = any($2)` + exclude + `
 			order by e.seq asc
@@ -151,19 +158,19 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 	}
 	if options.Descending {
 		if options.HasBefore {
-			exclude, arguments := conditions(ownerValue, options.Before, options.Limit)
+			exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.Before, options.Limit)
 			return `
 				where ` + predicate + ` and e.seq < $2` + exclude + `
 				order by e.seq desc limit $3
 			`, arguments, nil
 		}
-		exclude, arguments := conditions(ownerValue, options.Limit)
+		exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.Limit)
 		return `
 			where ` + predicate + exclude + `
 			order by e.seq desc limit $2
 		`, arguments, nil
 	}
-	exclude, arguments := conditions(ownerValue, options.After, options.Limit)
+	exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.After, options.Limit)
 	return `
 		where ` + predicate + ` and e.seq > $2` + exclude + `
 		order by e.seq asc limit $3
@@ -176,7 +183,7 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
+	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+page, arguments...))
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -222,32 +229,31 @@ func (s *Server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, af
 		return nil, nil, "", err
 	}
 	page = slices.Clone(stored)
-	if err := s.fillEventPage(ctx, who, page, planViewer); err != nil {
+	if err := s.fillEventPage(ctx, s.eventReads(), who, page, planViewer); err != nil {
 		return nil, nil, "", err
 	}
 	return page, stored, log, nil
 }
 
 func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids []int64, limit int) (found []model.Event, log string, err error) {
-	conn, err := s.Deps.Store.Pool.Acquire(ctx)
+	conn, err := s.Deps.Store.Pool.AcquireJudged(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
-	driver := conn.Conn().PgConn()
 	defer func() {
-		closed := driver.IsClosed()
+		closing := conn.Closing()
 		conn.Release()
-		if !closed {
+		if closing == nil {
 			return
 		}
 		select {
-		case <-driver.CleanupDone():
+		case <-closing:
 		case <-lifetime.Done():
 		}
 	}()
-	found, _, err = readStoredEvents(ctx, conn, plainEventRows, &log, events.OnLog(`with picked as materialized (
+	found, _, err = readStoredEvents(ctx, conn, PlainEventRows, &log, events.OnLog(`with picked as materialized (
 		(select e.id from events e where e.id > $1 order by e.id limit $2)
 		union all
 		select e.id from events e where e.id = any($3::bigint[])
@@ -257,20 +263,16 @@ func (s *Server) readEventsAhead(ctx, lifetime context.Context, after int64, ids
 	return found, log, err
 }
 
-func (s *Server) ReadEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, plainEventRows, query, arguments...)
-}
-
 // ReadEventLog is ReadEventRows for a statement that selects EventLogSelect. The access that chose
 // the page's recorded plans also decides what their reader sees of them.
 func (s *Server) ReadEventLog(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
-	return s.readEventPage(ctx, who, eventLogRows, query, arguments...)
+	return s.ReadEventPage(ctx, who, eventLogRows, query, arguments...)
 }
 
 type eventRows int
 
 const (
-	plainEventRows eventRows = iota
+	PlainEventRows eventRows = iota
 	scopedEventRows
 	eventLogRows
 )
@@ -351,22 +353,55 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 	return events, planViewer, nil
 }
 
-func (s *Server) readEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
-	events, planViewer, err := readStoredEvents(ctx, s.Deps.Store.Pool, kind, nil, query, arguments...)
+type eventReads struct {
+	rows  store.Queryer
+	posts store.Queryer
+	asks  *asks.Reads
+}
+
+func (s *Server) eventReads() eventReads {
+	return eventReads{rows: s.Deps.Store.Pool, posts: s.Deps.Store.Pool, asks: s.AskReads()}
+}
+
+func (s *Server) ReadEventPage(ctx context.Context, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventPage(ctx, s.eventReads(), who, kind, query, arguments...)
+}
+
+// ReadEventRowsFor reads the rows of query, a statement of EventSelect, on the request pool, as viewer. Each event comes as the log
+// holds it, with what every page adds to an event, and its thread_logins names to a limited member only the people that a list of events
+// names to them. Its caller still cuts the rest for its reader. Three facts are read as the tables' owner: which event opened an ask, how
+// many things refer to the ask, and whether the post of an event was edited or deleted.
+func (s *Server) ReadEventRowsFor(ctx context.Context, viewer model.Viewer, query string, arguments ...any) ([]model.Event, error) {
+	reading := store.WithViewer(WithHeldViewer(ctx, *model.ServerViewer), StoreViewerOf(viewer))
+	var read []model.Event
+	if err := s.Deps.Requests.Pool.InSnapshot(reading, func(tx pgx.Tx) error {
+		return store.AsOwnerIn(reading, tx, store.OwnerReadsPostMarks, func(owner store.Queryer) (err error) {
+			reads := eventReads{rows: tx, posts: owner, asks: s.AskReads().InRead(tx)}
+			read, err = s.readEventPage(reading, reads, model.Actor{}, PlainEventRows, query, arguments...)
+			return err
+		})
+	}); err != nil {
+		return nil, err
+	}
+	return read, s.filterEventThreadLogins(WithHeldViewer(ctx, viewer), read)
+}
+
+func (s *Server) readEventPage(ctx context.Context, reads eventReads, who model.Actor, kind eventRows, query string, arguments ...any) ([]model.Event, error) {
+	events, planViewer, err := readStoredEvents(ctx, reads.rows, kind, nil, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.fillEventPage(ctx, who, events, planViewer); err != nil {
+	if err := s.fillEventPage(ctx, reads, who, events, planViewer); err != nil {
 		return nil, err
 	}
 	return events, nil
 }
 
-func (s *Server) fillEventPage(ctx context.Context, who model.Actor, events []model.Event, planViewer *model.Viewer) error {
-	if err := s.attachAskEventFields(ctx, who, events); err != nil {
+func (s *Server) fillEventPage(ctx context.Context, reads eventReads, who model.Actor, events []model.Event, planViewer *model.Viewer) error {
+	if err := reads.attachAskEventFields(ctx, who, events); err != nil {
 		return err
 	}
-	if err := s.attachPostMarks(ctx, events); err != nil {
+	if err := reads.attachPostMarks(ctx, events); err != nil {
 		return err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
@@ -459,7 +494,7 @@ var askEventKinds = func() map[string]bool {
 	return kinds
 }()
 
-func (s *Server) attachPostMarks(ctx context.Context, events []model.Event) error {
+func (reads eventReads) attachPostMarks(ctx context.Context, events []model.Event) error {
 	ids := map[refs.ItemKind][]string{}
 	keys := make([]refs.EventPost, len(events))
 	raws := make([]json.RawMessage, len(events))
@@ -483,7 +518,7 @@ func (s *Server) attachPostMarks(ctx context.Context, events []model.Event) erro
 		asked[key] = true
 		ids[key.Kind] = append(ids[key.Kind], key.ID)
 	}
-	marks, err := refs.ReadEventPostMarks(ctx, s.Deps.Store.Pool, ids)
+	marks, err := refs.ReadEventPostMarks(ctx, reads.posts, ids)
 	if err != nil {
 		return err
 	}
@@ -513,7 +548,7 @@ type storedAskEvent struct {
 	members map[string]json.RawMessage
 }
 
-func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
+func (reads eventReads) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
 	stored := []storedAskEvent{}
 	for index := range events {
 		event := &events[index]
@@ -557,7 +592,7 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	for index, one := range stored {
 		described[index] = &asks.Ask{ID: one.ask.ID, Options: one.ask.Options, Answer: one.ask.Answer}
 	}
-	if err := s.AskReads().Describe(ctx, who, described); err != nil {
+	if err := reads.asks.Describe(ctx, who, described); err != nil {
 		return err
 	}
 	for index, one := range stored {
@@ -573,7 +608,7 @@ func (s *Server) attachAskEventFields(ctx context.Context, who model.Actor, even
 			return err
 		}
 	}
-	if err := s.attachAskDocumentArtifacts(ctx, stored); err != nil {
+	if err := reads.attachAskDocumentArtifacts(ctx, stored); err != nil {
 		return err
 	}
 	for _, one := range stored {
@@ -649,7 +684,7 @@ func attachAnsweredSelected(members map[string]json.RawMessage, answered model.A
 	return nil
 }
 
-func (s *Server) attachAskDocumentArtifacts(ctx context.Context, stored []storedAskEvent) error {
+func (reads eventReads) attachAskDocumentArtifacts(ctx context.Context, stored []storedAskEvent) error {
 	byAsk := map[string][]storedAskEvent{}
 	for _, one := range stored {
 		if one.ask.Anchor != nil || one.ask.Approval != nil {
@@ -659,7 +694,7 @@ func (s *Server) attachAskDocumentArtifacts(ctx context.Context, stored []stored
 	if len(byAsk) == 0 {
 		return nil
 	}
-	named, err := asks.NamedDocumentsUnchecked(ctx, s.Deps.Store.Pool, slices.Collect(maps.Keys(byAsk)))
+	named, err := asks.NamedDocumentsUnchecked(ctx, reads.rows, slices.Collect(maps.Keys(byAsk)))
 	if err != nil {
 		return err
 	}
@@ -755,7 +790,7 @@ func parseEventExcludeTypes(parts []string) ([]string, error) {
 		if kind == "" {
 			return nil, Errorf(apicode.InvalidQuery, "exclude_types must not hold an empty value")
 		}
-		if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known {
+		if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known && kind != contracts.DispatchWithheldEvent {
 			return nil, Errorf(apicode.InvalidQuery, "exclude_types must be event types Dispatch writes: %q is not one", kind)
 		}
 		kinds[index] = kind

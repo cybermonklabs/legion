@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reminders": {
+      "items": {
+        "$ref": "#/components/schemas/CheckInReminderView"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "reminders"
+  ],
+  "type": "object"
+}

@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -67,7 +69,8 @@ func codexBridgeConfig(argv, env []string, stderr io.Writer) (codexbridge.Config
 		ResumeTranscript: shimwire.EnvValue(env, "LEGION_CODEX_RESUME_TRANSCRIPT"),
 		Marketplace:      shimwire.EnvValue(env, "LEGION_CODEX_MARKETPLACE"),
 	}
-	if gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable); gatewayPath != "" {
+	if slices.ContainsFunc(env, func(pair string) bool { return strings.HasPrefix(pair, runtime.CodexShellGatewayVariable+"=") }) {
+		gatewayPath := shimwire.EnvValue(env, runtime.CodexShellGatewayVariable)
 		home := shimwire.EnvValue(env, runtime.CodexHomeVariable)
 		bootToken := shimwire.EnvValue(env, "LEGION_BOOT_TOKEN_FILE")
 		cfg.ShellArgs = func(privateDir string) ([]string, error) {

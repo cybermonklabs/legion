@@ -1,14 +1,14 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useState } from "react";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationResult,
@@ -18,11 +18,11 @@ import {
   type StateOperation,
   sendNodeOperations,
 } from "./conversation-wire";
+import { refusalWords } from "./refused-by-closing";
 import {
   type FrozenEdit,
   type LineKind,
   type LineWords,
-  refusalWords,
   type StoredNode,
   sameWords,
   storedAddress,
@@ -85,9 +85,9 @@ export interface NodeActs {
   undo(): void;
 }
 
-type NodePatch = (node: ConversationNode) => ConversationNode;
+export type NodePatch = (node: ConversationNode) => ConversationNode;
 
-function patchRead(
+export function patchRead(
   client: QueryClient,
   issueKey: string,
   patches: ReadonlyMap<string, NodePatch>
@@ -428,7 +428,7 @@ export function useNodeActs({
       const id = encodeURIComponent(created.id);
       const request: WriteRequest =
         created.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${id}` }
+          ? deleteCommentRequest(created.id)
           : {
               body: { kind: "retracted", reason: TREE_WORDS.takenBack },
               method: "POST",

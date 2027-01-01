@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Where Dispatch runs past its time limit for an issue's references, `dispatch read --issue <KEY>` now asks once more for the links set on purpose alone. It prints them, says that the mentions were not read, and names the command that reads them. Before, it printed only the error.
+time: 2027-01-01T06:10:00.000000000Z
+custom:
+    Issue: reference-summary

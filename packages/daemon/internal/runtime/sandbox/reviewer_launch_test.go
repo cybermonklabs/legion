@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -89,7 +90,11 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv, workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON"} {
+	for _, name := range []string{
+		workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewBaseRefEnv, workspace.ReviewCheckoutOnlyEnv,
+		workspace.ReviewGitExecEnv, "LEGION_REVIEW_COMPARISON",
+		workspace.TaskWorktreeNameVariable, workspace.TaskWorktreeHeadVariable,
+	} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
@@ -253,7 +258,7 @@ func TestAPodLaunchCarriesTheSuppliedCommitsForAnyRole(t *testing.T) {
 		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
 			env[entry.Name] = entry.Value
 		}
-		shared, err := WorkspaceDir(spec.Repository, spec.Issue)
+		shared, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 		if err != nil || env["LEGION_WORKSPACE"] != shared {
 			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
 		}

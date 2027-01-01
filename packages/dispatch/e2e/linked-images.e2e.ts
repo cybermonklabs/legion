@@ -8,7 +8,6 @@ import {
   getIssueArtifactText,
   uploadIssueFile,
 } from "./api";
-import { createImageLinks } from "./block-schema";
 import {
   connectedDot,
   documentEditor,
@@ -18,9 +17,9 @@ import {
   pickVersion,
   typeAtEnd,
 } from "./editor";
+import { versionPath } from "./file-kinds";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { sql } from "./psql";
-import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 declare global {
@@ -38,32 +37,6 @@ const agentSession = {
 
 const BADGE = "https://pictures.example/badge.png";
 const BUILD = "https://ci.example/build";
-
-const STAGED_LINK = /("?link(?:Title)?"?:\{"?since"?:26,"?creatable_since"?:)27\b/g;
-
-test.beforeEach(async () => {
-  await createImageLinks(true);
-});
-
-test.afterEach(async () => {
-  await createImageLinks(false);
-  await sql("delete from server_processes where signing_keys = '{the-next-release}'");
-});
-
-/** A person whose page creates a picture's link, beside a server that does: the release after this
- *  one, whose manifest differs in that number alone. */
-async function asUserOfTheNextRelease(browser: Browser): Promise<BrowserContext> {
-  await sql(
-    "insert into server_processes (instance, signing_keys, schema_version, schema_creatable, owner_lock_protocol, heartbeat_at) select gen_random_uuid(), '{the-next-release}', 26, 26, owner_lock_protocol, now() + interval '1 hour' from server_processes limit 1"
-  );
-  const context = await asUser(browser, "alice");
-  await context.route(/\/assets\/[^/?]+\.js$/, async (route) => {
-    const response = await route.fetch();
-    const body = (await response.text()).replace(STAGED_LINK, (_, head: string) => `${head}26`);
-    await route.fulfill({ body, response });
-  });
-  return context;
-}
 
 function linkedPicture(alt: string, src: string, link: string, title?: string): string {
   return `[![${alt}](${src})](${link}${title === undefined ? "" : ` "${title}"`})`;
@@ -131,12 +104,13 @@ async function specIssue(title: string) {
   return createIssue({ project: "CORE", spec: "# Linked pictures\n\nIntro.", title });
 }
 
-async function uploadShot(key: string): Promise<void> {
-  await uploadIssueFile(key, {
+async function uploadShot(key: string): Promise<string> {
+  const { artifact } = await uploadIssueFile(key, {
     bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
     contentType: "image/png",
     name: "shot.png",
   });
+  return versionPath(artifact);
 }
 
 function writtenPicture(markdown: string, alt: string): string {
@@ -187,7 +161,7 @@ test("a linked picture pasted into a spec keeps its link through a save and a re
 }) => {
   const issue = await specIssue("A pasted linked picture");
   const pasted = linkedPicture("build status", BADGE, BUILD, "Build");
-  const alice = await asUserOfTheNextRelease(browser);
+  const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const opened = await recordOpens(page);
@@ -475,7 +449,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
   browser,
 }) => {
   const issue = await specIssue("A linked picture of the latest version");
-  await uploadShot(issue.key);
+  const shotPath = await uploadShot(issue.key);
   const latest = `dispatch://${issue.key}/artifact/shot-png`;
   await editArtifact(
     issue.primary_artifact_id,
@@ -513,10 +487,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
 
     const drawn = latestPicture.getByRole("img", { name: "latest shot" });
     await expectLoaded(drawn);
-    await expect(drawn).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(drawn).toHaveAttribute("src", shotPath);
     await drawn.click();
     await expect(latestLink).toHaveClass(/ProseMirror-selectednode/);
     await expect(page.getByRole("dialog", { name: "latest shot" })).toHaveCount(0);
@@ -573,7 +544,7 @@ test("a picture copied out of a comment, alone and together with a reference, an
   const pasted = async () =>
     writtenPictures((await getIssueArtifactText(issue.key, "spec")).markdown, alts);
 
-  const alice = await asUserOfTheNextRelease(browser);
+  const alice = await asUser(browser, "alice");
   try {
     await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
     const document = await alice.newPage();
@@ -664,7 +635,7 @@ test("a linked picture copied from a document into another, and cut and pasted i
   );
   const pasted = async () => (await getIssueArtifactText(other.key, "spec")).markdown;
 
-  const alice = await asUserOfTheNextRelease(browser);
+  const alice = await asUser(browser, "alice");
   try {
     await alice.grantPermissions(["clipboard-read", "clipboard-write"]);
     const from = await alice.newPage();
@@ -692,63 +663,6 @@ test("a linked picture copied from a document into another, and cut and pasted i
     await expect(connectedDot(into)).toHaveText("connected");
     await expect(documentEditor(into).getByRole("img")).toHaveCount(alts.length);
     await expect.poll(async () => writtenPictures(await pasted(), alts)).toEqual(pictures);
-  } finally {
-    await alice.close();
-  }
-});
-
-test("this release stores a new linked picture without its link, pasted into a spec or written through the documents API, and the page goes on writing", async ({
-  browser,
-}) => {
-  await createImageLinks(false);
-  const issue = await specIssue("A linked picture before links are created");
-  const stored = async () => (await getIssueArtifactText(issue.key, "spec")).markdown;
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await openSpec(page, issue.key, "Intro.");
-    await typeAtEnd(page, "Badge: ");
-    await paste(page, { html: "", text: linkedPicture("build status", BADGE, BUILD, "Build") });
-    await expect.poll(stored).toContain(`Badge: ![build status](${BADGE} "build status")`);
-    await expect(linkAround(documentEditor(page).getByRole("img"))).toHaveCount(0);
-    await typeAtEnd(page, "Typed after it.");
-    await expect.poll(stored).toContain("Typed after it.");
-
-    await editArtifact(
-      issue.primary_artifact_id,
-      {
-        ops: [{ after: "end", markdown: linkedPicture("agent badge", BADGE, BUILD), op: "insert" }],
-      },
-      agentSession
-    );
-    await expect.poll(stored).toContain(`![agent badge](${BADGE})`);
-    expect(await stored()).not.toContain(BUILD);
-    await expect(documentEditor(page).getByRole("img", { name: "agent badge" })).toBeVisible();
-  } finally {
-    await alice.close();
-  }
-});
-
-test("a linked picture that the document holds keeps its link while a page of this release writes beside it", async ({
-  browser,
-}) => {
-  const issue = await specIssue("A held linked picture");
-  const picture = linkedPicture("build status", BADGE, BUILD, "Build");
-  await editArtifact(
-    issue.primary_artifact_id,
-    { ops: [{ after: "end", markdown: `${picture}\n\nBelow the picture.`, op: "insert" }] },
-    agentSession
-  );
-  await createImageLinks(false);
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await openSpec(page, issue.key, "Below the picture.");
-    await typeAtEnd(page, "Typed beside it.");
-    await expect
-      .poll(async () => (await getIssueArtifactText(issue.key, "spec")).markdown)
-      .toContain(`${picture}\n\nBelow the picture.\n\nTyped beside it.`);
-    await expect(linkAround(documentEditor(page).getByRole("img"))).toHaveAttribute("href", BUILD);
   } finally {
     await alice.close();
   }

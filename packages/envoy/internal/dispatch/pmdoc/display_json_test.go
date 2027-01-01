@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -30,6 +29,23 @@ func TestDisplayJSONIsTheDisplayReadsTreeAndIsKept(t *testing.T) {
 	}
 	if DisplayJSONWithout("", DisplayLatest, nil) != nil {
 		t.Errorf("an empty text was read as a tree")
+	}
+}
+
+func TestDisplayJSONBoundedEmptyAndNegativeLimits(t *testing.T) {
+	t.Parallel()
+	for _, limit := range []int{0, 1} {
+		if got, fits := DisplayJSONBounded("", DisplayLatest, limit); !fits || got != nil {
+			t.Fatalf("empty text at limit %d: got %s, fits %v", limit, got, fits)
+		}
+	}
+	for _, markdown := range []string{"", "text"} {
+		if got, fits := DisplayJSONBounded(markdown, DisplayLatest, -1); fits || got != nil {
+			t.Fatalf("negative limit with %q: got %s, fits %v", markdown, got, fits)
+		}
+	}
+	if got, fits := ReadForDisplay("text", DisplayLatest).DisplayJSONBounded(-1); fits || got != nil {
+		t.Fatalf("negative parsed-tree limit: got %s, fits %v", got, fits)
 	}
 }
 
@@ -61,56 +77,26 @@ func TestTheDisplayCacheHoldsItsBound(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // useEmptyDisplayCache replaces the process's display cache.
-func TestDisplayTreeLongestKeptFillsTheCacheInForce(t *testing.T) {
-	for _, bound := range []int64{1024, 2048} {
-		t.Run(fmt.Sprint(bound), func(t *testing.T) {
-			useEmptyDisplayCache(t, bound)
-			first := TextSum("A tree to evict.")
-			PutStoredDisplayTree(first, DisplayLatest, json.RawMessage(`{}`))
-			sum := TextSum("A tree that fills the cache.")
-			tree := make(json.RawMessage, DisplayTreeLongestKept())
-			PutStoredDisplayTree(sum, DisplayLatest, tree)
-			if _, held := HeldDisplayTree(first, DisplayLatest); held {
-				t.Error("a tree stayed beside an entry that should fill the cache")
-			}
-			if kept, held := HeldDisplayTree(sum, DisplayLatest); !held || len(kept) != len(tree) || displayCache().Held() != bound {
-				t.Fatalf("the longest kept tree: held=%t length=%d charge=%d, want length=%d charge=%d",
-					held, len(kept), displayCache().Held(), len(tree), bound)
-			}
-			larger := TextSum("One byte too large.")
-			PutStoredDisplayTree(larger, DisplayLatest, make(json.RawMessage, len(tree)+1))
-			if _, held := HeldDisplayTree(larger, DisplayLatest); held {
-				t.Error("a tree one byte past the longest kept tree was kept")
-			}
-		})
-	}
-}
-
 //nolint:paralleltest // the child changes the process's Go memory limit.
-func TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse(t *testing.T) {
+func TestTheDisplayCacheTakesItsShareOfTheLimitTheProcessStartedWith(t *testing.T) {
 	const child = "PMDOC_DISPLAY_CACHE_LIMIT_CHILD"
 	if os.Getenv(child) != "1" {
-		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestTheDisplayCacheReadsTheMemoryLimitOnFirstUse$")
-		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=4GiB")
+		command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$")
+		command.Env = append(os.Environ(), child+"=1", "GOMEMLIMIT=2GiB")
 		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("first-use memory limit: %v\n%s", err, output)
+			t.Fatalf("the process that starts with 2 GiB: %v\n%s", err, output)
 		}
 		return
 	}
 
-	defer debug.SetMemoryLimit(debug.SetMemoryLimit(2 << 30))
+	defer debug.SetMemoryLimit(debug.SetMemoryLimit(4 << 30))
 	const markdown = "Only this child reads this display tree."
 	tree := DisplayJSONWithout(markdown, DisplayLatest, nil)
 	if len(tree) == 0 {
 		t.Fatal("the first display read returned no tree")
 	}
 	if got := displayCacheBound(); got != 128<<20 {
-		t.Fatalf("display cache bound = %d, want %d after setting the Go limit before first use", got, 128<<20)
-	}
-	debug.SetMemoryLimit(8 << 30)
-	if got := displayCacheBound(); got != 128<<20 {
-		t.Errorf("display cache bound changed after first use: %d, want %d", got, 128<<20)
+		t.Errorf("display cache bound = %d, want %d, the share of the 2 GiB that the process started with", got, 128<<20)
 	}
 	if held, ok := HeldDisplayTree(TextSum(markdown), DisplayLatest); !ok || !bytes.Equal(held, tree) {
 		t.Error("the first display tree was not kept")

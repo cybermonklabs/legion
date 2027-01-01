@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -41,24 +42,19 @@ func (r *PendingRow) isInInboxOf(login string) bool {
 	return sameLogin(r.Approver, login)
 }
 
-// place is where a row stands in a list whose expired rows, as of AsOf, are last, and each part of
-// which is newest first. A page's next_after is the place of its last row.
+// place is where a row stands in the order of a page. A page's next_after is the place after which the
+// next one starts.
 type place struct {
-	AsOf        time.Time
-	Late        bool
 	RequestedAt time.Time
 	RecordID    string
 }
 
+func (r *PendingRow) place() place {
+	return place{RequestedAt: r.RequestedAt, RecordID: r.RecordID}
+}
+
 func (p place) compare(other place) int {
-	late := 0
-	if p.Late != other.Late {
-		late = 1
-		if other.Late {
-			late = -1
-		}
-	}
-	return cmp.Or(late, other.RequestedAt.Compare(p.RequestedAt), cmp.Compare(other.RecordID, p.RecordID))
+	return cmp.Or(p.RequestedAt.Compare(other.RequestedAt), cmp.Compare(p.RecordID, other.RecordID))
 }
 
 func (b *Broker) listPending(r *http.Request) (any, error) {
@@ -67,81 +63,144 @@ func (b *Broker) listPending(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	states := query["state"]
-	for _, state := range states {
-		if state != statePending && state != stateExpired {
-			return nil, refuse(http.StatusBadRequest, "STATE_INPUT", `state is "pending" or "expired", and is repeated to list both`)
-		}
-	}
-	limit, after, err := pageOf(query)
+	states, err := statesOf(query)
 	if err != nil {
 		return nil, err
 	}
+	page, err := pageOf(query)
+	if err != nil {
+		return nil, err
+	}
+	rows := b.waitingOn(login, states)
+	answer := cipherwire.PendingPageResponse{Pending: []cipherwire.PendingEntry{}}
+	if page != nil {
+		var next *place
+		if rows, next = page.read(rows, login); next != nil {
+			encoded, err := json.Marshal(next)
+			if err != nil {
+				return nil, err
+			}
+			answer.NextAfter = base64.RawURLEncoding.EncodeToString(encoded)
+		}
+	} else {
+		rows = inInboxOf(login, rows)
+		if len(states) > 0 {
+			late := func(row PendingRow) int {
+				if row.State == stateExpired {
+					return 1
+				}
+				return 0
+			}
+			slices.SortStableFunc(rows, func(one, other PendingRow) int { return late(one) - late(other) })
+		}
+	}
+	for _, row := range rows {
+		answer.Pending = append(answer.Pending, row.PendingEntry)
+	}
+	return answer, nil
+}
+
+// waitingOn is the rows in states, or in any state where states is empty, that wait on login or on
+// Anyone, newest first.
+func (b *Broker) waitingOn(login string, states []string) []PendingRow {
 	now := time.Now()
-	asOf := now
-	if after != nil {
-		asOf = after.AsOf
-	}
-	type listed struct {
-		place
-		entry cipherwire.PendingEntry
-	}
-	var rows []listed
+	var rows []PendingRow
 	for _, row := range b.pending {
 		state := row.stateAt(now)
-		if row.dismissal != nil || !row.isInInboxOf(login) || len(states) > 0 && !slices.Contains(states, state) {
-			continue
-		}
-		at := place{AsOf: asOf, Late: len(states) > 0 && row.stateAt(asOf) == stateExpired, RequestedAt: row.RequestedAt, RecordID: row.RecordID}
-		if after != nil && at.compare(*after) <= 0 {
+		if row.dismissal != nil || !isIn(row.Approver, login) || len(states) > 0 && !slices.Contains(states, state) {
 			continue
 		}
 		if !row.ExpiresAt.IsZero() {
 			row.State = state
 		}
-		rows = append(rows, listed{place: at, entry: row.PendingEntry})
+		rows = append(rows, row)
 	}
-	slices.SortStableFunc(rows, func(one, other listed) int { return one.compare(other.place) })
-	answer := cipherwire.PendingResponse{Pending: []cipherwire.PendingEntry{}}
-	// The broker reads the rows that wait before those that expired. A page that the first fill names
-	// a next one, whether or not any expired.
-	if limit > 0 && (len(rows) > limit || len(rows) == limit && slices.Contains(states, stateExpired) && !rows[limit-1].Late) {
-		rows = rows[:limit]
-		encoded, err := json.Marshal(rows[limit-1].place)
-		if err != nil {
-			return nil, err
-		}
-		answer.NextAfter = base64.RawURLEncoding.EncodeToString(encoded)
-	}
-	for _, row := range rows {
-		answer.Pending = append(answer.Pending, row.entry)
-	}
-	return answer, nil
+	slices.SortStableFunc(rows, func(one, other PendingRow) int { return other.place().compare(one.place()) })
+	return rows
 }
 
-// pageOf is the page that query asks for: a limit of 0 is the whole list, and after is nil for the
-// first page.
-func pageOf(query url.Values) (limit int, after *place, err error) {
-	if !query.Has("limit") && !query.Has("after") {
-		return 0, nil, nil
+func inInboxOf(login string, rows []PendingRow) []PendingRow {
+	var in []PendingRow
+	for _, row := range rows {
+		if row.isInInboxOf(login) {
+			in = append(in, row)
+		}
 	}
-	limit, err = strconv.Atoi(query.Get("limit"))
-	if err != nil || limit < 1 {
-		return 0, nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "limit is not a whole number of one or more")
+	return in
+}
+
+func statesOf(query url.Values) ([]string, error) {
+	for _, state := range query["state"] {
+		if state != statePending && state != stateExpired {
+			return nil, refuse(http.StatusBadRequest, "STATE_INPUT", `state is "pending" or "expired", and is repeated to list both`)
+		}
 	}
-	if !query.Has("state") {
-		return 0, nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "a page needs the states it lists: send state=pending, state=expired or both")
+	return query["state"], nil
+}
+
+type page struct {
+	limit       int
+	after       *place
+	oldestFirst bool
+}
+
+// pageOf is the page that query asks for, or nil where it asks for the whole list.
+func pageOf(query url.Values) (*page, error) {
+	if !query.Has("limit") && !query.Has("after") && !query.Has("sort") {
+		return nil, nil
 	}
+	limit, err := strconv.Atoi(query.Get("limit"))
+	switch {
+	case err != nil || limit < 1:
+		return nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "a page needs a limit, a whole number of one or more")
+	case !query.Has("state"):
+		return nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "a page needs the states it lists: send state=pending, state=expired or both")
+	case query.Has("sort") && query.Get("sort") != "requested_at":
+		return nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "sort is requested_at, for the oldest first; without it a page lists the newest first")
+	}
+	asked := &page{limit: min(limit, maxPage), oldestFirst: query.Has("sort")}
 	if query.Has("after") {
 		encoded, err := base64.RawURLEncoding.DecodeString(query.Get("after"))
 		if err == nil {
-			err = json.Unmarshal(encoded, &after)
+			err = json.Unmarshal(encoded, &asked.after)
 		}
-		if err != nil || after == nil || after.AsOf.IsZero() || after.RecordID == "" {
-			return 0, nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "after is not the next_after of a page this broker answered")
+		if err != nil || asked.after == nil || asked.after.RequestedAt.IsZero() || asked.after.RecordID == "" {
+			return nil, refuse(http.StatusBadRequest, "PAGE_INVALID", "after is not the next_after of a page this broker answered")
 		}
 	}
-	return min(limit, maxPage), after, nil
+	return asked, nil
+}
+
+// read cuts the page out of rows, which are newest first. As the broker does, it hides what is not in
+// login's Inbox only from the rows that it read, so a page can be short of its limit and name a next
+// one, and it reads on, maxPage rows at a time, while it holds none.
+func (p *page) read(rows []PendingRow, login string) ([]PendingRow, *place) {
+	if p.oldestFirst {
+		slices.Reverse(rows)
+	}
+	if p.after != nil {
+		rows = slices.DeleteFunc(rows, func(row PendingRow) bool {
+			if p.oldestFirst {
+				return row.place().compare(*p.after) <= 0
+			}
+			return row.place().compare(*p.after) >= 0
+		})
+	}
+	for size := p.limit; ; size = maxPage {
+		read := rows[:min(size, len(rows))]
+		rows = rows[len(read):]
+		shown := inInboxOf(login, read)
+		if len(shown) > p.limit {
+			shown = shown[:p.limit]
+			read = shown
+		} else if len(rows) == 0 {
+			return shown, nil
+		}
+		if len(shown) > 0 {
+			next := read[len(read)-1].place()
+			return shown, &next
+		}
+	}
 }
 
 func (b *Broker) countPending(r *http.Request) (any, error) {
@@ -149,18 +208,14 @@ func (b *Broker) countPending(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	var answer cipherwire.PendingCountResponse
-	for _, row := range b.pending {
-		if !row.isInInboxOf(login) || row.stateAt(now) != statePending {
-			continue
-		}
-		answer.Pending++
-		if at := row.RequestedAt; answer.OldestRequestedAt == nil || at.Before(*answer.OldestRequestedAt) {
-			answer.OldestRequestedAt = &at
-		}
+	states, err := statesOf(r.URL.Query())
+	if err != nil {
+		return nil, err
 	}
-	return answer, nil
+	if len(states) == 0 {
+		states = []string{statePending}
+	}
+	return cipherwire.PendingCountResponse{Pending: len(inInboxOf(login, b.waitingOn(login, states)))}, nil
 }
 
 func (b *Broker) pendingRow(id string) *PendingRow {
@@ -537,4 +592,16 @@ func (b *Broker) revokeSignIn(r *http.Request) (any, error) {
 		}
 	}
 	return answer, nil
+}
+
+func (b *Broker) tellLosses(r *http.Request) (any, error) {
+	body, err := readBody[cipherwire.AccessLosses](r, "INVALID_LOSSES")
+	if err != nil {
+		return nil, err
+	}
+	if count := len(body.Losses); count == 0 || count > cipherwire.MaxAccessLosses {
+		return nil, refuse(http.StatusBadRequest, "INVALID_LOSSES", fmt.Sprintf("losses holds %d losses, and a request tells 1 to %d", count, cipherwire.MaxAccessLosses))
+	}
+	b.losses = append(b.losses, body.Losses...)
+	return nil, nil
 }

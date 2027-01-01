@@ -7,8 +7,8 @@ import (
 )
 
 var (
-	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id.")
-	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a session another person's credential proved theirs.")
+	ActorKind            = both("ACTOR_KIND", http.StatusBadRequest, "A bearer caller's body names no actor of kind session with an id, or the id of a session that writes in its own name is over 1,024 bytes.")
+	ActorSessionMismatch = both("ACTOR_SESSION_MISMATCH", http.StatusForbidden, "The session or actor the request names does not match its authority: for example a credential or request already acting for one session names another writer or session, a notice actor does not equal the credential-proven session, or a credential acting for a person names a Legion daemon's session or one that another person's credential proved theirs.")
 )
 
 var (
@@ -113,7 +113,7 @@ var (
 var (
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest, "A personal token's list of projects is longer than a token lists, names a project the minting credential does not see, or is given for a read-only token.")
 
-	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "A restricted member's personal token lists no project; it reads only the projects it lists.")
+	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest, "The personal token lists no project and has to: a restricted member's token reads only the projects it lists, and a personal token that lists projects makes no writing token without a list and gives such a token no scope it does not hold.")
 )
 
 var (
@@ -126,6 +126,8 @@ var (
 	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden, "The session's confirmed registration names a service, not a person, so the session does not move.")
 
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound, "No live reservation or assignment names the Sandbox: none was made, or the reservation expired before it was consumed.")
+
+	SessionMoveSourceRegistered = v2Only("SESSION_MOVE_SOURCE_REGISTERED", http.StatusConflict, "The legacy move's source session still has an Envoy registration: its registry entry may be live, unresponsive, or gone but not yet removed. The same assignment can succeed once the listener removes it.")
 )
 
 var (
@@ -170,7 +172,6 @@ var (
 	MemberKindUncheckable    = v2Only("MEMBER_KIND_UNCHECKABLE", http.StatusServiceUnavailable, "The secrets broker could not read whether Dispatch calls the person a restricted member, so it refused the request.")
 	NoSuchCode               = v2Only("NO_SUCH_CODE", http.StatusNotFound, "No pending machine login has the code.")
 	NotApprover              = v2Only("NOT_APPROVER", http.StatusForbidden, "The caller may not act on the record: they are not its approver or a member of the group that is its approver, or Dispatch calls them a restricted member, who approves no secret and no service's machine login.")
-	PageInvalid              = v2Only("PAGE_INVALID", http.StatusBadRequest, "The page of the list of credential requests is not one the secrets broker answers.")
 	PersonRequired           = v2Only("PERSON_REQUIRED", http.StatusBadRequest, "The secrets broker refused the request: it names no person.")
 	ProjectAccessUnavailable = v2Only("PROJECT_ACCESS_UNAVAILABLE", http.StatusServiceUnavailable, "The secrets broker could not ask Dispatch about the project of a requested secret, so nothing was decided or released. Ask again once Dispatch answers.")
 	RecordIDInput            = v2Only("RECORD_ID_INPUT", http.StatusBadRequest, "The credential request id in the path is not one the secrets broker reads.")

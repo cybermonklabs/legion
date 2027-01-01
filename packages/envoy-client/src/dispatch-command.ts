@@ -1,5 +1,5 @@
 import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
-import { goBlankPattern } from "@legion/contracts/go-blank";
+import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import {
   type CommandFlagRow,
@@ -20,14 +20,21 @@ import {
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
+import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
+import {
+  type RetiredCommand,
+  retiredCommand,
+  retiredCommandCall,
+} from "./dispatch-retired-commands";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
 import { shellQuote } from "./shell-quote";
 import { realZodSchemaApi } from "./zod-schema-api";
 
 export type { CommandFlagRow } from "./dispatch-command-help";
+export { retiredCommand } from "./dispatch-retired-commands";
 
 export interface CommandOutsideTheSpecs {
   readonly name: string;
@@ -43,6 +50,7 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
   },
+  ...LAUNCHER_COMMANDS,
 ];
 
 const PREFIXED_FLAGS = [
@@ -93,6 +101,7 @@ export type ParsedCommand =
       readonly dryRun: boolean;
     }
   | { readonly kind: "help"; readonly tool?: string }
+  | { readonly kind: "retired"; readonly command: RetiredCommand }
   | {
       readonly kind: "refused";
       readonly tool?: string;
@@ -528,6 +537,8 @@ export function parseCommand(
 ): ParsedCommand {
   const [command] = argv;
   if (command === undefined || command === "--help") return { kind: "help" };
+  const retired = retiredCommand(command);
+  if (retired !== undefined) return { kind: "retired", command: retired };
   const named = commandAt(argv);
   if (named === undefined) {
     const commands = [
@@ -928,6 +939,34 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
     }
   }
   return words.join(" ");
+}
+
+type RetiredCommandCaller =
+  | { readonly sessionId: string | undefined }
+  | { readonly problem: string };
+
+function namedSession(caller: RetiredCommandCaller): string | undefined {
+  if ("problem" in caller || caller.sessionId === undefined) return undefined;
+  return goTrimSpace(caller.sessionId) === "" ? undefined : caller.sessionId;
+}
+
+function sessionFirst(command: RetiredCommand, caller: RetiredCommandCaller): string {
+  const again = `run \`dispatch ${command.name}\` again`;
+  if ("problem" in caller) {
+    const sentence = caller.problem.replace(/^dispatch: /, "").replace(/\.?$/, ".");
+    return `\`dispatch api\` is refused here too: ${sentence} Set that right first, and ${again}. `;
+  }
+  if (namedSession(caller) !== undefined || command.method === undefined) return "";
+  return `If you call with a token and not with your own sign-in, first set DISPATCH_SESSION_ID to the id of your session and ${again}: the call then names that session. `;
+}
+
+export function retiredCommandRefusal(
+  command: RetiredCommand,
+  caller: RetiredCommandCaller
+): string {
+  const call = commandLine("dispatch_api", retiredCommandCall(command, namedSession(caller)));
+  const rule = command.rule === undefined ? "" : `${command.rule} `;
+  return `dispatch ${command.name} was not called: this command is gone. ${rule}${sessionFirst(command, caller)}With your own values in it, this call does the job: ${call}`;
 }
 
 export function commandFlagTable(tool: string): readonly CommandFlagRow[] {

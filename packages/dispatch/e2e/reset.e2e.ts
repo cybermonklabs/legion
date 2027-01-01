@@ -68,6 +68,9 @@ const scenarioRows = [
   `insert into check_state_pull_scope_owed (issue_key, generation) values ('${pairsIssue}', pg_current_xact_id())`,
   "insert into delivery_rank_order_wakes (project_key, advanced) values ('RSET', true)",
   `insert into project_repository_ids (project, repo, repository_id) values ('RSET', '${scenarioRepo}', 1)`,
+  `insert into pull_request_heads (repo, number, head_sha, state)
+    values ('${scenarioRepo}', 7, repeat('a', 40), 'open')`,
+  `insert into pull_request_commit_read_heads (repo, number) values ('${scenarioRepo}', 7)`,
   `insert into repository_default_branch_read_retries (repo, retry_at) values ('${scenarioRepo}', now() + interval '1 hour')`,
   `insert into repository_default_branches (repo, default_branch, read_at) values ('${scenarioRepo}', 'main', now())`,
   `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
@@ -78,6 +81,8 @@ const scenarioTables = [
   "check_state_pull_scope_owed",
   "delivery_rank_order_wakes",
   "project_repository_ids",
+  "pull_request_commit_read_heads",
+  "pull_request_heads",
   "repository_default_branch_read_retries",
   "repository_default_branches",
   "workflow_task_readiness_base_tips",
@@ -134,6 +139,8 @@ function consumerLocksHeld(applicationName: string): string {
 
 const probe = "meaning_vectors_reset_row";
 const builderName = "dispatch-e2e-reset-row-builder";
+
+const endStaleSweep = "update meaning_vectors_stale_sweep set done = true, done_at = now()";
 
 const probeStatements = [
   `create table ${probe} partition of meaning_vectors for values in ('reset-row')`,
@@ -355,7 +362,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       })
       .toBe(`1/2 at 1, stamped 1 ${taskProgressRule}`);
 
-    await sql(...probeStatements, probeRows);
+    await sql(endStaleSweep, ...probeStatements, probeRows);
     expect(
       await tablesTheResetMisses(),
       `the tables the reset misses beside a partition of meaning_vectors, which it empties, and a partitioned table of the row's own, which it leaves`

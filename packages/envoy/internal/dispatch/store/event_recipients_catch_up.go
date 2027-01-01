@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -52,13 +52,13 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // CatchUpRecipients writes the event_recipients rows of what a build before the static recipients
 // published: a 'published' row for each session subject of the published_destinations of each
 // person's event of the types personWordsTypesSQL lists (model.PersonWordsEventTypesSQL, which
-// store may not import), each read by SessionOfSubject. A row is not written at the commit, is of a
-// person's words, takes its event's created_at and its subject's place among the event's sessions,
-// and leaves a row that stands as it is. An owner, role or intent subject, a session past
-// native.NativeSessionIDMaxBytes, which Envoy never holds, a null element and an event whose
-// created_at is not finite give no row; such an event is logged once, by the batch that reads it,
-// and passed. A session left out for its length is logged by the batch that moves the cursor past
-// its event, once whatever number of passes and processes read the event.
+// store may not import), each read by subjectnames.SessionOfSubject. A row is not written at the
+// commit, is of a person's words, takes its event's created_at and its subject's place among the
+// event's sessions, and leaves a row that stands as it is. An owner, role or intent subject, a
+// session past native.NativeSessionIDMaxBytes, which Envoy never holds, a null element and an event
+// whose created_at is not finite give no row; such an event is logged once, by the batch that reads
+// it, and passed. A session left out for its length is logged by the batch that moves the cursor
+// past its event, once whatever number of passes and processes read the event.
 //
 // The pass first computes its bound, in READ COMMITTED statements of their own, as
 // ComputeTextVersionsReach computes the keyword table's reach: T0, the database's time, and Tm, T0
@@ -70,7 +70,7 @@ func (k catchUpKey) after(other catchUpKey) bool {
 //
 // Each batch is a transaction that takes the pass's advisory lock, reads the cursor
 // (event_recipients_catch_up) under it, and reads up to the batch size of published events below
-// Tm in (published_at, id) order through events_person_words_published, after the later of the
+// Tm in (published_at, id) order through event_delivery_published, after the later of the
 // cursor and the pass's own position; with neither, from the first published event where the pass
 // computed a bound, and otherwise above the end of the process's previous read, or from the first
 // where it has none. It writes their rows, moves the cursor to the last event it read below H,
@@ -81,6 +81,11 @@ func (k catchUpKey) after(other catchUpKey) bool {
 // start the read saw stays above it. Last, one statement writes the rows of every unpublished
 // person's event of those types whose published_destinations hold a session subject, as an older
 // outbox records the destinations of an event it backs off, and moves no cursor.
+//
+// Each of the two reads goes from its own list, the published events in range or the outstanding
+// ones, and looks each one's event up by its id in a lateral that ends in offset 0. Without that
+// end the planner joins the two, takes the persons' events for few, and can start from every one
+// there is, again for each batch.
 func (s *Store) CatchUpRecipients(ctx context.Context, personWordsTypesSQL string) (CatchUp, error) {
 	s.recipientsCatchUp.mu.Lock()
 	defer s.recipientsCatchUp.mu.Unlock()
@@ -169,19 +174,19 @@ func (s *Store) catchUpBatch(ctx context.Context, read *catchUpRead) (catchUpBat
 		// Above the end itself: no id follows the largest.
 		from = &catchUpKey{at: *read.readEnd, id: math.MaxInt64}
 	}
-	// The where clause is events_person_words_published's predicate, spelled here since store may
-	// not import model (model.PersonWordsSQL): only that predicate lets the index serve the read.
 	query := `
-		select id, case when isfinite(created_at) then created_at end, published_at, published_destinations
-		  from events
-		 where actor->>'kind' = 'user' and type in ` + read.types + ` and published_at is not null
-		   and published_at < $1`
+		select p.id, case when isfinite(p.created_at) then p.created_at end, p.published_at, e.published_destinations
+		  from event_delivery_published p
+		  cross join lateral (select one.actor, one.type, one.published_destinations
+		                        from event_delivery one where one.id = p.id offset 0) e
+		 where e.actor->>'kind' = 'user' and e.type in ` + read.types + ` and p.published_at is not null
+		   and p.published_at < $1`
 	args := []any{read.tm, read.size}
 	if from != nil {
-		query += ` and (published_at, id) > ($3, $4)`
+		query += ` and (p.published_at, p.id) > ($3, $4)`
 		args = append(args, from.at, from.id)
 	}
-	query += ` order by published_at, id limit $2`
+	query += ` order by p.published_at, p.id limit $2`
 	started := time.Now()
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -276,19 +281,15 @@ func (s *Store) lockRecipientsCatchUp(ctx context.Context) (pgx.Tx, error) {
 	}
 }
 
-// catchUpUnpublished writes the rows of every unpublished person's event of types whose
-// published_destinations hold a session subject. Its predicate spells events_outbox_owner's, so
-// that index serves it; only a pending subscription command carries pending, and it is no event
-// of those types. An event whose created_at is not finite is the outbox's to back off and log, and
-// gives no row. A session left out for its length is logged once the event is published, by the
-// batch that passes it.
 func (s *Store) catchUpUnpublished(ctx context.Context, types string) (int64, error) {
 	rows, err := s.Pool.Query(ctx, `
-		select id, case when isfinite(created_at) then created_at end, published_destinations
-		  from events
-		 where published_at is null and (payload ->> 'pending') is distinct from 'true'
-		   and actor->>'kind' = 'user' and type in `+types+`
-		   and exists (select from unnest(published_destinations) d, unnest($1::text[]) p where starts_with(d, p))
+		select q.id, case when isfinite(e.created_at) then e.created_at end, e.published_destinations
+		  from event_delivery_outstanding q
+		  cross join lateral (select one.created_at, one.published_at, one.payload, one.actor, one.type, one.published_destinations
+		                        from event_delivery one where one.id = q.id offset 0) e
+		 where e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+		   and e.actor->>'kind' = 'user' and e.type in `+types+`
+		   and exists (select from unnest(e.published_destinations) d, unnest($1::text[]) p where starts_with(d, p))
 	`, append(contracts.PerSessionFormPrefixes(), contracts.AgentTopicPrefix))
 	if err != nil {
 		return 0, fmt.Errorf("catch up the recipients: read the unpublished events: %w", err)
@@ -334,7 +335,7 @@ func (r *catchUpRows) add(eventID int64, createdAt time.Time, destinations []pgt
 		if !subject.Valid {
 			continue
 		}
-		session, ok := SessionOfSubject(subject.String)
+		session, ok := subjectnames.SessionOfSubject(subject.String)
 		if !ok || slices.Contains(r.addressees[first:], session) {
 			continue
 		}
@@ -372,20 +373,4 @@ func (r catchUpRows) insert(ctx context.Context, db interface {
 		return 0, fmt.Errorf("catch up the recipients: write the rows: %w", err)
 	}
 	return tag.RowsAffected(), nil
-}
-
-// SessionOfSubject is the session whose own subject the given subject is: its agent subject in
-// either form (contracts.TopicForms) or one of its per-session forms (contracts.PerSessionFormOf).
-// It is false for a wildcard, a dotted name, an empty session and a subject of another family.
-func SessionOfSubject(subject string) (string, bool) {
-	if form, ok := contracts.PerSessionFormOf(subject); ok {
-		return form.Session, true
-	}
-	for _, form := range contracts.TopicForms(subject) {
-		session, ok := strings.CutPrefix(form, contracts.AgentTopicPrefix)
-		if ok && session != "" && session != "*" && session != ">" && !strings.Contains(session, ".") {
-			return session, true
-		}
-	}
-	return "", false
 }

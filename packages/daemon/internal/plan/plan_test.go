@@ -277,6 +277,48 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 	}
 }
 
+func TestACheckWithoutARoleGoesToAReviewer(t *testing.T) {
+	t.Parallel()
+	work := Block{ID: "work", Type: "plan_task", Attributes: map[string]string{"role": "implementer"}, Text: "Build it."}
+	for _, tc := range []struct {
+		name       string
+		attributes map[string]string
+		role       string
+		refusal    string
+	}{
+		{name: "no role", attributes: map[string]string{"attests": "work", "agent": "ada", "merges": "false"}, role: "reviewer"},
+		{name: "a tester", attributes: map[string]string{"attests": "work", "role": "tester"}, role: "tester"},
+		{name: "an implementer", attributes: map[string]string{"attests": "work", "role": "implementer"}, role: "implementer"},
+		{name: "a role of the repository", attributes: map[string]string{"attests": "work", "role": "auditor"}, role: "auditor"},
+		{name: "a check that names steps", attributes: map[string]string{"attests": "work", "steps": "tester"}, refusal: "task check needs one role in a task-form plan"},
+		{name: "a check that names an owner", attributes: map[string]string{"attests": "work", "owner": "architect"}, refusal: "task check needs one role in a task-form plan"},
+		{name: "no role and no check", attributes: nil, refusal: "task check needs one role in a task-form plan"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, err := FromBlocks("plan-md", planDocument, 1, []Block{work, {ID: "check", Type: "plan_task", Attributes: tc.attributes, Text: "Check it."}})
+			if tc.refusal != "" {
+				if err == nil || err.Error() != tc.refusal {
+					t.Fatalf("FromBlocks = %+v, %v; want the refusal %q", p.Tasks, err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := p.Tasks[1].Authored
+			if check == nil || check.Role != tc.role || !slices.Equal(check.Attests, []string{"work"}) ||
+				check.Agent != tc.attributes["agent"] || (check.Merge != nil) != (tc.attributes["merges"] != "") {
+				t.Fatalf("the check reads as %+v, want the role %s with its own agent, merge mark and checked task", check, tc.role)
+			}
+		})
+	}
+	p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "check", Type: "plan_task", Attributes: map[string]string{"attests": "work"}, Text: "Check it."}})
+	if err != nil || p.TaskForm() {
+		t.Fatalf("a plan that names no role reads as %+v, %v; want it without a runnable task, as before", p.Tasks, err)
+	}
+}
+
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	t.Parallel()
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{

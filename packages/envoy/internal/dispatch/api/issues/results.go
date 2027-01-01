@@ -17,6 +17,11 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -25,9 +30,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -52,20 +59,21 @@ type checkResolution struct {
 	Attributes            docs.CheckAttributes
 	pinnedDocumentVersion int
 	commitRepo            *string
+	commitRepositoryID    int64
 	ciAbsent              bool
 }
 
 type ResolvedCheck struct {
 	CheckBlockRef `dispatch:"private"`
 	checkResolution
-	Pin int `json:"-" dispatch:"private"`
+	Pin    int    `json:"-" dispatch:"private"`
+	pinned string // the check at pin, as a refusal names it
 }
 
 type checkResultRecorded struct {
-	Line         string                   `json:"line"`
-	Result       displaymodel.CheckResult `json:"result"`
-	RoleNotice   string                   `json:"role_notice,omitempty"`
-	RoleNotTaken string                   `json:"role_not_taken,omitempty"`
+	Line       string                   `json:"line"`
+	Result     displaymodel.CheckResult `json:"result"`
+	RoleNotice string                   `json:"role_notice,omitempty"`
 }
 
 type checkResultDryRun struct {
@@ -74,29 +82,49 @@ type checkResultDryRun struct {
 
 type resultRequest struct {
 	issueKey       string
-	input          core.ResultWrite
-	callerProject  string
+	input          checkkit.ResultWrite
+	callerProject  core.ProjectTie
 	actor          model.Actor
 	check          ResolvedCheck
 	repo           *string
-	words          core.LineWords
+	words          checkkit.LineWords
 	waitedForIndex bool
 }
 
-func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
-	var input core.CheckResultInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.recordCheckResultFrom(w, r, core.ResultWrite{CheckResultInput: input})
+// namesVersion is whether the caller named a version of the check. While the index of the check's document is owed,
+// the server names the newest one itself.
+func (r *resultRequest) namesVersion() bool {
+	return r.check.Pin != 0 && r.check.pinned == r.input.Check
 }
 
-func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.recordCheckResultFrom(w, r, input)
-		})
+func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
+	var input checkkit.CheckResultInput
+	if !s.readIssueResultBody(w, r, &input) {
+		return
+	}
+	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
+}
+
+// readIssueResultBody decodes an issue result body of /api/v1 into input, and answers a body that
+// names a role with its refusal, as DecodeJSON answers a body it cannot read. It says whether the
+// handler goes on.
+func (s *Server) readIssueResultBody(w http.ResponseWriter, r *http.Request, input *checkkit.CheckResultInput) bool {
+	body, err := core.ReadJSONBody(r, input, core.MaxJSONRequestBytes, core.ErrJSONTooLarge)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	if s.RefuseResultRole(w, r, body, input.Actor, "issue") {
+		return false
+	}
+	core.LogUndeclaredMembers(r, input, body)
+	return true
+}
+
+func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkkit.ResultWrite) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.recordCheckResultFrom(w, r, input)
+	}) {
 		return
 	}
 	request, ok := s.readResultRequest(w, r, input)
@@ -117,14 +145,15 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		}
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
-	s.Publish(r.Context(), written.event)
-	s.StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
-	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
-	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
-		Line:         checkResultLine(written.check, written.result, request.words),
-		Result:       written.result,
-		RoleNotice:   notice,
-		RoleNotTaken: notTaken,
+	s.PublishAt(r.Context(), written.committedAt, written.event)
+	if written.result.Verdict == "fail" && written.check.Attributes.When == checkkit.CheckWhenAfterMerge {
+		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
+	}
+	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
+	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
+		Line:       checkResultLine(written.check, written.result, request.words),
+		Result:     written.result,
+		RoleNotice: noResultRoleReason(request.issueKey, written.role, written.result.Session),
 	})
 }
 
@@ -135,7 +164,7 @@ func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return false
 	}
-	runs, err := core.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
+	runs, err := legionkit.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
 	if err != nil {
 		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
 		return true
@@ -143,59 +172,37 @@ func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
 	return runs
 }
 
-func (s *Server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
-	const later = " A later release refuses a result that names a role."
-	taken := named != "" && named == stored.Role
-	if named != "" {
-		s.noteResultRoleNamed(issueKey, session, taken)
-	}
-	if taken {
-		return fmt.Sprintf("This call named the role %s. Dispatch records the role that the session holds, and that is %s.%s",
-			named, stored.Role, later), ""
-	}
-	reason := ""
+// noResultRoleReason says why a session's result is stored with no role: the credential proves no
+// session in a project that records proven sessions, the daemon published the holder without its
+// proof, or the daemon has not listed the session. It is empty for a result stored with a role and
+// for a person's.
+func noResultRoleReason(issueKey string, stored legionkit.IssueActorRole, session string) string {
 	switch {
 	case stored.Role != "" || session == "":
+		return ""
 	case stored.Unproven:
-		reason = fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
+		return fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
 			stored.Project, session, issueKey)
 	case stored.UnprovenRole != "":
-		reason = core.UnprovenRoleHolderNotice(issueKey, stored.UnprovenRole, session)
+		return legionkit.UnprovenRoleHolderNotice(issueKey, stored.UnprovenRole, session)
 	default:
-		reason = fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
+		return fmt.Sprintf("Session %s is not among the role holders of %s that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.",
 			session, issueKey)
 	}
-	if named == "" {
-		return reason, ""
-	}
-	notice = fmt.Sprintf("Dispatch did not take the role %s that this call named.", named)
-	if !stored.Unproven && stored.UnprovenRole == "" {
-		held := stored.Role
-		if held == "" {
-			held = "no role"
-		}
-		notice += fmt.Sprintf(" It recorded the role that the session holds on %s: %s.", issueKey, held)
-	}
-	if reason != "" {
-		notice += " " + reason
-	}
-	return notice + later, named
 }
 
 func (s *Server) dryRunCheckResult(w http.ResponseWriter, r *http.Request) {
-	var input core.CheckResultInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
+	var input checkkit.CheckResultInput
+	if !s.readIssueResultBody(w, r, &input) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, core.ResultWrite{CheckResultInput: input})
+	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
-func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input core.ResultWrite) {
-	if !core.DecodedWriteSchema(r) {
-		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.dryRunCheckResultFrom(w, r, input)
-		})
+func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, input checkkit.ResultWrite) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.dryRunCheckResultFrom(w, r, input)
+	}) {
 		return
 	}
 	request, ok := s.readResultRequest(w, r, input)
@@ -221,18 +228,18 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	role, err := core.ReadIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
+	role, err := legionkit.ReadIssueActorRole(r.Context(), pool, request.issueKey, request.actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
+	routing.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.Role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
 
 func (s *Server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
-	if request.check.Pin != 0 {
+	if request.namesVersion() {
 		resolution, err := s.refreshResultPin(ctx, request, true)
 		request.check.checkResolution = resolution
 		return err
@@ -240,7 +247,7 @@ func (s *Server) refreshResultPreview(ctx context.Context, request *resultReques
 	return RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
-func RefuseMissingNegativeControl(blockID string, input core.ResultWrite) error {
+func RefuseMissingNegativeControl(blockID string, input checkkit.ResultWrite) error {
 	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
 		return core.InputErrorf("negative_control", apicode.NegativeControlRequired,
 			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
@@ -248,7 +255,7 @@ func RefuseMissingNegativeControl(blockID string, input core.ResultWrite) error 
 	return nil
 }
 
-func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input core.ResultWrite) (resultRequest, bool) {
+func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input checkkit.ResultWrite) (resultRequest, bool) {
 	refused := func(err error) (resultRequest, bool) {
 		s.WriteHandlerError(w, r, err)
 		return resultRequest{}, false
@@ -276,7 +283,7 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		return refused(err)
 	}
@@ -304,7 +311,7 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	request.words, err = s.ReadLineWords(r.Context(), pool)
+	request.words, err = checkkit.Of(s.Server).ReadLineWords(r.Context(), pool)
 	if err != nil {
 		return refused(err)
 	}
@@ -317,7 +324,11 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 	}
 	check := request.check
 	check.checkResolution = resolution
-	resolved, err := s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
+	var resolved checkResolution
+	err := refuseStagingTargetResult(check)
+	if err == nil {
+		resolved, err = s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
+	}
 	if err != nil {
 		if accessErr := RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
@@ -334,8 +345,8 @@ func (s *Server) ResultCheckRepository(ctx context.Context, q core.Queryer, chec
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
-func RefuseUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
-	if caller == "" {
+func RefuseUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, check string) error {
+	if !caller.Tied() {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)
@@ -356,18 +367,18 @@ func freshResultViewer(ctx context.Context, q core.Queryer) (context.Context, er
 	return readCtx, err
 }
 
-func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, project string, private bool, value string) error {
+func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.ProjectTie, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
 	}
-	if !core.SeesAnswerProject(readCtx, caller, project, private) {
+	if !issuekit.SeesAnswerProject(readCtx, caller, project, private) {
 		return unknownCheck(value)
 	}
 	return nil
 }
 
-func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkIssue, value string) error {
+func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, value string) error {
 	project, private, err := core.IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return err
@@ -381,10 +392,11 @@ func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkI
 const checkContendedRetryAfter = 1
 
 type recordedCheckResult struct {
-	result displaymodel.CheckResult
-	event  model.Event
-	check  ResolvedCheck
-	role   core.IssueActorRole
+	result      displaymodel.CheckResult
+	event       model.Event
+	committedAt time.Time
+	check       ResolvedCheck
+	role        legionkit.IssueActorRole
 }
 
 func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
@@ -481,7 +493,14 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			(prior.ApprovedDocumentVersion != 0 || latest == prior.pinnedDocumentVersion) {
 			return prior, nil
 		}
-		resolution, err := s.resolveCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.input.Check)
+		resolution, err := s.resolveNamedCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.check.pinned)
+		var refusal *apicode.Refused
+		if !request.namesVersion() && errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+			contended := core.Errorf(apicode.CheckContended,
+				"check %s changed while this request waited to lock its issues, so nothing was recorded: read the check and retry", request.check.BlockID)
+			contended.RetryAfter = checkContendedRetryAfter
+			return checkResolution{}, contended
+		}
 		if err != nil || !preview {
 			return resolution, err
 		}
@@ -490,18 +509,17 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 }
 
 func (s *Server) recordResultUnderOwnerLocks(
-	ctx context.Context, issueKey, callerProject string, check CheckBlockRef, resolved checkResolution,
-	input core.ResultWrite, actor model.Actor,
+	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
+	input checkkit.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
+		return err
+	})
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
 	defer tx.Rollback(ctx)
-
-	if _, err := core.LockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
-		return recordedCheckResult{}, err
-	}
 	recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -512,7 +530,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	stale := indexed != resolved.indexedCheck
 	if !stale && resolved.pinnedDocumentVersion != 0 {
-		latest, err := core.SettledVersionNumber(ctx, tx, check.ArtifactID)
+		latest, err := documentkit.SettledVersionNumber(ctx, tx, check.ArtifactID)
 		if err != nil {
 			return recordedCheckResult{}, err
 		}
@@ -538,6 +556,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
 		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
+		resolved.commitRepositoryID = 0
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
@@ -553,7 +572,11 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := s.RefuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
 		return recordedCheckResult{}, err
 	}
-	role, err := core.ReadIssueActorRole(ctx, tx, issueKey, actor)
+	role, err := legionkit.ReadIssueActorRole(ctx, tx, issueKey, actor)
+	if err != nil {
+		return recordedCheckResult{}, err
+	}
+	attemptID, err := checkResultAttempt(ctx, tx, check, input.RequestID)
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -565,15 +588,17 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Role: role.Role, Surface: input.Surface, Run: input.Run, Observed: input.Observed,
 		RunBranch: input.RunBranch,
 		CommitSHA: input.Commit, CommitRepo: resolved.commitRepo, NegativeControl: input.NegativeControl,
-		CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
+		CommitRepoID: resolved.commitRepositoryID, CarriedFrom: input.CarriedFrom, CIAbsent: resolved.ciAbsent,
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
-		Verdict: input.Verdict, Screenshots: core.NonNilStrings(input.Screenshots),
+		Verdict: input.Verdict, Screenshots: checkkit.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
+		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		RequestID: result.RequestID, AttemptID: result.AttemptID, Ran: result.Ran,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -587,15 +612,32 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
+	committedAt := s.Deps.Events.CommitReturned()
 	return recordedCheckResult{
-		result: result,
-		event:  event,
-		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
-		role:   role,
+		result:      result,
+		event:       event,
+		committedAt: committedAt,
+		check:       ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
+		role:        role,
 	}, nil
 }
 
+func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, request string) (string, error) {
+	if request == "" {
+		return "", nil
+	}
+	var before int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from check_results
+		where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+	`, check.ArtifactID, check.BlockID, request).Scan(&before); err != nil {
+		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
+	}
+	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
+}
+
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return
@@ -617,24 +659,30 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
-	view := core.ResultsView{
-		Standing:      len(standing) == 1,
-		NoComparisons: len(comparisons) == 1,
-		Check:         query.Get("check"),
-		QueueWriters:  true,
+	exclude := query["exclude"]
+	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
+		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
+		return
 	}
-	if at != core.NoCommitNamed && !commitid.Valid(at) {
+	view := checkkit.ResultsView{
+		Standing:       len(standing) == 1,
+		NoComparisons:  len(comparisons) == 1,
+		Check:          query.Get("check"),
+		ExcludeResults: len(exclude) == 1,
+		QueueWriters:   true,
+	}
+	if at != checkkit.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,
 			"at must be a commit of "+commitid.Words)
 		return
 	}
 	issueKey := r.PathValue("key")
-	if err := s.RequireIssueExists(r.Context(), issueKey); err != nil {
+	if err := checkkit.Of(s.Server).RequireIssueExists(r.Context(), issueKey); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
+	body, _, err := checkkit.Of(s.Server).ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -643,15 +691,15 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, body)
+	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 func resultRunBranch(run, reported string) (string, error) {
-	recorded := core.SwitchedRunBranch(run)
+	recorded := checkkit.SwitchedRunBranch(run)
 	if reported == "" {
 		return recorded, nil
 	}
-	if !core.ValidResultRunBranch(reported) {
+	if !checkkit.ValidResultRunBranch(reported) {
 		return "", core.Errorf(apicode.ResultInput, "run_branch must name the branch the measurement ran on")
 	}
 	if recorded != "" && reported != recorded {
@@ -661,7 +709,7 @@ func resultRunBranch(run, reported string) (string, error) {
 }
 
 func RefuseResultOnClosedIssue(recordingOpen, checkOpen bool, blockID, when string) error {
-	if (!recordingOpen || !checkOpen) && when != core.CheckWhenAfterMerge && when != core.CheckWhenDefaultBranch {
+	if (!recordingOpen || !checkOpen) && when != checkkit.CheckWhenAfterMerge && when != checkkit.CheckWhenDefaultBranch {
 		return core.Errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", blockID, when)
 	}
@@ -749,7 +797,7 @@ func lockedCheckBasis(ctx context.Context, q core.Queryer, check CheckBlockRef, 
 
 func (s *Server) checkBlockAttributes(ctx context.Context, artifactID, blockID string) (docs.CheckAttributes, error) {
 	attributes := docs.CheckAttributes{When: docs.CheckWhenBeforeMerge}
-	err := s.TypedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ core.TypedBlockTree) {
+	err := documentkit.Of(s.Server).TypedBlocksIn(ctx, artifactID, "check", false, func(node *pmdoc.Node, id string, _ documentkit.TypedBlockTree) {
 		if id == blockID {
 			attributes = docs.CheckAttributesOf(node)
 		}
@@ -768,7 +816,18 @@ func IsCIResultCheck(ctx context.Context, q core.Queryer, check ResolvedCheck) (
 	return rule == "" && err == nil, err
 }
 
+func refuseStagingTargetResult(check ResolvedCheck) error {
+	if _, _, staging := docs.StagingTargetSelector(check.Attributes.CICheck); staging && docs.CICheckRule(check.Attributes) == "" {
+		return core.Errorf(apicode.CheckProvedByCI, "check %s requires a build-service staging report for %q. No agent result was recorded",
+			check.BlockID, check.Attributes.CICheck)
+	}
+	return nil
+}
+
 func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) error {
+	if err := refuseStagingTargetResult(check); err != nil {
+		return err
+	}
 	if check.ciAbsent {
 		return RefuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
 	}
@@ -782,7 +841,7 @@ func ciResultRefusal(block, job, detail string) error {
 	return core.Errorf(apicode.CheckProvedByCI, "check %s uses CI job %q: %s. No agent result was recorded", block, job, detail)
 }
 
-func checkResultLine(check ResolvedCheck, result displaymodel.CheckResult, words core.LineWords) string {
+func checkResultLine(check ResolvedCheck, result displaymodel.CheckResult, words checkkit.LineWords) string {
 	recorder := "by " + result.Role
 	if result.Role == "" {
 		recorder = "with no role of the issue"
@@ -792,7 +851,7 @@ func checkResultLine(check ResolvedCheck, result displaymodel.CheckResult, words
 	if strings.TrimSpace(result.Observed) == "" {
 		return line + " The role recorded no reading."
 	}
-	tail := words.Cut(words.KeepThrough(result.Observed, core.CheckResultReadingRunes))
+	tail := words.Cut(words.KeepThrough(result.Observed, checkkit.CheckResultReadingRunes))
 	if tail == "" {
 		return line + " The reading holds only words this line leaves out."
 	}
