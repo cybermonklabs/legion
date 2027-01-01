@@ -167,6 +167,7 @@ Each concern goes through one module (paths under `web/src/`):
   Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
   The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
   Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
+  A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
 - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
 
@@ -233,7 +234,7 @@ Each concern goes through one module (paths under `web/src/`):
   The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
   A handler that follows links in place leaves each link for which `downloadsFile` is true to `LinkClickHost` (`features/refs/link-open.ts`), which reads the file's id and downloads the file.
 
-- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`hooks/useNextPageFocus.ts`, for an issue's Activity and a project's Documents).
 
 - What a reader sees of a read: `ReadState` (`api/page-error.ts`), one answer for the page, its error, its `RefreshFailed` line, its name in the browser tab, its part of the margin and Approve.
   `DispatchQueryClient` records how each query's last read ended, since the query itself names only its newest error and clears that when a write puts its answer into the data; nothing but a read, or the loss of its answer, changes the record.

@@ -191,11 +191,7 @@ export function usePaneSelection({
         ? { inboxOverList: true }
         : id === undefined
           ? {}
-          : inboxEntryState({
-              inboxDefaultPick: mode === "column-default",
-              inboxDefaultPickFor: viewer,
-              inboxOverList: entry.inboxOverList,
-            });
+          : pickEntry(mode === "column-default", viewer, entry.inboxOverList);
     if (
       id === filter.item &&
       written.inboxDefaultPick === entry.inboxDefaultPick &&
@@ -253,7 +249,7 @@ export function usePaneSelection({
     [rowElement, selectedId]
   );
 
-  const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
+  const openId = openInLayout(selectedId, columns, entry);
   const shownPane = useRef<string | undefined>(undefined);
   const paneId = columns && stepOnEntry ? shownPane.current : openId;
   useLayoutEffect(() => {
@@ -683,4 +679,24 @@ export function usePaneSelection({
 
 function shown(visible: readonly PlacedRow[], id: string | undefined): boolean {
   return visible.some((placed) => rowId(placed.row) === id);
+}
+
+export function pickEntry(
+  automatic: boolean,
+  viewer: string | undefined,
+  overList?: true
+): InboxEntryState {
+  return inboxEntryState({
+    inboxDefaultPick: automatic,
+    inboxDefaultPickFor: viewer,
+    inboxOverList: overList,
+  });
+}
+
+export function openInLayout<T>(
+  id: T | undefined,
+  columns: boolean,
+  entry: InboxEntryState
+): T | undefined {
+  return columns || entry.inboxDefaultPick !== true ? id : undefined;
 }

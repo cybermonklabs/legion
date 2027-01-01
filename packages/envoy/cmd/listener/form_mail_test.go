@@ -705,7 +705,7 @@ func TestAMalformedDispatchFormCannotExtendAKeepOrRequestAReceipt(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if window := keptCopyWindow(stored); window != time.Hour {
+	if window := bus.KeptCopyWindow(stored, listenerRoleKeepWindow); window != time.Hour {
 		t.Errorf("a malformed Dispatch form extended the ordinary keep to %s", window)
 	}
 	if stored.Keep.Receipts || stored.Keep.Receipt != (bus.KeptReceipt{}) {

@@ -4,35 +4,22 @@ import {
   useInfiniteQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { usePageRead } from "../../api/page-error";
 import { failedRead } from "../../api/query-client";
 import type { UserState } from "../../api/types";
-import {
-  armAcceptedPress,
-  causedByReader,
-  focusableIn,
-  focusedOutOfSight,
-  focusNoScroll,
-  inSightWhole,
-  ownStopOf,
-  pressLive,
-  pressOfWrite,
-  pressWriteOut,
-  useFocusLossOwner,
-  type WritePress,
-} from "../../components/focus-place";
+import { focusableIn } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
 import { PinButton } from "../../components/PinButton";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { RowWindow, useWindowRow } from "../../components/RowWindow";
-import { nextPageRead, retryPages, usePressOfRead } from "../../components/read-button";
+import { nextPageRead, retryPages } from "../../components/read-button";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { writePin } from "../issue/pin-write";
@@ -168,43 +155,13 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
-  const section = useRef<HTMLElement>(null);
-  const lastRowBeforeRead = useRef<number | undefined>(undefined);
-  const olderPress = useRef<WritePress>(null);
-  const pressOfOlder = usePressOfRead([nextPageRead(log)]);
-  const markOlderPress = (control: HTMLButtonElement) => {
-    armAcceptedPress(control);
-    const press = pressOfWrite();
-    olderPress.current = press;
-    pressOfOlder.begin(press, pressWriteOut(press));
-  };
-  const hasOlder = after.cursor !== undefined;
-  useLayoutEffect(() => {
-    if (hasOlder) lastRowBeforeRead.current = events.at(-1)?.seq;
-  }, [events, hasOlder]);
-  const firstOlderPin = () => {
-    const rows = [...(section.current?.querySelectorAll("[data-event-seq]") ?? [])];
-    const at = rows.findIndex(
-      (row) => Number(row.getAttribute("data-event-seq")) === lastRowBeforeRead.current
-    );
-    if (at < 0) return undefined;
-    const clips = new Map<Element, boolean>();
-    return rows
-      .slice(at, at + 2)
-      .reverse()
-      .map((row) => focusableIn(row).at(-1))
-      .find((pin) => pin !== undefined && inSightWhole(pin, clips));
-  };
-  useFocusLossOwner(section, () => {
-    if (!pressLive(olderPress.current) || focusedOutOfSight()) return false;
-    const pin = firstOlderPin();
-    return pin !== undefined && focusNoScroll(pin);
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: after.cursor !== undefined,
+    last: events.at(-1)?.seq.toString(),
+    page: nextPageRead(log),
+    rowAttribute: "data-event-seq",
+    stopIn: (row) => focusableIn(row).at(-1),
   });
-  const olderLeft = useFocusHandOff((control) =>
-    section.current === null || causedByReader(control)
-      ? undefined
-      : (firstOlderPin() ?? ownStopOf(section.current))
-  );
 
   if (read.kind === "loading") {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
@@ -230,8 +187,8 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         estimate={(item) => (item.kind === "event" ? EVENT_ROW_PX : DIVIDER_ROW_PX)}
         gap={4}
         label="Issue activity"
-        onPagePress={markOlderPress}
-        pageControlRef={olderLeft}
+        onPagePress={onPagePress}
+        pageControlRef={pageControlRef}
         rowKey={(item) => item.id}
         rows={items}
         words={OLDER_ACTIVITY}
