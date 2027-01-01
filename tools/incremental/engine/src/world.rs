@@ -4387,6 +4387,52 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A file that nobody may write and that has two names. Somebody gives it the right to write, edits it, and sets its
+    /// size, its mode and its time of a modification back: only its time of a change moved, as a name made elsewhere moves
+    /// it. The edit is another thing now, and the name is not: a read tells them apart.
+    #[test]
+    fn an_edit_with_all_but_the_time_of_a_change_put_back_is_found_and_a_name_made_elsewhere_is_not() {
+        let root = std::env::temp_dir().join(format!("incremental-put-back-{}", std::process::id()));
+        for (name, is_edit) in [("an edit put back", true), ("a name made elsewhere", false)] {
+            for is_kept in [true, false] {
+                let _ = fs::remove_dir_all(&root);
+                fs::create_dir_all(&root).unwrap();
+                let a = root.join("a");
+                fs::write(&a, "1").unwrap();
+                fs::hard_link(&a, root.join("a-too")).unwrap();
+                fs::set_permissions(&a, fs::Permissions::from_mode(0o444)).unwrap();
+                std::thread::sleep(2 * TICK);
+                let world = World::new(&root);
+                world.keep_all();
+                if is_kept {
+                    world.share_looks();
+                    world.begin_looks(Moment::now(SystemTime::now()));
+                }
+                let what = format!("{name}, looks kept: {is_kept}");
+                drop(world.answer(&Question::File("a".to_owned())));
+                assert_eq!(world.found_another(|_, _| false), None, "{what}: before");
+                let there = fs::metadata(&a).unwrap();
+                if is_edit {
+                    fs::set_permissions(&a, fs::Permissions::from_mode(0o644)).unwrap();
+                    fs::write(&a, "2").unwrap();
+                    let back = fs::FileTimes::new()
+                        .set_accessed(there.accessed().unwrap())
+                        .set_modified(there.modified().unwrap());
+                    fs::File::options().write(true).open(&a).unwrap().set_times(back).unwrap();
+                    fs::set_permissions(&a, fs::Permissions::from_mode(0o444)).unwrap();
+                } else {
+                    fs::hard_link(&a, root.join("a-three")).unwrap();
+                }
+                let now = fs::metadata(&a).unwrap();
+                let kept = |one: &Metadata| (one.len(), one.mode(), one.mtime(), one.mtime_nsec());
+                assert_eq!(kept(&now), kept(&there), "{what}: precondition");
+                assert_ne!((now.ctime(), now.ctime_nsec()), (there.ctime(), there.ctime_nsec()), "{what}: precondition");
+                assert_eq!(world.found_another(|_, _| false), is_edit.then(|| a.clone()), "{what}");
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// A question asks about the output where its path is the output's, however it is written, or lies above or below it.
     #[test]
     fn an_output_that_is_put_ends_what_was_found_at_its_path_above_it_and_below_it() {
