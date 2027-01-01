@@ -2071,7 +2071,7 @@ type prevalidatedBatch struct {
 }
 
 func (p *prevalidatedBatch) serves(start *pmdoc.Node, before string) bool {
-	return p != nil && p.schema == pmdoc.ServedSchema() && p.batch.before == before && p.batch.beforeTree.EqualWithBlockIDs(start)
+	return p.schema == pmdoc.ServedSchema() && p.batch.before == before && p.batch.beforeTree.EqualWithBlockIDs(start)
 }
 
 func (s *Service) prevalidateOperations(ctx context.Context, artifactID string, tree *pmdoc.Node, ops []model.EditOp, precondition model.EditPrecondition, working stillWorking) (*prevalidatedBatch, error) {
