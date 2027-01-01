@@ -88,6 +88,11 @@ func TestTheBarFilesANewIssueAtOnceAndOffersUndo(t *testing.T) {
 	if undone := w.Filed(t, newIssueTitle); undone.Status != "done" {
 		t.Fatalf("Undo left the filed issue %s open: %+v", made.Key, undone)
 	}
+	read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+made.Key+"/messages", nil, "")
+	apitest.RequireCommandStatus(t, "read the messages of the filed issue after Undo", read, http.StatusOK)
+	if messages := apitest.DecodeBody[struct{ Items []json.RawMessage }](t, read).Items; len(messages) != 0 {
+		t.Fatalf("after Undo %s holds the messages %s, want none", made.Key, messages)
+	}
 }
 
 func TestAFiledIssueIsTopLevelWhenTheWordsSaySo(t *testing.T) {

@@ -50,6 +50,7 @@ go_test(
         "going_plan_calls_test.go",
         "going_plan_delivery_test.go",
         "going_plan_membership_age_test.go",
+        "going_plan_messages_test.go",
         "going_plan_parts_test.go",
         "going_plan_questions_test.go",
         "going_plan_review_schema_install_test.go",
