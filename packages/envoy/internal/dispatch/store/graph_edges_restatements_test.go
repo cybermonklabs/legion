@@ -54,10 +54,20 @@ const (
 
 func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
+	phaseStarted := time.Now()
+	recordPhase := func(name string) {
+		now := time.Now()
+		t.Logf("GRAPH_EDGES_PHASE %s ns=%d", name, now.Sub(phaseStarted).Nanoseconds())
+		phaseStarted = now
+	}
+	t.Cleanup(func() { recordPhase("fixture-cleanup") })
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
+	recordPhase("open-upgrade-fixture")
 	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
+	recordPhase("filtered-migration-replay")
 	fresh := openTestStore(t)
+	recordPhase("open-fresh-fixture")
 	const readKind = "select kind from component_depends limit 0"
 	reader := readerTx(t, upgraded)
 	role := readerProbeRole(t, reader)
@@ -67,9 +77,11 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	if err := reader.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	recordPhase("read-before-upgrade")
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
+	recordPhase("outstanding-migration-replay")
 	reader = readerTx(t, upgraded)
 	role = readerProbeRole(t, reader)
 	for _, query := range []string{readKind, "select dependency_kind from graph_edges limit 0"} {
@@ -81,16 +93,22 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	recordPhase("read-after-upgrade")
 	answers := func(database *Store) []graphEdgeAnswer {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		recordPhase("edge-tx-begin")
+		defer recordPhase("edge-rollback")
 		defer tx.Rollback(ctx)
 		writeEveryGraphEdgesArm(t, tx)
+		recordPhase("edge-seed")
 		edges := graphEdgeAnswers(t, tx)
+		recordPhase("edge-query")
 		requireGraphEdgeRelationships(t, edges)
+		recordPhase("edge-assert")
 		return edges
 	}
 	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
@@ -102,6 +120,7 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, freshEdges[i])
 		}
 	}
+	recordPhase("edge-equality")
 }
 
 func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T) {
