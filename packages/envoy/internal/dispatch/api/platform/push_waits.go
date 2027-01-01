@@ -3,10 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -83,25 +80,4 @@ func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now tim
 		}
 	}
 	return waiting, rows.Err()
-}
-
-// AskWaitsOn rechecks one ask and recipient before a delivery is sent.
-func AskWaitsOn(ctx context.Context, q store.Queryer, askID, login string, now time.Time) (bool, error) {
-	login = model.CanonicalLogin(login)
-	if login == "" {
-		return false, nil
-	}
-	credential, err := pushCredentialArgument(login)
-	if err != nil {
-		return false, err
-	}
-	count := core.InboxCountRow{WaitingOnPerson: login}
-	err = q.QueryRow(ctx, `with `+pushViewerScope+`
-		select a.turn, sn.snoozed_until`+pushWaits+`
-		  and a.id = $2`, []json.RawMessage{credential}, askID).
-		Scan(&count.WaitingOn, &count.SnoozedUntil)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil && count.WaitsOn(login, now), err
 }

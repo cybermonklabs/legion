@@ -161,7 +161,7 @@ const FOCUS_STOP = "data-focus-stop";
 
 function stopAt(part: HTMLElement): void {
   if (part.hasAttribute("tabindex")) {
-    focusNoScroll(part);
+    handTo(part);
     return;
   }
   part.tabIndex = -1;
@@ -173,7 +173,7 @@ function stopAt(part: HTMLElement): void {
     part.removeAttribute(FOCUS_STOP);
   };
   part.addEventListener("blur", left);
-  if (!focusNoScroll(part)) left();
+  if (!handTo(part)) left();
 }
 
 function walkBackInRegion(
@@ -503,8 +503,19 @@ export function focusLost(): boolean {
   return focused === null || focused === document.body || !focused.isConnected;
 }
 
+let handedTo: Element | null = null;
+
+function handTo(element: HTMLElement): boolean {
+  handedTo = element;
+  return focusNoScroll(element);
+}
+
+export function isHandedFocus(element: Node | null): boolean {
+  return element !== null && element === handedTo;
+}
+
 function land(element: HTMLElement, show: () => void): boolean {
-  if (!focusNoScroll(element)) return false;
+  if (!handTo(element)) return false;
   show();
   queueMicrotask(() => {
     if (document.activeElement === element) show();
@@ -787,6 +798,10 @@ function clippingBoxesFrom(
     if (clipping) boxes.push(box);
   }
   return boxes;
+}
+
+export function roomOver(element: Element): number {
+  return boxOf(element).bottom - sightOf(clippingBoxes(element)).top;
 }
 
 export function boxInSight(box: DOMRect, inside: Node): DOMRect | null {
@@ -2268,7 +2283,7 @@ export function ownStopOf(region: HTMLElement): HTMLElement {
 }
 
 export function focusOwnStop(region: HTMLElement): void {
-  focusNoScroll(ownStopOf(region));
+  handTo(ownStopOf(region));
 }
 
 function walkBack(

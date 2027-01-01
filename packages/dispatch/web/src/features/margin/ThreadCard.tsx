@@ -1,6 +1,6 @@
 import { Button, TextButton } from "@legion/design/ui";
 import { hashKey, type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
@@ -30,6 +30,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { commentReplyMentions } from "../conversation/composer-draft";
 import { composerNameOf } from "../conversation/composer-names";
 import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
@@ -39,7 +40,7 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody, PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -53,7 +54,7 @@ import { quoteInto, useQuoteTarget } from "../threads/quote-reply";
 import { threadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { useMargin } from "./margin-context";
+import { marginReplySendKey, useMargin } from "./margin-context";
 import { SuggestionDiff } from "./SuggestionDiff";
 import { type CommentActionFailure, offeredActions } from "./useCommentActionQueue";
 import {
@@ -63,6 +64,7 @@ import {
   type Thread,
   type ThreadComment,
 } from "./useMarginItems";
+import type { MarginReply } from "./useMarginReply";
 
 const COMMENT_EDIT_SEND_KEY: MutationKey = ["comment-edit"];
 
@@ -82,12 +84,15 @@ export interface ThreadCardProps {
   onEdit: SaveCommentEdit;
   onRetryAction(): void;
   onSelect?(): void;
+  onOpenReply?(): void;
   onToggle(): void;
   onQuoteReply?: ((blocks: readonly string[]) => void) | null;
   owner: MarginOwner;
   pendingAction: boolean;
   renderDeliveries?(comment: ThreadComment): ReactNode;
   reopenControl?: string;
+  reply?: MarginReply;
+  replyBoxRef?: RefCallback<HTMLElement>;
   replyMutationKey?: MutationKey;
   showReference?: boolean;
   pulseOrphanBlock?: boolean;
@@ -330,6 +335,37 @@ function KeptReplyToDecided({
   );
 }
 
+function OtherKeptReply({
+  decided,
+  onOpen,
+  post,
+}: {
+  readonly decided: { readonly accepted: boolean; readonly actor: Actor } | undefined;
+  readonly onOpen: (id: string) => void;
+  readonly post: ThreadComment;
+}): ReactNode {
+  const key = marginReplySendKey(post.id);
+  const held = useHeldSend(key);
+  const kept = useUnsentDrafts().useKept(composerNameOf(key));
+  if (held?.status !== "refused" && !kept) return null;
+  if (postDeletion(post) !== null) {
+    return <KeptReplyToDeleted actor={post.author} mutationKey={key} parentKind="comment" />;
+  }
+  if (decided !== undefined && held?.status !== "refused") {
+    return <KeptReplyToDecided {...decided} mutationKey={key} />;
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-3">
+      <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+        <KeptReply actor={post.author} press="Continue reply" />
+      </p>
+      <Button onClick={() => onOpen(post.id)} variant="link">
+        Continue reply
+      </Button>
+    </div>
+  );
+}
+
 export function ThreadCard({
   actionFailure,
   artifactSlug,
@@ -342,6 +378,7 @@ export function ThreadCard({
   isClosed,
   onAction,
   onEdit,
+  onOpenReply,
   onRetryAction,
   onSelect,
   onToggle,
@@ -353,7 +390,9 @@ export function ThreadCard({
   pulseOrphanBlock = true,
   renderDeliveries,
   reopenControl,
-  replyMutationKey,
+  reply,
+  replyBoxRef,
+  replyMutationKey: callerReplyKey,
   thread,
   viewerLogin,
   editingCommentId: editingId,
@@ -474,61 +513,100 @@ export function ThreadCard({
         Edit
       </Button>
     ) : null;
+  const authorText = useCachedAgentText();
+  const replyParent = reply?.post ?? root;
+  const replyAuthor = replyParent.author;
+  const carriedMentions =
+    reply?.mentions === undefined
+      ? []
+      : commentReplyMentions(replyAuthor, reply.mentions, authorText.author);
+  const replyMentions = carriedMentions.length === 0 ? undefined : carriedMentions;
+  const replyMutationKey = reply?.mutationKey ?? callerReplyKey;
+  const replyOpen = reply?.isOpen ?? true;
+  const replyDeleted = postDeletion(replyParent);
+  const takesReply = rootDeleted === null || replyDeleted === null;
   const heldReply = useHeldSend(replyMutationKey);
   const unsentReply = useUnsentDrafts().useKept(
-    expanded || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
+    (expanded && replyOpen) || replyMutationKey === undefined ? "" : hashKey(replyMutationKey)
   );
-  const decidedWithNoSend = rootDeleted === null && terminalSuggestion && heldReply === undefined;
+  const decided =
+    rootDeleted === null && rootSuggestion !== null && rootSuggestion.accepted !== null
+      ? { accepted: rootSuggestion.accepted, actor: root.author }
+      : undefined;
+  const decidedWithNoSend =
+    decided !== undefined && (heldReply === undefined || replyDeleted !== null);
+  const showsReplyComposer = expanded && replyOpen && replyDeleted === null && !decidedWithNoSend;
+  const canOpenReply =
+    (!replyOpen || (onOpenReply !== undefined && decided === undefined)) &&
+    takesReply &&
+    !decidedWithNoSend;
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
   const cardUnlessPressed = (left: HTMLElement) => stopUnlessPressed(left, articleRef.current);
-  const replyTaken = useFocusHandOff((left) =>
-    expandButton.current === null ? cardUnlessPressed(left) : undefined
-  );
+  const replyTaken = useFocusHandOff((left) => {
+    const formerParentId = left.getAttribute("data-thread-reply-editor");
+    const replaced = showsReplyComposer && formerParentId !== replyParent.id;
+    if (!replaced && expandButton.current === null) return cardUnlessPressed(left);
+    const former = [root, ...thread.replies].find((post) => post.id === formerParentId);
+    return postDeletion(former) === null ? undefined : cardUnlessPressed(left);
+  });
   const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
-  const replyComposer =
-    expanded && rootDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" ref={replyTaken}>
-        <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
-          <MentionComposer
-            box="margin-thread-reply"
-            closed={isClosed}
-            finishing={terminalSuggestion}
-            frame={composerClassName}
-            inline
-            kind="comment"
-            mutationKey={replyMutationKey}
-            onCancelReply={() => closeReply(true)}
-            onClose={closeReply}
-            onSent={() => {}}
-            owner={composerOwner(owner)}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind: "comment",
-              questionDocument: root.question_document,
-            }}
-          />
-        </div>
+  const replyBox = showsReplyComposer ? (
+    <div
+      className="contents"
+      data-thread-reply-editor={replyParent.id}
+      key={replyParent.id}
+      ref={replyTaken}
+    >
+      <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
+        <MentionComposer
+          box="margin-thread-reply"
+          closed={isClosed}
+          finishing={terminalSuggestion}
+          focusOnReply={reply?.focus}
+          frame={composerClassName}
+          inline
+          key={`${replyParent.id}:${replyMentions !== undefined}`}
+          kind="comment"
+          mutationKey={replyMutationKey}
+          onCancelReply={() => closeReply(true)}
+          onClose={closeReply}
+          onSent={() => {}}
+          owner={composerOwner(owner)}
+          replyParent={replyParent}
+          replyTo={{
+            actor: replyAuthor,
+            excerpt: "",
+            id: replyParent.id,
+            parentKind: "comment",
+            questionDocument: replyParent.question_document,
+            mentions: replyMentions,
+          }}
+        />
       </div>
-    ) : null;
+    </div>
+  ) : null;
+  const replyComposer =
+    replyBox === null ? null : (
+      <div className="contents" ref={replyBoxRef}>
+        {replyBox}
+      </div>
+    );
   const keptReply =
-    rootDeleted === null &&
-    !expanded &&
+    replyDeleted === null &&
+    (!expanded || !replyOpen) &&
     !decidedWithNoSend &&
     (heldReply?.status === "refused" || unsentReply) ? (
       <div className="mt-2 flex flex-wrap items-center gap-3">
         <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
-          <KeptReply actor={root.author} press={reopenControl ?? "Reply"} />
+          <KeptReply actor={replyParent.author} press={reopenControl ?? "Reply"} />
         </p>
-        {reopenControl === undefined ? (
+        {!expanded && reopenControl === undefined ? (
           <Button onClick={onToggle} variant="link">
             Reply
           </Button>
@@ -536,16 +614,20 @@ export function ThreadCard({
       </div>
     ) : null;
   const keptReplyToDeleted =
-    rootDeleted === null || replyMutationKey === undefined ? null : (
-      <KeptReplyToDeleted actor={root.author} mutationKey={replyMutationKey} parentKind="comment" />
+    replyDeleted === null || replyMutationKey === undefined ? null : (
+      <KeptReplyToDeleted
+        actor={replyParent.author}
+        mutationKey={replyMutationKey}
+        parentKind="comment"
+      />
     );
   const keptReplyToDecided =
-    !decidedWithNoSend || replyMutationKey === undefined ? null : (
-      <KeptReplyToDecided
-        accepted={rootSuggestion?.accepted === true}
-        actor={root.author}
-        mutationKey={replyMutationKey}
-      />
+    !decidedWithNoSend || replyDeleted !== null || replyMutationKey === undefined ? null : (
+      <KeptReplyToDecided {...decided} mutationKey={replyMutationKey} />
+    );
+  const otherKeptReply = (post: ThreadComment) =>
+    reply === undefined || post.id === replyParent.id ? null : (
+      <OtherKeptReply decided={decided} onOpen={reply.open} post={post} />
     );
   const roomBelow =
     keptReply === null ? "xl:any-pointer-coarse:not-last:pb-1" : "xl:any-pointer-coarse:pb-3";
@@ -553,7 +635,7 @@ export function ThreadCard({
   const { sending: replySending } = useSending(replyMutationKey ?? NO_REPLY_SEND);
   useQuoteTarget(
     articleRef,
-    terminalSuggestion || rootDeleted !== null || replySending || onQuoteReply === null
+    terminalSuggestion || !takesReply || replySending || onQuoteReply === null
       ? null
       : onQuoteReply !== undefined
         ? { quote: onQuoteReply }
@@ -561,7 +643,7 @@ export function ThreadCard({
           ? null
           : {
               quote: (blocks) => {
-                if (!expanded) onToggle();
+                if (!expanded || !replyOpen) onToggle();
                 quoteInto(replyMutationKey, blocks);
               },
             }
@@ -680,7 +762,8 @@ export function ThreadCard({
                 {renderDeliveries?.(root)}
               </>
             )}
-            {isClosed ? null : (
+            {otherKeptReply(root)}
+            {isClosed && !canOpenReply ? null : (
               <div
                 className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
               >
@@ -709,8 +792,18 @@ export function ThreadCard({
                     Resolve
                   </Button>
                 ) : null}
-                {editButton(root)}
-                {pendingAction ? (
+                {isClosed ? null : editButton(root)}
+                {canOpenReply ? (
+                  <Button
+                    data-thread-reply=""
+                    onClick={onOpenReply ?? onToggle}
+                    ref={expandButton}
+                    variant="link"
+                  >
+                    Reply
+                  </Button>
+                ) : null}
+                {!isClosed && pendingAction ? (
                   <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
                     Saving…
                   </span>
@@ -789,6 +882,7 @@ export function ThreadCard({
                           {renderDeliveries?.(reply)}
                         </>
                       )}
+                      {otherKeptReply(reply)}
                       {editing(reply) ? null : (
                         <div className="mt-2 flex gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
                           {editButton(reply)}

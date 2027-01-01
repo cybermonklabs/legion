@@ -17,7 +17,7 @@ import { ROW_SELECTOR } from "../../components/row-marker";
 import { takesText } from "../shell/keymap";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
-import { useSendFormRef } from "./own-send-landing";
+import { useSendFormRef } from "./send-form-landing";
 
 export const InboxItemFocusContext = createContext(false);
 
