@@ -442,6 +442,7 @@ The job `search index report` (`search.RunSearchIndexReport`), in each process w
 Each process counts for itself, and a release often ends a worker after little more than half an hour, so a longer time would leave some workers that can never warn.
 At ten times production's usual saves an index had at most 84 of them, and fewer than 20 again 40 seconds later.
 Beside a join of several gigabytes, which takes minutes, several hundred can gather without a fault, so the first sight of 100 is no warning.
+At 1.48 million characters saved in a second an index gets 10 to 16 more a minute while a large join is open, so a join of more than about ten minutes passes 100.
 Levels are no sizes: after a build of an index its large segments stand on the lowest level until eight are there, and count as `small` until their first join.
 Each index is written out by itself, and one that fails gets no segment, while the others do and every note stays.
 So the notes have a count of their own, a warning above 2,000 in two reports in a row with `DISPATCH_SEARCH_KEYWORD_LIST=one`.
