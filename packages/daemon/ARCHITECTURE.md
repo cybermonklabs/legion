@@ -694,8 +694,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
-  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
-  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, unless the turn is no work of the agent.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts, when that turn first asks the model and when the end of a turn is saved.
   A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
   While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
   It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
@@ -704,6 +704,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The issue releases its admission slot only when every step that takes work has a standing wait.
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
+
+- A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
+  The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
+  The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
+  A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
+  A launcher that does not send the field counts each turn except a compaction as work.
 
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.

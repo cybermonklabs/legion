@@ -58,7 +58,6 @@ func (r *liveWaitRig) compacts(turn string) {
 	r.says(shimwire.LauncherAgent{Turn: turn, Compacting: true})
 }
 
-// asksNothing runs a turn that has not asked the model yet, such as a command that Claude Code answers itself.
 func (r *liveWaitRig) asksNothing(turn string) {
 	r.says(shimwire.LauncherAgent{Turn: turn, Unasked: true})
 }

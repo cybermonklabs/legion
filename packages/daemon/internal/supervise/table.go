@@ -34,7 +34,9 @@ type StreamHello struct {
 
 // StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
 // that does not say it. Again is true when that launch told the start before: only a claim that reads ready takes it,
-// because it was not ready at the first telling.
+// because it was not ready at the first telling. NoWork is true for a turn that is no work of the agent: a compaction, or a
+// turn whose program has not asked the model yet. Such a turn moves no issue, so its start leaves StepRecord.TurnStartedAt
+// as it is.
 type StreamTurnStart struct {
 	Claim      claim.Token
 	DeliveryID string
@@ -1454,7 +1456,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	}
 	dateStart(task)
 	err := m.durableWrite(ctx, StateWorking, persist)
-	if err != nil {
+	if err != nil || start.NoWork {
 		return err
 	}
 	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})

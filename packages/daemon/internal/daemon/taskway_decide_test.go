@@ -219,7 +219,6 @@ func TestTheBootWiresTheNoticesOfAWaitingTask(t *testing.T) {
 	}
 }
 
-// bootedRuns is a daemon after its boot with one worker, whose agent a launcher runs in pod-1.
 type bootedRuns struct {
 	t       *testing.T
 	sup     *supervisor
@@ -264,7 +263,6 @@ func newBootedRuns(t *testing.T) *bootedRuns {
 	return &bootedRuns{t: t, sup: sup, st: st, w: w, runs: runs, worker: worker, machine: machine, reads: reads}
 }
 
-// told gives the daemon a state of the agent on that connection of its launcher.
 func (r *bootedRuns) told(connection uint64, agent shimwire.LauncherAgent) {
 	c := r.machine.View().Claim
 	agent.Session, agent.Conversation = c.Session, c.Session
@@ -322,7 +320,7 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 	for name, tc := range map[string]struct {
 		do    func(*bootedRuns)
 		moves bool
-		dates int // How often the daemon dates the work itself: a turn that works from its start is dated by the claim's machine.
+		dates int
 	}{
 		"a command that asks the model nothing": {do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
