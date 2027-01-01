@@ -1376,3 +1376,42 @@ func TestADraftAtTheSubjectsHeadWhoseStateIsReadLeavesItsVerdictToTheRanksThatCo
 		})
 	}
 }
+
+func TestALayerWhoseStackAndQueuePlaceAreUnreadIsTriedInTheQueueWhereItMayLendItsRank(t *testing.T) {
+	t.Parallel()
+	inQ := func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, p.Head }
+	runs := func(p *mergewindow.PullRequest) {
+		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+		p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	}
+	for _, row := range []struct {
+		name    string
+		entries []mergewindow.QueueEntry
+		two     func(*mergewindow.PullRequest)
+		want    mergewindow.VerdictKind
+	}{
+		{"#2's stack and queue place unread", inQueue(1), func(p *mergewindow.PullRequest) {
+			p.Unread = append(p.Unread, mergewindow.UnreadStack, mergewindow.UnreadQueue)
+		}, mergewindow.NotJudged},
+		{"control: #2 read in stack 7 and in the queue", inQueue(1, 2), inQ, mergewindow.Held},
+		{"control: #2 read in stack 7 and outside the queue", inQueue(1), func(*mergewindow.PullRequest) {}, mergewindow.Free},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(6, row.entries,
+				pull(1, mergewindow.DeliveryRank{Known: true}, layerOf(7, "main"), inQ),
+				pull(2, issueAt("ACME", 3), layerOf(7, "b1"), runs, row.two),
+				pull(3, issueAt("ACME", 4)))
+			s.RunningHolderLimit = 90 * time.Minute
+			_, v := verdictOf(t, capEvaluate(s, []edge{{"h3", "h1"}}, make(mergewindow.Answers)).Heads, 3)
+			if v.Kind != row.want {
+				t.Fatalf("#3 = kind %d on %q; want kind %d", v.Kind, v.Unread, row.want)
+			}
+			for _, fact := range []string{"the queue of #2", "the stack of #2"} {
+				if row.want == mergewindow.NotJudged && !slices.Contains(v.Unread, fact) {
+					t.Fatalf("#3 is Not judged on %q; want %s among them", v.Unread, fact)
+				}
+			}
+		})
+	}
+}
