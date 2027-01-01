@@ -506,6 +506,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds (`keepWaitingRetro` in `internal/daemon/task_launch.go`).
   Whichever launch builds the issue's next pod gives a slot to each retro whose launch is open then, so one round serves them all (`OpenRetroClaims` in `internal/store/tree_lifecycle.go`).
   The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
+- A task worker whose issue moved to another tree can keep a claim that still names the tree the issue left, until the start in the issue's new tree moves it.
+  While it works an open task of its issue, the grant route mints its grant in the tree the issue is in, not the one the claim names (`claimInIssueTree` in `internal/api/credentials.go`, `record.Store.ServesTask`), so the worker acts only in the issue's own tree.
 
 - The daemon submits no pull request merge and changes no merge setting.
   A merger report can lead the daemon to read GitHub.
