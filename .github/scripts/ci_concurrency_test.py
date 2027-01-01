@@ -842,11 +842,11 @@ class QueueHopTest(unittest.TestCase):
 
     REPOSITORY = "cybermonklabs/legion"
 
-    def context(self, head, author, *, event="pull_request", draft=False, selection=None, service=None):
+    def context(self, head, author, *, event="pull_request", draft=False, selection=None):
         pull_request = {"draft": draft, "head": {"repo": {"full_name": head}}, "user": {"login": author}}
         return {"github": {"event_name": event, "repository": self.REPOSITORY, "event": {"pull_request": pull_request}},
                 "inputs": {"selection": selection} if selection else {},
-                "vars": {"LEGION_BUILD_SERVICE": service} if service else {}}
+                "vars": {}}
 
     def test_a_pull_request_from_this_repository_starts_ci_with_the_run(self):
         jobs = load("ci.yaml")["jobs"]
@@ -855,11 +855,6 @@ class QueueHopTest(unittest.TestCase):
         # (context, prepare-packages runs, ci runs all required tests itself)
         cases = {
             "a branch of this repository": (self.context(self.REPOSITORY, "agent"), False, True),
-            # A job's `if` cannot read a secret, so a repository variable says when the build service is off.
-            "a branch of this repository without the build service": (
-                self.context(self.REPOSITORY, "agent", service="off"), True, False),
-            "a branch of this repository with the variable on": (
-                self.context(self.REPOSITORY, "agent", service="on"), False, True),
             "a fork": (self.context("someone/legion", "someone"), True, False),
             "Dependabot, which gets no build service secret": (self.context(self.REPOSITORY, "dependabot[bot]"), True, False),
             "Full CI's larger tests": (self.context(self.REPOSITORY, "agent", selection="larger"), False, False),

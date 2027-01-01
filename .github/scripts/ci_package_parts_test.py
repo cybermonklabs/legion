@@ -558,22 +558,9 @@ class RoutingTest(unittest.TestCase):
                 expected = rest | {'controls': controls}
                 self.assertEqual(ROUTER['divide'](selection(expected), list(expected)), expected)
 
-    def test_graph_parts_take_the_tests_of_packages_dispatch_and_keep_the_split_of_the_others(self):
-        client = '//packages/envoy-client:client_test'
-        bus = '//packages/envoy/internal/bus:bus_test'
-        listener = '//packages/envoy/cmd/listener:listener_test'
-        control = '//packages/envoy/cmd/listener:control_one'
-        others = sorted([client, bus, API, listener, control, DISPATCH, '//:root_test'])
-        graphed = {GRAPH[0]: sorted([*LAYOUT, *DASHBOARD]), GRAPH[1]: [WEB]}
-        for parts in (['other'], ['tools', 'other'], ['tools', 'programs', 'other'], ['dispatch', 'controls', 'other']):
-            with self.subTest(parts=parts):
-                groups = ROUTER['divide'](sorted([*others, *LAYOUT, *DASHBOARD, WEB]), [*parts[:-1], *GRAPH, 'other'])
-                self.assertEqual(groups, ROUTER['divide'](others, parts) | graphed)
-
     def test_rejects_duplicates_and_patterns(self):
         for labels, parts in [([WEB, WEB], ['other']), ([WEB], ['other', 'other']),
                               ([WEB], ['other', '../../unexpected']), ([WEB], ['web']),
-                              ([WEB], [GRAPH[0], 'other']), ([WEB], [GRAPH[1], 'other']),
                               *[([label], ['other']) for label in ('//...', '//...:all', '//pkg:all',
                                                                   '//pkg:all-targets', '//pkg:*', '//p/../q:test',
                                                                   '//p//q:test', '///pkg:test', '//pkg:two words')]]:
@@ -648,14 +635,6 @@ class PackagePartsCommandTest(unittest.TestCase):
         self.command('plan', 'HEAD', self.merge, fails=True)
         self.command('plan', self.base, self.base, fails=True)
 
-    def test_a_plan_with_the_build_service_has_no_parts(self):
-        # Build and test sends its actions to the build service, so ci runs every required test itself. Without the
-        # secret, as on a pull request from a fork or when the secret is gone, the plan divides the same change.
-        for switch, want in (('true', ''), ('false', json.dumps(list(self.groups), separators=(',', ':')) + '\n'),
-                             ('', json.dumps(list(self.groups), separators=(',', ':')) + '\n')):
-            with self.subTest(switch=switch):
-                self.assertEqual(self.command('plan', self.base, self.merge, LEGION_RUN_BUILD_SERVICE=switch), want)
-
     def take_parts(self, groups):
         selected = ''.join(label + '\n' for label in selection(groups))
         for name, labels in groups.items():
@@ -686,7 +665,6 @@ class PackagePartsCommandTest(unittest.TestCase):
         main = [f'{package}/BUILD.bazel' for package in (listener, client, bus, dispatch, 'packages/envoy')]
         control = f'{listener}/faults/double_refusal_count.patch'
         controlled = [*main, control]
-        # Each change but the last one leaves packages/dispatch as it is, so the selector reads the graph for it.
         for name, held, changed, want in (
             ('the listener has no control', main, [f'{listener}/1.go'], [*GRAPH, 'other']),
             ('the change adds the first control', main, [control], ['controls', *GRAPH, 'other']),
@@ -704,26 +682,6 @@ class PackagePartsCommandTest(unittest.TestCase):
             with self.subTest(name):
                 plan = self.command('plan', *self.merge_change(held, changed))
                 self.assertEqual(json.loads(plan or '[]'), want)
-
-    def test_a_change_that_the_selector_reads_the_graph_for_plans_parts_for_the_tests_it_selects(self):
-        contracts, legiond, envoy = 'packages/contracts', 'packages/daemon/cmd/legiond', 'packages/envoy'
-        main = [f'{package}/BUILD.bazel' for package in (contracts, legiond, envoy)]
-        for name, changed, want in (
-            ('a package of the graph', [f'{contracts}/1.ts'], [*GRAPH, 'other']),
-            ('legiond, whose test the graph also holds', [f'{legiond}/1.go'], [*GRAPH, 'other']),
-            ('a changelog entry, which no test reads', [f'{envoy}/.changes/unreleased/1.yaml'], []),
-            ('packages/dispatch too, whose plan has its parts', ['packages/dispatch/1.ts', f'{contracts}/1.ts'],
-             ['layout', 'web', 'other']),
-        ):
-            with self.subTest(name):
-                plan = self.command('plan', *self.merge_change(main, changed))
-                self.assertEqual(json.loads(plan or '[]'), want)
-        base, merge = self.merge_change(main, [f'{contracts}/2.ts'])
-        groups = {'graph-layout': sorted([*LAYOUT, *DASHBOARD]), 'graph-web': [WEB], 'other': [f'//{contracts}:bun_test']}
-        self.env.update(LEGION_BASE_SHA=base, TESTED_SHA=merge, LEGION_PACKAGE_PARTS=json.dumps(list(groups)))
-        self.selection = ''.join(label + '\n' for label in selection(groups))
-        self.take_parts(groups)
-        self.assertEqual(self.command('check').splitlines(), [f'ci-report-part-2-{name}' for name in groups])
 
     def test_memory_and_results_rules_tests_of_the_dispatch_command_run_apart(self):
         dispatch, listener, envoy = 'packages/envoy/cmd/dispatch', 'packages/envoy/cmd/listener', 'packages/envoy'

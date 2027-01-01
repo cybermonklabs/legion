@@ -234,7 +234,6 @@ def planned_parts(base, head):
             parts = ['dispatch', 'controls', 'other']
         else:
             parts = [*parts[:-1], 'controls', 'other']
-    # A plan of a change of packages/dispatch already has the layout and web parts for its tests.
     if graph and WEB not in packages:
         parts = [*parts[:-1], *GRAPH_PARTS, 'other']
     return parts

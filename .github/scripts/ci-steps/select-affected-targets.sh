@@ -21,9 +21,6 @@ if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
       exit 1
     fi
   fi
-  # One job without the build service secret runs every required test on its runner. Where the plan gives parts, one
-  # runner cannot finish them, and only prepare-packages runs parts: its `if` cannot read the secret, so a variable
-  # says so. (Where only the comparison base cannot sign in, the plan sees the secret and gives no parts either way.)
   if [[ $LEGION_PACKAGE_TESTS == required && ${LEGION_ONE_JOB:-} == true && ${LEGION_BUILD_SERVICE:-} != true &&
         ${LEGION_BASE_SIGNS_IN:-} != false ]]; then
     parts=$(python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-package-parts.py" plan "$LEGION_BASE_SHA" "$TESTED_SHA")

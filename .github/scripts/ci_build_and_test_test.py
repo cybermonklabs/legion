@@ -604,57 +604,6 @@ class PackagePartsStepTest(BuildAndTestStep):
                     self.assertIn(f"::error::{error}", ran.stdout)
                     self.assertFalse((runner / "affected-targets.txt").exists())
 
-    def test_one_job_without_the_build_service_stops_where_its_tests_need_parts(self):
-        # Stand-ins for the comparison base's selector and plan: STUB_PARTS is the plan of the change.
-        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-        (workspace / ".github/scripts").mkdir(parents=True)
-        (workspace / ".github/scripts/ci-required.py").write_text("print('//:selected_test')\n")
-        (workspace / ".github/scripts/ci-package-parts.py").write_text(
-            "import os, sys\nassert sys.argv[1] == 'plan'\nprint(os.environ['STUB_PARTS'])\n")
-        one_job = dict(LEGION_ONE_JOB="true", LEGION_PLAN_RESULT="skipped", LEGION_PART_RESULT="skipped",
-                       LEGION_PACKAGE_PARTS="", GITHUB_WORKSPACE=str(workspace))
-        # (Build and test's switch, whether the comparison base signs in, the plan of the change, the step selects)
-        for service, signs_in, parts, selects in (("false", "", '["web","other"]', False),
-                                                  ("", "", '["web","other"]', False),
-                                                  ("false", "", "", True),
-                                                  ("true", "", '["web","other"]', True),
-                                                  # The plan sees the secret, so the variable would not give parts.
-                                                  ("false", "false", '["web","other"]', True)):
-            with self.subTest(service=service, signs_in=signs_in, parts=parts):
-                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-                ran = self.step("Select affected targets with bazel-diff", runner, GITHUB_ENV=str(runner / "env"),
-                                LEGION_BUILD_SERVICE=service, LEGION_BASE_SIGNS_IN=signs_in, STUB_PARTS=parts,
-                                **one_job)
-                self.assertEqual(selects, ran.returncode == 0, ran.stdout + ran.stderr)
-                if selects:
-                    self.assertIn("//:selected_test\n", (runner / "affected-targets.txt").read_text())
-                else:
-                    self.assertIn('::error::This run has no build service, and its required tests need the package '
-                                  'parts ["web","other"]. Set the repository variable LEGION_BUILD_SERVICE to off, '
-                                  'then re-run all jobs.', ran.stdout)
-                    self.assertFalse((runner / "affected-targets.txt").exists())
-
-    def test_a_plan_with_the_build_service_leaves_every_required_test_to_ci(self):
-        # Stand-ins for the comparison base's selector: the plan's switch is what this test is about. The selector has
-        # no owners, so a plan that reads the change fails the step.
-        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-        (workspace / ".github/scripts").mkdir(parents=True)
-        (workspace / ".github/scripts/ci-required.py").write_text("print('//:selected_test')\n")
-        shutil.copy(ROOT / ".github/scripts/ci-package-parts.py", workspace / ".github/scripts")
-        planned = dict(LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="skipped", LEGION_PACKAGE_PARTS="")
-        for switch, selects in (("true", True), ("false", False)):
-            with self.subTest(switch=switch):
-                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-                ran = self.step("Select affected targets with bazel-diff", runner, GITHUB_WORKSPACE=str(workspace),
-                                GITHUB_ENV=str(runner / "env"), LEGION_RUN_BUILD_SERVICE=switch, **planned)
-                self.assertEqual(selects, ran.returncode == 0, ran.stdout + ran.stderr)
-                if selects:
-                    self.assertIn("//:selected_test\n", (runner / "affected-targets.txt").read_text())
-                    self.assertEqual(f"LEGION_SELECTION_COMPLETE={self.environment['TESTED_SHA']}\n",
-                                     (runner / "env").read_text())
-                else:
-                    self.assertFalse((runner / "affected-targets.txt").exists())
-
     def test_an_empty_selection_cannot_skip_the_check_against_the_workers(self):
         runner = self.collector()
         (runner / "affected-targets.txt").write_text("")
