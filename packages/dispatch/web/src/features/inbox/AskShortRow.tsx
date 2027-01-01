@@ -195,7 +195,7 @@ export function AskShortRow({
                     marked={marked}
                     name={name}
                     onMark={onMark}
-                    pressSquare
+                    pressLabel
                   />
                 )}
               </>

@@ -362,7 +362,7 @@ function DeclineView({
     if (held === undefined) return;
     setRetried(held);
     if (write.error === null) held.retry();
-    else submitGuard.retryLast(write);
+    else submitGuard.retryLast("decline", write);
   };
   return (
     <>
@@ -390,7 +390,7 @@ function DeclineView({
           }}
           onRetry={retry}
           onSubmit={(note) =>
-            submitGuard.guard(() => {
+            submitGuard.guard("decline", () => {
               setRetried(undefined);
               held?.supersede();
               write.mutate({

@@ -404,7 +404,7 @@ export function AskReplyComposer({
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
-    press(() =>
+    press("reply", () =>
       submit.mutate({
         ask,
         inboxSend: inInbox,
@@ -504,7 +504,7 @@ export function AskReplyComposer({
             alert={submit.kept.alert}
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
-            onRetry={retryKept && (() => press(retryKept))}
+            onRetry={retryKept && (() => press("reply", retryKept))}
           />
         )
       ) : (
@@ -513,7 +513,7 @@ export function AskReplyComposer({
           onRetry={
             retryCanHelp(submit.error)
               ? () => {
-                  if (!replyHeld()) press(submit.retry);
+                  if (!replyHeld()) press("reply", submit.retry);
                 }
               : undefined
           }

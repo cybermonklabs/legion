@@ -267,7 +267,7 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
           {draft === undefined ? null : <DraftToCopy text={draft} />}
           {!isConflict(row.refusal) && !notHeld && retryCanHelp(row.refusal) ? (
             <Button
-              onClick={() => press.press(() => writes.retry(row.id))}
+              onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"
             >
               {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
