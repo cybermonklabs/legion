@@ -35,7 +35,7 @@ func TestNativeLayoutIsTheReviewedOne(t *testing.T) {
 		}
 	})
 	t.Run("subjects", func(t *testing.T) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(topology.NativeStreams())
 		require.NoError(t, err)
 		keeps := map[string][]string{}
 		for _, st := range stores {
@@ -111,7 +111,7 @@ func nativeCrossings(t *testing.T, l Layout) []reviewed.NativeCrossing {
 func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 	t.Parallel()
 	cross := func(t *testing.T, entry string) (Account, error) {
-		stores, err := nativeStores(streamsOfNewServers())
+		stores, err := nativeStores(topology.NativeStreams())
 		require.NoError(t, err)
 		n := nativeBuilder{stores: stores, todays: todaysSubjects(stores)}
 		for _, account := range append(slices.Clone(nativeStoreAccounts), RoleAccount) {
@@ -135,11 +135,16 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 			require.ErrorContains(t, err, row.named)
 		})
 	}
-	t.Run("a-store-without-an-account", func(t *testing.T) {
-		t.Parallel()
-		_, err := nativeStores(append(streamsOfNewServers(), "KV_envoy_zz"))
-		require.ErrorContains(t, err, "KV_envoy_zz")
-	})
+	for _, row := range []struct{ name, stream string }{
+		{"a-store-without-an-account", "KV_envoy_zz"},
+		{"a-store-whose-account-is-not-there", "KV_envoy_presence"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := nativeStores(append(topology.NativeStreams(), row.stream))
+			require.ErrorContains(t, err, row.stream)
+		})
+	}
 	t.Run("the-info-of-the-removed-store-is-left-out", func(t *testing.T) {
 		t.Parallel()
 		role, err := cross(t, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")

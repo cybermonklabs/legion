@@ -22,40 +22,23 @@ type nativeStore struct {
 	keeps           []string
 }
 
-func streamsOfNewServers() []string {
-	streams := append(natsgrant.RoleServiceStores(), native.MailboxStream, kvStream+native.FanoutBucket, kvStream+topology.FanoutLivenessBucket)
-	for _, store := range topology.Declared() {
-		streams = append(streams, store.Name())
-	}
-	return slices.DeleteFunc(streams, func(stream string) bool {
-		servers, err := topology.ServersOf(stream)
-		return err != nil || servers != topology.NativeServers
-	})
-}
-
 func nativeStores(streams []string) ([]nativeStore, error) {
-	placed := []nativeStore{
-		{native.MailboxStream, todaysAccount(native.MailboxStream), []string{native.SessionMailboxPrefix + ">", native.MailboxFencePrefix + ">"}},
-	}
+	mail := map[string][]string{native.MailboxStream: {native.SessionMailboxPrefix + ">", native.MailboxFencePrefix + ">"}}
 	for n := range topology.RoleMailStreams {
-		placed = append(placed, nativeStore{n.Name(), MailboxesAccount, []string{n.Prefix() + "*.*.*"}})
+		mail[n.Name()] = []string{n.Prefix() + "*.*.*"}
 	}
-	for _, bucket := range []string{
-		bus.RoleLeasesBucket,
-		bus.RoleSuccessionBucket,
-		native.FanoutBucket,
-		topology.FanoutLivenessBucket,
-		topology.SessionRecordsBucket,
-		bus.RoleOutcomesBucket,
-	} {
-		placed = append(placed, nativeStore{kvStream + bucket, todaysAccount(kvStream + bucket), []string{kvKeys + bucket + ".>"}})
-	}
+	stores := make([]nativeStore, 0, len(streams))
 	for _, stream := range streams {
-		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream && st.account != "" }) {
+		st := nativeStore{stream, MailboxesAccount, mail[stream]}
+		if bucket, ok := strings.CutPrefix(stream, kvStream); ok {
+			st.account, st.keeps = todaysAccount(stream), []string{kvKeys + bucket + ".>"}
+		}
+		if st.keeps == nil || !slices.Contains(nativeStoreAccounts, st.account) {
 			return nil, fmt.Errorf("natslayout: %s stands on the new servers, and %s gives it no account", stream, StepNative)
 		}
+		stores = append(stores, st)
 	}
-	return slices.DeleteFunc(placed, func(st nativeStore) bool { return !slices.Contains(streams, st.stream) }), nil
+	return stores, nil
 }
 
 func todaysAccount(stream string) string {
@@ -64,11 +47,6 @@ func todaysAccount(stream string) string {
 		return table[i].containment
 	}
 	return ""
-}
-
-func standsOnTodaysServers(stream string) bool {
-	servers, err := topology.ServersOf(stream)
-	return servers == topology.LogServers || (err != nil && todaysAccount(stream) != "")
 }
 
 var nativeStoreAccounts = []string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, StoreAccount}
@@ -106,7 +84,7 @@ var nativeAbsent = []string{
 }
 
 func declareNative() (Layout, error) {
-	stores, err := nativeStores(streamsOfNewServers())
+	stores, err := nativeStores(topology.NativeStreams())
 	if err != nil {
 		return Layout{}, err
 	}
@@ -235,7 +213,7 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			}
 			n.service(n.account(stream), to, entry, response)
 			takesInfo = takesInfo || strings.HasPrefix(entry, jsAPI)
-		case entry != infoOfTheRemovedPrivacyAnswer && !standsOnTodaysServers(stream):
+		case entry != infoOfTheRemovedPrivacyAnswer && todaysAccount(stream) == "":
 			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))
 		}
 	}
