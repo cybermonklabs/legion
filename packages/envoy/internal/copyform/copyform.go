@@ -126,7 +126,11 @@ func (f Form) Whole() (Copy, error) {
 // from that reader. Whether it is too large goes by text alone, and so do the keys of mentions and the
 // word in place of the text, its number of bytes too: the reader learns from none of them that something
 // is hidden, nor how long it is.
-func (f Form) Cut(text []byte) (Copy, error) {
+//
+// sources are the projects that the text speaks of and does not name (visible.Verdict.SourceProjects). A copy
+// holds them beside its text, for whoever judges it again. It holds none where they are too many, and none
+// beside a word.
+func (f Form) Cut(text []byte, sources []string) (Copy, error) {
 	text, err := withoutGithubBody(text)
 	if err != nil {
 		return Copy{}, err
@@ -134,6 +138,9 @@ func (f Form) Cut(text []byte) (Copy, error) {
 	envelope, err := decodeEnvelope(text)
 	if err != nil {
 		return Copy{}, err
+	}
+	if len(sources) <= native.CopySourceProjectsMax {
+		f.common.SourceProjects = sources
 	}
 	return f.copyOf(text, envelope)
 }
@@ -150,6 +157,7 @@ func decodeEnvelope(text []byte) (contracts.Envelope, error) {
 func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
 	size, tooLarge := copyrules.FinishedText(text)
 	if tooLarge {
+		f.common.SourceProjects = nil
 		return f.word(text, size, envelope)
 	}
 	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)

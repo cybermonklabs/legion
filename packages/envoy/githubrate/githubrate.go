@@ -86,6 +86,8 @@ const tokenLife = 2 * time.Hour
 var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": true}
 
 type Counter struct {
+	counterHooks
+
 	mu               sync.Mutex
 	now              func() time.Time
 	tokens           map[[sha256.Size]byte]registration
@@ -102,7 +104,6 @@ type Counter struct {
 	untagged         untaggedPaths
 	live             map[window][]observation
 	charges          map[window]map[*Ticket]struct{}
-	settled          func()
 }
 
 type registration struct {

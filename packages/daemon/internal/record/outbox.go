@@ -63,6 +63,8 @@ const (
 	OutboxKindRoleFailure              OutboxKind = "role_failure"
 )
 
+const OutboxKindOutstandingDeliveryCheckRead OutboxKind = "outstanding_delivery_check_read"
+
 type OutboxLane string
 
 const (
@@ -80,7 +82,7 @@ const (
 
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindCheckWake, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindSelectedClaimRefresh},
-	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCoreOutage, OutboxKindOutstandingDeliveryCheckRead},
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
@@ -224,11 +226,12 @@ var validNoticeKinds = []NoticeKind{
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice, TreeStalledNotice,
 	HookPromptUndeliveredNotice,
 	ClosedCheckFailedNotice,
-	OwnerStepNotice, VerificationBranchEntryNotice,
+	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
 }
 
 const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
+const ProductionVerificationEndedNotice NoticeKind = "production-verification-ended"
 
 var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
@@ -458,6 +461,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindCheckBound:
 		value := CheckBound{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindOutstandingDeliveryCheckRead:
+		value := OutstandingDeliveryCheckRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

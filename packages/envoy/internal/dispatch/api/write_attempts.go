@@ -95,8 +95,8 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 				break
 			}
 			s.Log().Warn("dispatch: a write met another in the database", "route", route[1], "attempt", number, "error", docs.LoggedFault(answered.Err))
-			if s.WriteConflicted != nil && !struck {
-				s.WriteConflicted(route[1], answered.Err)
+			if !struck {
+				s.Hooks.RunAfterWriteConflict(route[1], answered.Err)
 			}
 			lost := body.lost()
 			if lost != nil {
