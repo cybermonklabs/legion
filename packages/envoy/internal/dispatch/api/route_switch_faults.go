@@ -183,6 +183,11 @@ func choiceFaults(served *routeSwitch, names []string) []string {
 		}
 		return nil
 	}
+	for _, field := range by.Fields {
+		if !by.LooksUp() && served.places[field] == routing.PartPath {
+			return []string{fmt.Sprintf("its By reads %s from the path, and a choice in words reads the query or the body: every request sends a field of the path, and it states no enum", field)}
+		}
+	}
 	answers := by.Names
 	if by.Value != "" {
 		if answers = served.valuesOf(by.Value); len(answers) == 0 {

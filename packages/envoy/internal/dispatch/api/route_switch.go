@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -57,7 +58,12 @@ type switchCase struct {
 	admits, admitsNarrow http.HandlerFunc
 }
 
-type admittedKey struct{}
+type askedGatesKey struct{}
+
+type askedGates struct {
+	admitted bool
+	reached  int
+}
 
 func (s *server) newRouteSwitch(route core.ApiRoute) *routeSwitch {
 	served := &routeSwitch{server: s, route: route, places: map[string]routing.RequestPart{}, whole: map[string]bool{},
@@ -136,17 +142,26 @@ func (s *server) entryHandler(entry core.ApiRoute) http.HandlerFunc {
 
 func (s *server) credentialGates(entry core.ApiRoute, withoutRule, narrow bool) http.HandlerFunc {
 	handler := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if admitted, asked := r.Context().Value(admittedKey{}).(*bool); asked {
-			*admitted = true
+		if asked, held := r.Context().Value(askedGatesKey{}).(*askedGates); held {
+			asked.admitted = true
 		}
 	})
-	for _, layer := range routeLayerTable() {
+	for place, layer := range routeLayerTable() {
 		if layer.reads == credentialNone || layer.reads == credentialRule && withoutRule || narrow && layer.reads != credentialNarrow || !layer.applies(entry) {
 			continue
 		}
-		handler = layer.wrap(s, entry, handler)
+		handler = notingPlace(place, layer.wrap(s, entry, handler))
 	}
 	return withMountedRoute(entry, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.HoldServiceAccountToEntry(handler))
+}
+
+func notingPlace(place int, layer http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if asked, held := r.Context().Value(askedGatesKey{}).(*askedGates); held {
+			asked.reached = place
+		}
+		layer(w, r)
+	}
 }
 
 func (s *server) switchHandler(route core.ApiRoute) http.HandlerFunc {
@@ -234,8 +249,8 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) adm
 	slices.SortStableFunc(asked, func(left, right *switchCase) int {
 		return cmp.Compare(right.entry.BodyLimit.Bytes, left.entry.BodyLimit.Bytes)
 	})
-	var first *keptRefusal
-	var firstName string
+	var furthest *keptRefusal
+	var furthestName string
 	for _, held := range asked {
 		kept, admitted := ask(held.admits, w, r)
 		if admitted {
@@ -244,22 +259,48 @@ func (served *routeSwitch) admission(w http.ResponseWriter, r *http.Request) adm
 		if kept.status >= http.StatusInternalServerError {
 			return admission{request: r, refused: kept}
 		}
-		if first == nil || held.name < firstName {
-			first, firstName = kept, held.name
+		if furthest == nil || cmp.Or(cmp.Compare(kept.reached, furthest.reached), cmp.Compare(held.name, furthestName)) < 0 {
+			furthest, furthestName = kept, held.name
 		}
 	}
-	return admission{request: r, refused: first}
+	return admission{request: r, refused: furthest}
 }
 
 func (served *routeSwitch) reachable(r *http.Request) []*switchCase {
 	dry := r.URL.Query().Get(dryRunKey) == "true"
+	reachedBy := func(name string) *switchCase { return cmp.Or(served.caseOf(name, dry), served.cases[name]) }
+	if held := reachedBy(served.namedByTheQuery(r)); held != nil {
+		return []*switchCase{held}
+	}
 	var reached []*switchCase
 	for _, name := range served.names() {
-		if held := cmp.Or(served.caseOf(name, dry), served.cases[name]); held != nil {
+		if held := reachedBy(name); held != nil {
 			reached = append(reached, held)
 		}
 	}
 	return reached
+}
+
+func (served *routeSwitch) namedByTheQuery(r *http.Request) string {
+	by := served.route.By
+	if by.Pick == nil || by.LooksUp() {
+		return ""
+	}
+	query, texts := r.URL.Query(), map[string]string{}
+	for _, field := range by.Fields {
+		given := query[field]
+		if served.places[field] != routing.PartQuery || len(given) > 1 {
+			return ""
+		}
+		if len(given) == 1 {
+			texts[field] = given[0]
+		}
+	}
+	name, err := by.Pick(r, core.NewCaseFields(false, nil, texts), nil)
+	if err != nil {
+		return ""
+	}
+	return name
 }
 
 func (served *routeSwitch) names() []string {
@@ -282,9 +323,10 @@ func (served *routeSwitch) caseOf(name string, dry bool) *switchCase {
 }
 
 func ask(gates http.HandlerFunc, w http.ResponseWriter, r *http.Request) (*keptRefusal, bool) {
-	admitted, kept := false, &keptRefusal{outer: w, header: http.Header{}}
-	gates(kept, r.WithContext(context.WithValue(r.Context(), admittedKey{}, &admitted)))
-	return kept, admitted
+	asked, kept := &askedGates{reached: math.MaxInt}, &keptRefusal{outer: w, header: http.Header{}}
+	gates(kept, r.WithContext(context.WithValue(r.Context(), askedGatesKey{}, asked)))
+	kept.reached = asked.reached
+	return kept, asked.admitted
 }
 
 type gateRefusal struct{ kept *keptRefusal }
@@ -734,11 +776,12 @@ func addHeader(header, more http.Header) {
 }
 
 type keptRefusal struct {
-	outer  http.ResponseWriter
-	name   string
-	header http.Header
-	status int
-	body   bytes.Buffer
+	outer   http.ResponseWriter
+	name    string
+	header  http.Header
+	status  int
+	body    bytes.Buffer
+	reached int
 }
 
 func (kept *keptRefusal) Header() http.Header { return kept.header }

@@ -78,6 +78,14 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			words: []string{"it states no By, and 2 cases to choose from: note, vote"}},
 		{name: "a choice by a field that lists no values", row: faultPosts, change: func(row *core.RouteRowForTest) { row.By = core.CaseChoice{Value: "issue"} },
 			words: []string{"its By reads the case from issue, whose field states no enum"}},
+		{name: "a choice by the value of a field of the path", row: faultPosts, change: func(row *core.RouteRowForTest) {
+			row.Pattern, row.By = "/made-up-posts/{colour}", core.CaseChoice{Value: "colour"}
+		}, words: []string{"its By reads colour from the path"}},
+		{name: "a choice by whether a field of the path is sent", row: faultUploads, change: func(row *core.RouteRowForTest) {
+			row.Pattern, row.Query = "/made-up-files/{issue}", struct {
+				Project *string `query:"project"`
+			}{}
+		}, words: []string{"its By reads issue from the path"}},
 		{name: "a choice that names one field twice", row: faultUploads, change: func(row *core.RouteRowForTest) {
 			row.By = core.CaseChoice{Sent: []string{"issue", "project", "issue"}}
 		}, words: []string{"its By states issue twice in Sent"}},
