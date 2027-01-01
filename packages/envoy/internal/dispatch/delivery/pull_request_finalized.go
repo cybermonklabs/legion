@@ -222,6 +222,19 @@ func readFinalizedEvents(ctx context.Context, tx pgx.Tx, query string, args ...a
 	})
 }
 
+const finalizedChanges = `with changed as (select * from jsonb_to_recordset($1::jsonb)
+			as c(issue text, repository text, number int, head text, merge text, base text, state text))`
+
+const predictedHeads = `, heads as not materialized (
+			select h.repo, h.number, h.base_ref, h.head_sha, h.state, h.merge_commit_sha, h.issue_key, h.merged_at,
+				h.attribution_rule, h.pull_repository_id, h.pull_request_id, h.attribution_complete
+			from pull_request_heads h
+			where not exists (select from changed c where c.repository = h.repo and c.number = h.number)
+			union all
+			select h.repo, h.number, c.base, c.head, c.state, c.merge, c.issue, h.merged_at,
+				h.attribution_rule, h.pull_repository_id, h.pull_request_id, true
+			from changed c join pull_request_heads h on h.repo = c.repository and h.number = c.number)`
+
 func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []model.Event, predicted bool) ([]string, error) {
 	type finalizedOccurrence struct {
 		Issue string `json:"issue"`
@@ -243,17 +256,9 @@ func joinedFinalizationBlockers(ctx context.Context, tx pgx.Tx, finalized []mode
 	headRows := "pull_request_heads"
 	overlay := ""
 	if predicted {
-		headRows = "heads"
-		overlay = `, heads as not materialized (
-			select (jsonb_populate_record(h, case when c.number is null then '{}'::jsonb else jsonb_build_object(
-				'issue_key', c.issue, 'head_sha', c.head, 'merge_commit_sha', c.merge, 'state', c.state,
-				'base_ref', c.base, 'attribution_complete', true) end)).*
-			from pull_request_heads h left join changed c on c.repository = h.repo and c.number = h.number)`
+		headRows, overlay = "heads", predictedHeads
 	}
-	rows, err := tx.Query(ctx, `
-		with changed as (select * from jsonb_to_recordset($1::jsonb)
-			as c(issue text, repository text, number int, head text, merge text, base text, state text))
-		`+overlay+`
+	rows, err := tx.Query(ctx, finalizedChanges+overlay+`
 		select distinct h.issue_key
 		from changed
 		join `+headRows+` h on lower(h.repo) = lower(changed.repository) and h.base_ref = changed.base

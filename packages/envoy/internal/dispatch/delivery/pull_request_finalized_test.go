@@ -3,9 +3,12 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -37,6 +40,51 @@ func finalizedPayloads(t *testing.T, ctx context.Context, pool *store.Pool, issu
 		t.Fatalf("read the finalized events of %s: %v", issue, err)
 	}
 	return found
+}
+
+// A forecast reads the stored rows as if the finished pull requests were already written. It replaces a row only under the
+// stored name and number, and a pull request without a row stays without one.
+func TestAForecastReadsTheStoredRowsWithWhatChanges(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	before, after := seedHeadIssue(t, ctx, pool, 61), seedHeadIssue(t, ctx, pool, 62)
+	claimMarkExec(t, pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, merged_at,
+			issue_key, attribution_complete, attribution_source, attribution_rule, pull_repository_id, pull_request_id)
+		select 'acme/widgets', number, md5('head ' || number), 'work', 'main', state, merge, merged, $1, state = 'merged', 'branch', 3, 7, 100 + number
+		from (values (1, 'open', '', null::timestamptz), (2, 'merged', md5('head 1'), now()), (3, 'open', '', null)) stored(number, state, merge, merged)`, before)
+	changed := []map[string]any{}
+	for _, pull := range []struct {
+		repository string
+		number     int
+	}{{"acme/widgets", 1}, {"Acme/Widgets", 3}, {"acme/widgets", 9}} {
+		changed = append(changed, map[string]any{"issue": after, "repository": pull.repository, "number": pull.number,
+			"head": finalizedMerge, "merge": finalizedMerge, "base": "release", "state": "merged"})
+	}
+	read := func(heads string) []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, finalizedChanges+heads+`
+			select to_jsonb(seen)::text from (select repo, number, base_ref, head_sha, state, merge_commit_sha, issue_key, merged_at,
+				attribution_rule, pull_repository_id, pull_request_id, attribution_complete from heads) seen order by repo, number`, changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	want := read(`, heads as (
+		select (jsonb_populate_record(h, case when c.number is null then '{}'::jsonb else jsonb_build_object(
+			'issue_key', c.issue, 'head_sha', c.head, 'merge_commit_sha', c.merge, 'state', c.state,
+			'base_ref', c.base, 'attribution_complete', true) end)).*
+		from pull_request_heads h left join changed c on c.repository = h.repo and c.number = h.number)`)
+	if got := read(predictedHeads); !slices.Equal(got, want) {
+		t.Errorf("the forecast reads\n%s\nwant each stored row with its changes:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if replaced := slices.DeleteFunc(slices.Clone(want), func(row string) bool { return !strings.Contains(row, after) }); len(want) != 3 || len(replaced) != 1 {
+		t.Errorf("%d rows, of which %d changed, want 3 and the one that is stored under that name:\n%s", len(want), len(replaced), strings.Join(want, "\n"))
+	}
 }
 
 func seedDefaultBranch(t *testing.T, ctx context.Context, pool *store.Pool) {

@@ -1607,6 +1607,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - Head writers take the shared repository lock before pull-request and owner locks, so a default-branch correction can take it exclusively before acquiring event owners.
 
 - Every write of a pull request's head, delivery row or item takes the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`store.PullRequestHeadLockOf`).
+  The writes that change only when a delivery row was last tried, or why it cannot be read, take none.
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
@@ -1627,10 +1628,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Each save of an issue or a link asks for a limit in its own transaction (`store.LimitSaveLocks`): a statement of it waits for at most 2 seconds, then the save writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
   The triggers set no limit themselves, because a server of the release before answers an error of a limit with a 500: its saves wait as they do for every other lock.
   So each writer that holds these locks has an end: a background step keeps them for 5 seconds at most, and in every other transaction a statement ends after 30 seconds and a pause between two after 15.
-  Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
-  A task-plan save is one exception: it stores what GitHub answered about each of its pull requests one after the other, so the words of the next one are not in the database yet when it settles the one before.
-  The first write of a head whose pull request has no item yet is the other: a delivery row beside it can cite an address, and the body of the head is stored last.
-  Two writes that meet the other way round end as a deadlock, and the one that PostgreSQL stops is sent again.
+  A wait through `store.ExecLockWait` or a `store.LockBatch` lifts the limit of 30 seconds, so no statement that waits for these locks goes through them.
+  Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`.
+  A transaction that settles more than once takes the locks of all its settlements before its first write (`lock_unfound_item_sources`): the write of a head, the move of a pull request from its fork's name, the save of a task plan and the credit pass.
+  It names the words that it is about to store, which no row holds yet, and it takes these locks after those of its pull requests and event owners.
+  The insert of links takes its locks once every row of the statement is in, so the order in which a server stores them makes no difference.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
   An observed-word write uses that complete prepared set after locking its rows and takes no new owner there.
