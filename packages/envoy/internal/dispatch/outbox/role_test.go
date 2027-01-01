@@ -638,7 +638,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	}
 }
 
-// The event's first batch, with no role reader, reaches both issue subjects and leaves the role
+// The event's first batch, with no role reader, reaches the issue subject and leaves the role
 // route pending; once the event is due again, the role, which nobody claims, is its only
 // unreached destination, and the batch that publishes it keeps the copy for the role's next
 // holder, the one send it makes. A role route reached with nothing to send at all is no send of
@@ -657,10 +657,7 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	if err != nil {
 		t.Fatalf("scan the first batch: %v", err)
 	}
-	want := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
-		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
-	}
+	want := []string{contracts.DispatchIssueSubject("TT", "T-1", "message.created")}
 	if _, _, destinations := eventState(t, rig.database, event.ID); first.sent != 1 ||
 		publishedAt(t, rig.database, event.ID) != nil || !slices.Equal(destinations, want) {
 		t.Fatalf("the first batch %+v recorded %v, want one event sent to %v and the role route pending", first, destinations, want)
@@ -1067,15 +1064,11 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	}
 }
 
-// reportTopicAck observes the project-keyed issue subject's ordinary send before the test expires
-// a role forward. Both issue subjects share the owner's chain: the legacy copy is acknowledged
-// before this last copy is sent, so its answer means neither ordinary send still waits. The same
-// clock drives both topic acknowledgements and the forward, but only the forward should time out.
-// Expired with the forward, the project copy fails as not acknowledged ("timeout waiting for
-// ack"), and its event keeps the owner's topic family unreached while it backs off, which holds
-// every later event of that owner behind it (planChains). IssueEventKey tells the legacy copy:
-// it reads the rig's keys (T-1) in the old form, which CanonicalTopic does not, since T is no
-// project key.
+// reportTopicAck observes the issue subject's ordinary send before the test expires a role
+// forward. The same clock drives the topic's acknowledgement and the forward, but only the
+// forward should time out. Expired with the forward, the topic send fails as not acknowledged
+// ("timeout waiting for ack"), and its event keeps the owner's topic family unreached while it
+// backs off, which holds every later event of that owner behind it (planChains).
 type reportTopicAck struct {
 	Publisher
 	result chan<- topicAnswer
@@ -1097,9 +1090,6 @@ type reportedTopicWindow struct {
 
 func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	answer := w.Sender.PublishAsync(item)
-	if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
-		return answer
-	}
 	relayed := make(chan error, 1)
 	go func() {
 		err := <-answer
@@ -1119,9 +1109,6 @@ func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []envo
 		answered := <-sends.Outcome
 		relayed <- answered
 		for i, item := range items {
-			if _, legacy, _ := contracts.IssueEventKey(item.Subject); legacy {
-				continue
-			}
 			select {
 			case w.result <- topicAnswer{topic: item.Subject, err: envoybustest.BatchItemAnswer(i, answered)}:
 			default:
@@ -1131,15 +1118,14 @@ func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []envo
 	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: relayed}
 }
 
-// Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
-func awaitTopicAck(t *testing.T, result <-chan topicAnswer, projectTopic string) {
+func awaitTopicAck(t *testing.T, result <-chan topicAnswer, topic string) {
 	t.Helper()
-	answer := testwait.Receive(t, "the stream acknowledging both issue subjects before the forward's deadline", result)
-	if answer.topic != projectTopic {
-		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to %s, the issue subject sent last", answer.topic, projectTopic)
+	answer := testwait.Receive(t, "the stream acknowledging the issue subject before the forward's deadline", result)
+	if answer.topic != topic {
+		t.Fatalf("the wait ended on the stream's answer to %s, want its answer to %s", answer.topic, topic)
 	}
 	if answer.err != nil {
-		t.Fatalf("publish to the issue subjects: %v", answer.err)
+		t.Fatalf("publish to the issue subject: %v", answer.err)
 	}
 }
 
@@ -1216,7 +1202,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	const role, holder = "reviewer", "ses_wrong_stream"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	const topic = "notifications.dispatch.issue.T-1.message.created"
+	const topic = "notifications.dispatch.issue.TT.T-1.message.created"
 	if _, err := rig.database.Pool.Exec(ctx,
 		`update event_delivery_state set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
 	); err != nil {

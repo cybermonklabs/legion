@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI `Receipt` (and `ReceiptWithTrees`) documents the optional `received_at` (date-time): the time Dispatch received the report, which the workflow snapshot sends with each attempt's report. `WorkflowRunReportReceiptSchema` reads it. A receipt from an older Dispatch has none.
+time: 2027-01-01T08:05:51Z
+custom:
+  Issue: INFRA-10393

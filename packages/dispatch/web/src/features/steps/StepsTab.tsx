@@ -1,9 +1,8 @@
+import type { IssueSteps } from "@legion/contracts";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
-
 import { issueStepsQuery } from "../../api/queries";
-import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
@@ -362,6 +361,7 @@ export function StepReadNotice({
   if (query.isError) {
     return (
       <QueryError
+        error={query.error}
         message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
         onRetry={() => query.refetch()}
         retrying={query.isFetching}
