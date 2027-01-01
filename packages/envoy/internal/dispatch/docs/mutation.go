@@ -117,7 +117,7 @@ func (op *liveOperation) abandon() {
 		return
 	}
 	op.write.releaseFork()
-	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.addedAskBlockIDs, op.write.newAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil, nil
 }
 
 func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
@@ -172,12 +172,15 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		return err
 	}
 	op.write.rendered, op.write.renderingStored = rendered, true
+	quoteStays := op.settled != nil && !contentChanged
 	if err := s.refreshAnchorsOf(ctx, op.tx, op.write.artifactID, rendered.Tree, actor, anchorRefreshing{
-		decidedComment: op.decidedComment, settled: op.settled, quoteStays: op.settled != nil && !contentChanged,
+		decidedComment: op.decidedComment, settled: op.settled, quoteStays: quoteStays,
 	}); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
-	op.write.anchorsTree = rendered.Tree
+	if !quoteStays {
+		op.write.anchorsTree = rendered.Tree
+	}
 	op.write.updates = append(op.write.updates, update)
 	op.write.versions = append(op.write.versions, version)
 	op.write.renderings = append(op.write.renderings, rendering)
@@ -249,6 +252,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			return excluded
 		})
 		mergeInto(&op.write.addedAskBlockIDs, added)
+		mergeInto(&op.write.newAskBlockIDs, made.newAsks)
 	}
 	return nil
 }
@@ -358,9 +362,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if err == nil {
 		contentChanged, weighedFrom = !unchanged, before.Node()
 	}
-	var added map[string]struct{}
+	var added, newAsks map[string]struct{}
 	if contentChanged {
-		added = addedAskBlockIDs(before.Node(), tree.Node())
+		added, newAsks = addedAskBlockIDs(before.Node(), tree.Node())
 	}
 	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
 		removed, err := recordRemovedMarkBlocks(nil, before.Node(), was, anchoredMarkSplits(tree.Node()))
@@ -410,7 +414,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written, schema)
 	}
-	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree, places: places}
+	made := writtenOperation{rendered: &pmdoc.RenderedDocument{Tree: written.tree, Token: written.token, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: schema}, droppedLinks: written.droppedLinks, contentChanged: contentChanged, added: added, newAsks: newAsks, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -423,6 +427,7 @@ type writtenOperation struct {
 	contentChanged bool
 	unchanged      bool
 	added          map[string]struct{}
+	newAsks        map[string]struct{}
 	excused        []pmdoc.StoredMisread
 	rendering      publishedRendering
 	readTree       *pmdoc.Node
@@ -1123,7 +1128,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			for _, mark := range anchors {
 				ref := mark.markRef()
 				for _, place := range places[ref] {
-					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[ref].attrs})
+					reanchors = append(reanchors, reanchor{mark: mark, place: place, attrs: chosen[placeRowOf(mark, mark.anchor.BlockID)].attrs})
 				}
 				delete(places, ref)
 			}
@@ -2024,6 +2029,9 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
+	if tree != read {
+		prevalidated.asRead = tableSnapshotsOf(read, ops, working)
+	}
 	return prevalidated, nil
 }
 
@@ -2137,8 +2145,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				if err := pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
-				s.registerStampedAskBlocks(ctx, artifactID, stamped)
-				return nil
+				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
 			})
 		})
 		if mutationErr != nil {
@@ -2163,15 +2170,15 @@ type batchWrite struct {
 }
 
 func (w *batchWrite) run(start *batchTree) (editBatch, []model.EditBlockPrecondition, error) {
-	var snapshots []tableAnchorSnapshot
+	var placed, asRead []tableAnchorSnapshot
 	if first := w.prevalidated; first != nil {
 		if first.serves(start.node) {
 			unguarded, err := first.coverage.unguarded(start)
 			return first.batch, unguarded, err
 		}
-		snapshots = first.snapshots
+		placed, asRead = first.snapshots, first.asRead
 	}
-	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(snapshots), w.working)
+	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(placed, asRead), w.working)
 }
 
 func (w *batchWrite) options() liveWriteOptions {
@@ -2294,6 +2301,11 @@ func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, aft
 
 func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {
 	if errors.Is(err, websocket.ErrNoChanges) {
+		if w.asRead != nil {
+			if w.outcome.Token, err = nodeToken(w.asRead); err != nil {
+				return EditOutcome{}, err
+			}
+		}
 		return w.outcome, nil
 	}
 	if err != nil {
@@ -2342,7 +2354,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 				if updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
-				s.registerStampedAskBlocks(ctx, artifactID, stamped)
+				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)
 			})
 			return updateErr
 		})
@@ -2486,19 +2498,24 @@ func (s *Service) serviceTransact(transact func(func(*crdt.Transaction))) (wrapp
 	return wrapped, release
 }
 
-func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) {
+func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, stamped []stampedAsk) error {
 	if len(stamped) == 0 {
-		return
+		return nil
 	}
-	write := joinedLiveWrite(ctx, room)
+	write, ledger := joinedLiveWrite(ctx, room), ledgerFrom(ctx)
 	renamed := make(map[string]struct{}, len(stamped))
 	for _, ask := range stamped {
 		renamed[ask.minted] = struct{}{}
 	}
 	state := s.lockState(room)
-	carried := state.carriedAskAuthors(stamped)
+	unstored := state.unstoredAskAuthors()
 	s.unlockState(room, state)
-	ledgerFrom(ctx).stageRenamedAsks(write, renamed, carried)
+	carried, err := carriedAskAuthors(ctx, ledger.tx, room, stamped, unstored)
+	if err != nil {
+		return err
+	}
+	ledger.stageRenamedAsks(write, renamed, carried)
+	return nil
 }
 
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
@@ -3209,7 +3226,8 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 }
 
 // PreviewSuggestion resolves the quote and uses Accept's splice on a read-only
-// tree. The mark and replacement are not written.
+// tree. The mark and replacement are not written. It refuses a quote around
+// something that no quote shows, as the accept does.
 func (s *Service) PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error) {
 	return previewUnderOneSchema(ctx, func() (string, string, string, error) {
 		return s.previewSuggestion(ctx, artifactID, quote, replacement, occurrence)
@@ -3231,6 +3249,9 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	match, err := pmdoc.FindQuote(tree, quote, occurrence, nil)
 	if err != nil {
 		return "", "", "", err
+	}
+	if pmdoc.NewPlaceFinder(valid.QuoteFinder(), nil).HoldsUnread(match) {
+		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: refusedUnshown + "; quote text without it"}
 	}
 	next, err := acceptedSuggestionTree(valid, match, "", pmdoc.LineFeeds(replacement))
 	if err != nil {
