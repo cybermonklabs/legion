@@ -148,32 +148,30 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 	if p.sessionID == "" {
 		return graphstore.Uncaused{}, nil
 	}
-	var nodes []graphstore.Node
+	var facts graphstore.Uncaused
 	fits := graphstore.AddressFits(p.sessionID)
 	if fits {
-		nodes = []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
-	}
-	arms, params, facts, err := graphstore.WriteArmsUncaused(6, nodes, nil, nil)
-	if err != nil {
-		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
-	}
-	if arms != "" {
-		arms = ",\n" + arms
+		session := []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
+		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session, nil, nil)
+		if err != nil {
+			return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
+		}
+		facts = stated
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			b.Queue(fmt.Sprintf("record the session that follows ask %q", p.askID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+		})
 	}
 	b.Queue(fmt.Sprintf("follow ask %q", p.askID), `
-		with followed as (
-			insert into ask_followers (ask_id, session_id, node_kind, node_address, since)
-			values ($1, $2,
-				(select node.kind from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
-				(select node.id from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
-				$5)
-			on conflict (ask_id, session_id) do update
-				set node_kind = excluded.node_kind, node_address = excluded.node_address, since = excluded.since
-				where (ask_followers.node_kind, ask_followers.node_address, ask_followers.since)
-					is distinct from (excluded.node_kind, excluded.node_address, excluded.since)
-		)`+arms+`
-		select 1`,
-		append([]any{p.askID, p.sessionID, graphstore.KindAsk, fits, p.since}, params...)...)
+		insert into ask_followers (ask_id, session_id, node_kind, node_address, since)
+		values ($1, $2,
+			(select node.kind from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
+			(select node.id from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
+			$5)
+		on conflict (ask_id, session_id) do update
+			set node_kind = excluded.node_kind, node_address = excluded.node_address, since = excluded.since
+			where (ask_followers.node_kind, ask_followers.node_address, ask_followers.since)
+				is distinct from (excluded.node_kind, excluded.node_address, excluded.since)`,
+		p.askID, p.sessionID, graphstore.KindAsk, fits, p.since)
 	if p.marks {
 		facts.Tuples = append(facts.Tuples, graphstore.UncausedTuple{
 			Tuple: followChange(p.askID, p.sessionID, true, p.who, p.since, graphstore.NoEvent),

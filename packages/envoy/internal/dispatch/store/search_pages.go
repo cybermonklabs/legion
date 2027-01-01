@@ -9,31 +9,33 @@ import (
 )
 
 // SearchPages is one relation of search_items whose pages a search with quotes, an OR or an excluded word reads.
+// Blocks is how many of its pages to load, from its start, and Left how many after them do not fit into effective_cache_size.
 type SearchPages struct {
-	OID    uint32
-	Blocks int64
-	Name   string
+	OID          uint32
+	Blocks, Left int64
+	Name         string
 }
 
-const searchPagesSQL = `select r.oid::bigint, r.blocks, r.name
-  from (select w.oid, w.step, w.name, pg_relation_size(w.oid) / 8192 as blocks,
-               sum(pg_relation_size(w.oid)) over (order by w.step) as bytes
+const searchPagesSQL = `select r.oid::bigint, least(r.blocks, greatest(r.room, 0)), r.blocks - least(r.blocks, greatest(r.room, 0)), r.name
+  from (select w.oid, w.step, w.name, s.blocks,
+               pg_size_bytes(current_setting('effective_cache_size')) / 8192 - (sum(s.blocks) over (order by w.step))::bigint + s.blocks as room
           from pg_class t
          cross join lateral (
            select i.indexrelid, 1, 'index of the long texts'::text from pg_index i where i.indrelid = t.reltoastrelid
            union all
-           select to_regclass('public.search_items_search')::oid, 2, 'index by words'
+           select t.oid, 2, 'table'
            union all
-           select t.oid, 3, 'table'
+           select t.reltoastrelid, 3, 'long texts'
            union all
-           select t.reltoastrelid, 4, 'long texts'
+           select to_regclass('public.search_items_search')::oid, 4, 'index by words'
          ) w(oid, step, name)
+         cross join lateral (select pg_relation_size(w.oid) / 8192 as blocks) s
          where t.oid = to_regclass('public.search_items') and w.oid <> 0) r
- where r.bytes <= pg_size_bytes(current_setting('effective_cache_size'))
  order by r.step`
 
 // ReadSearchPages answers the relations whose pages a phrase reads, in the order in which to load them.
-// The small ones come first, and the answer ends before the relation with which they would exceed effective_cache_size.
+// The relation of which a phrase reads the largest part comes first, and the index by words, of which it reads a few hundred pages, last.
+// Together they load no more than effective_cache_size: the relation that would exceed it is loaded as far as it fits, and none after it.
 func ReadSearchPages(ctx context.Context, q Queryer) ([]SearchPages, error) {
 	rows, err := q.Query(ctx, searchPagesSQL)
 	if err != nil {
@@ -41,7 +43,7 @@ func ReadSearchPages(ctx context.Context, q Queryer) ([]SearchPages, error) {
 	}
 	pages, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pages SearchPages, err error) {
 		var oid int64
-		err = row.Scan(&oid, &pages.Blocks, &pages.Name)
+		err = row.Scan(&oid, &pages.Blocks, &pages.Left, &pages.Name)
 		pages.OID = uint32(oid)
 		return pages, err
 	})

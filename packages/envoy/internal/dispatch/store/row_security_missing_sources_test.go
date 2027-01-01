@@ -112,7 +112,7 @@ func TestACopyNeverKeepsTheMarkOfAMissingSource(t *testing.T) {
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, created_at, ends_at)
 		values ('`+request+`', '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now(), now())`)
 	contentExec(t, database, `insert into going_request_posts (request_id, comment_id) values ('`+request+`', '`+missingPost+`')`)
-	contentWant(t, database, `select coalesce(target_project_keys::text, 'none yet') || ' ' || copied_project_keys::text from going_requests`, "none yet {NULL}")
+	contentWant(t, database, `select target_project_keys::text || ' ' || copied_project_keys::text from going_requests`, "{!} {NULL}")
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+missingPost+`', 'KEYCASE-2', '{"kind":"user","id":"carol"}', 'Stored later.')`)
 	contentExec(t, database, `update going_request_posts set project_key = project_key`)
 	contentWant(t, database, `select target_project_keys::text || ' ' || copied_project_keys::text from going_requests`, "{SEEDB} {SEEDB}")
@@ -171,8 +171,8 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 				database = openMigratedTestStore(t, migrationBefore(t, triggers))
 			} else {
 				database = openTestStore(t)
-				facts.LoadHandWrittenRows(t, database.Pool)
 			}
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedContentProjects(t, database)
 			contentExec(t, database, `insert into messages (id, issue_key, author, body) values ('b3000000-0000-4000-8000-000000000001', 'KEYCASE-1', $1, 'Dispatch did not deliver 1 event.')`, outbox)
 			contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
@@ -186,7 +186,9 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 					($1, 3, 'comment.delivery', $2, jsonb_build_object('comment_id', $3::text, 'target', 'role:tester', 'attempt', 1, 'state', 'failed'), false)`, issue, outbox, post)
 			}
 			if older {
-				migrateOlderRows(t, database)
+				if err := database.Migrate(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 				for _, table := range []string{"messages", "comments", "events"} {
 					contentExec(t, database, "update "+table+" set project_key = project_key")
 				}
