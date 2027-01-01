@@ -552,6 +552,7 @@ test("every property with a value is visible in Details at every width @phone", 
       expect(fieldBox, `the repository's box has no box at ${width} px`).not.toBeNull();
       expect(columnBox, `the Repository row's value has no box at ${width} px`).not.toBeNull();
       const [fieldWidth, columnWidth] = [fieldBox?.width ?? 0, columnBox?.width ?? 0];
+      console.log(`SDB-BOX ${width} ` + (await repositoryBox.evaluate((box) => { const st = getComputedStyle(box); const frame = box.parentElement; return JSON.stringify({ client: box.clientWidth, scroll: box.scrollWidth, width: box.getBoundingClientRect().width, pad: [st.paddingLeft, st.paddingRight], font: [st.fontSize, st.fontFamily.slice(0, 40), st.letterSpacing], frame: frame ? [frame.className.slice(0, 200), frame.getBoundingClientRect().width] : null, col: box.closest("dd")?.getBoundingClientRect().width ?? null, aside: document.querySelector("aside[data-details]")?.getBoundingClientRect().width ?? null }); })));
       const { clientWidth, scrollWidth } = await repositoryBox.evaluate((box) => ({
         clientWidth: box.clientWidth,
         scrollWidth: box.scrollWidth,
@@ -675,6 +676,7 @@ test("every property with a value is visible in Details at every width @phone", 
       .withTags(AXE_TAGS)
       .include("aside[data-details]")
       .analyze();
+    console.log("SDB-AXE " + JSON.stringify(axe.violations.map((v) => ({ id: v.id, nodes: v.nodes.map((n) => ({ html: n.html.slice(0, 400), target: n.target, summary: n.failureSummary })) }))));
     expect(axe.violations.map((violation) => violation.id)).toEqual([]);
   });
 });
