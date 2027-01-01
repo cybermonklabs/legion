@@ -159,7 +159,7 @@ func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *Relate
 	clk := s.Clock()
 	embedCtx, stop := context.WithCancel(ctx)
 	embedding := &RelatedEmbedding{done: make(chan struct{}), stop: stop}
-	if !s.GoReadWorker(func() {
+	if !s.GoReadWorker(store.WithoutAttempt(embedCtx), func() {
 		defer close(embedding.done)
 		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 		defer slot.release()
@@ -351,7 +351,7 @@ func (s *Server) RunRelatedCheck(
 	stagesStarted := clk.Now()
 	pick := &RelatedPick{ready: make(chan struct{}), matched: make(chan struct{})}
 	keyword := make(chan RelatedStage, 1)
-	if !s.GoReadWorker(func() {
+	if !s.GoReadWorker(ctx, func() {
 		var stage RelatedStage
 		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
 			pick.chose(RelatedTerms{}, stage.err)
@@ -402,7 +402,7 @@ func (s *Server) RunRelatedCheck(
 			crossRead = read
 		}
 		meaning = make(chan RelatedStage, 1)
-		if !s.GoReadWorker(func() {
+		if !s.GoReadWorker(ctx, func() {
 			stage := s.RelatedMeaningStage(meaningRead, crossRead, project, input.Text, input.Embedding, viewer, pick, excluded, input.Trees)
 			stage.took = clk.Now().Sub(stagesStarted)
 			meaning <- stage
@@ -556,7 +556,7 @@ func (s *Server) RelatedMeaningStage(
 	if crossRead != nil {
 		cross = make(chan []displaymodel.SearchResult, 1)
 		leg = &CrossProjectLeg{started: s.Clock().Now()}
-		if !s.GoReadWorker(func() {
+		if !s.GoReadWorker(ctx, func() {
 			results, err := s.RelatedOtherProjects(crossRead, vector, project, s.Deps.Embedder.Identity(), viewer, leg)
 			leg.took = s.Clock().Now().Sub(leg.started)
 			if err != nil {
@@ -1075,7 +1075,7 @@ func (s *Server) RetryRecord(request context.Context, err error, write func(cont
 		s.Log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	if !s.Detached.Go(func() {
+	if !s.GoDetached(request, func() {
 		defer s.RelatedRecordRetrying.Add(-1)
 		ctx, cancel := s.Clock().WithTimeout(store.WithFenceStep(s.Lifetime, store.FenceStepOf(request)), RelatedRecordRetryTimeout)
 		defer cancel()

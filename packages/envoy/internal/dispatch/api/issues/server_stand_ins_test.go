@@ -23,7 +23,7 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	server := &core.Server{}
 
 	worked := make(chan struct{})
-	server.GoReadWorker(func() { close(worked) })
+	server.GoReadWorker(t.Context(), func() { close(worked) })
 	<-worked
 
 	if got := server.Hooks.BeforeHedgedKeywordRead(t.Context()); got != t.Context() {

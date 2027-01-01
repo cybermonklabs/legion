@@ -555,6 +555,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
+	rejection := core.GoingKept{Status: http.StatusOK}
 	var keep func(context.Context, pgx.Tx) error
 	if mutation != nil {
 		effect := mutation.Reject
@@ -563,13 +564,12 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.WriteHandlerError(w, r, core.ErrGoingMutation)
 			return
 		}
-		mutation.MarkRejection(false)
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.Keep(ctx, tx, nil, http.StatusOK)
+			return mutation.Keep(ctx, tx, rejection)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
-			mutation.MarkRejection(true)
+			rejection.SuggestionKept = true
 			if err := ledger.CommitReading(r.Context(), keep); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -650,7 +650,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 			if markErr != nil {
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
-					mutation.MarkRejection(true)
+					rejection.SuggestionKept = true
 					if err := ledger.CommitReading(r.Context(), keep); err != nil {
 						s.WriteHandlerError(w, r, err)
 						return
@@ -662,9 +662,7 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					s.WriteHandlerError(w, r, markErr)
 					return
 				}
-				if mutation != nil {
-					mutation.MarkRejection(true)
-				}
+				rejection.SuggestionKept = true
 				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
 					s.WriteHandlerError(w, r, err)

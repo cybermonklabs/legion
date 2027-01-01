@@ -51,7 +51,7 @@ type agentConversationRead struct {
 	Unread  bool                       `json:"unread,omitempty"`
 }
 
-func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
@@ -61,12 +61,12 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.postIssueMessage(w, r, actor, human, input)
+	s.postIssueMessage(w, r, actor, human, input, recovery)
 }
 
-func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput) {
+func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.postIssueMessage(w, r, actor, human, input)
+		s.postIssueMessage(w, r, actor, human, input, recovery)
 	}) {
 		return
 	}
@@ -89,7 +89,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	var people []string
 	input.MentionPeople = &people
-	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
+	message, advice, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -117,7 +117,7 @@ func (input CreateAgentMessageInput) MessageTo(sessionID string) core.CreateMess
 	}
 }
 
-func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
 		return
@@ -127,16 +127,16 @@ func (s *Server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.sendAgentMessage(w, r, actor, input)
+	s.sendAgentMessage(w, r, actor, input, recovery)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
 	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
-func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput) {
+func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput, recovery core.RecoveryHandle[core.MessageRecovery]) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.sendAgentMessage(w, r, actor, input)
+		s.sendAgentMessage(w, r, actor, input, recovery)
 	}) {
 		return
 	}
@@ -161,7 +161,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
 		messageInput.SendRequestKey = &claim.Logical
 	}
-	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
+	message, _, err := conversationkit.Of(s.Server).CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &recovery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

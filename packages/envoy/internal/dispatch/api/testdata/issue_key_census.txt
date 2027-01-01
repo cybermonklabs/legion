@@ -1757,6 +1757,8 @@ issues.roleFailureInput role none
 issues.roleFailureInput session none
 issues.roleFailureInput task none
 documents.roomLimitInput full none
+api.roomRecoveryHoldInput artifact_id none
+api.roomRecoveryHoldInput delay_ms none
 issues.runReportReturnInput reason none
 documents.safeDeleteSwitchesInput capability_check_off none
 documents.safeDeleteSwitchesInput delete_count_fence_off none
@@ -2075,6 +2077,13 @@ legion.workflowWaitRequest task_wait.task_key none
 legion.workflowWaitRequest task_wait.team_run none
 legion.workflowWaitRequest task_wait.waiting_on none
 legion.workflowWaitRequest task_wait.wake_at none
+api.writeConflictInput attempts none decoded as 1, 2, 3 or "every", else refused with 400 INVALID_BODY; holds no issue key
+api.writeConflictInput method none
+api.writeConflictInput path none
+api.writeConflictInput place none
+api.writeConflictInput sqlstate none
+api.writeConflictInput statement none
+api.writeConflictInput transaction none
 issues.StateInput actor.act.agent none
 issues.StateInput actor.act.run none
 issues.StateInput actor.act.scopes[] none
@@ -2116,6 +2125,7 @@ path attestations/{task} none
 path blocks/{block_id} none
 path comments/{id} none
 path compaction-pauses/{point} none
+path conflicts/{id} none
 path credential-grants/{id} none
 path credential-requests/{id} none
 path decisions/{block_id} none

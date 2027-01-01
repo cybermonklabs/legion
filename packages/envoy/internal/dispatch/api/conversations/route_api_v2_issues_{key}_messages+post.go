@@ -22,13 +22,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"attempt as the relay settled it within a second, or pending, with advice beside it; a repeat under its " +
 			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Handler:  (&Server{Server: s}).createIssueMessageV2,
+		Recovery: core.RecoverableWrite[core.MessageRecovery]{Write: (&Server{Server: s}).createIssueMessageV2, Replay: (&Server{Server: s}).replayIssueMessage}.On(s),
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:       core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},
 		Delegation: core.DelegationIssueMessageForAPI,
 		Scope:      core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:   core.ReplayRecovered(s, (&Server{Server: s}).replayIssueMessage),
 		Refusals: MessageWriteRefusals(documentkit.IssueMissingRefusal, core.OwnerBusyRefusal, RecoveryUnreadableRefusal),
 	}
 })

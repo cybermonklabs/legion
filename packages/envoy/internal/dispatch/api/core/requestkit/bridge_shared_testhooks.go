@@ -39,7 +39,7 @@ func HandlerRefusalStatusForTest(v *HandlerRefusal) int { return v.Status }
 
 var HoldsForForTest = HoldsFor
 
-const KeyedBodyInMemoryForTest = keyedBodyInMemory
+const KeyedBodyInMemoryForTest = KeyedBodyInMemory
 
 type LayerJudgementForTest = LayerJudgement
 

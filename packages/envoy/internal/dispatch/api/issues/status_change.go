@@ -22,16 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) ChangeIssueStatus(w http.ResponseWriter, r *http.Request) {
+func (s *Server) ChangeIssueStatus(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
 	var input issuekit.StatusChangeInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, []core.StatusChangeEntry{})
 		return
 	}
-	s.changeIssueStatusFrom(w, r, input)
+	s.changeIssueStatusFrom(w, r, input, recovery)
 }
 
-func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input issuekit.StatusChangeInput) {
+func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input issuekit.StatusChangeInput, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
 	none := []core.StatusChangeEntry{}
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
@@ -44,7 +44,8 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
-	resumed, err := s.resumedStatusChange(ctx)
+	point := core.StatusChangePoint{RecoveryHandle: recovery}
+	resumed, err := point.Resumed(ctx, s.Server)
 	if err != nil {
 		s.WriteStatusChangeRefusal(w, r, err, none)
 		return
@@ -54,7 +55,7 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	run := &StatusChangeRun{
 		Server: s.Server, Key: key, Change: change, Writer: writer, CallerName: StatusChangeCallerName(writer.Actor),
-		Outliving: core.OutlivingTheClient(r), Resumed: resumed, pointed: resumed != nil,
+		Outliving: core.OutlivingTheClient(r), point: point, Resumed: resumed, pointed: resumed != nil,
 		AdviceRoute: core.RouteName(r.Context()),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
@@ -105,7 +106,6 @@ func (plan StatusChangePlan) DryRunAnswer() core.StatusChangeAnswer {
 func (s *Server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
-	issuekit.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return StatusChangePlan{}, err
@@ -279,13 +279,14 @@ func (s *Server) JudgeStatusChangePlan(
 }
 
 type StatusChangeRun struct {
-	Server      *core.Server               `json:"-" dispatch:"private"`
-	Key         string                     `json:"-" dispatch:"private"`
-	AdviceRoute string                     `json:"-" dispatch:"private"`
-	Change      core.StatusChange          `json:"-" dispatch:"private"`
-	Writer      core.IssueWriter           `json:"-" dispatch:"private"`
-	CallerName  string                     `json:"-" dispatch:"private"`
-	Outliving   context.Context            `json:"-" dispatch:"private"`
+	Server      *core.Server      `json:"-" dispatch:"private"`
+	Key         string            `json:"-" dispatch:"private"`
+	AdviceRoute string            `json:"-" dispatch:"private"`
+	Change      core.StatusChange `json:"-" dispatch:"private"`
+	Writer      core.IssueWriter  `json:"-" dispatch:"private"`
+	CallerName  string            `json:"-" dispatch:"private"`
+	Outliving   context.Context   `json:"-" dispatch:"private"`
+	point       core.StatusChangePoint
 	Resumed     *core.StatusChangeRecovery `json:"-" dispatch:"private"`
 	pointed     bool
 	named       issuekit.IssueWriteResult
@@ -432,7 +433,7 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 	}
 	defer tx.Rollback(ctx)
 	if body == "" {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := run.point.Finish(ctx, tx, issue); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -446,7 +447,7 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 		return err
 	}
 	if run.pointed {
-		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
+		if err := run.point.Finish(ctx, tx, issue); err != nil {
 			return err
 		}
 	}
@@ -466,7 +467,7 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 		Outliving:   run.Outliving,
 		AdviceRoute: run.AdviceRoute,
 		Step: &core.IssueWriteCallStep{
-			Named: run.Key, Fence: fence, Claim: claim,
+			Named: run.Key, Fence: fence, Claim: claim, Point: run.point,
 		},
 	}
 	if step.Reparent {

@@ -46,8 +46,10 @@ var (
 	definedDocumentRefusal   = apicode.Refusal{Condition: apicode.DefinedDocumentMissing, Code: apicode.ArtifactNotFound}
 )
 
-func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.createDefinition) {
+func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.DefinitionRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.createDefinition(w, r, recovery)
+	}) {
 		return
 	}
 	started := s.Clock().Now()
@@ -143,7 +145,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
+	if err := recovery.Bind(ctx, tx, core.DefinitionRecovery{DefinitionID: id}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -163,7 +165,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Agent: agent, Calls: []conversationkit.ReviewerCall{}, CreatedAt: created,
 	}
 	core.WriteJSON(w, http.StatusCreated, read)
-	run.Go(func() {
+	core.GoReserved(ctx, run, func() {
 		graphkit.Of(s.Server).RunDefinition(graphkit.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
 	})
 }

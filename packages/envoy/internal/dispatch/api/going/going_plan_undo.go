@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
@@ -179,6 +181,25 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+const reversalMetAnother = "another write was in the way of this reversal; the same request goes on with the rest"
+
+type reversalConflict struct {
+	refusal *apicode.Refused
+	ended   error
+}
+
+func (e *reversalConflict) Error() string { return e.refusal.Error() }
+
+func (e *reversalConflict) Unwrap() error { return e.refusal }
+
+func conflictAfterARow(ctx context.Context, err error) error {
+	attempt := store.AttemptFrom(ctx)
+	if !attempt.RefusedWith(err) || len(attempt.Durable()) == 0 {
+		return err
+	}
+	return &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother), ended: err}
+}
+
 func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	id, person, signIn, ok := s.signedGoingPerson(w, r)
 	if !ok {
@@ -188,9 +209,19 @@ func (s *Server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
+	var conflict *reversalConflict
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
+	case errors.As(err, &conflict):
+		if conflict.ended != nil {
+			s.LogHandlerError(r, slog.LevelError, "dispatch: a reversal's row ended in a conflict", conflict.ended, "code", apicode.WriteConflict.Name(), "cause", core.ConflictCause(conflict.ended))
+		}
+		if route, ok := core.MountedRoute(r.Context()); ok {
+			s.WriteConflicts.Inc([2]string{"route", route.Method + " " + route.Pattern})
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		s.WriteHandlerError(w, r, conflict.refusal)
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	default:
@@ -256,7 +287,7 @@ func (s *Server) nameReversedIssues(ctx context.Context, err error, person model
 			reversed = append(reversed, reversal.effect.Item)
 		}
 	}
-	refused.Message = "another write was in the way of this reversal; the same request goes on with the rest"
+	refused.Message = reversalMetAnother
 	if len(reversed) != 0 {
 		refused.Message = fmt.Sprintf("another write was in the way of this reversal; what it reversed before on %s stays reversed, and the same request goes on with the rest",
 			strings.Join(reversed, ", "))
@@ -286,7 +317,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 		}
 		line, visible, err := s.undoGoingEffect(ctx, id, person, signIn, l)
 		if err != nil {
-			return out, s.nameReversedIssues(ctx, err, person, signIn, landed)
+			return out, s.nameReversedIssues(ctx, conflictAfterARow(ctx, err), person, signIn, landed)
 		}
 		if visible {
 			if keys, ok := appendGoingReversalTargets(nil, l, &line); ok {
@@ -296,7 +327,7 @@ func (s *Server) undoGoingEffects(ctx context.Context, id string, person model.A
 	}
 	seen, err := s.visibleGoingReversals(ctx, person, signIn, landed)
 	if err != nil {
-		return out, err
+		return out, conflictAfterARow(ctx, err)
 	}
 	for _, reversal := range seen {
 		out.Lines = append(out.Lines, reversal.line)
@@ -348,7 +379,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return line, false, err
 		}
 		mutation.BeforeIssue = prepare
-		mutation.Keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
+		mutation.Keep = func(ctx context.Context, tx pgx.Tx, kept core.GoingKept) error {
 			state, _, err := goingrun.LockOwned(ctx, tx, id, person)
 			if err != nil {
 				return err
@@ -356,7 +387,11 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if !goingrun.Ended(state) {
 				return core.Errorf(apicode.GoingRunNotEnded, "the run has not ended")
 			}
-			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
+			reversal := line
+			if kept.SuggestionKept {
+				reversal.Fields = []goingplan.UndoField{keptGoingField("suggestion", nil)}
+			}
+			if err := goingplan.KeepReversal(ctx, tx, id, l, reversal); err != nil {
 				return err
 			}
 			if err := s.ConfirmGoingSignInOn(ctx, tx, signIn); err != nil {
@@ -405,7 +440,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			case code == apicode.DocServiceUnavailable:
 				refused = core.Errorf(apicode.DocServiceUnavailable, "%s", GoingAnswerMessage(code, answer))
 			case code == apicode.WriteConflict:
-				refused = core.WriteConflictRefusal()
+				refused = &reversalConflict{refusal: core.WriteConflictRefusal(reversalMetAnother)}
 			case code == apicode.IssueChecksChanged:
 				refused = s.WriteConflict(ctx, "the checks of an issue that it reverses changed at each attempt", "row", l.Row)
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
@@ -459,7 +494,7 @@ func (s *Server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.Goin
 	if err := mutation.CheckIssue(issue); err != nil {
 		return err
 	}
-	if err := mutation.Keep(ctx, tx, nil, 0); err != nil {
+	if err := mutation.Keep(ctx, tx, core.GoingKept{}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -509,14 +544,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 				return goingplan.Call{}, nil, core.ErrGoingMutation
 			}
 			m.Reject = effect
-			m.MarkRejection = func(kept bool) {
-				field := undoneGoingField("suggestion")
-				if kept {
-					field = keptGoingField("suggestion", nil)
-				}
-				line.Fields = []goingplan.UndoField{field}
-			}
-			m.MarkRejection(false)
+			line.Fields = append(line.Fields, undoneGoingField("suggestion"))
 			return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(effect.Comment)),
 				Body: json.RawMessage(`{"state":"rejected"}`)}, m, nil
 		}

@@ -151,7 +151,7 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 
 func TestADeclaredWaitNamesThePersonWhoIsAskedAmongItsRecipients(t *testing.T) {
 	t.Parallel()
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	api.ServerDepsForTest(f.Tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Tour.Database}, ids)
 	}
@@ -364,15 +364,8 @@ func TestWorkflowPeopleDoesNotDropAnAnswerToAnEarlierDeclaredWait(t *testing.T) 
 	}
 }
 
-func newPeopleReviewFixture(t *testing.T) testserver.PeopleReviewFixture {
-	t.Helper()
-	tour := testserver.NewRouteTour(t)
-	issue := tour.Issue(t)
-	return testserver.PeopleReviewFixtureFor(t, tour, issue, apitest.TourSession, testserver.PeopleSession(t, tour, issue, apitest.TourSession))
-}
-
 func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	answered, wait := f.Wait(t)
 	f.Answer(t, answered, f.Person, "Ship the release branch.", nil)
 	answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, answered.ID, "ask.answered")
@@ -469,7 +462,7 @@ func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T
 }
 
 func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	apitest.HandAskOn(t, f.Tour.Handler, ask.ID, "bob", "alice")
 	got := testserver.ReadPeopleSnapshot(t, f.Tour, f.Issue, f.Architect).People
@@ -489,7 +482,7 @@ func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
 	for _, action := range []string{"resolved", "retracted", "comment"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
-			f := newPeopleReviewFixture(t)
+			f := testserver.NewPeopleReviewFixture(t)
 			ask, wait := f.Wait(t)
 			var source apitest.PeopleTestSource
 			if action == "comment" {
@@ -514,7 +507,7 @@ func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
 }
 
 func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	first := f.Answer(t, ask, f.Person, "Use the release branch.", nil)
 	firstEvent := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
@@ -542,7 +535,7 @@ func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
 
 func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
 	t.Parallel()
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	contract, waitRoute := testserver.NewTourContract(t), f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}")
 	ackRoute := f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}/acknowledgement")
 	ask, wait := f.Open(t), uuid.NewString()
@@ -583,7 +576,7 @@ func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
 }
 
 func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v1/issues/"+f.Issue.Key, "notes.md", "# Notes\n\nA reviewable note.\n").Artifact
 	apitest.RequestApproval(t, f.Tour.Handler, document.ID)
 	apitest.ReviewDocument(t, f.Tour.Handler, document.ID, "alice", "approved", "")
@@ -604,7 +597,7 @@ func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T)
 }
 
 func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	f.Answer(t, ask, f.Person, "The release branch.", nil)
 	source := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
@@ -695,7 +688,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 }
 
 func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	recipient := "role:" + legionkit.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
 	notice := apitest.CreateIssueMessage(t, f.Tour.Handler, f.Issue.Key, map[string]any{
 		"body": "Please check the release candidate.", "target": recipient, "delivery": "btw",
@@ -729,7 +722,7 @@ func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) 
 }
 
 func TestWorkflowSnapshotAskCarriesItsExactCurrentWait(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	other := f.Open(t)
 	opening := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
@@ -763,7 +756,7 @@ func TestWorkflowSnapshotAskCarriesItsExactCurrentWait(t *testing.T) {
 }
 
 func TestWorkflowPeopleUnpinnedDirectNoticeNeedsExactIntent(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	const recipient = "ses_snapshot_direct"
 	caller := testserver.PeopleSession(t, f.Tour, f.Issue, recipient)
 	post := func() model.Message {

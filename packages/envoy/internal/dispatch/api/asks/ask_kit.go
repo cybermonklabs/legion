@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -178,7 +179,7 @@ func (k askKit) ReserveRewrite() (*duty.Reservation, error) {
 	return worker, nil
 }
 
-func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model) {
+func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person model.Actor, route string, requested asking.RunRequested, with reviewer.Model, refused error) {
 	if run := requested.Run; run != nil {
 		k.Publish(ctx, requested.Events...)
 		conversationkit.PartialWriteRecipients(ctx)
@@ -186,28 +187,30 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
 		}
-		worker.Go(func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
+		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
 	}
-	Of(k.server).recordRewriteRequest(person, requested.Project, route)
+	if !store.AttemptFrom(ctx).RefusedWith(refused) {
+		Of(k.server).recordRewriteRequest(person, requested.Project, route)
+	}
 }
 
-func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
+func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	s.AskRoutes().Create(w, r, s.askIssue(r))
 }
 
-func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request) {
+func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.AskRoutes().Create(w, r, conversationkit.Of(s.Server).AskOwner(owner))
 	}
 }
 
-func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
 		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskInput](r))
 	}
 }
 
-func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request) {
+func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, _ core.RecoveryHandle[core.AskRecovery]) {
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
 		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskInput](r))
 	}

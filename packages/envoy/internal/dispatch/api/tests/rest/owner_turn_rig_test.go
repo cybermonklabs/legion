@@ -21,6 +21,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -197,6 +198,7 @@ func (o *turnObserver) inMemory(call *turnCall) bool {
 type turnProcess struct {
 	application string
 	handler     http.Handler
+	served      *api.ServerForTest
 	documents   *docs.Service
 	subscribe   func() (<-chan model.Event, func())
 	store       *store.Store
@@ -224,14 +226,14 @@ func newTurnProcessOf(t *testing.T, database *store.Store, application string, c
 	if options.DocumentClock == nil {
 		options.Settle = time.Hour
 	}
-	handler, _, deps := testserver.NewTestServer(t, options)
+	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's documents are a %T, want a *docs.Service", deps.Docs)
 	}
 	registry := metrics.New()
 	return &turnProcess{
-		application: application, handler: handler, documents: documents, subscribe: deps.Events.Subscribe,
+		application: application, handler: handler, served: served, documents: documents, subscribe: deps.Events.Subscribe,
 		store: pooled, seen: database, observer: observer,
 		metrics: registry, requests: accesslog.NewObserver(registry, []string{http.MethodPost}),
 	}

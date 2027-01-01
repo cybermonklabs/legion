@@ -321,6 +321,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {Target: "/api/v1/artifacts/$spec/_test/compaction-pauses/after-fold?wait=100ms",
 		FromMemory: apitest.DocumentHookRead, Status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {Target: "/api/v1/messages/_test/queued", FromMemory: apitest.TestHookRead},
+	"GET /api/v1/writes/_test/attempts": {Target: "/api/v1/writes/_test/attempts?method=POST&path=/api/v1/issues", FromMemory: apitest.TestHookRead},
 	"GET /api/v1/github/_test/authority": {
 		Target:    "/api/v1/github/_test/authority?kind=generation&repository=$githubOwner/$githubRepo",
 		Statement: apitest.StatementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),

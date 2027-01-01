@@ -96,7 +96,7 @@ func (h *Routes) rewrite(w http.ResponseWriter, r *http.Request, route string, i
 	defer worker.Release()
 	requested, err := h.Asks.StartRun(r.Context(), run, person)
 	if requested.Found {
-		h.Kit.RunRewrite(r.Context(), worker, person, route, requested, with)
+		h.Kit.RunRewrite(r.Context(), worker, person, route, requested, with, err)
 	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)

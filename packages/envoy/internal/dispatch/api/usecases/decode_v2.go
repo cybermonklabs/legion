@@ -173,6 +173,21 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	return requestkit.WithDecodedV2(r, decoded), nil
 }
 
+func (d *V2Decoder) DecodeAgain(r *http.Request) (*http.Request, error) {
+	read, decoded := core.DecodedV2(r)
+	again, err := d.ReadQuery(r)
+	if err != nil || !decoded {
+		return again, err
+	}
+	if read.Delegated {
+		again = requestkit.MarkedDelegated(again)
+	}
+	if !read.BodyRead {
+		return again, nil
+	}
+	return d.ReadBody(again)
+}
+
 func (d *V2Decoder) ReadBody(r *http.Request) (*http.Request, error) {
 	decoded := requestkit.HeldV2Request(r)
 	if d.Sensitive {
