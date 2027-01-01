@@ -50,7 +50,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	maintenanceInterval := cmp.Or(boot.MaintenanceSweepInterval, usecases.MaintenanceSweepInterval)
 	maintenanceCtx := goingrun.WithRecordLogger(ctx, nil, processBuild())
 	runner.startJob(jobMaintenanceSweep, func() {
-		usecases.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
+		usecases.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep], buildCommit)
 	})
 	runner.startJob(jobDeliveryResume, func() {
 		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)

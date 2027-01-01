@@ -139,6 +139,7 @@ go_test(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/specform",
+        "//packages/envoy/internal/dispatch/specquery",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",

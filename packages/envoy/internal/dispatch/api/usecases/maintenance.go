@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 )
@@ -29,16 +31,62 @@ const MaintenanceSweepInterval = time.Minute
 
 const maintenanceLease = "suggestion-outcomes"
 
-func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
-	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases)
+// RunMaintenanceSweep runs maintenancePass, and the spec query heads' pass (specHeadsPass) of a
+// process that serves commit, every interval under the maintenance lease until ctx ends.
+func RunMaintenanceSweep(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases, commit string) {
+	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, commit)
 }
 
-func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases) {
+func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases, commit string) {
+	heads := &specHeadsPass{pool: pool, commit: commit, interval: interval, now: c.Now}
 	duty.RunLeasedOn(ctx, c, nil, leases, maintenanceLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := core.WithSweepCutoff(ctx, c, interval)
 		defer stop()
 		maintenancePass(pass, pool)
+		heads.run(pass)
 	})
+}
+
+// specHeadsPass runs specquery.Reconcile once while every live process serves commit, and again
+// once this process has seen a process of another build, or has not run the pass for a period. A
+// server of an earlier release writes requirement and check nodes without advancing their issue's
+// head, and only the process that wins a period's lease reads the fleet, so a period another
+// process ran may have held a process of another build that this one never saw. A gap of more than
+// half a period beyond the period between two of its runs says it missed one: the ticks of the
+// lease fall a period apart.
+type specHeadsPass struct {
+	pool     *store.Pool
+	commit   string
+	interval time.Duration
+	now      func() time.Time
+	done     bool
+	last     time.Time
+}
+
+func (p *specHeadsPass) run(ctx context.Context) {
+	at := p.now()
+	if !p.last.IsZero() && at.Sub(p.last) > p.interval+p.interval/2 {
+		p.done = false
+	}
+	p.last = at
+	if err := core.RunSweep(ctx, "spec query heads", func() error {
+		uniform, err := processes.EveryLiveServes(ctx, p.pool, p.commit)
+		if err != nil || !uniform {
+			p.done = false
+			return err
+		}
+		if p.done {
+			return nil
+		}
+		reconciled, err := specquery.Reconcile(ctx, p.pool)
+		if len(reconciled) > 0 {
+			slog.Info("dispatch: spec query heads reconciled", "issues", reconciled)
+		}
+		p.done = err == nil
+		return err
+	}); err != nil {
+		slog.Warn("dispatch: spec query head reconcile failed", "error", err)
+	}
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool) {
