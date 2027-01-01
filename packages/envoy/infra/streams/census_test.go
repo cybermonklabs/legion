@@ -19,10 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // census is a hub set for a census: the declared streams made, a listener's durable and its
@@ -704,9 +706,9 @@ func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *nat
 // no other row here holds, each with its ack floor, delivery and pending count: the OSS Verify
 // runner's ossv-find-builder, the consumer drill's clickhouse-drill and the merge bot's
 // merge-bot-runner-events, each a pull consumer with explicit acknowledgement under the filter its
-// maker chose; the listener's listener-ci-repairs, under the filter its listener declares; and
+// maker chose; the listener's listener-ci-repairs, under the filter its listener declares;
 // proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement and its project's
-// one filter. Under the proof-frontier prefix it removes, naming why, a durable
+// one filter; and each of fan-out's readers of the log, as provisioning makes it. Under the proof-frontier prefix it removes, naming why, a durable
 // of any other shape: one filtered to another project's events, one with two filters, a push one,
 // and one whose suffix is no project key. A second census changes nothing.
 func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
@@ -719,6 +721,15 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 		c.pullWithAFloor(t, bus.DispatchMergeBotRunnerDurable, "notifications.legion.EXAMPLE.mergebot.run.>", "notifications.legion.EXAMPLE.mergebot.run.started"),
 		c.pullWithAFloor(t, bus.ListenerCIRepairsDurable, bus.ListenerCIRepairsDurableConfig().FilterSubject, "notifications.github.example-org.example-repo.ci.repair"),
 		c.pullWithAFloor(t, frontier, natsgrant.ProofFrontierFilter("EXAMPLE"), "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated"),
+	}
+	readers := topology.FanoutLogReaders()
+	_, absent, err := reconcile.ApplyReaders(testwait.Context(t), c.admin, readers)
+	require.NoError(t, err)
+	require.Empty(t, absent)
+	for _, reader := range readers {
+		info, err := c.js.ConsumerInfo(reader.Stream, reader.Consumer.Config.Durable)
+		require.NoError(t, err)
+		kept = append(kept, info)
 	}
 	removed := map[string]struct {
 		config natsgo.ConsumerConfig

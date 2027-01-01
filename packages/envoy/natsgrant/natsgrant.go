@@ -553,7 +553,8 @@ type NotificationDurable struct {
 // (DispatchReservedDurables: DispatchDurables, its CI intake's bus.DispatchCIDurable and its merge
 // bot's runner durable, bus.DispatchMergeBotRunnerDurable); the OSS Verify runner's
 // (OSSVFindDurable); ClickHouse's (bus.ClickHouseDurable, which ClickHouse and ConsumerAge read);
-// the consumer drill's (ConsumerDrillDurable); and each proof-frontier project's, the family of
+// the consumer drill's (ConsumerDrillDurable); each of fan-out's readers of the log
+// (topology.FanoutLogReaders); and each proof-frontier project's, the family of
 // ProofFrontierDurablePrefix. A grant that reaches the stream's consumers by a wildcard (a
 // session's, a daemon's) names none of them. The writer hold's census deletes each consumer of the
 // stream it does not declare (packages/envoy/infra/streams) and that the held operator may delete
@@ -565,6 +566,9 @@ func NotificationDurables() []NotificationDurable {
 	}
 	for _, durable := range DispatchReservedDurables() {
 		durables = append(durables, NotificationDurable{Name: durable})
+	}
+	for _, reader := range topology.FanoutLogReaders() {
+		durables = append(durables, NotificationDurable{Name: reader.Consumer.Config.Durable})
 	}
 	return append(durables, NotificationDurable{Name: OSSVFindDurable},
 		NotificationDurable{Name: bus.ClickHouseDurable}, NotificationDurable{Name: ConsumerDrillDurable},
