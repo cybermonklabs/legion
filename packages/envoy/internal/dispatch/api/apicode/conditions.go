@@ -79,11 +79,14 @@ var (
 	InvocationQueryTooLarge = Condition{"invocation step query past its bound"}
 )
 
-// The conditions of a request's headers.
+// The conditions of a request's headers, and of the revision a write is made over.
 var (
-	// IfMatchMissing is a write that takes effect only over the state its caller read, sent with
-	// no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
-	IfMatchMissing = Condition{"If-Match missing"}
+	// RevisionMissing is a write that takes effect only over the state its caller read, sent without
+	// the revision of that state: an If-Match left out, empty or `*`, or an answer to an ask with no
+	// expected_edited_at.
+	RevisionMissing = Condition{"revision missing"}
+	// RevisionMoved is such a write with a revision that what it changes no longer stands at.
+	RevisionMoved = Condition{"revision moved"}
 )
 
 //carry:part agents_conditions.go
