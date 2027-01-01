@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  The workspace read before a pod's replacement or a left pod's close no longer counts as unpushed
+  work a commit that a local tag or bookmark points at when a branch or tag on origin points at the
+  same commit, nor that commit's history. An issue clone fetches no tags, so jj records no tag that
+  a role fetched with plain git, such as `git fetch --tags`, as origin's, and the read counted every
+  commit under those tags: thousands in one pod. Where the read lists such a commit, it asks origin
+  for its branches and tags with `git ls-remote --heads --tags origin` in the pod's clone and
+  compares object ids, peeled for annotated tags. A local tag or bookmark at a commit that origin
+  does not hold still counts, and where origin does not answer, the read counts as before.
+time: 2027-01-01T08:23:40Z
+custom:
+    Issue: INFRA-7990

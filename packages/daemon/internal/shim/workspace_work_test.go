@@ -143,7 +143,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			}
 			return []string{head}
 		}},
-		{name: "16 a Git tag fetched under the pod's no-tag policy is still work to the shim", make: func(f *workFixture) []string {
+		{name: "16 a Git tag fetched under the pod's no-tag policy is no work where origin holds it at the same object", make: func(f *workFixture) []string {
 			f.jj(f.clone, "config", "set", "-R", f.clone, "--repo", "remotes.origin.fetch-tags", "~*")
 			f.git(f.clone, "config", "remote.origin.tagOpt", "--no-tags")
 			tree := f.git(f.remote, "rev-parse", "main^{tree}")
@@ -158,7 +158,7 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			if got := f.jjRead(`remote_tags(remote=exact:"origin") & ` + head); got != "" {
 				f.t.Fatalf("jj unexpectedly recorded the Git-fetched tag as origin's: %q", got)
 			}
-			return []string{head}
+			return nil
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {

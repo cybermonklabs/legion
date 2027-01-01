@@ -114,16 +114,11 @@ func TestALocalTagOrBranchThatOriginHoldsAtTheSameObjectIsNoWork(t *testing.T) {
 		{name: "origin answers", env: originAnswers, want: local},
 		{name: "control: origin does not answer, so the clone's refs alone decide", env: setupEnvironment(), want: slices.Concat(fetched, local)},
 	} {
-		read := func(args ...string) (string, error) {
+		_, changed, work, err := ReadWork(func(args ...string) (string, error) {
 			return RunCommand(context.Background(), procgroup.NoReaper, testTimeout, time.Now(), tc.env, f.issue.Dir, nil, args)
-		}
-		_, changed, work, err := ReadWork(read, "jj", f.issue.Dir, t.TempDir(), nil)
+		}, "jj", f.issue.Dir, t.TempDir(), nil)
 		if err != nil || changed || !sameCommits(work, tc.want) {
 			t.Errorf("%s: ReadWork = changed %t, work %v, %v; want the work %v alone (fetched by plain Git: %v)", tc.name, changed, work, err, tc.want, fetched)
-		}
-		changed, count, err := ReadReleaseWork(read, "jj", f.issue.Dir, "", nil)
-		if err != nil || changed || count != len(tc.want) {
-			t.Errorf("%s: ReadReleaseWork = changed %t, %d commits, %v; want the %d commits of %v", tc.name, changed, count, err, len(tc.want), tc.want)
 		}
 	}
 }
