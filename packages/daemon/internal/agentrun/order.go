@@ -40,12 +40,12 @@ func (r *runner) asks() {
 	if t == nil {
 		t = r.prompted()
 	}
-	r.ask(t)
+	r.modelAsked(t)
 }
 
-// ask saves that the program asked the model in the turn t. A turn of the program that the journal does not have yet gets
+// modelAsked saves that the program asked the model in the turn t. A turn of the program that the journal does not have yet gets
 // it with its start.
-func (r *runner) ask(t *turn) {
+func (r *runner) modelAsked(t *turn) {
 	if t == nil || t.asked {
 		return
 	}
@@ -156,7 +156,7 @@ func (r *runner) took(id string) {
 	default:
 		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == r.work })
 		if r.work.asked {
-			r.ask(t)
+			r.modelAsked(t)
 		}
 		r.work = t
 	}
