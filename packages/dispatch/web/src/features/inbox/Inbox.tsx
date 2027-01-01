@@ -55,6 +55,7 @@ import { BAR_STEPS_LIST_WIDTH } from "../../components/list-pane/useInboxLayout"
 import { PHONE_READING_STRIP } from "../../components/list-pane/useListFocus";
 import type { ListMarks } from "../../components/MultiSelect";
 import { PageError, useErrorControl } from "../../components/PageError";
+import { PeopleReads } from "../../components/people-read";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
@@ -204,6 +205,7 @@ import {
 } from "./sections";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
+import { usePeopleRead } from "./use-people-read";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";
@@ -466,27 +468,31 @@ export function Inbox({
   const [composing, setComposing] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   return (
-    <InboxAskWrites>
-      <InboxBody
-        composing={composing}
-        filter={filter}
-        header={header}
-        keymapScope={keymapScope}
-        onCompose={(from) => {
-          opener.current = from ?? null;
-          setComposing(true);
-        }}
-        onFilterChange={onFilterChange}
-        pane={pane}
-        scroller={scroller}
-      />
-      {composing ? (
-        <ComposeDialog
-          onClose={() => setComposing(false)}
-          restoreFocusTo={() => (opener.current?.isConnected === true ? opener.current : undefined)}
+    <PeopleReads.Provider value={usePeopleRead}>
+      <InboxAskWrites>
+        <InboxBody
+          composing={composing}
+          filter={filter}
+          header={header}
+          keymapScope={keymapScope}
+          onCompose={(from) => {
+            opener.current = from ?? null;
+            setComposing(true);
+          }}
+          onFilterChange={onFilterChange}
+          pane={pane}
+          scroller={scroller}
         />
-      ) : null}
-    </InboxAskWrites>
+        {composing ? (
+          <ComposeDialog
+            onClose={() => setComposing(false)}
+            restoreFocusTo={() =>
+              opener.current?.isConnected === true ? opener.current : undefined
+            }
+          />
+        ) : null}
+      </InboxAskWrites>
+    </PeopleReads.Provider>
   );
 }
 

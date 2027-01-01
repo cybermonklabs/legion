@@ -641,6 +641,7 @@ go_library(
         "//packages/envoy/checks/dead-code:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/apptest/callerfixture:__pkg__",
         "//packages/envoy/internal/dispatch/upkeep:__pkg__",
     ],
     deps = [

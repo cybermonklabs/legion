@@ -2207,7 +2207,11 @@ async function pickIntoP3Lane(
   });
   const at =
     rank === undefined ? others.length : others.filter((other) => other.rank < rank).length;
-  const list = others.toSpliced(at, 0, justMoved ? { ...ofPick, status: "backlog" } : ofPick);
+  const list = [
+    ...others.slice(0, at),
+    justMoved ? { ...ofPick, status: "backlog" as const } : ofPick,
+    ...others.slice(at),
+  ];
   const picked = { priority: 3, priority_from: null, resolved_priority: 3 } as const;
   const answer = Promise.withResolvers<Issue>();
   const earlierAnswer = Promise.withResolvers<Issue>();

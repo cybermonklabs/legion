@@ -1,3 +1,4 @@
+import type { Comment, MyReplyRow } from "@legion/contracts";
 import { Button, SegmentedControl } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -13,7 +14,6 @@ import {
 import { useReadState } from "../../api/page-error";
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import { actNotReadBack, noteAct } from "../../api/query-client";
-import type { Comment, MyReplyRow } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { PinButton } from "../../components/PinButton";

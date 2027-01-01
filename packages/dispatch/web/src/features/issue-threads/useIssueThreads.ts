@@ -1,3 +1,12 @@
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  HandoffSummary,
+  InboxRow,
+  MessageRead,
+  MyReplyRow,
+} from "@legion/contracts";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -22,17 +31,13 @@ import {
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
-import type {
-  AskRead,
-  CommentRead,
-  Handoff,
-  HandoffSummary,
-  InboxRow,
-  MessageRead,
-  MyReplyRow,
-} from "../../api/types";
-import type { ReadRetry } from "../../hooks/read-button";
-import { type ButtonRead, nextPageRead, ownRead, readOut } from "../../hooks/read-button";
+import {
+  type ButtonRead,
+  nextPageRead,
+  ownRead,
+  type ReadRetry,
+  readOut,
+} from "../../hooks/read-button";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";

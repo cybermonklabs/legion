@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { MessageThreadPage } from "@legion/contracts";
+import type { Agent, Message, MessageThreadPage } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -24,7 +24,6 @@ import { seedChunk, statesOf } from "../../../__tests__/registry-states";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../../__tests__/user";
 import { ApiError, api } from "../../../api/client";
-import type { Agent, Message } from "../../../api/types";
 import { agentStatesQuery } from "../../refs/agent-registry";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
