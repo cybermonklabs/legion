@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -98,16 +100,15 @@ func TestALetterThatWasNeverSentHidesNoLaterLoss(t *testing.T) {
 		s.Back = &native.TransferBack{Places: &native.TransferPlaces{Since: compared, Until: compared.Add(time.Hour)}}
 	})
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	working, gone := rig.relays.cfg.client, relayRigClient(t, rig.url)
-	gone.Conn.Close()
-	rig.relays.cfg.client = gone
-	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err == nil {
-		t.Fatal("the listener sent a letter over a closed connection, want it noted and not sent")
+	send, notSent := rig.relays.cfg.publishDeadLetter, errors.New("not sent")
+	rig.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return notSent }
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); !errors.Is(err, notSent) {
+		t.Fatalf("the listener's letter ended with %v, want %v", err, notSent)
 	}
 	if noted, _ := rig.deps.known.Get(session); noted.Returned == nil || noted.Returned.Letter == nil || noted.Returned.Told {
 		t.Fatalf("control: the listener noted %+v, want a letter that was not sent", noted.Returned)
 	}
-	rig.relays.cfg.client = working
+	rig.relays.cfg.publishDeadLetter = send
 	names(func(*native.TransferStart) {})
 	finish("once the comparison found no loss", 0)
 	names(func(s *native.TransferStart) {

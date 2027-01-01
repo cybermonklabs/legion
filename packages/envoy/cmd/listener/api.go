@@ -4275,7 +4275,8 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writePrivateHoldError(w, err)
 			return
 		}
-		if moving := (sessionAsked{}).refusal(body.SessionID, err); moving != nil {
+		if errors.Is(err, errServedElsewhere) {
+			moving := (sessionAsked{}).refusal(body.SessionID, err)
 			writeJSON(w, moving.status, listenerwire.APIError{Error: moving.Error, Code: moving.Reason.String()})
 			return
 		}

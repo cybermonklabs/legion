@@ -339,17 +339,16 @@ func TestATopicThatIsEndedDuringTheFirstLookStaysOut(t *testing.T) {
 	begun, released := make(chan struct{}), make(chan struct{})
 	var asked atomic.Int64
 	wait := func(ctx context.Context) {
-		if asked.Add(1) == 1 {
+		switch asked.Add(1) {
+		case 1:
 			records.follow()
-			testwait.Receive(t, "the first look to begin", begun)
-			return
-		}
-		if asked.Load() == 2 {
+			testwait.Receive(t, "the first look to read its first record", begun)
+		case 3:
 			close(begun)
-		}
-		select {
-		case <-released:
-		case <-ctx.Done():
+			select {
+			case <-released:
+			case <-ctx.Done():
+			}
 		}
 	}
 	records.reads.wait.Store(&wait)
