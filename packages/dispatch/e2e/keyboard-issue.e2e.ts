@@ -5,7 +5,7 @@ import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
-import { expectView, type IssueView, openView, viewPanel } from "./issue-views";
+import { expectView, openView, viewPanel } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
 import { asUser } from "./users";
@@ -114,12 +114,7 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
     await expectView(page, "Plan");
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     await expect(viewPanel(page, "Plan")).toBeVisible();
-    const views = (
-      await page
-        .getByRole("group", { exact: true, name: "View" })
-        .getByRole("button")
-        .allTextContents()
-    ).filter((name) => name !== "All") as IssueView[];
+    await expect(page.getByRole("group", { exact: true, name: "View" })).toHaveCount(0);
 
     await page.keyboard.press("?");
     const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" });
@@ -138,11 +133,11 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       await expect(entry).toBeVisible();
       advertised.set(name, await entry.locator("kbd").allTextContents());
     }
-    const advertisedViews = new Map<IssueView, string[]>();
-    for (const name of views) {
-      const entry = issueSection.getByRole("listitem").filter({ hasText: `${name} view` });
-      await expect(entry).toBeVisible();
-      advertisedViews.set(name, await entry.locator("kbd").allTextContents());
+    for (const name of ["Spec", "Verification", "Decisions", "Plan"]) {
+      expect(advertised.has(name), `the ${name} tab's chord in the list`).toBe(true);
+      await expect(
+        issueSection.getByRole("listitem").filter({ hasText: `${name} view` })
+      ).toHaveCount(0);
     }
     await expect(issueSection.getByRole("listitem").filter({ hasText: "Steps tab" })).toHaveCount(
       0
@@ -160,15 +155,6 @@ test("the issue scope reaches the header controls and the tab chords, and ? list
       await page.keyboard.press(key);
       await expect(tablist.getByRole("tab", { name, selected: true })).toBeVisible();
       await expect(page.getByRole("tabpanel", { name })).toBeVisible();
-      await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
-    }
-    for (const [name, keys] of advertisedViews) {
-      const [prefix, key] = keys;
-      if (prefix !== "t" || !key) throw new Error(`Missing view chord for ${name}`);
-      await page.keyboard.press(prefix);
-      await page.keyboard.press(key);
-      await expectView(page, name);
-      await expect(viewPanel(page, name)).toBeVisible();
       await expect(page).toHaveURL(new RegExp(`/issues/${issue.key}/${name.toLowerCase()}$`));
     }
     await page.keyboard.press("t");
@@ -354,7 +340,7 @@ test("Escape leaves a focused header list's trigger, so the next chord is a chor
       await page.keyboard.press("t");
       await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
       await page.keyboard.press("c");
-      await expectView(page, "All");
+      await expectView(page, "Conversation");
       await openView(page, "Spec");
       await focusThePage(page);
     }
