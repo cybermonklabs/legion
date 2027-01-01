@@ -324,7 +324,7 @@ func (b *Bot) Run(ctx context.Context) {
 // pass, which can see a retracted result without issuing a new judgement.
 // It also retries a group whose recorded decision contains unread results, and builds the group
 // again when a wait of one of its pull requests begins or ends (groupWaitsChanged).
-// Stage and land also advance staging work; only land advances tested-tree checks.
+// Stage, land and drain also advance staging work, the tested-tree checks (compareMerges) included.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	ctx = store.WithBackgroundPass(ctx)
