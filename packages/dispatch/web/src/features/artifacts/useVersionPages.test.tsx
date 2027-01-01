@@ -205,7 +205,7 @@ test.each([
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Retry loading versions" })).toBeNull()
     );
-    expect(read.mock.calls).toEqual([[artifact.id, 0]]);
+    expect(read.mock.calls.map(([id, offset]) => [id, offset])).toEqual([[artifact.id, 0]]);
   }
 );
 
@@ -223,5 +223,5 @@ test("Retry loading versions retries a next-page-only failure at its offset", as
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Retry loading versions" }) === null).toBe(true)
   );
-  expect(read.mock.calls).toEqual([[artifact.id, 2]]);
+  expect(read.mock.calls.map(([id, offset]) => [id, offset])).toEqual([[artifact.id, 2]]);
 });

@@ -21,13 +21,13 @@ import {
   getIssueEvents,
   getMyState,
   latestVersion,
-  patchIssue,
   requestApproval,
   slowWrites,
   userHeaders,
   withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { openWithRefusedMoves, seedRefusedMoves } from "./foot-floats";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { askControls, inboxPane, selectRow } from "./inbox-pane";
 import {
@@ -1459,41 +1459,22 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
     await alice.close();
   }
 });
-// SLOW(>=2s): refusing eight bulk writes so Pending changes overflows its list and walking every
+// SLOW(>=2s): eight Start next writes refused one at a time so that Pending changes overflows its list, then a walk over every Tab stop.
 test("the pending changes list makes no unnamed Tab stop @firefox", async ({ browser }) => {
-  await createProject({ key: "KW", name: "Keyed writes" });
-  const epic = await createIssue({ project: "KW", title: "Pending list epic" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const children = await Promise.all(
-    Array.from({ length: 8 }, (_unused, index) =>
-      createIssue({ parent: epic.key, project: "KW", title: `Refused write ${index + 1}` })
-    )
-  );
+  const moves = await seedRefusedMoves(8);
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   try {
     await page.setViewportSize({ height: 800, width: 1280 });
-    await page.route("**/api/v1/issues/KW-*", async (route) => {
-      if (route.request().method() === "PATCH") {
-        await route.fulfill({ json: { error: "Move refused" }, status: 403 });
-      } else {
-        await route.fallback();
-      }
-    });
-    await page.goto("/projects/KW/issues");
-    for (const child of children) {
-      await page.getByRole("checkbox", { exact: true, name: `Select ${child.key}` }).check();
-    }
-    await page
-      .getByRole("toolbar")
-      .getByRole("button", { name: "Take out of epic" })
-      .click({ timeout: 5_000 });
+    await openWithRefusedMoves(
+      page,
+      moves.map(({ key }) => key),
+      "/"
+    );
     const indicator = pendingWrites(page);
     await expect(indicator.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(
-      children.length
+      moves.length
     );
-
-    await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
     const listBox = indicator.locator(".overflow-y-auto");
     await expect(listBox, "the pending changes list box is not drawn").toBeVisible();

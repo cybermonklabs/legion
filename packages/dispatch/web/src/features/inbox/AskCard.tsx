@@ -178,7 +178,6 @@ export const AskCard = memo(function AskCard({
   const form = useAskAnswerForm({
     ask,
     documentRefusal,
-    drawsRequest: approvalFoot !== undefined,
     findingsSend: approvalFoot === undefined ? undefined : ASK_APPROVAL_WORDS.send_changes,
     getAskThread: getThread,
     initialThread,

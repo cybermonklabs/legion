@@ -1,34 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
-import { settledWithLimit } from "../../lib/settled";
-import { defineWriteKind, useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/write-store";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
-import { WRITES_IN_FLIGHT } from "./issues-table-limits";
-
-export const tableEpicWrite = defineWriteKind<string>({
-  name: "issues-table-epic",
-  kept: (value): value is string => typeof value === "string",
-  landed: (client, write, answer, awaited) => {
-    const action = readTableAction(write.detail, write.login);
-    if (
-      action?.writes.create === write.key &&
-      answer &&
-      typeof answer === "object" &&
-      "key" in answer &&
-      typeof answer.key === "string"
-    ) {
-      writeTableAction(write.detail, write.login, { ...action, target: answer.key });
-    }
-    if (!awaited || answer === null) {
-      void client.invalidateQueries({ queryKey: ["issues", "project", write.detail] });
-      void client.invalidateQueries({ queryKey: ["issue-ancestors", write.detail] });
-    }
-  },
-});
 
 export function stepsByWriteKey(writes: TableAction["writes"]): ReadonlyMap<string, string> {
   return new Map(Object.entries(writes).map(([step, key]) => [key, step]));
@@ -84,11 +60,10 @@ export function useTableRecovery(project: string, report: (text: string) => void
         setAction(record);
       }
       if (event.kind === "refused") {
-        if (!(event.refusal instanceof ApiError && event.refusal.code === "POSSIBLE_DUPLICATE"))
-          failed.current.set(
-            event.write.id,
-            owned.current.get(event.write.id)?.issue ?? event.write.label
-          );
+        failed.current.set(
+          event.write.id,
+          owned.current.get(event.write.id)?.issue ?? event.write.label
+        );
       } else if (failed.current.delete(event.write.id)) {
         const ofAction =
           current.current !== undefined &&
@@ -102,19 +77,6 @@ export function useTableRecovery(project: string, report: (text: string) => void
                 ? "The retried changes are saved. Finish the interrupted action to complete its remaining steps."
                 : "All changes saved."
         );
-      }
-      if (event.kind === "discarded") {
-        const owner = owned.current.get(event.write.id);
-        const held = current.current;
-        if (
-          owner?.step &&
-          held &&
-          owner.action === held.id &&
-          held.writes[owner.step] !== undefined
-        ) {
-          const { [owner.step]: _discarded, ...rest } = held.writes;
-          remember({ ...held, writes: rest });
-        }
       }
       if (event.kind !== "refused") owned.current.delete(event.write.id);
     });
@@ -130,31 +92,35 @@ export function useTableRecovery(project: string, report: (text: string) => void
     action,
     current,
     active,
-    begin: (record: Omit<TableAction, "id" | "project" | "writes" | "startedAt">) => {
-      const next = { ...record, id: newSendKey(), project, startedAt: Date.now(), writes: {} };
+    begin: (keys: readonly string[]) => {
+      const next: TableAction = {
+        id: newSendKey(),
+        kind: "startNext",
+        project,
+        keys,
+        startedAt: Date.now(),
+        writes: {},
+      };
       remember(next);
       return next;
     },
-    record: (
-      steps: Readonly<Record<string, string>>,
-      id?: string,
-      fields?: Partial<TableAction>
-    ) => {
+    record: (steps: Readonly<Record<string, string>>, id: string) => {
       const held = current.current;
-      if (id && held?.id === id && (Object.keys(steps).length || fields))
-        remember({ ...held, ...fields, writes: { ...held.writes, ...steps } });
+      if (held?.id === id && Object.keys(steps).length)
+        remember({ ...held, writes: { ...held.writes, ...steps } });
     },
     watch: (key: string, issue: string) => {
       const row = writes.rows().find((value) => value.key === key);
       if (row) owned.current.set(row.id, { ...owned.current.get(row.id), issue });
     },
-    settle: async (record: TableAction, resend: (step: string) => boolean, press: WritePress) => {
-      const stepOf = stepsByWriteKey(record.writes);
-      const rows = writes.rows().filter((row) => stepOf.has(row.key));
-      const outcome = (row: (typeof rows)[number]) => {
-        const { promise, resolve, reject } = Promise.withResolvers<void>();
+    settle: async (record: TableAction, press: WritePress) => {
+      const steps = stepsByWriteKey(record.writes);
+      for (const { id } of writes.rows().filter((row) => steps.has(row.key))) {
+        const row = writes.rows().find((current) => current.id === id);
+        if (row === undefined) continue;
+        const { promise: landed, resolve, reject } = Promise.withResolvers<void>();
         const unsubscribe = writes.onOutcome((event) => {
-          if (event.write.id !== row.id) return;
+          if (event.write.id !== id) return;
           unsubscribe();
           if (event.kind === "landed") resolve();
           else
@@ -162,46 +128,12 @@ export function useTableRecovery(project: string, report: (text: string) => void
               event.kind === "refused" ? event.refusal : new Error(`${row.label} was discarded.`)
             );
         });
-        return promise;
-      };
-      const waiting = rows.filter((row) => row.status !== "refused").map(outcome);
-      const retried = settledWithLimit(
-        rows.filter((row) => {
-          const step = stepOf.get(row.key);
-          return row.status === "refused" && step !== undefined && resend(step);
-        }),
-        WRITES_IN_FLIGHT,
-        async (row) => {
-          const now = writes.rows().find((current) => current.id === row.id);
-          if (now === undefined) return;
-          if (now.status !== "refused") {
-            await outcome(row);
-            return;
-          }
-          const landed = outcome(row);
+        if (row.status === "refused") {
           actionWriteBegins(press);
-          writes.retry(row.id);
-          await landed;
+          writes.retry(id);
         }
-      );
-      const [, results] = await Promise.all([Promise.all(waiting), retried]);
-      const refused = results.find((result) => result.status === "rejected");
-      if (refused?.status === "rejected") throw refused.reason;
-    },
-    refused: (id: string) => {
-      const held = current.current;
-      if (held?.id !== id) return [];
-      const keys = new Set(
-        writes.rows().flatMap((row) => (row.status === "refused" ? [row.key] : []))
-      );
-      return Object.entries(held.writes).flatMap(([step, key]) => (keys.has(key) ? [step] : []));
-    },
-    discard: (id: string, steps: readonly string[]) => {
-      const held = current.current;
-      if (held?.id !== id) return;
-      const keys = new Set(steps.flatMap((step) => held.writes[step] ?? []));
-      for (const row of writes.rows())
-        if (row.status === "refused" && keys.has(row.key)) writes.discard(row.id);
+        await landed;
+      }
     },
     dismiss: () => remember(undefined),
   };

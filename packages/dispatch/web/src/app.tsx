@@ -35,6 +35,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { readFailed, usePageRead } from "./api/page-error";
 import { readWhoAmI, type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askAfterSignInNews, removeReaderReads, signInToldAt } from "./api/query-client";
+import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
@@ -1297,8 +1298,9 @@ export function signOutQuestion(unsent: readonly string[], unanswered = false): 
 async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): Promise<void> {
   const writes = writesOf(queryClient);
   const held = writes.heldSignOut(login);
-  const signedInNow = async () =>
-    readWhoAmI(queryClient).then(
+  const same = sameRead();
+  const signedInNow = () =>
+    same(() => readWhoAmI(queryClient)).then(
       (user) => user?.login,
       (error: unknown) => (isNoIdentity(error) ? null : login)
     );
@@ -1405,8 +1407,9 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askAfterSignInNews(queryClient),
-      holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
+      changed: () => void readingAs(backgroundRead(), () => askAfterSignInNews(queryClient)),
+      holderGone: (gone) =>
+        void readingAs(backgroundRead(), () => heldWritesOfGoneHolder(queryClient, gone)),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
         identifyBrowserUser(undefined, signedOut);

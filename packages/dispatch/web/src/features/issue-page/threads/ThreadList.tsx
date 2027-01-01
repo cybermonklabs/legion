@@ -22,6 +22,7 @@ import { isNotOfferedYet } from "../../../api/client";
 import { readState } from "../../../api/page-error";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
+import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { type ButtonRead, errorOf, ownRead, retryPages } from "../../../components/read-button";
 import { pageMutedText } from "../../../theme/shell-classes";
@@ -171,11 +172,15 @@ function useMergedChoice({
   readonly shown: number;
 }): ChoiceView {
   const merged = mergeThreads({ mine, routes: routes.map((route) => route.pages ?? []), shown });
+  const filled = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!on) return;
+    if (merged.refill.length === 0) filled.current = shown;
+    const context = filled.current === shown ? backgroundRead() : readContext(false);
     for (const at of merged.refill) {
       const route = routes[at];
-      if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
+      if (route?.hasNext === true && !route.fetching && !route.nextFailed)
+        readingAs(context, route.next);
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);

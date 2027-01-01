@@ -9,6 +9,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { isAgentHistoryNoAnswer } from "../../api/client";
 import { readFailed, useLastError, usePageRead } from "../../api/page-error";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -56,7 +57,7 @@ function ShownImage({
       return;
     }
     readAt.current = replays;
-    void refetch();
+    void readingAs(backgroundRead(), () => refetch());
   }, [refetch, refused, replays]);
   const frame = useRef<HTMLDivElement>(null);
   const againLeft = useFocusHandOff((left) => {

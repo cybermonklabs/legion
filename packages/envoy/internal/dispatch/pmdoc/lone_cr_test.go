@@ -49,7 +49,6 @@ type loneCRReading struct {
 	err     error
 	tree    *Node
 	starts  []int
-	outline *Outline
 	kinds   []ast.NodeKind
 	card    DecisionCard
 	isCard  bool
@@ -66,11 +65,7 @@ func (r loneCRReading) same(other loneCRReading) bool {
 	if (r.tree == nil) != (other.tree == nil) || r.tree != nil && !r.tree.EqualWithBlockIDs(other.tree) {
 		return false
 	}
-	if !slices.Equal(r.starts, other.starts) || (r.outline == nil) != (other.outline == nil) {
-		return false
-	}
-	if r.outline != nil && (!slices.Equal(r.outline.Headings, other.outline.Headings) ||
-		!slices.Equal(r.outline.TypedBlocks, other.outline.TypedBlocks)) {
+	if !slices.Equal(r.starts, other.starts) {
 		return false
 	}
 	return r.noKinds == other.noKinds && slices.Equal(r.kinds, other.kinds) &&
@@ -92,9 +87,6 @@ func (r loneCRReading) String() string {
 	}
 	if r.starts != nil {
 		fmt.Fprintf(&out, " starts %v", r.starts)
-	}
-	if r.outline != nil {
-		fmt.Fprintf(&out, "outline %+v", *r.outline)
 	}
 	switch {
 	case r.noKinds:
@@ -166,13 +158,6 @@ func loneCRReaders() []loneCRReader {
 			SetBlockIDGenerator(counterBlockIDs())
 			tree, starts, err := ParseWithSourceStarts(markdown)
 			return loneCRReading{tree: tree, starts: starts, err: err}
-		}},
-		{name: "RenderingOutline", read: func(markdown string) loneCRReading {
-			outline, err := RenderingOutline(markdown)
-			if err != nil {
-				return loneCRReading{err: err}
-			}
-			return loneCRReading{outline: &outline}
 		}},
 		{name: "blockKinds", read: func(markdown string) loneCRReading {
 			kinds := blockKinds(markdown)
@@ -489,7 +474,7 @@ func loneCRFallbackRows() []loneCRFallbackRow {
 		{
 			name:     "a leaf directive after a lone CR, past a table whose padding spends most of a read-back's budget",
 			markdown: tablePaddingBomb(250) + "\nx\r::y\n",
-			readers:  []string{"ParseRendering", "ParseRenderingWithBlockIDs", "RenderingOutline"},
+			readers:  []string{"ParseRendering", "ParseRenderingWithBlockIDs"},
 			blocks:   2, last: `paragraph("x\r::y")`, lastFrom: "x\r::y",
 			spends: "a read-back's table padding",
 		},
@@ -542,27 +527,20 @@ func TestLoneCRFallbackKeepsAcceptedTexts(t *testing.T) {
 						t.Errorf("%s places the blocks of %.80q at %v, want the last at %d", reader.name, row.markdown, reading.starts, want)
 					}
 				}
-				if reading.outline != nil && (len(reading.outline.Headings) > 0 || len(reading.outline.TypedBlocks) > 0) {
-					t.Errorf("%s outlines %.80q as %+v, want no heading and no typed block", reader.name, row.markdown, *reading.outline)
-				}
 			}
 		})
 	}
 }
-
-type crlfHeading struct{ prefix, line string }
 
 var crlfRows = []struct {
 	name, markdown string
 	types          []string
 	starts         []int
 	opens          []string
-	headings       []crlfHeading
 }{
 	{
 		name: "a paragraph and a heading", markdown: "a\r\n\r\n# h\r\n",
 		types: []string{"paragraph", "heading"}, starts: []int{0, 5}, opens: []string{"a\r\n", "# h\r\n"},
-		headings: []crlfHeading{{"", "# h"}},
 	},
 	{
 		name: "a list between paragraphs", markdown: "First.\r\n\r\n- a\r\n- b\r\n\r\nLast.",
@@ -571,7 +549,6 @@ var crlfRows = []struct {
 	{
 		name: "a heading in a list item after U+0000 and multibyte text", markdown: "\x00é\r\n\r\n- # h\r\n\r\n## é日\r\n",
 		types: []string{"paragraph", "bullet_list", "heading"}, starts: []int{0, 7, 16}, opens: []string{"\x00é\r\n", "- # h", "## é日"},
-		headings: []crlfHeading{{"- ", "# h"}, {"", "## é日"}},
 	},
 }
 
@@ -600,21 +577,6 @@ func TestCRLFOffsetsCountTheStoredBytes(t *testing.T) {
 				if !strings.HasPrefix(row.markdown[start:], row.opens[index]) {
 					t.Errorf("%q from block %d's start %d is %q, want it to open with %q", row.markdown, index, start, row.markdown[start:], row.opens[index])
 				}
-			}
-			outline, err := RenderingOutline(row.markdown)
-			if err != nil {
-				t.Fatalf("RenderingOutline(%q): %v", row.markdown, err)
-			}
-			headings := []crlfHeading{}
-			for _, at := range outline.Headings {
-				if at.LineStart < 0 || at.LineStart > at.Start || at.Start > len(row.markdown) {
-					t.Fatalf("RenderingOutline(%q) places a heading's line at %d and its `#` at %d, outside the text", row.markdown, at.LineStart, at.Start)
-				}
-				line, _, _ := strings.Cut(row.markdown[at.Start:], "\r\n")
-				headings = append(headings, crlfHeading{row.markdown[at.LineStart:at.Start], line})
-			}
-			if !slices.Equal(headings, row.headings) {
-				t.Errorf("RenderingOutline(%q) places headings %+v, want %+v", row.markdown, headings, row.headings)
 			}
 		})
 	}

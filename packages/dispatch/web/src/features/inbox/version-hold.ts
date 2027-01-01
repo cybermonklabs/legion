@@ -1,10 +1,15 @@
 import type { AskApproval } from "../../api/types";
+import { compareTimestamps } from "../../lib/timestamps";
 import { approvalDocuments } from "../doc/approval-documents";
 
 export interface RequestHold {
   readonly quiet: boolean;
   readonly words: string;
   readonly yieldsToVersion?: true;
+}
+
+export function editedAfter(read: string | null, listed: string | null): boolean {
+  return read !== null && (listed === null || compareTimestamps(read, listed) > 0);
 }
 
 export interface VersionsRead {

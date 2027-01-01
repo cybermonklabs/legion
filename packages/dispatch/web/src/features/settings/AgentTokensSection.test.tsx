@@ -44,6 +44,7 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { KeymapProvider } from "../shell/KeymapProvider";
 import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { NewTokenDialog } from "./AgentTokenDialogs";
@@ -114,13 +115,33 @@ function renderSection(listed: AgentToken[] = []): () => void {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <AgentTokensSection />
+      <KeymapProvider>
+        <AgentTokensSection />
+      </KeymapProvider>
     </QueryClientProvider>
   );
   return () => {
     cleanup();
     queryClient.clear();
     listAgentTokens.mockRestore();
+  };
+}
+
+function installFonts(): { arrive: (need: number) => void; restore: () => void } {
+  const fonts = new EventTarget();
+  const own = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  return {
+    arrive: (need) => {
+      widths.need = need;
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+    },
+    restore: () => {
+      if (own === undefined) Reflect.deleteProperty(document, "fonts");
+      else Object.defineProperty(document, "fonts", own);
+    },
   };
 }
 
@@ -492,8 +513,9 @@ test("a new token's value takes the focus once the New token dialog closes, as a
 });
 
 function drawnList(): "table" | "cards" | null {
-  if (screen.queryByRole("table", { name: "Agent tokens" }) !== null) return "table";
-  return screen.queryByRole("list", { name: "Agent tokens" }) === null ? null : "cards";
+  const named = { hidden: true, name: "Agent tokens" };
+  if (screen.queryByRole("table", named) !== null) return "table";
+  return screen.queryByRole("list", named) === null ? null : "cards";
 }
 
 test("at one column the list whose table fits draws the table, and the list whose table is wider draws the cards", async () => {
@@ -541,29 +563,93 @@ test("a new token whose table the column cannot hold turns the list to cards, an
 });
 
 test("a font that arrives after the list is drawn has the table's need read again, and the list turns to the form that fits", async () => {
-  const fonts = new EventTarget();
-  const own = Object.getOwnPropertyDescriptor(document, "fonts");
-  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  const fonts = installFonts();
   const restore = renderSection([token]);
-  const arrive = (need: number) => {
-    widths.need = need;
-    act(() => {
-      fonts.dispatchEvent(new Event("loadingdone"));
-    });
-  };
   try {
     await screen.findByRole("table", { name: "Agent tokens" });
-    arrive(1073);
+    fonts.arrive(1073);
     expect(drawnList(), "the table needs 1,073 px in the font that arrived").toBe("cards");
-    arrive(1072);
+    fonts.arrive(1072);
     expect(drawnList(), "the table needs 1,072 px in the next font").toBe("table");
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
     restore();
-    if (own === undefined) Reflect.deleteProperty(document, "fonts");
-    else Object.defineProperty(document, "fonts", own);
+    fonts.restore();
   }
 });
+
+const FORM_NEEDS = { cards: 1073, table: 1072 } as const;
+
+for (const [from, control, to] of [
+  ["table", "Edit architect", "cards"],
+  ["cards", "Edit architect", "table"],
+  ["cards", "architect", "table"],
+] as const) {
+  test(`Escape in the dialog that "${control}" opened from the ${from}, once the list behind it is the ${to}, puts the focus on that token's Edit`, async () => {
+    const user = userEvent.setup();
+    const fonts = installFonts();
+    widths.need = FORM_NEEDS[from];
+    const restore = renderSection([tokenNamed("first"), token, tokenNamed("last")]);
+    try {
+      await user.click(await screen.findByRole("button", { name: control }));
+      await screen.findByRole("dialog", { name: "Edit architect" });
+      expect(drawnList()).toBe(from);
+      fonts.arrive(FORM_NEEDS[to]);
+      expect(drawnList()).toBe(to);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit architect" }));
+    } finally {
+      restore();
+      fonts.restore();
+    }
+  });
+}
+
+test("Escape in a token's dialog puts the focus back on its name where the card that opened it still stands", async () => {
+  const user = userEvent.setup();
+  widths.need = FORM_NEEDS.cards;
+  const restore = renderSection([tokenNamed("first"), token]);
+  try {
+    const name = await screen.findByRole("button", { name: "architect" });
+    await user.click(name);
+    await screen.findByRole("dialog", { name: "Edit architect" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(name);
+  } finally {
+    restore();
+  }
+});
+
+for (const list of ["table", "cards"] as const) {
+  for (const [state, read, closes] of [
+    ["ended", [{ ...token, revoked_at: "2026-12-01T00:00:00Z" }], "on Escape"],
+    ["gone from the list", [], "by itself"],
+  ] as const) {
+    test(`a token's dialog that closes ${closes} once the token is ${state} behind it leaves the focus on New token, as ${list}`, async () => {
+      const user = userEvent.setup();
+      widths.need = FORM_NEEDS[list];
+      const others = [tokenNamed("first"), tokenNamed("last")];
+      const restore = renderSection([...others, token]);
+      try {
+        await openEdit(user, "architect");
+        spyOn(api, "listAgentTokens").mockResolvedValue([...others, ...read]);
+        act(() => {
+          window.dispatchEvent(new Event("visibilitychange"));
+        });
+        await waitFor(() =>
+          expect(screen.queryByRole("button", { hidden: true, name: "Edit architect" })).toBeNull()
+        );
+        if (closes === "on Escape") await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "New token" }));
+      } finally {
+        restore();
+      }
+    });
+  }
+}
 
 test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
   const long = "n".repeat(40).concat(" and the rest of a long name");
@@ -3675,11 +3761,11 @@ async function revokeAnswered(
   };
 }
 
-test("a revoke whose first answer is lost and whose repeat finds no such token is refused, and the token stays live", async () => {
-  const missing = `you hold no agent token ${token.id}`;
+test("a revoke whose first answer is lost and whose repeat finds no such token is not confirmed, and the token stays listed", async () => {
+  const missing = `you can revoke no agent token ${token.id} here`;
   const page = await revokeAnswered(
     () => [token],
-    (key, request) =>
+    (_key, request) =>
       request === 1
         ? Response.error()
         : Response.json(
@@ -3692,14 +3778,17 @@ test("a revoke whose first answer is lost and whose repeat finds no such token i
               type: "about:blank",
             },
             {
-              headers: { "Content-Type": "application/problem+json", "Idempotency-Key": key },
+              headers: { "Content-Type": "application/problem+json" },
               status: 404,
             }
           )
   );
   try {
     expect(
-      await screen.findByText(`Not saved: Agent token ${token.id} revoked — ${missing}`)
+      await screen.findByText(
+        `Not confirmed: Agent token ${token.id} revoked — it may have been saved. Dispatch's last answer: "${missing}".`,
+        { exact: false }
+      )
     ).toBeVisible();
     expect(page.keys).toEqual([expect.stringMatching(/./), page.keys[0] ?? ""]);
     expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();

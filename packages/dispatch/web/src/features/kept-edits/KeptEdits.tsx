@@ -10,6 +10,7 @@ import { type PageRead, usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
+import { backgroundRead, readingAs, sameRead } from "../../api/read-purpose";
 import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { exactTimeLabel } from "../../components/list/age";
@@ -81,18 +82,19 @@ function useKeptDocuments() {
   const kept = useQuery({
     enabled: login !== undefined,
     queryFn: async (): Promise<{ documents: KeptDocument[]; storageFailed: boolean }> => {
+      const same = sameRead();
       const { listKeptForInbox } = await loadKeptStore(login);
       const held = await listKeptForInbox(login);
       const documents = await Promise.all(
         held.documents.map(async ({ artifactId, rows }): Promise<KeptDocument | undefined> => {
-          const answer = await readDocumentAnswer(artifactId);
+          const answer = await same(() => readDocumentAnswer(artifactId));
           if (keptGroups(rows, answer, false).length === 0) {
             return undefined;
           }
           const name =
             recordedDocument(rows)?.name ??
             (answer.kind === "live"
-              ? ((await nameFromDispatch(artifactId)) ?? undefined)
+              ? ((await same(() => nameFromDispatch(artifactId))) ?? undefined)
               : undefined);
           return { answer, artifactId, name, rows };
         })
@@ -345,7 +347,9 @@ function useCurrentDocument({
             if (stopped) return;
             writable = false;
             show();
-            void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+            void readingAs(backgroundRead(), () =>
+              queryClient.invalidateQueries({ queryKey: ["kept-edits"] })
+            );
           },
           onOutsideSchema() {
             if (stopped) return;
@@ -359,7 +363,9 @@ function useCurrentDocument({
             refusals.current += 1;
             reopening = window.setTimeout(() => {
               setOpened((count) => count + 1);
-              void queryClient.invalidateQueries({ queryKey: ["kept-edits"] });
+              void readingAs(backgroundRead(), () =>
+                queryClient.invalidateQueries({ queryKey: ["kept-edits"] })
+              );
             }, delay);
           },
           onUpdateRefused(outcome) {

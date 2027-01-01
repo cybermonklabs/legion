@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import { type QueryKey, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import {
   comparedTexts,
@@ -19,7 +20,7 @@ import {
 } from "../../api/artifact-version";
 import { hasAnswer, type PageRead, usePageRead, useReadState } from "../../api/page-error";
 import { artifactQueryOptions, artifactReviewsQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, ArtifactReview, AskApproval, InboxRow } from "../../api/types";
+import type { Artifact, ArtifactReview, AskApproval, AskRead, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
@@ -66,15 +67,16 @@ import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { APPROVAL_REQUEST_WORDS } from "./request-approval-write";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
+import { editedAfter } from "./version-hold";
 
 type PaneSubject =
-  | { kind: "approval"; approval: AskApproval; artifactId: string }
+  | { kind: "approval"; approval: AskApproval }
   | { kind: "decision"; artifactId: string; blockId: string }
   | { kind: "card" };
 
 function subjectOf(ask: InboxRow): PaneSubject {
   if (ask.kind === "approval" && ask.approval !== undefined) {
-    return { approval: ask.approval, artifactId: ask.approval.artifact_id, kind: "approval" };
+    return { approval: ask.approval, kind: "approval" };
   }
   if (isDecisionAsk(ask)) {
     return { artifactId: ask.block_artifact.id, blockId: ask.block_id, kind: "decision" };
@@ -348,13 +350,40 @@ function useApprovedMark(
   return { mark: mark(), reviews };
 }
 
+function useNewestRow(listed: InboxRow): InboxRow {
+  const queryClient = useQueryClient();
+  const threadKey = useMemo(() => ["ask-thread", listed.id], [listed.id]);
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const threadHash = hashKey(threadKey);
+      return queryClient.getQueryCache().subscribe(({ query }) => {
+        if (query.queryHash === threadHash) onChange();
+      });
+    },
+    [queryClient, threadKey]
+  );
+  const read = useSyncExternalStore(
+    subscribe,
+    () => queryClient.getQueryData<AskRead>(threadKey)?.ask
+  );
+  return useMemo(
+    () =>
+      read !== undefined && editedAfter(read.edited_at, listed.edited_at)
+        ? { ...listed, ...read }
+        : listed,
+    [listed, read]
+  );
+}
+
 function ApprovalBody({
-  approval,
-  artifactId,
-  ask,
+  approval: listedApproval,
+  ask: listed,
   onAnswered,
   viewer,
-}: PaneFlowProps & { approval: AskApproval; artifactId: string }): ReactNode {
+}: PaneFlowProps & { approval: AskApproval }): ReactNode {
+  const ask = useNewestRow(listed);
+  const approval = ask.approval ?? listedApproval;
+  const artifactId = approval.artifact_id;
   const scroller = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const nextChangeAt = useRef({ at: 0, of: "" });
@@ -793,7 +822,7 @@ export const ReadingPane = memo(function ReadingPane({
   const subject = subjectOf(ask);
   const flow = { ask, onAnswered, viewer };
   return subject.kind === "approval" ? (
-    <ApprovalBody {...flow} approval={subject.approval} artifactId={subject.artifactId} />
+    <ApprovalBody {...flow} approval={subject.approval} />
   ) : subject.kind === "decision" ? (
     <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />
   ) : (
