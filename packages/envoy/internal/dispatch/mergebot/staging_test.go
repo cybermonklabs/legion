@@ -86,22 +86,31 @@ func jobCheckRun(run int64, index int, job mergebot.RunJob) int64 {
 	return run*1000 + int64(index) + 1
 }
 
-// jobsAsChecks is the checks at the staging commit that the newest push run's jobs make, each job a
-// check run of GitHub Actions by its name, beside the other checks the rig's rules require: pr-title
-// from GitHub Actions and legion-verdict's status, both passed.
-func (g *stagingReads) jobsAsChecks(ctx context.Context) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
-	runs, _ := g.EventRuns(ctx, stagingRepo, "sha", mergebot.StagingRunEvent)
+// jobsAsChecks is the checks at the commit sha that the newest push run's jobs make there, each job
+// at sha a check run of GitHub Actions by its name, beside the other checks the rig's rules require:
+// pr-title from GitHub Actions and legion-verdict's status, both passed. A job at another commit
+// makes no check at sha.
+func (g *stagingReads) jobsAsChecks(ctx context.Context, sha string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
 	var newest int64
 	for _, run := range runs {
 		newest = max(newest, run.ID)
 	}
-	checks := []mergebot.StagingCheck{{ID: 7, Name: "pr-title", App: actionsApp, Status: "completed", Conclusion: "success"}}
+	var jobs []mergebot.RunJob
 	if newest > 0 {
 		g.mu.Lock()
-		jobs := g.jobsOf(newest)
+		jobs = g.jobsOf(newest)
 		g.mu.Unlock()
-		for i, job := range jobs {
-			checks = append(checks, mergebot.StagingCheck{ID: jobCheckRun(newest, i, job), Name: job.Name, App: actionsApp, Status: job.Status, Conclusion: job.Conclusion})
+	}
+	return checksOfJobs(newest, sha, jobs)
+}
+
+// checksOfJobs is the checks at the commit sha that the jobs of run make there (jobsAsChecks).
+func checksOfJobs(run int64, sha string, jobs []mergebot.RunJob) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+	checks := []mergebot.StagingCheck{{ID: 7, Name: "pr-title", App: actionsApp, Status: "completed", Conclusion: "success"}}
+	for i, job := range jobs {
+		if job.HeadSHA == sha {
+			checks = append(checks, mergebot.StagingCheck{ID: jobCheckRun(run, i, job), Name: job.Name, App: actionsApp, Status: job.Status, Conclusion: job.Conclusion})
 		}
 	}
 	return checks, []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
@@ -113,7 +122,7 @@ func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names
 	checks, statuses, set := slices.Clone(g.checks[sha]), slices.Clone(g.statuses[sha]), g.checks != nil
 	g.mu.Unlock()
 	if !set {
-		checks, statuses = g.jobsAsChecks(ctx)
+		checks, statuses = g.jobsAsChecks(ctx, sha)
 	}
 	checks = slices.DeleteFunc(checks, func(check mergebot.StagingCheck) bool { return !slices.Contains(names, check.Name) })
 	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
@@ -798,6 +807,8 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				r.recordGroup(t)
 			}
 			if row.oneJob {
+				// The native one-job layout: its one job ci is the check that must pass.
+				r.b.StagingChecks = mergebot.StagingCheckLists{stagingRepo: {mergebot.CICheck}}
 				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
 				stream := bep
 				if row.stream != "" {

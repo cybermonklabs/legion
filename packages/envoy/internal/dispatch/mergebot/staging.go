@@ -153,13 +153,15 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if !judged || !seen.readinessCurrent() {
 		return false, nil
 	}
-	if tester == TesterGitHub {
+	if tester == TesterGitHub && seen.snapshot.Rules.Read {
 		// A GitHub-tested group passes on the checks of its list at the staging commit (spec R21):
-		// with a list that cannot be read, or an empty one, nothing could pass it, so none starts.
-		if list, read := b.stagingChecks(repo, seen.snapshot); !read || len(list) == 0 {
-			b.noticeRules(repo, fmt.Sprintf("no staging checks %t", read), func(log *slog.Logger) {
-				log.Warn("dispatch: merge bot starts no GitHub-tested group: the list of checks that must pass at a staging commit cannot be read or is empty",
-					"repo", repo, "read", read, "required", seen.snapshot.RequiredChecks)
+		// with an empty list nothing could pass it, so none starts. A list whose rules were not read
+		// cannot be read, and the check of the rules below starts no group and says why
+		// (currentRules).
+		if list, _ := b.stagingChecks(repo, seen.snapshot); len(list) == 0 {
+			b.noticeRules(repo, "no staging checks", func(log *slog.Logger) {
+				log.Warn("dispatch: merge bot starts no GitHub-tested group: the list of checks that must pass at a staging commit is empty",
+					"repo", repo, "required", seen.snapshot.RequiredChecks)
 			})
 			return false, nil
 		}

@@ -144,20 +144,20 @@ func TestMergeBotRecoveryAnIncompleteRequiredJobIsNoPass(t *testing.T) {
 			t.Fatalf("incomplete required work did not remain pending on a new push: %+v", s)
 		}
 	})
-	// A required job that still runs is no pass, even when GitHub lists its run as a success and
-	// each other job passed; the run passes once that job passes.
+	// A listed check that still runs is no pass, even when GitHub lists its run as a success and
+	// each other job passed; the run passes once that check passes (spec R21).
 	t.Run("in_progress", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
 		r.d.ended = map[int64]string{100: "success"}
-		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "completed", Conclusion: "success"},
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"},
 			{Name: "private-names", Status: "completed", Conclusion: "success"},
-			{Name: "test-arm64 (1)", Status: "in_progress"}}
+			{Name: "test-arm64 (1)", Status: "completed", Conclusion: "success"}}
 		r.step(t)
 		if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
-			t.Fatalf("a run with a required job that still runs was judged: %+v", s)
+			t.Fatalf("a run with a listed check that still runs was judged: %+v", s)
 		}
-		r.g.jobs[100][2].Status, r.g.jobs[100][2].Conclusion = "completed", "success"
+		r.g.jobs[100][0].Status, r.g.jobs[100][0].Conclusion = "completed", "success"
 		r.step(t)
 		if s := r.first(t); s.Verdict != mergebot.StagingPassed {
 			t.Fatalf("the run did not pass once its last job passed: %+v", s)

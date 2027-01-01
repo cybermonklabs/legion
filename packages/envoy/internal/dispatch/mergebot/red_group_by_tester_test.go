@@ -709,7 +709,7 @@ func TestMergeBotBuildServiceRollback(t *testing.T) {
 			}
 			r.g.noRuns = false
 			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 201, Attempt: 1, Completed: true}, Branch: push.Ref}}
-			r.g.jobs[201] = []mergebot.RunJob{{Name: mergebot.CICheck, HeadSHA: next.SHA, Status: "completed", Conclusion: "success"}}
+			r.g.jobs[201] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: next.SHA, Status: "completed", Conclusion: "success"}}
 			r.step(t)
 			next = r.all(t)[1]
 			if next.Verdict != mergebot.StagingPassed || next.EndedAt.IsZero() || len(next.Pushes) != 1 || next.Pushes[0].Run != 201 {

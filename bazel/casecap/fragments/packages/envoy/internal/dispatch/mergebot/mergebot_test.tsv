@@ -314,7 +314,6 @@
 ["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300
 ["TestStagingPushRunCancellationRecoversSameMembers"]	300
 ["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300
-["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300
 ["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300
 ["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300
 ["TestStagingPushRunRequiresItsOwnCIOK"]	300

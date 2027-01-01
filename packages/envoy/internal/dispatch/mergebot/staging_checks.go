@@ -88,7 +88,7 @@ func parseStagingCheckLists(raw string, repos []string, listed bool) (StagingChe
 // dispatchPosts reports whether Dispatch posts the check name itself: such a check is on no list.
 func dispatchPosts(name string) bool {
 	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck ||
-		name == checknames.DispatchVerificationCheck
+		name == checknames.DispatchVerificationCheck || name == checknames.LegionVerificationCheck
 }
 
 // stagingApps is the Apps that the rules take the check name from at a staging commit, none for any
@@ -98,7 +98,7 @@ func stagingApps(s mergewindow.Snapshot, name string) ([]int64, bool) {
 	pins := s.Rules.CheckApps[name]
 	var own int64
 	switch {
-	case name == checknames.DispatchVerificationCheck:
+	case name == checknames.DispatchVerificationCheck, name == checknames.LegionVerificationCheck:
 		return nil, false
 	case name == checknames.MergeBotCheck:
 		own = mergewindow.MergeBotApp

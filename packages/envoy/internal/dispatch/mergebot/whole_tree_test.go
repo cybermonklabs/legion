@@ -85,8 +85,10 @@ func TestMergeBotWholeTreeTarget(t *testing.T) {
 				r.setWholeTreeChange(1, wholeTreeDesign)
 				const baseRun = 701
 				r.recordBaseStagingRun(t, baseRun)
+				// The job fails, and with it the listed check ci-ok, which sums up the run's jobs.
 				r.g.jobs[100] = []mergebot.RunJob{{Name: job, HeadSHA: "sha", Status: "completed", Conclusion: "failure",
-					Steps: 1, FailedSteps: 1, FailedInGroupsStep: true}}
+					Steps: 1, FailedSteps: 1, FailedInGroupsStep: true},
+					{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1}}
 				r.g.failures[100] = wholeTreeFailures(job, wholeTreeLegFile(t))
 				r.g.failures[baseRun] = wholeTreeFailures(job, wholeTreeLegFile(t))
 				r.step(t)

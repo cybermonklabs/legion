@@ -188,25 +188,6 @@ func TestStagingPushRunRequiresItsOwnCIOK(t *testing.T) {
 	}
 }
 
-func TestStagingPushRunFailureOverridesSuccessfulCIOK(t *testing.T) {
-	t.Parallel()
-	r, d := pushStagingRig(t)
-	d.ended = map[int64]string{100: "failure"}
-	r.g.jobs[100] = pushJobs("success")
-	r.step(t)
-	s := r.first(t)
-	if s.Verdict == mergebot.StagingPassed || s.Verdict == "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
-		t.Fatalf("a failed run with successful ci-ok was not red: %+v; %s", s, r.logs.String())
-	}
-	r2, d2 := pushStagingRig(t)
-	d2.ended = map[int64]string{100: "success"}
-	r2.g.jobs[100] = pushJobs("success")
-	r2.step(t)
-	if s := r2.first(t); s.Verdict != mergebot.StagingPassed {
-		t.Fatalf("control: a green push run did not pass: %+v", s)
-	}
-}
-
 func TestStagingPushRunRequiresCIOKAtItsStagingHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

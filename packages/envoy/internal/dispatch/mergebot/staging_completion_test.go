@@ -19,7 +19,9 @@ func TestStagingObservesItsSelectedRunCompletionBeforeJudgment(t *testing.T) {
 			r.g.noRuns = false
 			r.g.runs = []mergebot.StagingRun{{GroupRun: mergebot.GroupRun{ID: 100, Attempt: 1, Completed: false}, Branch: s.Pushes[0].Ref}, {GroupRun: mergebot.GroupRun{ID: 101, Attempt: 1, Completed: true}, Branch: s.Pushes[0].Ref}}
 			if red {
-				r.g.jobs[100] = redStagingJobs()
+				// GitHub's checks at the commit are the newest of each name, so both runs of the push
+				// fail them.
+				r.g.jobs[100], r.g.jobs[101] = redStagingJobs(), redStagingJobs()
 			}
 			r.step(t)
 			s = r.first(t)

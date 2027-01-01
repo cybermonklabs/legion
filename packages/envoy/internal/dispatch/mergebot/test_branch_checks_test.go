@@ -89,10 +89,14 @@ func requireWaits(t *testing.T, s mergebot.Staging) {
 	}
 }
 
+// requireNoResult is a staging whose first run had no result: the bot tested the same commit again
+// (PushOutsideCancel), and a staging whose runs all have no result ends as cancelled three times,
+// never red or passed.
 func requireNoResult(t *testing.T, s mergebot.Staging) {
 	t.Helper()
-	if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
-		t.Fatalf("staging = %+v; want no verdict and the same commit tested again as a run with no result", s)
+	if s.Verdict != "" && s.Verdict != mergebot.StagingCancelledThrice || len(s.Pushes) < 2 ||
+		s.Pushes[0].CancelReason != mergebot.PushOutsideCancel || s.Pushes[1].Reason != mergebot.PushOutsideCancel {
+		t.Fatalf("staging = %+v; want the same commit tested again as a run with no result, and no verdict but cancelled three times", s)
 	}
 }
 
@@ -134,7 +138,7 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 
 	t.Run("own_app_checks_left_out", func(t *testing.T) {
 		r := newStagingRig(t)
-		own := []string{checknames.MergeWindowCheck, checknames.MergeOrderCheck, checknames.DispatchVerificationCheck}
+		own := []string{checknames.MergeWindowCheck, checknames.MergeOrderCheck, checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck}
 		r.requireChecks(own...)
 		requirePassed(t, r.steps(t, 4))
 		asked, _ := r.g.asked()
@@ -332,26 +336,30 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 		})
 	})
 
-	startsNoGroup := func(t *testing.T, r *stagingRig) {
+	startsNoGroup := func(t *testing.T, r *stagingRig, why string) {
 		t.Helper()
-		r.steps(t, 3)
+		for range 3 {
+			r.step(t)
+		}
 		if all := r.all(t); len(all) != 0 || r.builder.calls != 0 {
 			t.Fatalf("stagings = %+v, %d builds; want no group started", all, r.builder.calls)
 		}
-		if !strings.Contains(r.logs.String(), "starts no GitHub-tested group") {
-			t.Fatalf("logs = %s; want the reason no group starts", r.logs.String())
+		if !strings.Contains(r.logs.String(), why) {
+			t.Fatalf("logs = %s; want the reason no group starts: %s", r.logs.String(), why)
 		}
 	}
 	t.Run("unreadable_list_starts_no_group", func(t *testing.T) {
+		// The default list's Apps come from the rules of the default branch: unread, the list
+		// cannot be read, and the bot says it starts nothing without those rules.
 		r := newStagingRig(t)
 		r.readiness.Snapshot.Rules.Read = false
-		startsNoGroup(t, r)
+		startsNoGroup(t, r, "the window judged without the rules of the default branch")
 	})
 
 	t.Run("empty_list_starts_no_group", func(t *testing.T) {
 		r := newStagingRig(t)
 		r.readiness.Snapshot.RequiredChecks = []string{checknames.MergeBotCheck, checknames.MergeWindowCheck}
-		startsNoGroup(t, r)
+		startsNoGroup(t, r, "the list of checks that must pass at a staging commit is empty")
 	})
 
 	t.Run("build_service_list", func(t *testing.T) {
@@ -449,7 +457,7 @@ func TestMergeBotSwitchToTheGitHubTesterEndsTheOpenBuildStaging(t *testing.T) {
 	if ended.Tester != mergebot.TesterBuild || ended.Verdict != mergebot.StagingPassed || ended.EndedAt.IsZero() || len(g.merges()) != 0 {
 		t.Fatalf("staging = %+v, merges %v; want the build-service staging ended once on its pass with no landing", ended, g.merges())
 	}
-	r.recordGroup(t)
+	// The same group, unchanged, starts again on GitHub's tester: the last staging's tester differs.
 	r.landSteps(t, g, 3)
 	all := r.all(t)
 	if len(all) != 2 || all[1].Tester != mergebot.TesterGitHub || all[0].Verdict != ended.Verdict || !all[0].EndedAt.Equal(ended.EndedAt) {
