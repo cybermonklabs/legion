@@ -220,7 +220,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
-  The focus on the Retry of a comment thread's failed read goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
+  The focus on the Retry of a comment thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 

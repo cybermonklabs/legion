@@ -556,6 +556,7 @@ interface MentionComposerProps {
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
   readonly palette?: keyof typeof TONES;
+  readonly readPending?: boolean;
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   readonly replyParent?: ReplyParent;
@@ -595,6 +596,7 @@ export function MentionComposer({
   owner,
   ownMoves = 0,
   palette = "main",
+  readPending = false,
   replyKept = false,
   replyParent,
   replyTo = null,
@@ -1031,6 +1033,7 @@ export function MentionComposer({
     replacement,
     preparedRefusal: preparedComment?.refusal,
     refusalWords,
+    readPending,
   });
   const footId = useId();
   const canSubmit = canSubmitComposer(
