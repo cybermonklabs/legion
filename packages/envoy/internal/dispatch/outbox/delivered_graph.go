@@ -53,7 +53,7 @@ type resolvedRole struct {
 // whose author it is and a delivery attempt the listener took against it. So a session is
 // recorded here only where such a row exists - the receipt of a mention attempt the listener
 // took (mentionReached) is that row's own record - and a destination this batch reached over the
-// bus is not: a route delivery leaves no row in `comment_deliveries` or `message_deliveries`,
+// bus is not: a route delivery leaves no row in `comment_deliveries`,
 // so no table this child projects holds that session and a node for it would be a node the
 // census rightly reports as projected by no row. The two writers that do see such a row record
 // it there: graphstore.QueueAuthored for a comment's author, and graphstore.QueueReached where an

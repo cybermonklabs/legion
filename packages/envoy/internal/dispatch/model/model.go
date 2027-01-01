@@ -1438,7 +1438,7 @@ func (c Comment) WrittenTo() *string {
 //carry:part posts_model.go
 
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
-// list an `in` test over a comment_deliveries or message_deliveries state column takes, so every
+// list an `in` test over a comment_deliveries state column takes, so every
 // query that asks it reads one definition rather than each spelling the pair.
 const DeliveryTakenStatesSQL = "('" + DeliveryStateSent + "', '" + DeliveryStateQueued + "')"
 
