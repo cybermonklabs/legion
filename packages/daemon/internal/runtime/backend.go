@@ -33,7 +33,7 @@ var Backends = map[Backend]BackendInfo{
 		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
 		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
 			"Legion's live proofs cover the phase workers' loops on Claude Code. " +
-			"The architect runs on it where acp_roles names the architect",
+			"The architect and the controller run on it where acp_roles names them",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 		Ordered:    true,

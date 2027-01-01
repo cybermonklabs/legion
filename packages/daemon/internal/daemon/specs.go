@@ -154,7 +154,7 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 }
 
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
-	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.ServedRole()) && backend == runtime.BackendClaude
+	configured := s.agentRole != nil && s.agentRole(c.ServedRole()) && backend == runtime.BackendClaude
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
 	return supervise.TaskByCommand(c, configured, ordered)
 }
@@ -557,10 +557,11 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 }
 
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
-	if s.prompts == nil {
-		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
-	}
 	resolved, err := s.resolveRole(ctx, c)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	composer, err := s.roleComposer(c, runtime.Backend(resolved.def.Backend))
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -568,7 +569,7 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)
+	paths, err := ControllerPromptPaths(composer, true, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
