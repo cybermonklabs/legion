@@ -125,7 +125,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 	ctx, limit := s.limitSettlement(parent)
 	defer limit.close()
 	settle := &settlement{settledRoom: settledRoom{service: s, room: room, generation: generation, started: time.Now(), parent: parent, limit: limit}}
-	s.settleSeams.beforeStart(room)
+	s.serviceSeams.runBeforeSettleStart(room)
 	state := s.lockState(room)
 	for retiring := state.retiring; retiring != nil; retiring = state.retiring {
 		s.unlockState(room, state)
@@ -202,14 +202,12 @@ func (st *settlement) run(ctx context.Context) (settleStep, settleOutcome) {
 	st.cursor = s.cursorOf(st.doc)
 	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(ctx, ledger)), st.cursor))
 	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
+	tx, err = s.hooks.nameSettlement(ctx, s.store.Pool, tx, err)
 	if err != nil {
 		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
 	defer st.noteHold()
 	defer tx.Rollback(ctx)
-	if err := s.hooks.nameSettlement(ctx, s.store.Pool, tx); err != nil {
-		return settleDone, st.stoppedShort(fmt.Errorf("name the settlement transaction: %w", err))
-	}
 	ledger.openQueue(tx)
 	st.tx = tx
 	owner, open, err := lockArtifactOwner(ctx, tx, room)

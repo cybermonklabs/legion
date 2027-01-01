@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "searchkit",
     srcs = [
-        "bridge_access_testhooks.go",
         "bridge_documents_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",
@@ -17,7 +16,6 @@ go_library(
         "related_terms.go",
         "search.go",
         "search_as_of.go",
-        "search_as_of_meaning.go",
         "search_as_of_words.go",
         "search_ask.go",
         "search_bm25.go",
@@ -92,7 +90,6 @@ go_library(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//semaphore",
     ],
 )

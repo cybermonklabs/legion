@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -327,9 +328,9 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{api.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{api.CheckInReminderViewForTest{}, "Text", plainUndrawn},
-	{api.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
+	{apicheckins.CheckInViewForTest{}, "Prompt", plainUndrawn},
+	{apicheckins.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
