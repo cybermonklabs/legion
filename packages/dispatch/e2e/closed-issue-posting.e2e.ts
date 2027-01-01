@@ -225,7 +225,11 @@ test("a margin comment on a closed issue's spec posts with its quote @phone", as
     await page.goto(`/issues/${issueKey}/spec`);
     await expect(documentEditor(page)).toContainText(spec);
     await selectEditorQuote(page, "brown");
-    await expect(actionBar(page).getByRole("button")).toHaveText(["Comment", "Define"]);
+    await expect(actionBar(page).getByRole("button")).toHaveText([
+      "Comment",
+      "Define",
+      "Quote reply q",
+    ]);
     await barAction(page, "Comment");
     const margin = composer(page);
     await expect(margin.locator("blockquote")).toHaveText("brown");
@@ -272,7 +276,11 @@ test("a margin comment on a spec whose issue closed while the page was open post
     await expect(documentEditor(page)).toHaveAttribute("contenteditable", "false");
 
     await selectEditorQuote(page, "lazy");
-    await expect(actionBar(page).getByRole("button")).toHaveText(["Comment", "Define"]);
+    await expect(actionBar(page).getByRole("button")).toHaveText([
+      "Comment",
+      "Define",
+      "Quote reply q",
+    ]);
     await barAction(page, "Comment");
     const margin = composer(page);
     await expect(margin.locator("blockquote")).toHaveText("lazy");

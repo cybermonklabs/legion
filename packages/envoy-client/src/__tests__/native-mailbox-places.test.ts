@@ -291,13 +291,16 @@ describe("rule 5: a place that no receipt has named yet is told apart from one t
       expect(isPlaceNew(confirmed(sendPlace(sent, lower), spot(0)))).toBe(false);
   });
 
-  test("it outlives the connection and a new reading, and ends with the mailbox", () => {
+  test("it outlives a new reading, and ends with the connection and with the mailbox", () => {
     const sent = sendPlace(handledTo(four(), 2), spot(2));
-    let state = cut(sent);
-    state = answer(ask(state), [copy(3, "m3")], 3).state;
-    state = confirmed(state, spot(1));
-    expect(place(state)).toEqual(spot(2));
-    expect(isPlaceNew(state)).toBe(false);
+    for (const [begin, isNew] of [
+      [reread, false],
+      [cut, true],
+    ] as const) {
+      const state = confirmed(answer(ask(begin(sent)), [copy(3, "m3")], 3).state, spot(1));
+      expect(place(state)).toEqual(spot(2));
+      expect(isPlaceNew(state)).toBe(isNew);
+    }
     let other = otherMailbox(sent, "m2");
     other = answer(ask(other), [copy(1, "n1")], 1, { store: "m2" }).state;
     expect(isPlaceNew(complete(other, "n1", true))).toBe(true);

@@ -805,13 +805,12 @@ export function IssuesTable({
           />
           {confirming === undefined ? null : (
             <ConfirmDialog
-              confirmLabel={confirming.confirmLabel}
-              key={confirming.title}
+              confirmLabel="Start next"
               onCancel={cancelConfirming}
               onConfirm={confirmQuestion}
-              title={confirming.title}
+              title="Start these next?"
             >
-              {confirming.body}
+              {`${confirming.count} issues move to the head of Legion's queue, one write each.`}
             </ConfirmDialog>
           )}
         </AllInContext.Provider>

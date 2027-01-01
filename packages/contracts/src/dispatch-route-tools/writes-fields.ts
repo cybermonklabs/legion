@@ -148,6 +148,10 @@ export const issueFieldWrites = ({
         priority: 1,
         before: "DSP-2",
       },
+      dryRunHelp:
+        "Validate the arguments and print them as JSON without updating the issue. " +
+        "If --label breaks a label limit, the dry run reads the issue, since the issue's own imported repository label is exempt. " +
+        "If it cannot read the issue, it refuses any other label over a limit, and passes with a warning if that exemption could cover the rest.",
       description:
         "Update at least one field on an issue. Change blockers with dispatch issue blocker add or dispatch issue blocker remove. " +
         "Legion's daemon records ordinary progress. To stop a local team and keep its plan tasks, a person or the proven project controller can move its issue to backlog. " +
@@ -257,9 +261,11 @@ export const issueFieldWrites = ({
           )
           .optional(),
         labels: z
-          .array(z.string({ min: 1, max: ISSUE_LABEL_MAX }), { max: MAX_ISSUE_LABELS })
+          .array(z.string({ min: 1 }))
           .describe(
-            `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. Use labels or labels_add, not both.`
+            `Replace the label set. Supply at most ${MAX_ISSUE_LABELS} labels, each up to ${ISSUE_LABEL_MAX} UTF-16 units. ` +
+              "The issue's own imported repository label is exempt from both limits when you send it back. " +
+              "Use labels or labels_add, not both."
           )
           .optional(),
         labels_add: z
@@ -389,7 +395,7 @@ export const issueFieldWrites = ({
         "Make an issue wait for the named issues. Concurrent writes to other links are preserved. " +
         "The result lists all blockers, the keys added, and the keys already present. " +
         `On BLOCKED_BY_INPUT, check for an invalid, hidden or self-reference. The write may not leave more than ${MAX_ISSUE_BLOCKERS} blockers that you can see. ` +
-        "On DEPENDENCY_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
+        "On ISSUE_CYCLE, choose links that do not make the issue wait on itself, and whose check reads at most 1,024 issue trees. " +
         "On ISSUE_CLOSED, reopen the issue first. A refusal leaves all links unchanged. " +
         "An older server without this command leaves all links unchanged and exits 1. " +
         "To replace a blocker, add the new one before running dispatch issue blocker remove. If the cap prevents the addition, keep the old link.",
