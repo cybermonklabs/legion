@@ -197,8 +197,10 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if err != nil {
 		return notify.Published{}, err
 	}
-	if err := r.heldBack(ctx, topic, key); err != nil {
-		return notify.Published{}, err
+	if row.FirstPublish == nil || row.FirstPublish.TaskNoticeTarget.Session == "" {
+		if err := r.heldBack(ctx, topic, key); err != nil {
+			return notify.Published{}, err
+		}
 	}
 	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{
 		Message: message, DedupeKey: key, Launch: launch, TaskNoticeTarget: target,
@@ -2777,10 +2779,13 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			if _, _, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check); err != nil {
 				return err
 			}
-			_, err := r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first, json.RawMessage(first.Payload), false, nil)
+			_, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+target.Role, first.Message,
+				json.RawMessage(first.Payload), false, nil, first.Launch, target, nil)
+			if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused) {
+				return wait.Routine(wait.Errorf("the CI notice for %s waits to choose a recipient after %s refused it: %w", row.Issue, target.Session, err))
+			}
 			if err != nil {
-				// The listener can refuse this retry before it looks up the earlier send's key.
-				return fmt.Errorf("retry CI notice to %s: %v", target.Session, err)
+				return fmt.Errorf("retry CI notice to %s: %w", target.Session, err)
 			}
 			if target.Attempt == "" {
 				return nil
@@ -2806,13 +2811,27 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			selected = &choice
 		}
 	}
+	var target record.TaskNoticeTarget
+	if chooseRecipient && launch.Session == "" {
+		holder, err := r.notices.RoleHolder(ctx, payload.Role)
+		if err != nil {
+			return err
+		}
+		if holder.State == notify.StateUnresponsive {
+			return wait.Errorf("%s's role message for %s waits for its unresponsive holder: %w", row.Issue, payload.Role, notify.ErrHolderUnresponsive)
+		}
+		if holder.Session == "" || holder.State != notify.StateLive || holder.Gone {
+			return wait.Routine(wait.Errorf("%s's role message for %s waits for its holder: %w", row.Issue, payload.Role, notify.ErrNoHolder))
+		}
+		target = record.TaskNoticeTarget{Session: holder.Session, Role: payload.Role}
+	}
 	var heldBy int64
 	var recipientRole claim.Role
 	if r.supervisor != nil {
 		var older bool
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, check, row.ID, launch.Session)
+			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, check, row.ID, cmp.Or(launch.Session, target.Session))
 			return err
 		}); err != nil {
 			return err
@@ -2839,7 +2858,6 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 		}
 	}
-	var target record.TaskNoticeTarget
 	if launch.Session != "" {
 		target = record.TaskNoticeTarget{
 			TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID,
@@ -2854,18 +2872,6 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 				return finishTaskNotice(row, target)
 			}
 		}
-	} else if chooseRecipient {
-		holder, err := r.notices.RoleHolder(ctx, payload.Role)
-		if err != nil {
-			return err
-		}
-		if holder.State == notify.StateUnresponsive {
-			return wait.Errorf("%s's role message for %s waits for its unresponsive holder: %w", row.Issue, payload.Role, notify.ErrHolderUnresponsive)
-		}
-		if holder.Session == "" || holder.State != notify.StateLive || holder.Gone {
-			return wait.Routine(wait.Errorf("%s's role message for %s waits for its holder: %w", row.Issue, payload.Role, notify.ErrNoHolder))
-		}
-		target = record.TaskNoticeTarget{Session: holder.Session, Role: payload.Role}
 	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
 		false, []claim.Role{recipientRole}, launch.Launch, target, selected)
@@ -3054,7 +3060,11 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 		if row.FirstPublish != nil || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
 			return role, launch, nil
 		}
-		_, launch, err = selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
+		var fallback claim.Role
+		fallback, launch, err = selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
+		if err == nil && launch.Attempt == "" {
+			role, err = r.taskCheckFailureRoleDelivery(ctx, row.Issue, fallback)
+		}
 	case !legacy && taskCheckAttemptCurrent(snapshot, check):
 		launch, _, err = store.LatestTaskLaunch(ctx, r.pool, row.Issue, check.Task, check.Attempt)
 		if launch.Attempt == "" && err == nil {

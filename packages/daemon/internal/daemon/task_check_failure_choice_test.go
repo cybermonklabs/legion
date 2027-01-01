@@ -29,6 +29,7 @@ import (
 
 type ciFailureChoiceCase struct {
 	vacant, genericOnly, lost, storeFault, olderDispatch, oldPublish bool
+	cancelTester, crash, gone                                        bool
 }
 
 func TestACIFailureChoosesTheNamedCheckerBeforeItsFirstSend(t *testing.T) {
@@ -40,6 +41,19 @@ func TestACIFailureWithoutANamedCheckerReachesTheGenericHolder(t *testing.T) {
 	t.Run("live holder", func(t *testing.T) { testCIFailureChoice(t, ciFailureChoiceCase{genericOnly: true}) })
 	t.Run("holder arrives later", func(t *testing.T) {
 		testCIFailureChoice(t, ciFailureChoiceCase{vacant: true, genericOnly: true})
+	})
+}
+
+func TestACIFailureChoosesTheArchitectWhenItsTesterIsCancelled(t *testing.T) {
+	testCIFailureChoice(t, ciFailureChoiceCase{cancelTester: true})
+}
+
+func TestACIFailureRecoversAfterACrashBeforeTheFirstRequest(t *testing.T) {
+	t.Run("original holder stays", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{crash: true})
+	})
+	t.Run("replacement holds the role", func(t *testing.T) {
+		testCIFailureChoice(t, ciFailureChoiceCase{crash: true, gone: true})
 	})
 }
 
@@ -212,6 +226,99 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		replacement = sessions.startController("replacement-checker-"+randomSuffix(t), true)
 		register(replacement, generic)
 	}
+	if tc.cancelTester {
+		board.snapshot.Tasks[0].Cancelled = true
+		architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		register(namedSession, architect)
+		runner.reportSender = func(ctx context.Context, message notify.Message) error {
+			var original, picked string
+			if err := st.Pool().QueryRow(ctx, `select payload->>'role', first_publish->'task_notice_target'->>'role'
+				from outbox where id = $1`, rowID).Scan(&original, &picked); err != nil {
+				return err
+			}
+			t.Logf("queued role=%s, selected role=%s", original, picked)
+			if original != string(generic) || message.Target == namedSession.session && picked != string(architect) {
+				return fmt.Errorf("stored queued role=%q, selected role=%q", original, picked)
+			}
+			return publisher.Send(ctx, message)
+		}
+		row := claimedRow(t, runner, rowID)
+		runner.settle(ctx, row, runner.execute(ctx, row))
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession, namedSession}, []int{0, 1})
+		return
+	}
+	if tc.crash {
+		crashed := errors.New("daemon stopped after saving the recipient and before making the request")
+		var savedKey string
+		runner.reportSender = func(ctx context.Context, message notify.Message) error {
+			var pinned, key string
+			if err := st.Pool().QueryRow(ctx, `select first_publish->'task_notice_target'->>'session',
+				first_publish->>'dedupe_key' from outbox where id = $1`, rowID).Scan(&pinned, &key); err != nil {
+				return err
+			}
+			if pinned != genericSession.session || key == "" || message.Target != pinned || message.IdempotencyKey != key {
+				return fmt.Errorf("before request: stored session=%q stored key=%q message=%+v", pinned, key, message)
+			}
+			savedKey = key
+			return crashed
+		}
+		row := claimedRow(t, runner, rowID)
+		if answer := runner.execute(ctx, row); !errors.Is(answer, crashed) {
+			t.Fatalf("first execution did not stop before the request: %v", answer)
+		}
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{0})
+		recipient := genericSession
+		if tc.gone {
+			releaseCIFailureClaim(t, sessions, genericSession)
+			genericSession.end()
+			deleted, err := publisher.DeleteSession(ctx, genericSession.session, notify.DeleteConditions{NotRegisteredAfter: time.Now()})
+			if err != nil || !deleted.Deleted {
+				t.Fatalf("remove the departed receiver's registration: %+v, %v", deleted, err)
+			}
+			recipient = sessions.startController("replacement-checker-"+randomSuffix(t), true)
+			register(recipient, generic)
+		}
+		now = now.Add(time.Hour)
+		after := &outbox{pool: st.Pool(), records: runner.records, supervisor: r.sup, dispatch: board, project: r.project,
+			dispatchProject: "LEGION", notices: publisher, log: quietLogger(), now: runner.now,
+			reportSender: func(ctx context.Context, message notify.Message) error {
+				if message.IdempotencyKey != savedKey {
+					return fmt.Errorf("retry changed the message key to %q from %q", message.IdempotencyKey, savedKey)
+				}
+				return publisher.Send(ctx, message)
+			}}
+		following := "A later message for the same role."
+		enqueueOutbox(t, st.Pool(), runner.records, mustOutboxRow(t, issue, record.RoleMessage{Role: string(generic), Body: following}, now))
+		var followingID int64
+		if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and payload->>'body' = $2`, issue, following).Scan(&followingID); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			row = claimedRow(t, after, rowID)
+			answer := after.execute(ctx, row)
+			after.settle(ctx, row, answer)
+			t.Logf("retry of the saved CI notice: %v", answer)
+			if _, pending := outboxRowOf(t, st.Pool(), rowID); !pending {
+				break
+			}
+			now = now.Add(time.Hour)
+		}
+		row = claimedRow(t, after, followingID)
+		answer := after.execute(ctx, row)
+		after.settle(ctx, row, answer)
+		t.Logf("delivery of the later message: %v", answer)
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{recipient}, []int{1})
+		assertCIFailureChoiceReceipts(t, publisher, following, []*idleRigController{recipient}, []int{1})
+		for _, id := range []int64{rowID, followingID} {
+			if _, pending := outboxRowOf(t, st.Pool(), id); pending {
+				t.Errorf("outbox row %d remained pending", id)
+			}
+		}
+		return
+	}
 	if tc.genericOnly {
 		if tc.vacant {
 			var unattempted bool
@@ -233,6 +340,10 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		}
 		return
 	}
+	if tc.olderDispatch {
+		definition.Role = string(claim.RoleImplementer)
+		board.snapshot.Plan.Tasks[0], board.snapshot.Tasks[0].Role = definition, definition.Role
+	}
 	take, err := st.ReserveTaskTake(ctx, issue, task, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +352,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: named, Project: r.project,
-		Issue: issue, Tree: issue, Role: claim.RoleTester, State: supervise.StateQueued})
+		Issue: issue, Tree: issue, Role: claim.Role(definition.Role), State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +391,8 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	if tc.storeFault {
 		briefSnapshot.Checks = nil
 	}
-	brief, err := renderTaskLaunchBrief(briefSnapshot, attempt, launch, report.Confirmation{Placement: placement}, taskTextOptions{})
+	brief, err := renderTaskLaunchBrief(briefSnapshot, attempt, launch, report.Confirmation{Placement: placement},
+		taskTextOptions{TaskByCommand: tc.olderDispatch})
 	if err != nil {
 		t.Fatal(err)
 	}
