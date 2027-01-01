@@ -8,13 +8,14 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/results",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: fmt.Sprintf("Record one result of one check: {check, role?, verdict, commit, surface?, run?, observed?, negative_control?, failed?, skipped?, excluded?, screenshots?, request_id?, ran?}. {key} is the issue the result is recorded on; check names a check block of its Verification document or of one of its ancestors', by block id or, when a block id is not unique in that set, by its canonical reference (409 CHECK_AMBIGUOUS); any other id is 400 UNKNOWN_CHECK. "+
 		"For a check with a named CI job, Dispatch takes an agent's result at the tested repository and commit, a current or former pull request head of the issue, whatever its CI record of that commit holds. The result decides the check at that commit only where the settled record shows that the job had no runs or only skipped runs there. Where a counted run of the job ended there, Dispatch keeps the result with that run, and the run decides the check. While the job's run is pending, or while the record is missing, unsettled or unreadable, the result is kept and decides nothing. "+
 		checkkit.WholeCIJobAbsentText+
@@ -134,7 +135,7 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).recordCheckResult(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/results"),
-	WriteClass: core.ScopeProjectForAPI,
+	WriteClass: routing.ScopeProject,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: checkResultRecorded{}, Request: checkkit.CheckResultInput{},
 	},

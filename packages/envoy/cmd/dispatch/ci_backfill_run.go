@@ -271,9 +271,10 @@ func (r *ciBackfillRun) sent(seq uint64, epoch int64) error {
 	return nil
 }
 
-func answered404(err error) bool {
+func answeredNotFound(err error) bool {
 	status, answered := errors.AsType[*githubapp.StatusError](err)
-	return errors.Is(err, githubapp.ErrNoInstallation) || answered && status.Status == http.StatusNotFound
+	return errors.Is(err, githubapp.ErrNoInstallation) || answered && (status.Status == http.StatusNotFound ||
+		status.Status == http.StatusUnprocessableEntity && strings.HasPrefix(status.Message(), "No commit found for SHA"))
 }
 
 func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) error {
@@ -300,8 +301,8 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	cold := activation > 0 && !r.statusesOnly
 	var components []string
 	fail := func(what string, err error) backfillRead {
-		if answered404(err) {
-			fmt.Fprintf(r.out, "ci-backfill: GitHub answers 404: %s %s: %s: %v\n", h.repo, h.sha, what, err)
+		if answeredNotFound(err) {
+			fmt.Fprintf(r.out, "ci-backfill: GitHub answers not found: %s %s: %s: %v\n", h.repo, h.sha, what, err)
 			return read
 		}
 		fmt.Fprintf(r.err, "ci-backfill: %s %s: %s: %v\n", h.repo, h.sha, what, err)

@@ -146,7 +146,7 @@ func TestACarryOfACheckATestDeclaresIsRefused(t *testing.T) {
 			for _, path := range []string{carryWritePath, "/api/v2/issues/" + apitest.CarryIssue + "/result-carries"} {
 				for _, suffix := range []string{"/dry-run", ""} {
 					res := apitest.BearerRequest(t, r.Handler, http.MethodPost, path+suffix, carryBody(apitest.FormerA, apitest.FormerB))
-					requireCarryRefusal(t, res, http.StatusConflict, "CHECK_DECLARED_BY_TEST", "k1", declaringTest)
+					apitest.RequireRefused(t, res, http.StatusConflict, "CHECK_DECLARED_BY_TEST", "k1", declaringTest)
 					r.RequireNoCarryWrite(t)
 				}
 			}

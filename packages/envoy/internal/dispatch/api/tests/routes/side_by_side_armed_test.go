@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -23,15 +22,7 @@ func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 	callerHookedDocuments(t, served, &deps, database)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "spec.md", "content": "A spec.\n",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create document: status=%d body=%s", created.Code, created.Body.String())
-	}
-	spec := apitest.DecodeBody[struct {
-		Artifact model.Artifact `json:"artifact"`
-	}](t, created).Artifact.ID
+	spec := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec.\n").Artifact.ID
 	armed := callerPauses(spec)
 	if len(armed) != 4 || !strings.HasSuffix(armed[0], "/_test/live-write-pauses/after-commit") {
 		t.Fatalf("the pauses a reads world arms are %q, want its four, first the live write's after its commit", armed)

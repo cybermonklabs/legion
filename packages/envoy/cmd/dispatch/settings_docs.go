@@ -15,11 +15,21 @@ var _ = declareSettingGroup(settingGroup{
 				"connections and connections reserved by pending sockets. One more document socket opens and closes at " +
 				"once with 4503 `DOC_BUSY`: the page says that Dispatch is busy, and connects by itself once a " +
 				"connection leaves. A page over the limit on the memory of open documents gets the same answer. " +
-				fmt.Sprintf("No Dispatch setting changes that limit: it is 1/%d of the process's memory limit, or %g GiB where no memory limit is known. ",
-					docs.OpenDocumentsShare, docs.OpenDocumentsUnknownMemory/float64(1<<30)) +
-				"At startup, `dispatch: document rooms' limits` logs `open_documents_limit_bytes`, `max_doc_connections` " +
+				"`DISPATCH_OPEN_DOCUMENTS_LIMIT` sets that limit. " +
+				"At startup, `dispatch: document rooms' limits` logs `open_documents_limit_bytes`, whether that setting " +
+				"gave it, what a document is charged before and after its load, `max_doc_connections` " +
 				"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
 				fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
 					docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
+		{Name: "DISPATCH_OPEN_DOCUMENTS_LIMIT", Required: "no", Integer: positiveInteger,
+			Default: fmt.Sprintf("1/%d of the process's memory limit, or `%d` (%g GiB) where no memory limit is known",
+				docs.OpenDocumentsShare, docs.OpenDocumentsUnknownMemory, docs.OpenDocumentsUnknownMemory/float64(1<<30)),
+			Description: "Bytes of memory that one process's open documents may be charged. A positive integer. " +
+				"Dispatch charges a document for the memory it holds, so leave this unset unless pages are refused " +
+				"as busy while the process has memory to spare. Keep it well under the process's memory limit: before " +
+				"a collection, the heap can grow to twice what the documents hold. At the limit, the process closes open " +
+				"documents that nothing uses. A page that opens another document then gets 4503 `DOC_BUSY` until there " +
+				"is space. An agent's write, a save and a page that joins an open document are never refused. `/debug/vars` " +
+				"shows `charged_bytes` and `limit_bytes` under `dispatch_rooms`."},
 	},
 })

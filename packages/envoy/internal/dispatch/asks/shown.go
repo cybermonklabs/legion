@@ -184,8 +184,8 @@ type Answer struct {
 	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
 	// and for the other cases.
 	Viewer *model.Viewer
-	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
-	// read. Every other case fails on such an ask.
+	// Undecoded are the asks that OpenQuestions and OpenInDocument leave out, since a stored value of
+	// each cannot be read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
 
 	ids     []string
@@ -283,9 +283,10 @@ func OfDocument(id, state string, page *Page) Case {
 	}}
 }
 
-// OpenInDocument reads the open asks on an issue whose blocks a document holds.
+// OpenInDocument reads the open asks on an issue whose blocks a document holds. It leaves out an ask
+// with a stored value that cannot be read, and names it in Undecoded.
 func OpenInDocument(key, document string) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
+	return Case{hangs: reworded, lenient: true, write: func(s *statement) {
 		s.where(`a.issue_key = ` + s.arg(key))
 		s.inState(rows.StateOpen)
 		s.where(`a.block_artifact_id = ` + s.arg(document) + `::uuid`)

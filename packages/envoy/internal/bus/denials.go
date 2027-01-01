@@ -65,6 +65,12 @@ func RefusedPublishSubject(err error) (string, bool) {
 	return subject, true
 }
 
+// RefusedSubscriptionSubject returns the subject of the subscription that the NATS server refuses with err.
+func RefusedSubscriptionSubject(err error) (string, bool) {
+	refusal, refused := readSubscriptionRefusal(err)
+	return refusal.subject, refused
+}
+
 const publishDenialRetention = time.Minute
 
 const publishDenialDepth = 256

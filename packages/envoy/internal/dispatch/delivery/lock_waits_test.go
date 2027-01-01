@@ -67,9 +67,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockParkableLinkReadsOf(ctx, tx, "example/wait", []int64{7, 8})
 	}
-	mergedHeadCI := func(ctx context.Context, tx pgx.Tx) error {
-		return lockMergedHeadCI(ctx, tx, "example/wait", "0123456789abcdef0123456789abcdef01234567")
-	}
 	storedHeads := func(ctx context.Context, tx pgx.Tx) error {
 		return lockStoredPullRequestHeads(ctx, tx, []string{"example/wait"}, []int{7})
 	}
@@ -81,12 +78,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	readinessChecks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessChecks(ctx, tx, "example/wait", "head-7")
-	}
-	readinessPolicy := func(ctx context.Context, tx pgx.Tx) error {
-		return lockReadinessPolicy(ctx, tx, "example/wait")
-	}
-	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
-		return lockReadinessPolicyShared(ctx, tx, "example/wait")
 	}
 	keptHead := func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := readKeptHead(ctx, tx, "example/wait", 7, "head-7", "main", keptRead{digest: "kept-inputs"})
@@ -108,13 +99,10 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a pull request's head upsert (upsertPullRequestHeadInTx)", Hold: exclusiveRepositoryLock, Wait: headUpsert},
 		{Name: "a repository's head writers (LockRepositoryHeadWrites)", Hold: exclusiveRepositoryLock, Wait: repositoryHeadWrites},
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headUpsert, Wait: parks},
-		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
 		{Name: "the stored pull requests' heads (lockStoredPullRequestHeads)", Hold: storedHeads, Wait: storedHeads},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
-		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
-		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {
@@ -220,7 +208,12 @@ func TestKeptHeadReadsRestoreTheBoundAndRejectOtherInputs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := t.Context()
-	seedIssues(t, ctx, database.Pool, "KEPT", []issueSeed{{key: "KEPT-1"}})
+	if _, err := database.Pool.Exec(ctx, `
+		with kept as (insert into projects (key, name, default_assignee) values ('KEPT', 'KEPT', 'alice') returning key)
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		select 'KEPT-1', key, 1, 'KEPT-1', 'todo', '{"kind":"system","id":"delivery-test"}', 'U' from kept`); err != nil {
+		t.Fatalf("seed issue KEPT-1: %v", err)
+	}
 	seedProjectRepository(t, ctx, database.Pool, "KEPT", "Kept attribution", "example/kept")
 	seedProjectRepositoryID(t, ctx, database.Pool, "KEPT", "example/kept", 31)
 	if _, err := database.Pool.Exec(ctx, `

@@ -55,8 +55,8 @@ var ServerMultipartArtifactUploadForTest = func(s *server, r *http.Request) (doc
 
 var ServerReadForForTest = func(s *server, w apihttp.ResponseWriter) func() { return requestkit.Of(s.Server).ReadFor(w) }
 
-var ServerReadHeldRequestKeyForTest = func(s *server, ctx apicontext.Context, login string, key string) (apicore.HeldRequestKey, bool, error) {
-	return usecases.Of(s.Server).ReadHeldRequestKey(ctx, login, key)
+var ServerReadHeldRequestKeyReleasingRefusalForTest = func(s *server, ctx apicontext.Context, login, key, method, path string, releasesRefusals bool) (apicore.HeldRequestKey, bool, error) {
+	return usecases.Of(s.Server).ReadHeldRequestKeyReleasingRefusal(ctx, login, key, method, path, releasesRefusals)
 }
 
 var ServerResolveSuggestionProjectForTest = func(s *server, ctx context.Context, source searchkit.SuggestionSource) (string, error) {

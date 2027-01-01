@@ -118,7 +118,7 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 			}
 
 			publisher := &recordingPublisher{}
-			sendChains(context.Background(), Deps{}, nil, uuid.Nil, publisher, chains, func(string) {})
+			sendChains(context.Background(), Deps{}, nil, uuid.Nil, publisher, chains, func([]string) {})
 			if got := topicsOf(publisher.all()); !slices.Equal(got, []string{topic}) || later.sends[0].state != reached {
 				t.Fatalf("the batch published %v and left the later event's topic send in state %d, want %s published", got, later.sends[0].state, topic)
 			}
