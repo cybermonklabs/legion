@@ -617,6 +617,13 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		"this row holds three leased passes inside their leases at once while the other process tries for each lease")
 	waitOutABucketBoundary(t, time.Hour)
 	fake := startGitHubFake(t)
+	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
+		t.Fatalf("create the project of the document the reference-excerpt pass walks: %v", err)
+	}
+	if _, err := pair.database.Pool.Exec(context.Background(), `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('LEASE', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatalf("create the document the reference-excerpt pass walks: %v", err)
+	}
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
