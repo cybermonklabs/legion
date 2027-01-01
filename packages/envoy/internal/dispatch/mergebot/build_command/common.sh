@@ -43,6 +43,10 @@ mb_check_checkout() {
 	[[ $commit == "$MB_COMMIT" && -z $dirty ]] ||
 		{ echo "merge-bot: the checkout does not match the tree of $MB_COMMIT" >&2; exit 2; }
 }
+
+# bazel starts Bazel's server with the heap that main's CI gives the full CI graph: the 1 GiB heap
+# of the workspace's .bazelrc runs out of memory in the plan's cquery.
+bazel() { command bazel --host_jvm_args=-Xmx4g "$@"; }
 mb_check_checkout
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=("${options[@]}")

@@ -5,6 +5,9 @@ body: >-
   is set. The default `arm_platform` is now `@rules_go//go/toolchain:linux_arm64`. The old defaults,
   rules_go's `go/platform` labels, are config settings, which Bazel refuses as a platform, so every
   plan Job failed at its first query.
+  Each Bazel command of a plan or part Job now starts Bazel's server with a 4 GiB heap, the heap
+  main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan
+  Job's query ran out of memory on the repository.
 time: 2027-01-01T00:26:30Z
 custom:
   Issue: INFRA-7964
