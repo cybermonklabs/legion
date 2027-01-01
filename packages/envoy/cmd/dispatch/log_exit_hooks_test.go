@@ -92,7 +92,7 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), natsURL, heldLinesCommand())
 			p.waitHealthy(t)
 			eventID := settleRoleRoute(t, p, database)
-			answered, release := holdRename(t, p, database)
+			_, answered, release := holdRename(t, p, database)
 			signalled := p.Terminate(t)
 			testwait.Quiet(t, "Dispatch's exit", p.Exited, time.Until(signalled.Add(heldStopTakes)),
 				"the ordered stop waits for the rename, which only the release of the lock below ends")
@@ -224,7 +224,7 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			database := storetest.Open(t)
 			p, stderr := startDispatchWithHeldStandardError(t, databaseURLOf(t, database), "", row.command)
 			p.waitHealthy(t)
-			answered, release := holdRename(t, p, database)
+			_, answered, release := holdRename(t, p, database)
 			if err := p.Cmd.Process.Signal(syscall.SIGUSR2); err != nil {
 				t.Fatalf("send Dispatch SIGUSR2: %v", err)
 			}
@@ -318,18 +318,26 @@ type renameAnswer struct {
 	err    error
 }
 
-func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (<-chan renameAnswer, func()) {
+const renamedWhileTheStopWaits = "Renamed while the stop waits"
+
+func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (key string, answered <-chan renameAnswer, release func()) {
 	t.Helper()
 	key, artifactID := p.createIssue(t)
 	waitForSettlementOwed(t, database, artifactID, false)
+	answered, release = holdRenameOf(t, p, database, key, renamedWhileTheStopWaits)
+	return key, answered, release
+}
+
+func holdRenameOf(t *testing.T, p *dispatchProcess, database *store.Store, key, title string) (answered <-chan renameAnswer, release func()) {
+	t.Helper()
 	holder := lockIssue(t, database, key)
-	answered := make(chan renameAnswer, 1)
+	answers := make(chan renameAnswer, 1)
 	go func() {
-		status, err := p.renameIssue(key, "Renamed while the stop waits")
-		answered <- renameAnswer{status, err}
+		status, err := p.renameIssue(key, title)
+		answers <- renameAnswer{status, err}
 	}()
 	waitForRenameBehind(t, database, holder)
-	return answered, func() {
+	return answers, func() {
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("release the issue lock: %v", err)
 		}
