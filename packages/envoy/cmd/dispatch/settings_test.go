@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,6 +77,19 @@ func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 			gotJSON, _ := json.Marshal(entry)
 			wantJSON, _ := json.Marshal(want)
 			t.Errorf("settings[%d]: got %s, want %s", index, gotJSON, wantJSON)
+		}
+	}
+}
+
+// TestSettingsRequiredReadsYesNoOrWhen holds each row's Required text to the form
+// REQUIRED in docs/site/generators/lib/reference.ts accepts: the docs site's build
+// refuses any other text, so a row outside it fails //docs/site:build.
+func TestSettingsRequiredReadsYesNoOrWhen(t *testing.T) {
+	t.Parallel()
+	form := regexp.MustCompile(`^(yes|no|when .+)$`)
+	for _, row := range settings() {
+		if !form.MatchString(row.Required) {
+			t.Errorf("setting %s has required %q, which docs/site/generators/lib/reference.ts refuses: want yes, no or when ...", row.Name, row.Required)
 		}
 	}
 }
