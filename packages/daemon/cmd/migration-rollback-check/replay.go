@@ -1285,6 +1285,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 	slices.Sort(names)
 	var withClone, withoutClone int
 	covered := map[string]bool{}
+	var uncovered []string
 	for _, name := range names {
 		old, next := baseline.cases[name], migrated.cases[name]
 		switch {
@@ -1312,6 +1313,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 				problems = append(problems, fmt.Errorf("%s failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", name, untouched, candidate))
 			case len(old.unplaced)+len(next.unplaced) == 0:
 				fmt.Fprintf(out, "%s not covered: fails on the untouched %s schema\n%s\n", name, release, candidate)
+				uncovered = append(uncovered, name)
 			}
 		case old.result == "pass" && next.result == "pass" && next.clone:
 			covered[next.pkg] = true
@@ -1331,6 +1333,7 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 				problems = append(problems, fmt.Errorf("%s package failure changed after the candidate migrations\nuntouched: %s\nmigrated: %s", pkg, untouched, candidate))
 			case len(next.lines) > 0:
 				fmt.Fprintf(out, "%s package not covered: fails on the untouched %s schema\n%s\n", pkg, release, candidate)
+				uncovered = append(uncovered, pkg+" package")
 			}
 		}
 		if err := compareReplayRecords(out, pkg, baseline, migrated); err != nil {
@@ -1340,5 +1343,21 @@ func compareReplay(out io.Writer, release string, baseline, migrated replaySuite
 			problems = append(problems, fmt.Errorf("%s had no passing test against a candidate-migrated database", pkg))
 		}
 	}
+	reportUncovered(out, uncovered)
 	return errors.Join(problems...)
+}
+
+// reportUncovered ends the replay's output with how many previous tests and package outputs it
+// leaves out because each fails the same way on both schemas, and their names. Each also has its
+// own line in the long output above; this line holds them all, even when there are none. On GitHub
+// Actions the same words are a warning annotation of the run.
+func reportUncovered(out io.Writer, names []string) {
+	line := fmt.Sprintf("%d previous daemon tests or package outputs fail the same way on both schemas, so the replay does not cover them", len(names))
+	if len(names) > 0 {
+		line += ": " + strings.Join(names, ", ")
+	}
+	fmt.Fprintln(out, line)
+	if len(names) > 0 && os.Getenv("GITHUB_ACTIONS") == "true" {
+		fmt.Fprintf(out, "::warning title=Daemon rollback replay::%s\n", strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(line))
+	}
 }
