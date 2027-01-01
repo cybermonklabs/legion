@@ -25,13 +25,6 @@ var requestTimeout = 2 * time.Minute
 
 var requestClock = clock.Real()
 
-type liveStandIns struct {
-	client  *apiClient
-	command commandRunner
-}
-
-type liveStandInsKey struct{}
-
 type result struct {
 	failures, unknown, summary []string
 	decisiveFailure            bool
@@ -109,6 +102,13 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runWith(ctx, args, stdout, stderr, nil, nil)
+}
+
+// runWith is run with a test's stand-ins for a live run: client replaces the API client that the
+// flags and the environment give, and runner replaces the command runner. A nil one keeps the
+// default.
+func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, client *apiClient, runner commandRunner) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
@@ -230,9 +230,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	} else {
 		live, stop := context.WithCancelCause(ctx)
 		defer stop(nil)
-		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN"), rateLimits: &rateLimits{stop: stop}}
-		if standIns, ok := ctx.Value(liveStandInsKey{}).(liveStandIns); ok {
-			client, o.command = standIns.client, standIns.command
+		if client == nil {
+			client = &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN"), rateLimits: &rateLimits{stop: stop}}
+		}
+		if runner != nil {
+			o.command = runner
 		}
 		if err := command.collect(live, client, o, data); err != nil {
 			collection.ReadError = err.Error()
