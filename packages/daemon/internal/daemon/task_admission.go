@@ -33,7 +33,7 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if err := w.reconcileTaskAdmission(ctx, listed, true); err != nil {
 		return err
 	}
-	return w.readRankOrder(ctx)
+	return nil
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
