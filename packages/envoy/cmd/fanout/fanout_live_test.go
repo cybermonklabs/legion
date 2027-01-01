@@ -41,6 +41,7 @@ func TestEveryCounterStandsAtZeroBeforeItsFirstEvent(t *testing.T) {
 		`envoy_fanout_openings_refused_total{login="fanout-answer",reason="no_end"}`,
 		`envoy_fanout_hub_refused{login="fanout"}`,
 		`envoy_fanout_slice_untaken{partition="0"}`,
+		`envoy_fanout_partition_faults_total{partition="7",fault="place_lost"}`,
 	} {
 		if value := p.counted(series); value != 0 {
 			t.Errorf("%s stands at %v before its first event, want 0", series, value)

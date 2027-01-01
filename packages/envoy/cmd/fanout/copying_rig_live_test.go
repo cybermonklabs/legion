@@ -148,7 +148,7 @@ func newCopying(t *testing.T, sets int) *copying {
 	recordsConn := testnats.Connect(t, mailboxes.URLs()[0], nats.ReconnectBufSize(-1))
 	t.Cleanup(recordsConn.Close)
 	var err error
-	if c.records, err = stores.New(recordsConn, stores.NewPlaces(), stores.List, new(bus.LeaderAsks)); err != nil {
+	if c.records, err = stores.New(stores.Conns{Log: recordsConn, Native: recordsConn}, stores.NewPlaces(), stores.SignIn, new(bus.LeaderAsks)); err != nil {
 		t.Fatal(err)
 	}
 	c.log.createPrivateProjects(t)

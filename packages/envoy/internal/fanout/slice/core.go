@@ -106,7 +106,7 @@ type core struct {
 
 func newCore(r *Runner) *core {
 	c := &core{
-		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow, room: make(chan uint64, 1),
+		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), untold: make(map[*session]bool), clock: clockNow,
 		quiet: readLane{limit: r.cfg.QuietReads}, reading: readLane{limit: r.cfg.RowWrites}, mailRoom: make(chan struct{}, r.cfg.Window),
 	}
 	c.wakes = newWakes(c, r.d.Wakes)
@@ -414,6 +414,7 @@ func (c *core) message(m route.Message) error {
 		return err
 	}
 	c.applied = m.Seq
+	c.r.count.noBorder.Store(int64(c.route.Counts().NoBorder))
 	work := c.front.add(m.Seq, m.StoredAt, 1)
 	work.m = &m
 	if onList {

@@ -10,7 +10,8 @@ The shell itself reads no message of the log and writes no copy, row or place.
 `Service` knows a slice only as the interface `Slice`, and no other package of fan-out imports the shell.
 `Copying(values)` is the `take` of the real program: it makes each slice from `internal/fanout/slice` and the old-log pass beside it.
 It alone knows whether the log and the mailboxes stand on the same servers.
-`topology.ServersOf` says on which servers a store stands, and there is no second table.
+`topology.ServersOf` says on which servers a store stands, the presences, the session records and Legion's agents included, and there is no second table.
+The series of the slices come from `internal/fanout/metrics`, one `Values` for the process, and nothing here decides by them.
 
 ## The checks of a new connection
 
@@ -57,6 +58,16 @@ After `state.ErrOwnerNumberLowered` the process gives the claim up instead.
 A copy goes out only while the process owns the slice of its session.
 `Settle` ends the reads of the slice and waits for its open answers, and `StorePlace` stores both places in one write.
 Where the rules of the place forbid that write, the older place stays, and the next owner reads more.
+
+## Wakes
+
+A slice wakes a session that has unread copies and runs nowhere, and `Copying` gives it what it has to know for that.
+
+- Who runs: the presences, as `internal/fanout/notice` judges them.
+- What is read: the session's record and its copied list, as `internal/fanout/records` reads them.
+- Where the wake goes: the session's project in Legion's list of agents, and the list of private projects that the process holds in memory. Where that list is unread, partial or older than 60 seconds, the wake waits for its next try.
+
+All of them go over the present connections at each call, as the slice's other handles do.
 
 ## Tests
 

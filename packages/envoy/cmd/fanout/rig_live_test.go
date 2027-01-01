@@ -347,7 +347,11 @@ func (p *program) ready() bool {
 func (p *program) counted(series string) float64 {
 	recorder := httptest.NewRecorder()
 	p.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	for line := range strings.Lines(recorder.Body.String()) {
+	return servedValue(recorder.Body.String(), series)
+}
+
+func servedValue(answer, series string) float64 {
+	for line := range strings.Lines(answer) {
 		if rest, ok := strings.CutPrefix(line, series+" "); ok {
 			value, err := strconv.ParseFloat(strings.TrimSpace(rest), 64)
 			if err == nil {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/signkey"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -42,22 +43,26 @@ func (n note) String() string {
 	return fmt.Sprintf("%s: number %d, %s, stored %s, store %s", n.key, n.sign.Seq, id, time.UnixMilli(int64(n.sign.StoredAt)).UTC().Format(time.RFC3339Nano), n.sign.Store)
 }
 
+func (n note) stream() string {
+	if n.store == signkey.Mailboxes {
+		return native.MailboxStream
+	}
+	return bus.Stream
+}
+
 func (n note) isShownBy(server string) bool {
 	return n.answers[server] == signkey.Right || n.answers[server] == signkey.EndedByAge
+}
+
+// at gives those of servers that showed answer.
+func (n note) at(answer signkey.Answer, servers []string) []string {
+	return slices.DeleteFunc(slices.Clone(servers), func(server string) bool { return n.answers[server] != answer })
 }
 
 // stays says why n must stay, and is empty for a note that each of servers proves in the same way.
 // lacking are the keys of the entries of topology.LackingServers that count for these servers.
 func (n note) stays(servers, lacking []string) string {
-	var wrong, unknown []string
-	for _, server := range servers {
-		switch n.answers[server] {
-		case signkey.Wrong:
-			wrong = append(wrong, server)
-		case signkey.Unknown:
-			unknown = append(unknown, server)
-		}
-	}
+	wrong, unknown := n.at(signkey.Wrong, servers), n.at(signkey.Unknown, servers)
 	switch {
 	case len(servers) != hubServers:
 		return fmt.Sprintf("the check needs %d servers, and the hub declares %d", hubServers, len(servers))
@@ -77,6 +82,56 @@ func (n note) stays(servers, lacking []string) string {
 		return "its messages ended by age at some servers alone, so run the command again"
 	}
 	return ""
+}
+
+// wrongServers gives an entry of topology.LackingServers for each of servers, one whole set, that showed a
+// wrong message where another showed the right one. notes are all of that set's stores, since an entry keeps
+// its server from the lead of each of them. Where every server that answered would get an entry, none is
+// better than the others and a later run could ask none of them, so none gets one. unnamed are the servers
+// that showed a wrong message and get no entry.
+func wrongServers(notes []note, servers []string, now time.Time) (wrong []topology.LackingEntry, unnamed []string) {
+	isBetter := false
+	for _, server := range servers {
+		entry := topology.LackingEntry{By: topology.ByPerson, Since: now.UTC().Truncate(time.Second), Server: server}
+		var answered, isWrong bool
+		var found []string
+		for _, n := range notes {
+			answered = answered || n.answers[server] != signkey.Unknown
+			if n.answers[server] != signkey.Wrong {
+				continue
+			}
+			isWrong = true
+			if right := n.at(signkey.Right, servers); len(right) != 0 {
+				entry.Stores = withEach(entry.Stores, n.stream())
+				found = append(found, fmt.Sprintf("number %d of %s is right at %s", n.sign.Seq, n.stream(), strings.Join(right, ", ")))
+			}
+		}
+		switch {
+		case len(found) != 0:
+			entry.Note = program + ": " + strings.Join(found, "; ")
+			wrong = append(wrong, entry)
+			continue
+		case isWrong:
+			unnamed = append(unnamed, server)
+		}
+		isBetter = isBetter || answered
+	}
+	if !isBetter {
+		for _, entry := range wrong {
+			unnamed = append(unnamed, entry.Server)
+		}
+		return nil, unnamed
+	}
+	return wrong, unnamed
+}
+
+func withEach(stores []string, more ...string) []string {
+	for _, store := range more {
+		if !slices.Contains(stores, store) {
+			stores = append(stores, store)
+		}
+	}
+	return stores
 }
 
 // turnsFit says whether turns of the lead may start at now. The hub's machines can restart from 02:00Z to
