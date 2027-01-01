@@ -199,7 +199,6 @@ func (h *keptSweepHold) hold(lane keptSweepHeldLane) {
 	}
 	from := first.Sequence
 	if at := slices.IndexFunc(lane.gaps, func(gap bus.KeptGap) bool { return gap.Cursor == 0 && gap.Holds(from) }); at >= 0 {
-		// Only a walk that read a gap from its start says what lies in it (nextKeptCopyInGap).
 		from = lane.gaps[at].From
 	}
 	if h.from == 0 || from < h.from {

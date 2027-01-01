@@ -181,7 +181,6 @@ func (w *keptWalks) forgetUnread(leader bus.StreamLeader) {
 	}
 	w.walks = slices.DeleteFunc(w.walks, func(walk *keptCopyWalk) bool {
 		_, passed := w.unread.next(walk.leader, max(walk.from, 1)-1, walk.through)
-		// A running walk can have jumped over a stretch already while its through still lies before it.
 		return passed || walk.running
 	})
 	w.unread, w.reads, w.missing, w.reopened = keptUnread{}, keptReads{}, nil, true
@@ -229,7 +228,6 @@ func (w *keptWalks) recordUnread(lane keptLane, err error) error {
 	case told:
 		return err
 	case !w.unread.records[lane]:
-		// An earlier walk can have passed the record before its block went bad, so the next one begins at the stream's start.
 		w.reopened = true
 		return err
 	}
@@ -788,8 +786,6 @@ func readFormerCursor(ctx context.Context, cfg listenerDeliveryHandlerConfig, la
 		}
 		return stored, err
 	}
-	// A server that refused the new record named the number of the old one. Any other Cursor is the end of the
-	// unread part, and the record is the lane's newest before it.
 	stored, err := at(gap.Cursor)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		count, countErr := cfg.client.CountKept(ctx)
@@ -923,7 +919,6 @@ func (r *keptLaneReader) nextAtEnd(ctx context.Context, kept uint64) (bus.Stored
 		case len(r.cursor.cursor.Gaps) != 0:
 			return bus.StoredMessage{}, kept, nats.ErrMsgNotFound
 		default:
-			// The sweep tells of this one, once (keptMissingLine): each retry of the lane comes here again.
 			return stored, kept, err
 		}
 		if ahead.stretch.Through < r.named {

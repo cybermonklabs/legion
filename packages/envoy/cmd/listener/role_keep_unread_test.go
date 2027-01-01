@@ -37,8 +37,7 @@ const (
 	blockedFirst, blockedSecond, blockedNone = "blocked-first", "blocked-second", "blocked-none"
 	blockedServed                            = "blocked-served"
 	behindEach                               = 2
-	// Each of them has its one message and its record in the block, so nobody knows whether it waits for another.
-	blockedOthers = 2
+	blockedOthers                            = 2
 )
 
 type blockedLanes struct {

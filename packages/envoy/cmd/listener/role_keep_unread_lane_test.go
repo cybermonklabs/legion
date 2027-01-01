@@ -78,7 +78,6 @@ func TestABlockThatIsFoundDuringTheCountIsCountedToo(t *testing.T) {
 	b.requireHanded(t, "with a block found during the count", blockedNone, append([]string{b.before[blockedNone]}, b.behind[blockedNone]...)...)
 	b.requireHanded(t, "with a block found during the count", blockedSecond, slices.Concat([]string{b.before[blockedSecond]}, b.behind[blockedSecond], []string{end})...)
 	b.requireGaps(t, "with a block found during the count", blockedFirst, b.block)
-	// The stream does not say in which of two unread parts a lane's message lies, so the lane gets a gap for each.
 	for _, role := range []string{blockedSecond, blockedNone} {
 		b.requireGaps(t, "with a block found during the count", role, b.block, late)
 	}
@@ -260,7 +259,6 @@ func TestARecordThatCanBeReadAgainIsNotReplaced(t *testing.T) {
 	end := finishKeptWalk(t, s.cfg).end.Sequence
 	startWalksThatOnlyClaimsWake(t, s.cfg)
 	var healed atomic.Bool
-	// The drain reads the walk's end again once it has found the record unread, and before it writes a new one.
 	s.reads.Before(func(read bustest.StoredRead) {
 		if read.Kind == bustest.SequenceRead && read.Seq == end && !healed.Swap(true) {
 			s.reads.Heal()

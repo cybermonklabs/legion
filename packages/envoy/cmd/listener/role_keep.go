@@ -272,7 +272,6 @@ func (c *roleKeepLaneCursor) note(ctx context.Context, cursor bus.KeptRoleCursor
 	return err
 }
 
-// landed compares the first record after the one that the write expected: another listener can have written since.
 func (n *keptGapNote) landed(ctx context.Context, client *bus.Client) (bool, error) {
 	stored, err := client.ReadKeptRoleCursorAt(ctx, n.role, n.subject)
 	first := stored.Cursor

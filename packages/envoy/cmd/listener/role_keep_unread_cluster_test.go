@@ -144,7 +144,6 @@ func (h *spoiledHub) leaderName(t *testing.T) string {
 	t.Helper()
 	held := testwait.Context(t)
 	return testwait.Until(t, "the stream's leader to give its name", func() (string, bool) {
-		// NATS gives no answer to a question that reaches it between two leaders, and the bound of this client's questions is the test's end.
 		ctx, cancel := context.WithTimeout(held, time.Second)
 		defer cancel()
 		leader, err := h.direct.StreamLeader(ctx)
@@ -179,7 +178,6 @@ func (h *spoiledHub) spoilTheSecondBlock(t *testing.T) {
 	}
 	h.cluster.Servers[hubSpoiled].Start(t)
 	h.cluster.AwaitReady(t)
-	// NATS gives no answer to a read of a stream between two leaders, and this server can have led each of these.
 	for _, stream := range []string{bus.Stream, "KV_" + bus.InterestBucket, "KV_" + bus.RoleClaimBucket, "KV_" + bus.SessionBucket} {
 		h.cluster.AwaitAgreedStreamLeader(t, stream)
 	}
@@ -399,7 +397,6 @@ func TestOnThreeServersAGapEndsOnceItsMessagesArriveOrLeave(t *testing.T) {
 		}, arrives: []string{"inside"}},
 		{name: "the stream of the server that leads next no longer holds their numbers", ends: func(t *testing.T, h *spoiledHub) {
 			h.lead(t, hubWhole)
-			// The damaged server cannot purge its block. It is never current again, which the cluster's own cleanup waits for.
 			t.Cleanup(func() { h.cluster.Servers[hubSpoiled].Stop(t) })
 			if err := h.direct.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: h.at[hubFirst]["behind-0"]}); err != nil {
 				t.Fatalf("let the stream drop the block and what lies before it: %v", err)
