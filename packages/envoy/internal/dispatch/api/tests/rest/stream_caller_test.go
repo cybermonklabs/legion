@@ -24,7 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -180,7 +181,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			if created.Code != http.StatusCreated {
 				t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
 			}
-			id := apitest.DecodeBody[core.DefinitionReadForTest](t, created).ID
+			id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created).ID
 			return stream{rig.Served, rig.Handler, "/api/v2/definitions/" + id + "/stream", running(rig.Served, `select finished_at is null from definitions where id = $1`, id)}
 		}},
 		{"a rewrite's", func(t *testing.T, _ *atomic.Int64) stream {
@@ -353,7 +354,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a definition's, before it claims its stopped run", func(t *testing.T) {
 		t.Parallel()
-		held := apitest.NewHeldStatement(t, "select draft, "+core.PendingDefinition)
+		held := apitest.NewHeldStatement(t, "select draft, "+graphkit.PendingDefinition)
 		s, rig, id := stoppedDefine(t, held)
 		signIn := endable(s)
 		held.Armed.Store(true)

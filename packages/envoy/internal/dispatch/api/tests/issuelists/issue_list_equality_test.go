@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -362,9 +363,9 @@ func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStateme
 	return apitest.SpeedStatement{}
 }
 
-func frozenSummaryTargets(row *core.IssueSummaryRowForTest, leading ...any) []any {
-	return slices.DeleteFunc(core.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
-		return target == &core.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
+func frozenSummaryTargets(row *apiMoveIssues.IssueSummaryRowForTest, leading ...any) []any {
+	return slices.DeleteFunc(apiMoveIssues.IssueSummaryRowTargetsForTest(row, leading...), func(target any) bool {
+		return target == &apiMoveIssues.IssueSummaryRowIssueForTest(row).CancelledCloseSeq
 	})
 }
 
@@ -384,22 +385,22 @@ func scanMainListing(ctx context.Context, s *api.ServerForTest, statement string
 		return nil, 0, err
 	}
 	defer rows.Close()
-	actors := make(core.ActorDecodeCacheForTest)
-	var row core.IssueSummaryRowForTest
+	actors := make(issuekit.ActorDecodeCacheForTest)
+	var row apiMoveIssues.IssueSummaryRowForTest
 	var leading []any
 	if paged {
 		leading = []any{&total, &inPage}
 	}
 	targets := frozenSummaryTargets(&row, leading...)
 	for rows.Next() {
-		row = core.IssueSummaryRowForTest{}
+		row = apiMoveIssues.IssueSummaryRowForTest{}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, 0, err
 		}
 		if !inPage {
 			continue
 		}
-		issue, err := core.IssueSummaryRowResolveWithForTest(&row, actors)
+		issue, err := apiMoveIssues.IssueSummaryRowResolveWithForTest(&row, actors)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -580,14 +581,14 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	pool := fixture.database.Pool
 
 	for _, key := range fixture.keys {
-		var components core.ComponentsScanForTest
+		var components issuekit.ComponentsScanForTest
 		var repo core.RepoScanForTest
-		var progress core.ProgressScanForTest
+		var progress issuekit.ProgressScanForTest
 		var scanned string
 		targets := []any{&scanned}
-		targets = append(targets, core.ComponentsScanTargetsForTest(&components)...)
+		targets = append(targets, issuekit.ComponentsScanTargetsForTest(&components)...)
 		targets = append(targets, core.RepoScanTargetsForTest(&repo)...)
-		targets = append(targets, core.ProgressScanTargetsForTest(&progress)...)
+		targets = append(targets, issuekit.ProgressScanTargetsForTest(&progress)...)
 		if err := pool.QueryRow(ctx, mainIssueReadFacts, key).Scan(targets...); err != nil {
 			t.Fatalf("read main's facts for %s: %v", key, err)
 		}
@@ -599,13 +600,13 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", key, err)
 		}
-		if got, want := issueFactText(t, issue.Components), issueFactText(t, core.ComponentsScanResolveForTest(components, key)); got != want {
+		if got, want := issueFactText(t, issue.Components), issueFactText(t, issuekit.ComponentsScanResolveForTest(components, key)); got != want {
 			t.Errorf("the read of %s answers components %s, want main's %s", key, got, want)
 		}
 		if got, want := issueFactText(t, []any{issue.Repo, issue.ResolvedRepo}), issueFactText(t, []any{own, resolved}); got != want {
 			t.Errorf("the read of %s answers repository %s, want main's %s", key, got, want)
 		}
-		if got, want := issueFactText(t, read), issueFactText(t, core.ProgressScanResolveForTest(&progress)); got != want {
+		if got, want := issueFactText(t, read), issueFactText(t, issuekit.ProgressScanResolveForTest(&progress)); got != want {
 			t.Errorf("the read of %s answers progress %s, want main's %s", key, got, want)
 		}
 	}
@@ -618,11 +619,11 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	order := []string{}
 	for rows.Next() {
 		var key string
-		var components core.ComponentsScanForTest
-		if err := rows.Scan(append([]any{&key}, core.ComponentsScanTargetsForTest(&components)...)...); err != nil {
+		var components issuekit.ComponentsScanForTest
+		if err := rows.Scan(append([]any{&key}, issuekit.ComponentsScanTargetsForTest(&components)...)...); err != nil {
 			t.Fatalf("scan main's tree facts: %v", err)
 		}
-		treeWant[key] = issueFactText(t, core.ComponentsScanResolveForTest(components, key))
+		treeWant[key] = issueFactText(t, issuekit.ComponentsScanResolveForTest(components, key))
 		order = append(order, key)
 	}
 	rows.Close()
@@ -797,15 +798,15 @@ func mainIssues(t *testing.T, database *store.Store, statement string, arguments
 		t.Fatalf("run main's listing: %v", err)
 	}
 	defer rows.Close()
-	var row core.IssueSummaryRowForTest
-	targets := slices.Delete(core.IssueSummaryRowTargetsForTest(&row), advances, resolvedPriority)
+	var row apiMoveIssues.IssueSummaryRowForTest
+	targets := slices.Delete(apiMoveIssues.IssueSummaryRowTargetsForTest(&row), advances, resolvedPriority)
 	issues := []displaymodel.IssueSummary{}
 	for rows.Next() {
-		row = core.IssueSummaryRowForTest{}
+		row = apiMoveIssues.IssueSummaryRowForTest{}
 		if err := rows.Scan(targets...); err != nil {
 			t.Fatalf("read a row of main's listing: %v", err)
 		}
-		issue, err := core.IssueSummaryRowResolveWithForTest(&row, nil)
+		issue, err := apiMoveIssues.IssueSummaryRowResolveWithForTest(&row, nil)
 		if err != nil {
 			t.Fatalf("resolve a row of main's listing: %v", err)
 		}

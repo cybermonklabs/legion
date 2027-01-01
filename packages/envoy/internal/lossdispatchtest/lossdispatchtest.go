@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/access/lossnotes"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -84,7 +85,7 @@ func New(t testing.TB) *Dispatch {
 	issuer := oidctest.New(t)
 	d.Token = issuer.Mint(t, issuer.PublishKey(t, "broker"), issuer.Claims(brokerAccount, audience))
 	mux := http.NewServeMux()
-	d.mount(t, mux, api.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, audience)})
+	d.mount(t, mux, apiaccess.IdentityDepsInput{OIDC: oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer.URL()}}, audience)})
 	d.routes = mux
 	server := httptest.NewServer(d)
 	testcleanup.Add(t, server.Close)
@@ -93,7 +94,7 @@ func New(t testing.TB) *Dispatch {
 	return d
 }
 
-func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers api.IdentityDepsInput) {
+func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers apiaccess.IdentityDepsInput) {
 	t.Helper()
 	nobody := identity.CookieIdentity{}
 	documents := docs.New(docs.Deps{Events: d.events, Identity: nobody})
@@ -105,7 +106,7 @@ func (d *Dispatch) mount(t testing.TB, mux *http.ServeMux, callers api.IdentityD
 	deps, err := api.NewDeps(api.DepsInput{
 		Store: d.database, Identity: nobody, Docs: documents, Events: d.events,
 		IdentityDepsInput: callers,
-		ProjectsDepsInput: api.ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: brokerAccount}}},
+		ProjectsDepsInput: apiaccess.ProjectsDepsInput{AccessAccounts: []core.ServiceSubject{{Subject: brokerAccount}}},
 	})
 	if err != nil {
 		t.Fatalf("build the API's dependencies: %v", err)
@@ -129,7 +130,7 @@ func (d *Dispatch) ServeTokensOf(t testing.TB, baseURL, tokenFile string, now fu
 	if err != nil {
 		t.Fatalf("build the verifier of the broker's tokens: %v", err)
 	}
-	d.mount(t, mux, api.IdentityDepsInput{BrokerTokens: verifier})
+	d.mount(t, mux, apiaccess.IdentityDepsInput{BrokerTokens: verifier})
 	testcleanup.Add(t, server.Close)
 	return server.URL
 }
