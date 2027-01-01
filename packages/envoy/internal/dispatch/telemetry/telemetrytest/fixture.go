@@ -95,7 +95,7 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 	if err := admin.Exec(ctx, "CREATE USER "+Schema.User+" IDENTIFIED WITH sha256_password BY "+quote(Schema.Password)); err != nil {
 		return err
 	}
-	for _, statement := range append(boot.Roles, boot.Grants...) {
+	for _, statement := range append(boot.Roles, boot.Grants[1:]...) {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return err
 		}
