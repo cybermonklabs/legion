@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -24,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "constraints", Kind: core.KindCollectionForAPI,
 		Query: issueConstraintsV2Query{}, List: core.ListBoundsForAPI{Whole: true},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[constraintRead]{}},
-		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
+		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
 })

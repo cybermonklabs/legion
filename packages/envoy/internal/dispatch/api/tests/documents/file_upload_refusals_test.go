@@ -54,7 +54,7 @@ func TestAFileUploadUnderARetiredDocumentsNameIsRefusedAsRetiredWithOrWithoutAFi
 	})
 }
 
-// before its object is written (refuseUploadBeforeItsObject), so no object is left that no row
+// before its object is written (RefuseUploadBeforeItsObject), so no object is left that no row
 func TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten(t *testing.T) {
 	t.Parallel()
 	forEachFileStore(t, func(t *testing.T, handler http.Handler, _ *store.Store, issueKey string, memory *filestest.Memory) {
