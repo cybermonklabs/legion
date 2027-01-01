@@ -453,6 +453,16 @@ rules:
         value: 3
         reason: A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none.
 
+  - name: envoy_fanout_stopped
+    owner: fanout
+    summary: For a minute a slice of fan-out has stood still, and the label cause says why.
+    expr: max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > ${stands}
+    for: 1m
+    params:
+      stands:
+        value: 0
+        reason: A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves. The gauge shows the cause whether or not new mail comes. A refused build of a server has a rule of its own.
+
   - name: envoy_fanout_late
     owner: fanout
     summary: For 2 minutes a slice of fan-out has missed a copy by more than 2 seconds, so mail of its sessions waits.

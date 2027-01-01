@@ -471,7 +471,7 @@ func (c *core) owesFromStart(s *session, w *logWork) {
 }
 
 func (c *core) endServed(s *session) {
-	if b := s.behind; b != nil && b.joined && b.left == 0 && !b.ending && b.mark.OwesSince == 0 && s.stood == nil {
+	if b := s.behind; b != nil && b.joined && b.left == 0 && !b.ending && b.mark.OwesSince == 0 && s.stood == nil && s.starting() == nil {
 		b.ending = true
 		c.marks = append(c.marks, markWrite{s: s, end: true})
 	}
