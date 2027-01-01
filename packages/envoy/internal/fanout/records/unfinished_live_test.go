@@ -136,6 +136,28 @@ func TestLiveAValueThatCannotBeReadIsToldWithItsSession(t *testing.T) {
 	}
 }
 
+// relayed gives a connection on which the reads of bucket that the test fails are not answered with a message.
+func (r *rig) relayed(start func(testing.TB, string, string) *bustest.UnreadableReads, bucket string) (*bustest.UnreadableReads, *nats.Conn) {
+	r.t.Helper()
+	relay := start(r.t, r.conn.ConnectedUrl(), bucket)
+	conn := testnats.Connect(r.t, relay.URL(), nats.ReconnectBufSize(-1))
+	r.t.Cleanup(conn.Close)
+	return relay, conn
+}
+
+func (r *rig) stateOn(conn *nats.Conn) *state.State {
+	r.t.Helper()
+	js, err := bus.JetStreamOn(conn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	kv, err := bus.OpenKeyValue(r.ctx, conn, js, native.FanoutBucket)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return state.New(kv)
+}
+
 // The leader lists each of these records and does not return it, as where a block of its store is damaged. No other copy
 // of the rows' stream gives one either.
 func TestLiveARecordThatTheServerCannotReturnIsToldWithItsSession(t *testing.T) {
@@ -155,25 +177,11 @@ func TestLiveARecordThatTheServerCannotReturnIsToldWithItsSession(t *testing.T) 
 		t.Fatal(err)
 	}
 	r.compared(at.StoreID)
-	relayed := func(start func(testing.TB, string, string) *bustest.UnreadableReads, bucket string) (*bustest.UnreadableReads, *nats.Conn) {
-		relay := start(t, r.conn.ConnectedUrl(), bucket)
-		conn := testnats.Connect(t, relay.URL(), nats.ReconnectBufSize(-1))
-		t.Cleanup(conn.Close)
-		return relay, conn
-	}
-	kept, conn := relayed(bustest.StartUnreadableKeys, topology.SessionRecordsBucket)
-	rows, rowsConn := relayed(bustest.StartUnreadableCopies, native.FanoutBucket)
-	js, err := bus.JetStreamOn(rowsConn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kv, err := bus.OpenKeyValue(r.ctx, rowsConn, js, native.FanoutBucket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	kept, conn := r.relayed(bustest.StartUnreadableKeys, topology.SessionRecordsBucket)
+	rows, rowsConn := r.relayed(bustest.StartUnreadableCopies, native.FanoutBucket)
 	places := stores.NewPlaces()
 	cfg := r.cfg
-	cfg.State = state.New(kv)
+	cfg.State = r.stateOn(rowsConn)
 	cfg.Records = func() (*stores.Store, error) {
 		return stores.New(stores.Conns{Log: conn, Native: conn}, places, stores.SignIn, new(bus.LeaderAsks))
 	}

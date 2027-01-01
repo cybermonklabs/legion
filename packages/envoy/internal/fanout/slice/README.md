@@ -49,7 +49,7 @@ If it is a handover, `Take` also asks `History` for the lists of the names to wh
 A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
 It does the same for a session whose record is gone, as after a loss of the session records.
 Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
-Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice.
+Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice, or to the lowest mark of a session that is behind where that is lower.
 After that it reads only the sessions that the duty names in `open`.
 A duty whose record cannot be read counts as one that has not compared them.
 A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.

@@ -25,11 +25,13 @@ import (
 
 const sessionReads = 16
 
-// State reads the places, the rows and the loss values; *state.State is one.
+// State reads the places, the rows, the marks and the loss values; *state.State is one.
 type State interface {
 	slice.Losses
 	ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, uint64, error)
 	ReadRow(ctx context.Context, slice int, session string) (native.FanoutRow, uint64, error)
+	Behind(ctx context.Context, slice int) ([]string, error)
+	ReadBehind(ctx context.Context, slice int, session string) (native.FanoutBehind, uint64, error)
 }
 
 // Config is what a Reader reads from. Records and LogLists give a store for one call each, on the servers of
@@ -79,6 +81,11 @@ func (s stored) listed() oldlog.Listed {
 // cannot return it.
 func unreadable(record stores.Record, err error) bool {
 	return err != nil && (record.Value.Data != nil || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrBrokenHeader))
+}
+
+// damaged is unreadable for a value of fan-out's own store.
+func damaged(revision uint64, err error) bool {
+	return err != nil && (revision != 0 || errors.Is(err, bus.ErrUnreadableSubject))
 }
 
 // recorded reads the entries in a session's record, and before them the log's newest one where the record's writer has
@@ -390,7 +397,7 @@ func (r *Reader) Row(ctx context.Context, session string) (native.FanoutRow, err
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return native.FanoutRow{}, nil
-	case err != nil && (revision != 0 || errors.Is(err, bus.ErrUnreadableSubject)):
+	case damaged(revision, err):
 		err = fmt.Errorf("%w: the row of %s: %w", oldlog.ErrListUnreadable, session, err)
 	}
 	return row, err

@@ -12,8 +12,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -84,7 +84,7 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 }
 
 func (r *Reader) handovers(ctx context.Context, sessions []string) (map[string][]string, error) {
-	floor, err := r.lowestPlace(ctx)
+	floor, err := r.lowestRead(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +107,7 @@ func (r *Reader) handovers(ctx context.Context, sessions []string) (map[string][
 }
 
 // ledTo gives the sessions to which the handovers of session lead: that of its newest entry, and those above floor,
-// since mail above a slice's place still goes by them. An entry that is not readable leads nowhere here, and the
+// since mail above it still goes by them. An entry that is not readable leads nowhere here, and the
 // slice of its session reports it.
 func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []string, err error) {
 	newest, err := r.cfg.Log.Newest(ctx, native.SessionListPrefix+session)
@@ -131,20 +131,58 @@ func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []
 	return to, err
 }
 
-// lowestPlace is 0 where a slice has no place or one that cannot be read, since it can then start at the log's first
-// message.
-func (r *Reader) lowestPlace(ctx context.Context) (uint64, error) {
+// lowestRead is the number of the log down to which a list still counts for mail that a slice has yet to route: the
+// lowest place at which one starts, or the number below the lowest mark of a session that is behind. It is 0 where a
+// slice has no place, and where a place or a mark cannot be read or names a log that the present one does not know. A
+// mark that is written later lies above the places of now.
+func (r *Reader) lowestRead(ctx context.Context) (uint64, error) {
+	log, err := r.Ancestry(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var mu sync.Mutex
 	lowest := uint64(math.MaxUint64)
+	take := func(logID string, seq uint64) {
+		of, _ := look.ParseIdentity(logID)
+		through, _ := log.Bound(of)
+		mu.Lock()
+		defer mu.Unlock()
+		lowest = min(lowest, seq, through)
+	}
+	gets, at := errgroup.WithContext(ctx)
+	gets.SetLimit(sessionReads)
 	for slice := range native.FanoutSlices {
 		place, revision, err := r.cfg.State.ReadPlace(ctx, slice)
 		switch {
-		case errors.Is(err, nats.ErrKeyNotFound), err != nil && revision != 0, errors.Is(err, bus.ErrUnreadableSubject):
-			return 0, nil
+		case errors.Is(err, nats.ErrKeyNotFound), damaged(revision, err):
+			take("", 0)
 		case err != nil:
-			return 0, err
+			return 0, errors.Join(err, gets.Wait())
+		case place.LookSum != "":
+			take(place.LogID, place.LookSeq)
 		default:
-			lowest = min(lowest, place.LogSeq)
+			take(place.LogID, place.LogSeq)
+		}
+		marked, err := r.cfg.State.Behind(ctx, slice)
+		if err != nil {
+			return 0, errors.Join(err, gets.Wait())
+		}
+		for _, session := range marked {
+			gets.Go(func() error {
+				mark, revision, err := r.cfg.State.ReadBehind(at, slice, session)
+				switch {
+				case errors.Is(err, nats.ErrKeyNotFound):
+				case damaged(revision, err):
+					take("", 0)
+				case err != nil:
+					return err
+				default:
+					take(mark.LogID, max(mark.LogSeq, 1)-1)
+				}
+				return nil
+			})
 		}
 	}
-	return lowest, nil
+	err = gets.Wait()
+	return lowest, err
 }
