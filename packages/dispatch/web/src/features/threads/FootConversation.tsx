@@ -206,7 +206,7 @@ export function FootConversation({
   unread: boolean;
 }): ReactNode {
   useRelativeTimeTick();
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const [root, setRoot] = useState<HTMLFieldSetElement | null>(null);
   const area = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLButtonElement>(null);
   const [parts] = useState<FootParts>({ area, line });
@@ -223,8 +223,8 @@ export function FootConversation({
   const fresh = !open && !mine && (unread || newest.id !== seen);
   useRepliesPlace(area, { count, mine, open, order, sent, unread });
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: Escape inside the conversation closes it; the keys belong to the line and the replies it holds.
-    <div
+    <fieldset
+      className="min-w-0"
       data-foot-conversation={decided ? (open ? "open" : "line") : "waiting"}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
@@ -297,6 +297,6 @@ export function FootConversation({
       ) : (
         <FootLineRoom />
       )}
-    </div>
+    </fieldset>
   );
 }
