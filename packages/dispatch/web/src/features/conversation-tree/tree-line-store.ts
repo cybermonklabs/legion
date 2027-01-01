@@ -25,6 +25,7 @@ import {
   madeRowOf,
   onKeptLinesSignedOut,
 } from "./kept-lines";
+import { mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import {
   afterAddress,
@@ -49,7 +50,6 @@ import {
   onlyAKind,
   onlyClashes,
   placedFirst,
-  refusalWords,
   respondsToAddress,
   revisionOf,
   rowHolds,
@@ -1329,7 +1329,7 @@ function createStore(login: string, issueKey: string): HeldStore {
         remove(key);
         return;
       }
-      if (line.stored === undefined && line.failed !== TREE_WORDS.notes.savedElsewhere) {
+      if (mayGoAgain(line)) {
         patch(key, { refused: undefined });
       }
       save(key);
