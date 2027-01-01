@@ -9,6 +9,10 @@ go_library(
 
 go_test(
     name = "compiled_test",
-    srcs = ["compiled_test.go"],
+    srcs = [
+        "compiled_test.go",
+        "copies_test.go",
+    ],
     embed = [":compiled"],
+    tools = ["go_sdk"],  # keep
 )

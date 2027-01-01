@@ -126,7 +126,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		if b.content, err = contentOf(ctx, p.root, b.file); err != nil {
 			return nil, err
 		}
-		made, err := compiled.Left(work, groups.Own(source))
+		made, err := compiled.Left(work, source.Path+".test", groups.Own(source))
 		if err != nil {
 			return nil, err
 		}

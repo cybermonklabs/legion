@@ -30,6 +30,7 @@ const magic = "\x00go120ld"
 
 // The parts of a file (cmd/internal/goobj, "Blocks"), and the sizes of what stands in them.
 const (
+	blockImports   = 0
 	blockPackages  = 1
 	blockFiles     = 2
 	blockSymbols   = 3
@@ -47,6 +48,7 @@ const (
 	inlinedSize    = 24
 	auxFunction    = 1
 	auxTables      = 2
+	importSize     = 16
 	none           = 1<<31 - 1
 	hashed64       = none - 1
 	hashed         = none - 2
@@ -67,10 +69,11 @@ type object struct {
 	// starts are the numbers in this file at which each kind of symbol begins: those with a name in the package, two kinds that are named by their content, those
 	// that any package can define, and those that it only uses.
 	starts   [6]int
+	imports  []string
 	packages []string
 	files    []string
-	// first is the number of its first symbol among those of all files. others are the packages that stand here too, and used the symbols that it only knows by
-	// their name: the number of each, or -1.
+	// first is the number of its first symbol among those of all files. others are the packages that stand here too, and used the symbols that any package can
+	// define and those that this one only uses: the number of the one that the linker takes by that name, or -1.
 	first  int
 	others []*object
 	used   []int32
@@ -79,6 +82,8 @@ type object struct {
 // Program is what the compiler made of the packages asked for.
 type Program struct {
 	objects []*object
+	// main is the package of the program itself, from which the linker starts.
+	main *object
 	// byPackage are the files of the compiler, without those of the assembler.
 	byPackage map[string]*object
 	functions []Function
@@ -100,9 +105,9 @@ type Function struct {
 	label string
 }
 
-// Left reads the files of those packages that want says. dir is where the go command worked, by GOTMPDIR, and left what it gave to the linker, by
+// Left reads the files of those packages that want says out of a program, whose own package is main. dir is where the go command worked, by GOTMPDIR, and left what it gave to the linker, by
 // -work. There is nothing to read, and no error, where the program stood there already as it is: then the go command links nothing.
-func Left(dir string, want func(pkg string) bool) (*Program, error) {
+func Left(dir, main string, want func(pkg string) bool) (*Program, error) {
 	lists, err := filepath.Glob(filepath.Join(dir, "go-build*", "b*", "importcfg.link"))
 	if err != nil || len(lists) == 0 {
 		return nil, err
@@ -110,11 +115,11 @@ func Left(dir string, want func(pkg string) bool) (*Program, error) {
 	if len(lists) > 1 {
 		return nil, fmt.Errorf("the go command linked %d programs, not one", len(lists))
 	}
-	return read(lists[0], want)
+	return read(lists[0], main, want)
 }
 
 // read takes the list of the packages that the go command made for the linker.
-func read(list string, want func(pkg string) bool) (*Program, error) {
+func read(list, main string, want func(pkg string) bool) (*Program, error) {
 	text, err := os.ReadFile(list)
 	if err != nil {
 		return nil, err
@@ -123,7 +128,7 @@ func read(list string, want func(pkg string) bool) (*Program, error) {
 	for line := range strings.Lines(string(text)) {
 		rest, is := strings.CutPrefix(strings.TrimSpace(line), "packagefile ")
 		pkg, file, ok := strings.Cut(rest, "=")
-		if !is || !ok || !want(pkg) {
+		if !is || !ok || !want(pkg) && pkg != main {
 			continue
 		}
 		if !filepath.IsAbs(file) {
@@ -136,9 +141,19 @@ func read(list string, want func(pkg string) bool) (*Program, error) {
 		if err := p.archive(pkg, data); err != nil {
 			return nil, fmt.Errorf("%s: %w", pkg, err)
 		}
+		if pkg == main {
+			p.main = p.byPackage[pkg]
+			if !want(pkg) {
+				p.objects = slices.DeleteFunc(p.objects, func(o *object) bool { return o.pkg == pkg })
+				delete(p.byPackage, pkg)
+			}
+		}
 	}
 	if len(p.objects) == 0 {
 		return nil, fmt.Errorf("%s names no package of this project", list)
+	}
+	if p.main == nil {
+		return nil, fmt.Errorf("%s does not name %s, the program itself", list, main)
 	}
 	return p, p.link()
 }
@@ -194,6 +209,9 @@ func newObject(pkg string, data []byte) (o *object, err error) {
 	for i := 1; i < len(o.starts); i++ {
 		o.starts[i] = int(o.at[blockSymbols+i]-o.at[blockSymbols]) / symbolSize
 	}
+	for at := o.at[blockImports]; at < o.at[blockImports+1]; at += importSize {
+		o.imports = append(o.imports, o.text(at))
+	}
 	for at := o.at[blockPackages]; at < o.at[blockPackages+1]; at += 8 {
 		o.packages = append(o.packages, o.text(at))
 	}
@@ -229,6 +247,13 @@ func (o *object) name(i int) string { return string(o.called(i)) }
 func (o *object) kind(i int) byte   { return o.symbol(i)[10] }
 func (o *object) isText(i int) bool { return o.kind(i) == textKind || o.kind(i) == textKindFIPS }
 
+// version is the way in which a function takes its values, which belongs to its name.
+func (o *object) version(i int) uint16 { return binary.LittleEndian.Uint16(o.symbol(i)[8:]) }
+
+// oneOfMany says that each package that needs the symbol defines it, and size how large it is.
+func (o *object) oneOfMany(i int) bool { return o.symbol(i)[11]&1 != 0 }
+func (o *object) size(i int) uint32    { return binary.LittleEndian.Uint32(o.symbol(i)[13:]) }
+
 // part gives the lines of symbol i in a block, whose lines have a size.
 func (o *object) part(index, block, i, size int) []byte {
 	from, to := o.number(o.at[index]+uint32(4*i)), o.number(o.at[index]+uint32(4*i+4))
@@ -246,10 +271,15 @@ func refAt(b []byte) ref {
 }
 
 // lines gives each place in a symbol that the linker fills in, with what belongs there, and each table beside a function that says what its
-// instructions do not: how the values that it was called with are shown, and what it does as it ends.
+// instructions do not: how the values that it was called with are shown, and what it does as it ends. What a package does at its start also names the
+// packages that come before, which are no place in it. The order that the linker makes of that stands in the program (groups.Started).
 func (o *object) lines(i int) iter.Seq2[[]byte, ref] {
+	start := bytes.HasSuffix(o.called(i), startTask)
 	return func(yield func(what []byte, r ref) bool) {
 		for all := o.part(blockRelocAt, blockRelocs, i, relocSize); len(all) > 0; all = all[relocSize:] {
+			if start && all[4] == 0 {
+				continue
+			}
 			if !yield(all[:15], refAt(all[15:])) {
 				return
 			}
@@ -272,11 +302,7 @@ func (o *object) node(r ref) int {
 	case hashed:
 		return o.first + o.starts[2] + int(r.i)
 	case none:
-		at := o.starts[3] + int(r.i)
-		if at < o.defined() {
-			return o.first + at
-		}
-		return int(o.used[at-o.defined()])
+		return int(o.used[r.i])
 	case builtin, 0:
 		return -1
 	}
@@ -315,33 +341,47 @@ func (p *Program) link() (err error) {
 		}
 	}()
 	slices.SortStableFunc(p.objects, func(x, y *object) int { return strings.Compare(x.pkg, y.pkg) })
-	next, wanted := 0, map[string]int32{}
+	// The names that a package does not keep to itself, by the way in which a function takes its values, and the symbol behind each, counted from 1.
+	next, names := 0, map[uint16]map[string]int32{}
 	for _, o := range p.objects {
 		o.first = next
 		next += o.defined()
 		for _, pkg := range o.packages {
 			o.others = append(o.others, p.byPackage[pkg])
 		}
-		for i := o.defined(); i < o.starts[5]; i++ {
-			if name := o.called(i); wanted[string(name)] == 0 {
-				wanted[string(name)] = -1
+		for i := o.starts[3]; i < o.starts[5]; i++ {
+			of := names[o.version(i)]
+			if of == nil {
+				of = map[string]int32{}
+				names[o.version(i)] = of
+			}
+			if _, is := of[string(o.called(i))]; !is {
+				of[string(o.called(i))] = 0
 			}
 		}
 	}
-	for _, o := range p.objects {
+	loaded, err := p.loaded()
+	if err != nil {
+		return err
+	}
+	for _, o := range loaded {
 		for i := range o.defined() {
-			if i >= o.starts[1] && i < o.starts[3] || binary.LittleEndian.Uint16(o.symbol(i)[8:]) == staticABI {
+			if i >= o.starts[1] && i < o.starts[3] || o.version(i) == staticABI {
 				continue
 			}
-			if name := o.called(i); wanted[string(name)] == -1 {
-				wanted[string(name)] = int32(o.first + i + 1)
+			if at, is := names[o.version(i)][string(o.called(i))]; is && (at == 0 || p.over(int(at-1), o, i)) {
+				names[o.version(i)][string(o.called(i))] = int32(o.first + i + 1)
 			}
 		}
 	}
 	p.of = make([]int32, next)
 	for _, o := range p.objects {
-		for i := o.defined(); i < o.starts[5]; i++ {
-			o.used = append(o.used, max(-1, wanted[string(o.called(i))]-1))
+		for i := o.starts[3]; i < o.starts[5]; i++ {
+			if at := o.first + i; i < o.defined() && o.version(i) == staticABI {
+				o.used = append(o.used, int32(at))
+			} else {
+				o.used = append(o.used, names[o.version(i)][string(o.called(i))]-1)
+			}
 		}
 	}
 	for _, o := range p.objects {
@@ -361,6 +401,43 @@ func (p *Program) link() (err error) {
 		}
 	}
 	return nil
+}
+
+// loaded gives the files in the order in which the linker reads them (cmd/link/internal/ld, loadlib): from the program on, each package's imports behind
+// all that wait already. Packages from outside import none of ours, so they change nothing in the order of these.
+func (p *Program) loaded() (files []*object, err error) {
+	line, seen := []*object{p.main}, map[string]bool{p.main.pkg: true}
+	for i := 0; i < len(line); i++ {
+		for _, o := range p.objects {
+			if o.pkg == line[i].pkg {
+				files = append(files, o)
+			}
+		}
+		for _, pkg := range line[i].imports {
+			if o := p.byPackage[pkg]; o != nil && !seen[pkg] {
+				seen[pkg] = true
+				line = append(line, o)
+			}
+		}
+	}
+	if len(files) != len(p.objects) {
+		return nil, fmt.Errorf("the program leads to %d files of %d", len(files), len(p.objects))
+	}
+	return files, nil
+}
+
+// over says that the linker takes symbol i of this file in place of the one that it has by that name (cmd/link/internal/loader, addSym). Of copies that each
+// package makes for itself it takes the largest, and of equally large ones the first. They differ where one package puts the code of a call in its place
+// and another does not.
+func (p *Program) over(old int, o *object, i int) bool {
+	q, j := p.at(old)
+	switch {
+	case o.oneOfMany(i):
+		return q.oneOfMany(j) && q.size(j) < o.size(i)
+	case q.oneOfMany(j):
+		return true
+	}
+	return len(q.content(j)) == 0 && len(o.content(i)) > 0
 }
 
 // read takes what the compiler says of a function beside its instructions.
@@ -445,6 +522,9 @@ func (p *Program) generated(f *Function) bool {
 // wraps is the name of the file in which the compiler puts a function that it makes for a method that is reached by another type.
 const wraps = "<autogenerated>"
 
+// startTask ends the name of what the runtime does for a package before the first test.
+var startTask = []byte("..inittask")
+
 // marks are the variables in which a function says that it ran. Where its byte stands there says nothing of the function.
 var marks = []byte(".__legionRan")
 
@@ -527,7 +607,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 			continue
 		}
 		for i := range o.defined() {
-			if !bytes.HasSuffix(o.called(i), []byte("..inittask")) {
+			if !bytes.HasSuffix(o.called(i), startTask) {
 				continue
 			}
 			if w.known[o.first+i] == 0 {

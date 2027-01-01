@@ -185,7 +185,7 @@ func left(cmd *exec.Cmd, b *analysis.Binary) (groups.Comes, error) {
 	if text, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%w\n%s", err, text)
 	}
-	made, err := compiled.Left(work, groups.Own(b))
+	made, err := compiled.Left(work, b.Path+".test", groups.Own(b))
 	if err != nil {
 		return nil, err
 	}
