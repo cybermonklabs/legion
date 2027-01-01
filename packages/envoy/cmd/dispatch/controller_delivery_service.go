@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"sync"
 	"time"
 
@@ -199,7 +198,11 @@ func refuseMovedOutboxRelease(context.Context, string, []byte) bus.ControllerDel
 }
 
 func (p *controllerProjection) installProjection(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
-	return answerControllerDelivery(data, func(struct{}) (bus.ControllerProjectionInstallReceipt, error) {
+	return answerControllerDelivery(data, func(input bus.ControllerProjectionWitnessRequest) (bus.ControllerProjectionInstallReceipt, error) {
+		role, err := bus.ControllerProjectionWitnessRole(input.Project)
+		if err != nil {
+			return bus.ControllerProjectionInstallReceipt{}, err
+		}
 		if p.release == nil {
 			return bus.ControllerProjectionInstallReceipt{}, fmt.Errorf("%s is off", workerOutboxHoldSetting)
 		}
@@ -218,12 +221,22 @@ func (p *controllerProjection) installProjection(ctx context.Context, _ string, 
 			return bus.ControllerProjectionInstallReceipt{}, err
 		}
 		slog.Info("dispatch: controller delivery projection installed", "process", p.workerID, "changed", len(result.ChangedSessions), "membership_digest", result.MembershipDigest)
-		return bus.ControllerProjectionInstallReceipt{WorkerID: p.workerID, ChangedSessions: result.ChangedSessions, MembershipDigest: result.MembershipDigest}, nil
+		witness, err := p.releaseWitness(ctx, census, role)
+		if err != nil {
+			return bus.ControllerProjectionInstallReceipt{}, err
+		}
+		return bus.ControllerProjectionInstallReceipt{
+			WorkerID: p.workerID, Project: input.Project, ChangedSessions: result.ChangedSessions, MembershipDigest: result.MembershipDigest, Witness: witness,
+		}, nil
 	})
 }
 
 func (p *controllerProjection) verifyProjection(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
-	return answerControllerDelivery(data, func(struct{}) (bus.ControllerProjectionVerification, error) {
+	return answerControllerDelivery(data, func(input bus.ControllerProjectionWitnessRequest) (bus.ControllerProjectionVerification, error) {
+		role, err := bus.ControllerProjectionWitnessRole(input.Project)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
 		census, err := readControllerDeliveryCensus(ctx, p.client)
 		if err != nil {
 			return bus.ControllerProjectionVerification{}, err
@@ -236,28 +249,27 @@ func (p *controllerProjection) verifyProjection(ctx context.Context, _ string, d
 		if err != nil {
 			return bus.ControllerProjectionVerification{}, err
 		}
-		witness, err := p.releaseWitness(ctx, census)
+		witness, err := p.releaseWitness(ctx, census, role)
 		if err != nil {
 			return bus.ControllerProjectionVerification{}, err
 		}
 		return bus.ControllerProjectionVerification{
-			WorkerID: p.workerID, CensusDigest: store.ControllerMembershipDigest(census), MembershipDigest: membership,
+			WorkerID: p.workerID, Project: input.Project, CensusDigest: store.ControllerMembershipDigest(census), MembershipDigest: membership,
 			PendingClaimChanges: len(pending), Witness: witness,
 		}, nil
 	})
 }
 
-func (p *controllerProjection) releaseWitness(ctx context.Context, census map[string]string) (*bus.WorkerOutboxReleaseRequest, error) {
-	for _, role := range slices.Sorted(maps.Keys(census)) {
-		if session := census[role]; session != "" {
-			state, err := p.gate.State(ctx, session)
-			if err != nil {
-				return nil, err
-			}
-			return &bus.WorkerOutboxReleaseRequest{SessionID: session, Expected: state}, nil
-		}
+func (p *controllerProjection) releaseWitness(ctx context.Context, census map[string]string, role string) (*bus.WorkerOutboxReleaseRequest, error) {
+	session := census[role]
+	if session == "" {
+		return nil, nil
 	}
-	return nil, nil
+	state, err := p.gate.State(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	return &bus.WorkerOutboxReleaseRequest{SessionID: session, Expected: state}, nil
 }
 
 func (p *controllerProjection) heldWorker(_ context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {

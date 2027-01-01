@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const cutoverOperatorUsage = `usage: envoy-dispatch cutover-operator (install | verify | release) --expect-workers N [--find-window D] [--wait D]
+const cutoverOperatorUsage = `usage: envoy-dispatch cutover-operator (install | verify | release) --expect-workers N --controller-project KEY [--find-window D] [--wait D]
 
 It sends one step of the controller delivery cutover to every held Dispatch worker, as the
 ControllerCutoverOperator NATS identity. It reads NATS_URLS and the NATS credential: NATS_NKEY_SEED,
@@ -29,12 +29,15 @@ worker Deployment. Then it sends the step to each process and waits D (default 3
   install  install-projection-<process>
   verify   verify-projection-<process>: the census digest must equal the membership digest, with
            no pending claim change
-  release  verify, then release-outbox-<process> with the state of the holder of the first
-           controller role, which every held worker must report the same
+  release  verify, then release-outbox-<process> with the state of the holder of the controller
+           role of project KEY, which every held worker must report the same
 
-It exits 0 only when each of the N processes answered with a success that names it; 1 on a refusal
-or a failed verify; 2 when N is missing or 0, fewer or more than N held workers answered, an answer
-is missing or names another process, or NATS fails.
+KEY is the Dispatch project key whose controller role's holder witnesses the release, such as INFRA.
+Each receipt names KEY, the witness session and its epoch.
+It exits 0 only when each of the N processes answered with a success that names it and KEY; 1 on a
+refusal, a failed verify, or a controller role of KEY with no holder at release; 2 when N is missing
+or 0, KEY is missing or not a project key, fewer or more than N held workers answered, an answer is
+missing or names another process or project, or NATS fails.
 `
 
 const (
@@ -48,6 +51,7 @@ var cutoverSteps = []string{"install", "verify", "release"}
 type cutoverOperator struct {
 	conn           *nats.Conn
 	wait           time.Duration
+	project, role  string
 	stdout, stderr io.Writer
 }
 
@@ -62,8 +66,15 @@ func cutoverOperatorCommand(ctx context.Context, args []string, env settingValue
 	expect := flags.Int("expect-workers", 0, "the replica count of the held worker Deployment")
 	window := flags.Duration("find-window", 5*time.Second, "how long to collect the held workers' answers")
 	wait := flags.Duration("wait", 30*time.Second, "how long to wait for each answer")
+	project := flags.String("controller-project", "", "the Dispatch project key whose controller role's holder witnesses the release")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() != 0 || *expect < 1 || *window <= 0 || *wait <= 0 {
 		fmt.Fprint(stderr, cutoverOperatorUsage)
+		return cutoverUnreached
+	}
+	role, err := bus.ControllerProjectionWitnessRole(*project)
+	if err != nil {
+		fmt.Fprint(stderr, cutoverOperatorUsage)
+		fmt.Fprintf(stderr, "cutover-operator requires --controller-project: %v\n", err)
 		return cutoverUnreached
 	}
 	var urls []string
@@ -87,7 +98,7 @@ func cutoverOperatorCommand(ctx context.Context, args []string, env settingValue
 		return cutoverUnreached
 	}
 	defer conn.Close()
-	operator := cutoverOperator{conn: conn, wait: *wait, stdout: stdout, stderr: stderr}
+	operator := cutoverOperator{conn: conn, wait: *wait, project: *project, role: role, stdout: stdout, stderr: stderr}
 	workers, status := operator.findHeldWorkers(ctx, *window, *expect)
 	if status != cutoverSucceeded {
 		return status
@@ -225,14 +236,22 @@ func (o cutoverOperator) judge(id, step string, answer bus.ControllerDeliveryAns
 	return cutoverSucceeded
 }
 
+func (o cutoverOperator) witness(witness *bus.WorkerOutboxReleaseRequest) string {
+	if witness == nil {
+		return fmt.Sprintf("controller project %s, no witness: %s has no holder", o.project, o.role)
+	}
+	return fmt.Sprintf("controller project %s, witness session %s, epoch %d", o.project, witness.SessionID, witness.Expected.Epoch)
+}
+
 func (o cutoverOperator) install(ctx context.Context, workers []string) int {
 	status := cutoverSucceeded
 	for _, id := range workers {
-		answer, err := o.ask(ctx, bus.ControllerProjectionInstallOperationPrefix+id, struct{}{})
+		answer, err := o.ask(ctx, bus.ControllerProjectionInstallOperationPrefix+id, bus.ControllerProjectionWitnessRequest{Project: o.project})
 		var receipt bus.ControllerProjectionInstallReceipt
-		judged := o.judge(id, "install", answer, err, &receipt, func() bool { return receipt.WorkerID == id })
+		judged := o.judge(id, "install", answer, err, &receipt, func() bool { return receipt.WorkerID == id && receipt.Project == o.project })
 		if judged == cutoverSucceeded {
-			fmt.Fprintf(o.stdout, "installed through %s: %d sessions changed, membership digest %s\n", id, len(receipt.ChangedSessions), receipt.MembershipDigest)
+			fmt.Fprintf(o.stdout, "installed through %s: %d sessions changed, membership digest %s; %s\n",
+				id, len(receipt.ChangedSessions), receipt.MembershipDigest, o.witness(receipt.Witness))
 		}
 		status = max(status, judged)
 	}
@@ -243,16 +262,16 @@ func (o cutoverOperator) verify(ctx context.Context, workers []string) ([]bus.Co
 	status := cutoverSucceeded
 	verifications := make([]bus.ControllerProjectionVerification, 0, len(workers))
 	for _, id := range workers {
-		answer, err := o.ask(ctx, bus.ControllerProjectionVerifyOperationPrefix+id, struct{}{})
+		answer, err := o.ask(ctx, bus.ControllerProjectionVerifyOperationPrefix+id, bus.ControllerProjectionWitnessRequest{Project: o.project})
 		var verification bus.ControllerProjectionVerification
-		judged := o.judge(id, "verify", answer, err, &verification, func() bool { return verification.WorkerID == id })
+		judged := o.judge(id, "verify", answer, err, &verification, func() bool { return verification.WorkerID == id && verification.Project == o.project })
 		if judged == cutoverSucceeded && (verification.CensusDigest != verification.MembershipDigest || verification.PendingClaimChanges != 0) {
 			fmt.Fprintf(o.stderr, "cutover-operator: verify on %s failed: census digest %s, membership digest %s, %d pending claim changes\n",
 				id, verification.CensusDigest, verification.MembershipDigest, verification.PendingClaimChanges)
 			judged = cutoverRefused
 		}
 		if judged == cutoverSucceeded {
-			fmt.Fprintf(o.stdout, "verified through %s: digest %s, no pending claim change\n", id, verification.MembershipDigest)
+			fmt.Fprintf(o.stdout, "verified through %s: digest %s, no pending claim change; %s\n", id, verification.MembershipDigest, o.witness(verification.Witness))
 		}
 		status = max(status, judged)
 		verifications = append(verifications, verification)
@@ -266,10 +285,14 @@ func (o cutoverOperator) release(ctx context.Context, workers []string) int {
 		return status
 	}
 	witness := verifications[0].Witness
+	if witness == nil {
+		fmt.Fprintf(o.stderr, "cutover-operator: the controller role %s of project %s has no holder; nothing was released\n", o.role, o.project)
+		return cutoverRefused
+	}
 	for i, verification := range verifications {
-		if witness == nil || verification.Witness == nil || *verification.Witness != *witness {
-			fmt.Fprintf(o.stderr, "cutover-operator: the held workers do not report one state of the first controller role's holder (%s reported %+v); nothing was released\n",
-				workers[i], verification.Witness)
+		if verification.Witness == nil || *verification.Witness != *witness {
+			fmt.Fprintf(o.stderr, "cutover-operator: the held workers do not report one state of the holder of %s (%s reported %+v); nothing was released\n",
+				o.role, workers[i], verification.Witness)
 			return cutoverRefused
 		}
 	}
@@ -278,7 +301,8 @@ func (o cutoverOperator) release(ctx context.Context, workers []string) int {
 		var receipt bus.WorkerOutboxReleaseReceipt
 		judged := o.judge(id, "release", answer, err, &receipt, func() bool { return receipt.WorkerID == id && receipt.State == witness.Expected })
 		if judged == cutoverSucceeded {
-			fmt.Fprintf(o.stdout, "released %s at session %s, epoch %d (already released: %t)\n", id, witness.SessionID, receipt.State.Epoch, receipt.AlreadyReleased)
+			fmt.Fprintf(o.stdout, "released %s: %s (already released: %t)\n",
+				id, o.witness(&bus.WorkerOutboxReleaseRequest{SessionID: witness.SessionID, Expected: receipt.State}), receipt.AlreadyReleased)
 		}
 		status = max(status, judged)
 	}

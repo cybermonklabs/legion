@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -119,23 +120,48 @@ type ControllerProjectionHeldWorker struct {
 	Released bool   `json:"released"`
 }
 
+// ControllerProjectionWitnessRequest is the body of the install-projection and verify-projection
+// requests. Project is the Dispatch project key whose controller role's holder the answer names as
+// the release witness (ControllerProjectionWitnessRole), and the answer names Project again.
+type ControllerProjectionWitnessRequest struct {
+	Project string `json:"project"`
+}
+
+var controllerProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
+
+// ControllerProjectionWitnessRole is the controller role whose holder witnesses the outbox release
+// for the Dispatch project key project. It refuses a value that is not a whole project key
+// (contracts.ProjectKeyPattern).
+func ControllerProjectionWitnessRole(project string) (string, error) {
+	if !controllerProjectKey.MatchString(project) {
+		return "", fmt.Errorf("the controller project %q is not a Dispatch project key: %s", project, contracts.ProjectKeyRule)
+	}
+	return contracts.ControllerRoleToken(strings.ToLower(project)), nil
+}
+
 // ErrOutboxReleaseMoved answers a release sent on the old subject under ControllerDeliveryServicePrefix.
 var ErrOutboxReleaseMoved = errors.New("release-outbox moved to " + ControllerProjectionOperatorPrefix + "; only the cutover operator may release")
 
 // ControllerProjectionInstallReceipt names the worker that replaced the controller memberships, the
-// sessions whose membership changed and the digest of the memberships it left.
+// sessions whose membership changed and the digest of the memberships it left. Project is the
+// requested Dispatch project key, and Witness the state of the holder of its controller role after the
+// install; it is nil when that role has no holder.
 type ControllerProjectionInstallReceipt struct {
-	WorkerID         string   `json:"worker_id"`
-	ChangedSessions  []string `json:"changed_sessions"`
-	MembershipDigest string   `json:"membership_digest"`
+	WorkerID         string                      `json:"worker_id"`
+	Project          string                      `json:"project"`
+	ChangedSessions  []string                    `json:"changed_sessions"`
+	MembershipDigest string                      `json:"membership_digest"`
+	Witness          *WorkerOutboxReleaseRequest `json:"witness,omitempty"`
 }
 
 // ControllerProjectionVerification compares the digest of a fresh census of the role bucket with the
 // digest of the stored controller memberships, and counts the pending claim changes. WorkerID names
-// the process that answered. Witness is the release request that carries the current state of the
-// holder of the first controller role, by role, in the census; it is nil when no role has a holder.
+// the process that answered, and Project the requested Dispatch project key. Witness is the release
+// request that carries the current state of the holder of that project's controller role in the
+// census (ControllerProjectionWitnessRole); it is nil when that role has no holder.
 type ControllerProjectionVerification struct {
 	WorkerID            string                      `json:"worker_id"`
+	Project             string                      `json:"project"`
 	CensusDigest        string                      `json:"census_digest"`
 	MembershipDigest    string                      `json:"membership_digest"`
 	PendingClaimChanges int                         `json:"pending_claim_changes"`
