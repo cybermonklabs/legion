@@ -4,9 +4,7 @@ package routes_test
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -49,7 +47,7 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 			name: "one install and a near copy that opens", installs: 1, reopens: true, status: http.StatusConflict,
 			stores: map[string]int{"near_copy_checks": 1, "request_keys": 1},
 		},
-		{name: "two installs", installs: 2, status: http.StatusServiceUnavailable},
+		{name: "two installs", installs: 2, status: http.StatusCreated, stores: createProofOneIssue},
 	} {
 		for _, target := range []string{"/api/v1/issues", "/api/v2/issues"} {
 			t.Run(row.name+target, func(t *testing.T) {
@@ -96,41 +94,25 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 				source := []createProofSource{createProofSourceOf(t, "", database.Pool, createProofOneIssue)}
 				send := apitest.KeyedSend(t, handler, http.MethodPost, target, input)
 				key := uuid.NewString()
-				run := func(what string, status, wantGates int, stores map[string]int) (*httptest.ResponseRecorder, []createProofRow) {
-					t.Helper()
-					before := createProofRows(t, source)
-					gates = 0
-					answer := send(key)
-					if answer.Code != status || apitest.Replayed(answer) {
-						t.Fatalf("%s answered %d %s, replayed=%t; want a first %d", what, answer.Code, answer.Body.String(), apitest.Replayed(answer), status)
-					}
-					if gates != wantGates {
-						t.Errorf("%s ran its near-copy gate %d times, want %d", what, gates, wantGates)
-					}
-					created, problems, _, _ := createProofStored(stores, before, createProofRows(t, source))
-					for _, problem := range problems {
-						t.Errorf("%s: %s", what, problem)
-					}
-					return answer, created
+				before := createProofRows(t, source)
+				answer := send(key)
+				if answer.Code != row.status || apitest.Replayed(answer) {
+					t.Fatalf("the overtaken create answered %d %s, replayed=%t; want a first %d", answer.Code, answer.Body.String(), apitest.Replayed(answer), row.status)
 				}
-
-				answer, created := run("the overtaken create", row.status, 2, row.stores)
-				status := row.status
-				switch status {
-				case http.StatusConflict:
+				if want := row.installs + 1; gates != want {
+					t.Errorf("the overtaken create ran its near-copy gate %d times, want %d", gates, want)
+				}
+				created, problems, _, _ := createProofStored(row.stores, before, createProofRows(t, source))
+				for _, problem := range problems {
+					t.Error(problem)
+				}
+				if row.status == http.StatusConflict {
 					if code, _ := testserver.RefusalOf(t, answer); code != apicode.PossibleDuplicate.Name() {
 						t.Errorf("the second gate run refused with %s, want %s", answer.Body.String(), apicode.PossibleDuplicate.Name())
 					}
-				case http.StatusServiceUnavailable:
-					if !strings.Contains(answer.Body.String(), docs.ErrSchemaChangedDuringWrite.Error()) {
-						t.Errorf("two installs answered %s, want the retryable refusal", answer.Body.String())
-					}
-					// This refusal stores nothing and frees the key, so the caller's repeat is a first run.
-					status = http.StatusCreated
-					answer, created = run("the create sent again after two installs", status, 1, createProofOneIssue)
 				}
 				issue := ""
-				if status == http.StatusCreated {
+				if row.status == http.StatusCreated {
 					issue = testserver.RequireAnsweredCreate(t, answer).Key
 				}
 				for _, stored := range created {
@@ -140,9 +122,9 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 							t.Errorf("the near-copy row names issue %q, want %q: %v", named, issue, stored.Body)
 						}
 					case "request_keys":
-						if marked := stored.Body["committed_at"] != nil; marked != (issue != "") || createProofText(stored.Body["status"]) != createProofText(float64(status)) {
+						if marked := stored.Body["committed_at"] != nil; marked != (issue != "") || createProofText(stored.Body["status"]) != createProofText(float64(row.status)) {
 							t.Errorf("the key keeps status %v, marked committed=%t; want %d, marked only by the run that stored an issue",
-								stored.Body["status"], marked, status)
+								stored.Body["status"], marked, row.status)
 						}
 					}
 				}

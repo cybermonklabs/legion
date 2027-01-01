@@ -80,7 +80,7 @@ var createProofAuxiliary = []createProofTables{
 		"question_*_revisions", "issue_list_times", "workflow_step_order", "workflow_task_attempt_keys",
 	}},
 	{"a projection of a document or a reference", []string{
-		"document_block*", "document_indexed_versions", "document_search", "artifact_version_forms", "file_text",
+		"document_block*", "document_indexed_versions", "document_scope_questions", "document_search", "artifact_version_forms", "file_text",
 		"text_trees", "refs", "block_refs", "backlink_pending", "backlink_marks", "reference_excerpt_freshness",
 		"component_facts", "item_person_mentions",
 	}},
@@ -95,6 +95,7 @@ var createProofAuxiliary = []createProofTables{
 		"check_state_pull_scope_owed", "check_state_serials", "ci_check_maps", "ci_check_map_heads", "push_waits",
 		"push_deliveries", "merge_window_dispatch_changes", "block_grammar_owed", "reference_excerpt_owed",
 		"delivery_rank_order_wakes", "machine_login_revocations", "artifact_version_pass_owed",
+		"broker.ended_rights",
 	}},
 	{"what a document's room and its settlement still hold", []string{
 		"doc_settlements_pending", "doc_pending_authors", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_guarded_ranges",
