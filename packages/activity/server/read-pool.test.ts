@@ -241,27 +241,24 @@ processRowWithSetup(
           body: await response.json(),
         }));
       const question = "which process";
-      // The main route starts a child process for each question. On a busy machine that start can
-      // pass the service's request deadline, which answers 503 busy; the next question starts a
-      // new child.
-      const child = await until(
-        "the probe child to answer before the request deadline",
-        async () => {
-          const answer = await request(
-            "/api/probe/ask",
-            new URLSearchParams({ question }).toString()
-          );
-          return (answer.status !== 503 || answer.body.error?.code !== "busy") && answer;
-        }
-      );
-      expect(child.status).toBe(200);
-      expect(child.body).toMatchObject({
+      // The main route starts a child process for the question and answers at once; the child's
+      // answer comes to another route, so no request deadline counts the child's start.
+      expect(
+        await request("/api/probe/start", new URLSearchParams({ question }).toString())
+      ).toEqual({ status: 200, body: null });
+      const answers = await until("the probe child to answer", async () => {
+        const listed = await request("/api/probe/answers", "");
+        expect(listed.status).toBe(200);
+        return listed.body.length > 0 && listed.body;
+      });
+      expect(answers).toHaveLength(1);
+      expect(answers[0]).toMatchObject({
         type: "answer",
         question,
         database: service.settings.ACTIVITY_DB_PATH,
         store: "function",
       });
-      expect(child.body.pid).not.toBe(process.pid);
+      expect(answers[0].pid).not.toBe(process.pid);
       for (const project of ["DEMO", "OPEN"]) {
         const main = await settled(
           "the main route's response",
