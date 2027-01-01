@@ -1107,8 +1107,6 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 	return r
 }
 
-// setManualResults sets DISPATCH_FORWARD_MERGE_MANUAL_RESULTS for the served routes, and builds the
-// rig's gate and settlers again with it, as Dispatch starts again with the new setting.
 func (r *approvalCommitRig) setManualResults(on bool) {
 	api.ServerDepsForTest(r.f.Served).ForwardMergeManualResults = on
 	r.deps.ForwardMergeManualResults = on
