@@ -252,7 +252,7 @@ func assertSharedSessionCredential(t *testing.T, one, two [2]string, origin stri
 
 func TestSessionCredentialCacheChild(t *testing.T) {
 	if os.Getenv("SESSION_CACHE_CHILD") != "1" {
-		return
+		t.Fatal("SESSION_CACHE_CHILD is not 1: this child runs only in the copy its parent test starts")
 	}
 	origin := os.Getenv("SESSION_CACHE_ORIGIN")
 	cfg := SessionCredentialConfig{Getenv: os.Getenv, Origin: origin, Session: os.Getenv("SESSION_CACHE_SESSION"), Read: os.Getenv("SESSION_CACHE_SCOPE") == "read", AsOf: os.Getenv("SESSION_CACHE_CUT")}

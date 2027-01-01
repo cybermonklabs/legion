@@ -156,6 +156,7 @@ go_test(
         "lifetimebound_test.go",
         "machine_identities_test.go",
         "mailpath_test.go",
+        "main_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
         "ownkey_census_test.go",

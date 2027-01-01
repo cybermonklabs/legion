@@ -278,7 +278,7 @@ func TestSessionCacheReclaimsAcrossProcesses(t *testing.T) {
 func TestSessionCacheReclaimChild(t *testing.T) {
 	dir := os.Getenv("SESSION_CACHE_RECLAIM_CHILD")
 	if dir == "" {
-		return
+		t.Fatal("SESSION_CACHE_RECLAIM_CHILD is unset: this child runs only in the copy its parent test starts")
 	}
 	cache := lockedCacheFixture(t, sessionReclaimLookup(dir, "contended"))
 	cache.close()
