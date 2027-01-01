@@ -159,6 +159,60 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 		})
 	}
 
+	t.Run("an ask whose words the peer tore back to those of the last version", func(t *testing.T) {
+		rig, world := newAnchorEventRig(t, testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true},
+			"Intro.\n\nFirstword\n\nBetween.\n\nsecondword\n\nOutro.\n")
+		first, second := rig.BlockID(t, "Firstword"), rig.BlockID(t, "secondword")
+		marked := func(block *pmdoc.Node, text string) *pmdoc.Node {
+			written := *block
+			written.Children = []*pmdoc.Node{{Type: "text", Text: text, Marks: []pmdoc.Mark{{Type: string(docs.MarkAsk), Attrs: pmdoc.MarkAttrs{
+				Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(browserMarkID), By: pmdoc.Some("user:alice")},
+			}}}}}
+			return &written
+		}
+		var between, later *pmdoc.Node
+		peer := rig.Peer(t)
+		peer.Edit(t, func(tree *pmdoc.Node) error {
+			at, block, err := apitest.PeerBlock(tree, "Firstword")
+			if err != nil {
+				return err
+			}
+			if _, between, err = apitest.PeerBlock(tree, "Between."); err != nil {
+				return err
+			}
+			if _, later, err = apitest.PeerBlock(tree, "secondword"); err != nil {
+				return err
+			}
+			tree.Children = slices.Replace(tree.Children, at, at+3, marked(block, "Firstword secondword"))
+			return nil
+		})
+		peer.Barrier(t)
+		versions := latestDocumentVersion(t, rig)
+		written := createWhileAPeerEdits(t, rig, world, peer, "asks", map[string]any{"question": "Is it right?", "anchor": anchor},
+			func(tree *pmdoc.Node) error {
+				at, block, err := apitest.PeerBlock(tree, "Firstword")
+				if err != nil {
+					return err
+				}
+				apitest.ReplaceChild(tree, at, marked(block, "Firstword"), between, marked(later, "secondword"))
+				return nil
+			})
+
+		if now := latestDocumentVersion(t, rig); now != versions {
+			t.Fatalf("control: the create took the document from version %d to %d, want no new version", versions, now)
+		}
+		var parts [4]string
+		if err := rig.Database.Pool.QueryRow(context.Background(), `select coalesce(anchor #>> '{torn_parts,0,block_id}', ''), coalesce(anchor #>> '{torn_parts,0,words}', ''),
+			coalesce(anchor #>> '{torn_parts,1,block_id}', ''), coalesce(anchor #>> '{torn_parts,1,words}', '') from asks where id = $1`, written.ID).
+			Scan(&parts[0], &parts[1], &parts[2], &parts[3]); err != nil {
+			t.Fatalf("read the record of the torn words: %v", err)
+		}
+		if want := [4]string{first, "Firstword", second, "secondword"}; parts != want {
+			t.Errorf("the ask's row records %q, want %q", parts, want)
+		}
+		requireAnswerCarriesTheRowsAnchor(t, rig.Database, "the 201 answer", "asks", written.ID, written.Anchor)
+	})
+
 	t.Run("a comment whose block the peer deleted", func(t *testing.T) {
 		rig, _, held, written := createFromABrowserMark(t, docs.MarkComment, "comments", map[string]any{"body": "On beta.", "anchor": anchor},
 			func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
