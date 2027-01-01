@@ -1681,18 +1681,18 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		})
 	}
 
-	for _, row := range []CatchupStorageCall{
-		{Call: "layout.catchup.requests.r1", Target: "ENVOY_MAILBOXES", Response: single},
-		{Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
-		{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
+	for name, call := range map[string]CatchupStorageCall{
+		"ENVOY_MAILBOXES":     {Call: "layout.catchup.requests.r1", Target: "ENVOY_MAILBOXES", Response: single},
+		"a-session-mailbox":   {Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
+		"ENVOY_NOTIFICATIONS": {Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
 	} {
-		t.Run("no-captures-added/"+row.Target, func(t *testing.T) {
+		t.Run("no-captures-added/"+name, func(t *testing.T) {
 			t.Parallel()
 			for _, step := range declaredSteps {
-				_, err := Declared(step, Inputs{CatchupStorageCalls: []CatchupStorageCall{row}})
-				require.Error(t, err, "%s declares %s with no captures added", step, row.Call)
-				require.ErrorContains(t, err, row.Call)
-				require.ErrorContains(t, err, row.Target)
+				_, err := Declared(step, Inputs{CatchupStorageCalls: []CatchupStorageCall{call}})
+				require.Error(t, err, "%s declares %s with no captures added", step, call.Call)
+				require.ErrorContains(t, err, call.Call)
+				require.ErrorContains(t, err, call.Target)
 			}
 		})
 	}
