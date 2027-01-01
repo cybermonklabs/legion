@@ -258,7 +258,6 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly search?: ListSearch;
   readonly sendHold: SendHoldInput<Row>;
   readonly split?: boolean;
-  readonly stepFocusesRow?: boolean;
   readonly stillListed: (id: string) => boolean;
   readonly subject?: (list: ListPaneState<Row>) => Row | ReadingItem | undefined;
   readonly undrawn?: UndrawnRows;
@@ -377,7 +376,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   search: searchGiven,
   sendHold,
   split = true,
-  stepFocusesRow = false,
   stillListed,
   subject: subjectOf,
   undrawn = NO_UNDRAWN,
@@ -606,7 +604,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     holdPane,
     inHand,
     listedRow,
-    move: stepInList,
+    move,
     paneIsBehind,
     paneReturn,
     paneWayBack,
@@ -666,18 +664,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     }
     row.focus({ preventScroll: true });
     scrollToNearest(row);
-  };
-  const move = (
-    delta: 1 | -1,
-    event: Event,
-    onFocus?: (id: string) => void,
-    deferPane = false
-  ): void => {
-    if (stepFocusesRow && columns && onFocus === undefined && !focusInList() && !focusInPane()) {
-      stepInList(delta, event, focusRow, true);
-    } else {
-      stepInList(delta, event, onFocus, deferPane);
-    }
   };
   useLayoutEffect(() => {
     const opened = opener.current;

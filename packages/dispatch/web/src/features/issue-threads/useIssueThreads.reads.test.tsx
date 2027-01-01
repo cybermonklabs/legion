@@ -3468,7 +3468,9 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
     await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
-    expect(page.focused()).toBe("reply:c-5");
+    expect(page.focused(), "j and k with the focus on nothing").toBe("BODY");
+    const opened = await rowDrawn("reply:c-5");
+    act(() => opened.focus());
     await user.keyboard("jj");
     expect(page.opened()).toEqual(openThread("c-3"));
     await user.keyboard("j");
@@ -3489,7 +3491,8 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await user.keyboard("{Escape}");
     expect(page.focused()).toBe("BODY");
     await user.keyboard("l");
-    expect(page.editLabels, "l with the focus outside the threads").toHaveBeenCalledTimes(1);
+    expect(page.focused(), "l on the page's body with a thread open").toBe("inbox-pane-scroller");
+    expect(page.editLabels).not.toHaveBeenCalled();
 
     await user.keyboard("r");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
@@ -4256,8 +4259,9 @@ test("once the open thread has left the list, j and k go on from the place where
 test("with the focus in the list, the open question's own keys act on it", async () => {
   const page = await drawKeyedThreads(1_440, { asks: [othersAsk("ask-1", 6)] });
   try {
-    await rowDrawn("ask-1");
+    const row = await rowDrawn("ask-1");
     await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
+    act(() => row.focus());
     await page.user.keyboard("jk");
     expect(page.focused()).toBe("ask-1");
     expect(screen.queryByRole("dialog")).toBeNull();

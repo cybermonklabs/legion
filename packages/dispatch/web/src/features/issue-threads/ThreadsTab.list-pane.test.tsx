@@ -189,6 +189,13 @@ function IssueKeys({ priorities }: { readonly priorities: string[] }): ReactNode
   useKeymapScope("threads");
   useKeymap("issue", [
     {
+      effect: "moves the reader",
+      id: "labels",
+      keys: "l",
+      label: "Edit labels",
+      run: () => priorities.push("labels"),
+    },
+    {
       effect: "moves nothing",
       id: "set-priority",
       keys: ["0", "1", "2", "3"],
@@ -523,6 +530,22 @@ test("beside the list, j moves from the first row, Enter puts the caret in the o
   expect(focusedRow()).toBe("ask-1");
   expect(opened()).toBe("ask-1");
   expect(tab.priorities).toEqual([]);
+});
+
+test("with a thread open beside the list, l from a focused row and from the page's body goes into the open thread", async () => {
+  const tab = drawThreadsTab();
+  await waitFor(() => expect(opened()).toBe("c-5"));
+  const first = await rowDrawn("reply:c-5");
+  const scroller = await screen.findByTestId("inbox-pane-scroller");
+  act(() => first.focus());
+  await tab.user.keyboard("l");
+  expect(document.activeElement, "l on a focused row").toBe(scroller);
+  expect(tab.priorities).toEqual([]);
+  act(() => scroller.blur());
+  expect(document.activeElement).toBe(document.body);
+  await tab.user.keyboard("l");
+  expect(tab.priorities, "no Edit labels on body while thread is open").toEqual([]);
+  expect(document.activeElement).toBe(scroller);
 });
 
 test("a withdrawn row that is not open stays out of the list when a list read that started before the refusal lands after it", async () => {

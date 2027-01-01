@@ -507,10 +507,6 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("j"),
-    differs: {
-      threads: { focus: "row message" },
-      why: "with the focus on nothing j in the tab puts the focus on the row it opens, where the Inbox leaves it on nothing, because on an issue page the same letters also belong to the page (l opens Edit labels), so the keys after j must go to the thread",
-    },
     inbox: at("message", "nothing", { reply: TYPED, search: SEARCHED }),
     name: "j with the focus on nothing",
   },
@@ -1106,7 +1102,7 @@ test("in the single layout of the Threads tab j moves the focus only, o on a que
 });
 
 // SLOW(>=2s): it seeds four threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
-test("on the Threads tab y on the question's row, the thread the tab shows first, copies the question's address and keeps it open, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
+test("on the Threads tab y on the question's row, the thread the tab shows first, copies the question's address and keeps it open, e and s away from the list and the open thread keep the issue page's meaning, l on the page's body goes into the open thread and l on a control of the issue's header opens Edit labels, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
   context,
   page,
 }) => {
@@ -1154,8 +1150,16 @@ test("on the Threads tab y on the question's row, the thread the tab shows first
 
   await page.keyboard.press("l");
   await expect(
+    scroller,
+    "l on the page's body did not move the focus into the open thread"
+  ).toBeFocused();
+  await LABELS_CLOSED(page);
+
+  await header.getByRole("button", { name: "Edit title" }).focus();
+  await page.keyboard.press("l");
+  await expect(
     page.getByRole("combobox", { name: "Search or create label" }),
-    "l did not open Edit labels"
+    "l on a control of the issue's header did not open Edit labels"
   ).toBeVisible();
   await expect(scroller).not.toBeFocused();
   await page.keyboard.press("Escape");

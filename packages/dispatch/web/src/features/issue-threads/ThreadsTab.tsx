@@ -407,7 +407,15 @@ function threadsRowFacts(row: ThreadsRow): RowFacts {
 
 function tabKeys(listPane: ListPaneState<ThreadsRow>): readonly KeyBinding[] {
   const { keys } = listPane;
-  const onList = () => listPane.focusInList() || listPane.focusInPane();
+  const onList = () => {
+    const focused = document.activeElement;
+    return (
+      focused === null ||
+      focused === document.body ||
+      listPane.focusInList() ||
+      listPane.focusInPane()
+    );
+  };
   const opensBeside = () => {
     const id = listPane.focusedRow()?.dataset.inboxRow;
     return listPane.mode === "columns" && id !== undefined && id !== listPane.selectedNow.current;
@@ -1035,7 +1043,6 @@ function ThreadsOfIssue({
           refs={{ list: paneList, listScroller }}
           search={{ field: searchField, label: "Search threads" }}
           sendHold={sendHold}
-          stepFocusesRow
           stillListed={(id) => entryOf.has(id)}
           subject={() => readingRow}
           withdrawn={(id) => withdrawn(id) || id === refusedOpen}
