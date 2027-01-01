@@ -570,7 +570,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListener(t, natsURL)
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := envoybustest.Connect([]string{natsURL}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
