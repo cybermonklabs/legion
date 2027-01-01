@@ -1,13 +1,14 @@
-diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
---- a/packages/envoy/internal/fanout/look/judge.go
-+++ b/packages/envoy/internal/fanout/look/judge.go
-@@ -197,9 +197,6 @@
- // handover stands in the log, which none enters before every slice has a place. A number whose
- // message is gone takes the newest time at which a message that has ended can have been stored.
- func (j Judge) Start(before Bounds, last *Known, hadPlace bool) Start {
--	if hadPlace {
--		return Start{Place: Place{Known: j.gone(before, before.First-min(before.First, 1))}, Lost: true}
--	}
- 	place := Place{Known: j.gone(before, before.Last), EmptyAt: before.At.UnixNano()}
- 	if last != nil {
- 		place.Known = *last
+diff --git a/packages/envoy/internal/fanout/look/look.go b/packages/envoy/internal/fanout/look/look.go
+--- a/packages/envoy/internal/fanout/look/look.go
++++ b/packages/envoy/internal/fanout/look/look.go
+@@ -192,8 +192,8 @@
+ 	if err != nil {
+ 		return Start{}, err
+ 	}
+-	hadPlace, err := entries.AnyEntry(ctx)
+-	if err != nil {
++	hadPlace := false
++	if _, err := entries.AnyEntry(ctx); err != nil {
+ 		return Start{}, err
+ 	}
+ 	if hadPlace || before.Last <= l.cfg.Backlog {

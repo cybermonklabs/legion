@@ -11,6 +11,8 @@ The settings check, `CheckSettings`, is separate from the opening, so a slice ca
 A `Hole` ends the reader, and its caller decides what the missing range means before it opens another.
 The reader knows nothing of claims: the caller asks whether its claim stands before it opens a durable again after `ErrSetBack`, since opening ends the other reading in turn.
 All reads that decide something go to the log's leader.
+The stream's state counts only in an answer of its leader: a member that is still starting can answer with an empty log.
+`Info` names the lead with it, the server and since when it leads, and the leader's clock.
 
 ## Invariants
 

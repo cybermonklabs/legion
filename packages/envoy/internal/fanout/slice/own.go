@@ -20,7 +20,7 @@ func (c *core) doubt(s *session) {
 			ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 			defer cancel()
 			var err error
-			newest, err = c.newestCopy(ctx, s.name)
+			newest, err = c.newestCopy(ctx, s.name, own.Seq)
 			return newest.Answer.Seq, err
 		}, func() { c.r.queue.put(func() { c.searchWrong(s) }) })
 		if err == nil && verdict == look.Above {

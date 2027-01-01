@@ -31,7 +31,7 @@ func (p *Pass) dueMark() (*session, native.FanoutBehind) {
 			continue
 		}
 		s.marked = now
-		return s, s.markAt(w.logID, w.seq, w.list)
+		return s, s.markAt(w.logID, w.seq, w.at, w.list)
 	}
 	return nil, native.FanoutBehind{}
 }

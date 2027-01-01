@@ -34,9 +34,11 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 			seq = min(seq, s.Stores.Resume)
 		}
 	}
+	mailbox, _ := look.ParseIdentity(s.Place.MailboxID)
+	right, _ := s.Stores.Mailboxes.Bound(mailbox)
 	place := native.FanoutPlace{
 		LogID: s.Stores.Log.ID(), LogSeq: seq, Began: s.Place.Began,
-		MailboxID: s.Stores.Mailboxes.ID(), MailboxSeq: s.Stores.Mailboxes.LossThrough,
+		MailboxID: s.Stores.Mailboxes.ID(), MailboxSeq: min(s.Place.MailboxSeq, right),
 	}
 	if place.Began == nil {
 		place.Began = &native.FanoutBegan{LogID: place.LogID}
@@ -48,7 +50,7 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 			place.LogAt = at.StoredAt
 			place.NamedLogID, place.NamedSeq, place.NamedAt = place.LogID, seq, at.StoredAt
 		case errors.Is(err, nats.ErrMsgNotFound):
-			place.LogAt = s.LogTime.Add(time.Since(s.Taken) - storesKeep).UnixNano()
+			place.LogAt = s.LogTime.Add(time.Since(s.Taken) - look.Kept).UnixNano()
 		default:
 			return err
 		}
@@ -140,8 +142,11 @@ func (c *core) sourceUnderPresent(r copywrite.Result) copywrite.Result {
 
 func (c *core) markUnderPresent(mark native.FanoutBehind) native.FanoutBehind {
 	if mark.LogID != c.logID {
-		mark.LogSeq = c.stores.Log.Owed(mark.LogID, mark.LogSeq, max(c.stores.Resume, 1))
-		mark.LogID = c.logID
+		owed := c.stores.Log.Owed(mark.LogID, mark.LogSeq, max(c.stores.Resume, 1))
+		if owed != mark.LogSeq {
+			mark.LogAt = 0
+		}
+		mark.LogID, mark.LogSeq = c.logID, owed
 	}
 	return mark
 }

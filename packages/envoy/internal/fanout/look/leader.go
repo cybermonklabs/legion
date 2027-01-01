@@ -3,22 +3,19 @@ package look
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Leadership is one lead of a stream: the server that leads it and since when, in nanoseconds since
-// 1970, so a server that lost the lead and took it back has another one.
-type Leadership struct {
-	Server string
-	Since  int64
-}
+// Leadership is one lead of a stream.
+type Leadership = logread.Lead
 
-// StreamLeader reads from a stream's leader what logread's Info leaves out.
+// StreamLeader reads from a stream's leader what logread's Info leaves out. Each read ends at the client's own
+// limit, so that one lost answer does not use up the time of a whole look.
 type StreamLeader struct {
 	js     jetstream.JetStream
 	stream string
@@ -29,24 +26,10 @@ func NewStreamLeader(js jetstream.JetStream, stream string) *StreamLeader {
 	return &StreamLeader{js: js, stream: stream}
 }
 
-// Leader names the stream's present lead; a server that runs alone has the zero one.
+// Leader names the stream's present lead.
 func (s *StreamLeader) Leader(ctx context.Context) (Leadership, error) {
-	stream, err := s.js.Stream(ctx, s.stream)
-	if err != nil {
-		return Leadership{}, err
-	}
-	cluster := stream.CachedInfo().Cluster
-	if cluster == nil {
-		return Leadership{}, nil
-	}
-	if cluster.Leader == "" {
-		return Leadership{}, fmt.Errorf("look: %s names no leader", s.stream)
-	}
-	led := Leadership{Server: cluster.Leader}
-	if cluster.LeaderSince != nil {
-		led.Since = cluster.LeaderSince.UnixNano()
-	}
-	return led, nil
+	info, err := s.Info(ctx)
+	return info.Lead, err
 }
 
 // AnyEntry says whether a list, an end or a handover of any session stands in the stream.

@@ -35,10 +35,12 @@ type Kept interface {
 	Rows(ctx context.Context, slice int) iter.Seq2[state.Entry, error]
 }
 
-// Look judges the log at a slice's place, at a number that the slice knows and at a behind mark; *look.Log
-// is one.
+// Look judges the log at a slice's place, at the numbers that the slice knows, at the last one that the log's
+// loss value has proved and at a behind mark; *look.Log is one.
 type Look interface {
 	Number(ctx context.Context, known look.Known) (look.Verdict, error)
+	Compare(ctx context.Context, known func(look.Lead) []look.Known) (look.Compared, error)
+	Limit(ctx context.Context, through uint64, at time.Time) (look.Known, look.Verdict, error)
 	Mark(ctx context.Context, mark look.Known, place look.Place) (look.Look, error)
 	Place(ctx context.Context, place look.Place) (look.Look, error)
 	Start(ctx context.Context, entries look.Entries) (look.Start, error)
@@ -79,6 +81,9 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 		return Start{}, err
 	}
 	start := Start{Owner: owner, Taken: time.Now()}
+	if start.entries, err = newEntries(d.Mailboxes, cfg.Slice); err != nil {
+		return Start{}, err
+	}
 	if start.bucket, err = bucketID(ctx, d); err != nil {
 		return Start{}, err
 	}
@@ -99,10 +104,8 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.awaitLook(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
-	if err := start.readEarlierLists(ctx, cfg, d); err != nil {
-		return Start{}, err
-	}
 	start.dropEarlierStays()
+	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
 	return start, nil
 }
 
@@ -158,20 +161,11 @@ func (s *Start) readRows(ctx context.Context, cfg Config, d Takeover) error {
 
 func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge Look) (*native.FanoutSign, error) {
 	logID, mailboxID := s.Stores.Log.ID(), s.Stores.Mailboxes.ID()
+	if sign, err := s.lookAtLimit(ctx, judge); err != nil || sign != nil {
+		return sign, err
+	}
 	if !s.placed {
-		began, err := judge.Start(ctx, d.AnyEntry)
-		if err != nil {
-			return nil, err
-		}
-		if began.Lost {
-			slog.ErrorContext(ctx, "fanout: a slice's place was lost, so it starts at the log's first message", "slice", cfg.Slice, "log_seq", began.Place.Seq)
-		}
-		s.Place = native.FanoutPlace{LogID: logID, LogSeq: began.Place.Seq, LogAt: began.Place.StoredAt, MailboxID: mailboxID}
-		s.Place.Began = &native.FanoutBegan{LogID: logID}
-		if !began.Lost {
-			s.Place.Began.LogSeq = began.Place.Seq
-		}
-		return nil, nil
+		return nil, s.begin(ctx, cfg, d, judge)
 	}
 	if s.Place.LogID != logID || s.Place.MailboxID != mailboxID {
 		if err := s.resumePlace(ctx, cfg, d); err != nil {
@@ -190,15 +184,25 @@ func (s *Start) lookAtPlace(ctx context.Context, cfg Config, d Takeover, judge L
 		return signAt(look.Known{LogID: logID, Seq: max(s.Place.LogSeq, 1), StoredAt: cmp.Or(s.Place.LogAt, at.Store.At.UnixNano())}, "", nil), nil
 	}
 	s.Unread = at.Unread
-	known, write := s.highest()
-	if known.Seq == 0 {
+	return nil, nil
+}
+
+func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign, error) {
+	log := s.Stores.Log
+	s.limit = nil
+	if log.LossThrough == 0 || s.placed && s.Place.LogID == log.ID() && s.Place.LogSeq >= log.LossThrough {
 		return nil, nil
 	}
-	verdict, err := judge.Number(ctx, known)
-	if err != nil || verdict != look.Sign {
+	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
+	switch {
+	case err != nil:
 		return nil, err
+	case verdict == look.Sign:
+		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, "", nil), nil
+	case verdict == look.NoLoss:
+		s.limit = &stands
 	}
-	return signAt(known, write, nil), nil
+	return nil, nil
 }
 
 func (s *Start) dropEarlierStays() {

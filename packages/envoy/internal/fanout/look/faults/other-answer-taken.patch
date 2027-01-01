@@ -1,9 +1,9 @@
 diff --git a/packages/envoy/internal/fanout/look/read.go b/packages/envoy/internal/fanout/look/read.go
 --- a/packages/envoy/internal/fanout/look/read.go
 +++ b/packages/envoy/internal/fanout/look/read.go
-@@ -63,7 +63,7 @@
+@@ -65,7 +65,7 @@
  	for again := false; ; again = true {
- 		found, err := get()
+ 		found, err := unanswered.Ask(ctx, limit, get)
  		switch {
 -		case err == nil && fits(found):
 +		case err == nil:
