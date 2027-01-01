@@ -118,7 +118,7 @@ export function MoreMenu({
           }
           const pressed = () => {
             shut();
-            trigger.current?.focus({ preventScroll: true });
+            trigger.current?.focus();
             if (trigger.current !== null) armHandOff(trigger.current);
             onPress();
           };
