@@ -206,13 +206,27 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 	t.Parallel()
 	c, comment := startCommentEdit(t)
 	edits := c.EditBeforeTheWrite(t, comment, "Alice's later words.")
-	c.CarryOut(t, c.Step)
+	row := c.Run.Rows[0]
+	_, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken,
+		Step: c.Step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
 	if body := c.CommentBody(t, comment); edits.Load() != 1 || body != "Alice's later words." {
 		t.Fatalf("after %d edits the comment holds %q, want the words written after the check kept", edits.Load(), body)
 	}
-	plan := c.W.ReadPlan(t, c.Path)
-	if row := plan.Rows[0]; row.State != "failed" || row.Reason != apiMoveGoing.GoingRowMovedWordsForTest {
-		t.Fatalf("the row reads %s (%q), want it failed because the comment changed after the approval", row.State, row.Reason)
+	fresh := c.W.ReadPlan(t, c.Path)
+	var now struct{ Body string }
+	if row := fresh.Rows[0]; fresh.State != "waiting" || row.State != "waiting" || json.Unmarshal(row.Before, &now) != nil || now.Body != "Alice's later words." {
+		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again and showing the comment's words now", fresh.State, row.State, row.Before)
+	}
+	apitest.RequireCommandStatus(t, "approve the edit over the words now", c.W.Review(t, c.Path, fresh, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	again := c
+	again.Run, again.Step = apitest.ClaimCommandRows(t, c.Client, c.Id, []int{0})
+	if answer := again.CarryOut(t, again.Step); answer.Status != http.StatusOK {
+		t.Fatalf("the edit approved again answered %d %s, want it written past the refusal its first send kept", answer.Status, answer.Body)
+	}
+	landings, err := goingplan.Landings(t.Context(), c.W.Db.Pool, c.Id)
+	if body := c.CommentBody(t, comment); err != nil || len(landings) != 1 || body != "New words." {
+		t.Fatalf("the comment holds %q with %d landings (%v), want the row's words written once", body, len(landings), err)
 	}
 
 	undone, comment := startCommentEdit(t)
