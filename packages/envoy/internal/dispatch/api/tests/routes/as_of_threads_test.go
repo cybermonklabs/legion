@@ -968,7 +968,8 @@ const askedQuestions = apitest.AskedQuestions
 // ask on a few issues, the planner looks an issue up once and keeps it, whatever the statement
 // says. On a longer log the planner can take the 40 asks of the scope through a few more scans, so
 // a count may rise by less than half a group. The first count is of a database that already holds
-// as many of each.
+// as many of each. The reads that count temporary files have a quarter of the default memory: with all
+// of it a sort or a hash of every ask's events would fit, and no such file would show it.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -1046,6 +1047,10 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), askedOnEachIssue, "OTHER", since.Add(-time.Hour)); err != nil {
 		t.Fatalf("write an ask on each issue of OTHER: %v", err)
 	}
+	if err := storetest.RunScript(t.Context(), database.Pool, `do $$ begin execute format('alter database %I set work_mem = %L', current_database(), '1MB'); end $$`); err != nil {
+		t.Fatalf("give each statement a quarter of the default memory: %v", err)
+	}
+	database.Pool.Reset()
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead {
 		t.Helper()
 		took := read(target)
