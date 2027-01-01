@@ -792,11 +792,10 @@ func TestMergeBotTellerTellsAForkWithNoIssueOnce(t *testing.T) {
 	}
 }
 
-// In stage mode GitHub's merge queue lands pull requests, and the merge bot only tests them, so it
-// writes no comment on them. A pull request with no Dispatch issue that leaves a stage-mode staging,
-// or that a stage-mode group leaves out as a fork, is told nothing on GitHub, as before the bot could
-// land, and its notice is owed no more. In land mode the same two departures are told on their pull
-// requests.
+// In stage mode the merge bot merges nothing and only tests pull requests, so it writes no comment on
+// them. A pull request with no Dispatch issue that leaves a stage-mode staging, or that a stage-mode
+// group leaves out as a fork, is told nothing on GitHub, as before the bot could land, and its notice
+// is owed no more. In land mode the same two departures are told on their pull requests.
 func TestMergeBotTellerCommentsOnNoPullRequestInStageMode(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {

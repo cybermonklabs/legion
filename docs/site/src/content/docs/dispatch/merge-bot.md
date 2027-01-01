@@ -769,8 +769,8 @@ once GitHub took the comment. So no comment is lost. Before it sends, the bot lo
 request for its own comment that ends with the notice's marker, so a lost answer, or a bot that stops
 between the two, sends no second comment. A comment can repeat where two bot processes take the same
 step at one time. Where GitHub refuses it for good, for example on a locked pull request, the bot logs a warning
-and does not send it again. In stage mode GitHub's merge queue lands pull requests and the bot only
-tests them, so it records the notice of a pull request without an issue as told, with no GitHub call.
+and does not send it again. In stage mode the bot merges nothing and only tests pull requests, so it
+records the notice of a pull request without an issue as told, with no GitHub call.
 A head from a fork that a stage-mode group left out is therefore told nothing after the repository
 moves to land mode, since the bot records one departure for each fork head.
 An `unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
