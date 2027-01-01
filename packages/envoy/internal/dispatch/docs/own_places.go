@@ -51,7 +51,7 @@ type placeDecision struct {
 }
 
 func placeRowOf(mark anchoredMark, block *string) pmdoc.PlaceRow {
-	row := pmdoc.PlaceRow{Mark: mark.markRef(), Quote: mark.anchor.Quote}
+	row := pmdoc.PlaceRow{Mark: mark.markRef(), Quote: mark.anchor.Quote, TornParts: mark.anchor.TornParts}
 	if block != nil {
 		row.BlockID = *block
 	}

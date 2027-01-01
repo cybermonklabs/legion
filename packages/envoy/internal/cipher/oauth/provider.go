@@ -110,7 +110,7 @@ var ErrMachineKeyTaken = errors.New("another live machine login holds this key")
 var ErrMachineKeyBindsReadToken = errors.New("a live read token is bound to this key")
 
 var (
-	ErrSignInRevoked         = errors.New("the person has revoked this machine's sign-in")
+	ErrSignInRevoked         = errors.New("the person's sign-in on this machine was revoked")
 	ErrSignInMachineChanged  = errors.New("this sign-in was made on another machine")
 	ErrSignInSubjectChanged  = errors.New("this sign-in was made by another account")
 	ErrSignInSubjectReplaced = errors.New("another account holds this person's address now")

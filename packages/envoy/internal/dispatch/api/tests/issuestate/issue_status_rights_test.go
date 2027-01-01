@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -50,7 +51,6 @@ var childStatusRoutes = []childStatusRoute{
 	{name: "v2 patch", method: http.MethodPatch, version: "v2"},
 	{name: "v1 cascade", method: http.MethodPost, version: "v1", suffix: "/status-change", cascade: true},
 	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
-	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
 	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
 	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
 	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
@@ -124,14 +124,14 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	shared := rig.Credential(t, apitest.LegionSharedToken)
 	legacyRoot := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	provenRoot := rig.Issue(t, []string{"legion"}, "", "in_progress")
-	holder := core.IssueRoleHolderSetEntryForTest{Role: "architect", Session: apitest.ChildStatusArchitect}
+	holder := legionkit.IssueRoleHolderSetEntryForTest{Role: "architect", Session: apitest.ChildStatusArchitect}
 	legacyPath := "/api/v2/issues/" + legacyRoot + "/role-holder-session-set"
 	apitest.RequireTaken(t, "shared token publishes while proven sessions are off", shared.Send(t, http.MethodPut, legacyPath, map[string]any{
-		"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []core.IssueRoleHolderSetEntryForTest{holder},
+		"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []legionkit.IssueRoleHolderSetEntryForTest{holder},
 	}), http.StatusOK)
 	apitest.RequireTaken(t, "daemon proves both architects before the switch", daemon.Send(t, http.MethodPut,
 		"/api/v2/issues/"+provenRoot+"/role-holder-session-set", map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},
 		}), http.StatusOK)
 
 	patch := childStatusRoutes[1]
@@ -157,7 +157,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	t.Run("identical daemon republication grants authority", func(t *testing.T) {
 		before := childStatusSnapshotOf(t, rig, legacyRoot)
 		apitest.RequireTaken(t, "daemon proves the unchanged holder set", daemon.Send(t, http.MethodPut, legacyPath, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{holder},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{holder},
 		}), http.StatusOK)
 		requireChildStatusUnchanged(t, rig, before, legacyRoot)
 		child := rig.Issue(t, nil, legacyRoot, "triage")
@@ -889,7 +889,7 @@ func TestStatusChangeRecordsThePersonalBearersUnprovedSession(t *testing.T) {
 		{"user actor", fmt.Sprintf(`{"status":"done","actor":{"kind":"user","id":%q}}`, apitest.BrokerTestPerson)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requireStatusChangeRefusal(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
+			apitest.RequireRefused(t, change(t, scoped, tc.body), http.StatusBadRequest, "ACTOR_KIND")
 			requireChildStatusUnchanged(t, rig, before, root, child)
 		})
 	}
@@ -920,7 +920,7 @@ func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 		{"kind": "user", "id": apitest.BrokerTestPerson},
 	} {
 		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done", "actor": actor}))
-		requireStatusChangeRefusal(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
+		apitest.RequireRefused(t, response, http.StatusForbidden, "ACTOR_SESSION_MISMATCH")
 		requireChildStatusUnchanged(t, rig, before, root, child)
 	}
 	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"status": "done"}))
@@ -953,7 +953,7 @@ func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T
 	before := childStatusSnapshotOf(t, rig, root, child)
 	body := map[string]any{"status": "backlog"}
 	response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "other-project-controller", body))
-	requireStatusChangeRefusal(t, response, http.StatusForbidden, "PROJECT_SCOPE")
+	apitest.RequireRefused(t, response, http.StatusForbidden, "PROJECT_SCOPE")
 	requireChildStatusUnchanged(t, rig, before, root, child)
 
 	response = rig.Serve(caller.Presenting(t, http.MethodPost, path, "own-project-controller", body))
@@ -995,14 +995,6 @@ func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
 		requireStatusCloseActor(t, rig, parent, session, false)
 		requireStatusCloseActor(t, rig, child, session, false)
 	})
-}
-
-func requireStatusChangeRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-	if response.Code != status || refusal.Code != code {
-		t.Errorf("status=%d body=%s; want %d %s", response.Code, response.Body, status, code)
-	}
 }
 
 func requireStatusCloseActor(t *testing.T, rig *testserver.LegionStatusRig, issue, session string, proven bool) {

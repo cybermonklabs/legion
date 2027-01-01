@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// ClientTimeout bounds one call of a Client that NewClient makes with no HTTP client of its own:
+// the whole request to the conflict worker and the read of its answer.
+const ClientTimeout = 5 * time.Minute
+
 type Client struct {
 	baseURL string
 	http    *http.Client
@@ -20,7 +24,7 @@ type Client struct {
 
 func NewClient(baseURL string, client *http.Client) *Client {
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Minute}
+		client = &http.Client{Timeout: ClientTimeout}
 	}
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }

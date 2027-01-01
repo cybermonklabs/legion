@@ -227,10 +227,13 @@ func holdNewService(test string, shutDown bool, hold func(*Service) func()) (bui
 	return builtService{service: weak.Make(service), test: test}, hold(service)
 }
 
+func collectTimersEarlierTestsStopped() { runtime.GC() }
+
 func stoppedTimerHolds(service *Service) func() {
 	held := weak.Make(service)
 	procs := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(procs)
+	collectTimersEarlierTestsStopped()
 	running := make([]*time.Timer, 100)
 	for i := range running {
 		running[i] = time.AfterFunc(time.Hour, func() {})

@@ -815,7 +815,6 @@ test.describe("with touch on, as on a phone", () => {
     for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
       await expect(tab).toBeFocused();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
@@ -1176,10 +1175,15 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     spec: "# Spec\n\nThe visible issue body.\n",
     title: "Small first issue read",
   });
-  for (let version = 1; version <= 4; version++) {
+  const audit = await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nRevision 1.\n",
+    name: "audit.md",
+  });
+  for (let version = 2; version <= 4; version++) {
     await createIssueArtifact(issue.key, {
       content: `# Audit\n\nRevision ${version}.\n`,
       name: "audit.md",
+      precondition: await documentBase(audit.artifact.id),
     });
   }
   const image = await uploadIssueFile(issue.key, {

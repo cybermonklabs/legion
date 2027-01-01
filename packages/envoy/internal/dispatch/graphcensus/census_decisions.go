@@ -171,3 +171,7 @@ func askProjection(name, table, note, member string, links []string, kinds strin
 		unmarked:  askUnmarked(member),
 	}
 }
+
+func owesBlockIndex(artifact string) string {
+	return `exists (select 1 from document_block_versions owed where owed.artifact_id = ` + artifact + ` and owed.version is null)`
+}

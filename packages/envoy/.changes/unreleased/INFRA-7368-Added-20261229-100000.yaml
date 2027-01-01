@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch ends a `GET` or `HEAD` whose answer has not begun 20 s after the server received it.
+  The client gets `503 REQUEST_TIMEOUT` with `Retry-After: 1` and `Cache-Control: no-store`, and
+  the error names the bound that ended the read; Dispatch's clients send the read again. The
+  request's context ends with the deadline as its cause, so its database statement is cancelled.
+  Downloads, event streams, the streamed listings of issues and of a project's documents, socket
+  upgrades and other methods are not bound by it. Reads whose code bounds them longer, or whose answers production showed taking
+  longer, declare a bound of their own. The access-log line reads `status=503` and
+  `cut=read_deadline`, never `499`, and the deadline writes no ERROR line that a client's close
+  skips. The `/api/v2` OpenAPI document lists `REQUEST_TIMEOUT` (503) among the refusal codes of
+  each `GET` operation that lists refusal codes.
+time: 2026-12-29T10:00:00Z
+custom:
+    Issue: INFRA-7368

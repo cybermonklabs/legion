@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -28,7 +29,7 @@ func TestNamedIssueLeadsSearchUnlessExcluded(t *testing.T) {
 			query.Set(core.AsOfParameterForTest, asOf)
 		}
 		got := apitest.SearchResponse(t, w.handler, query.Encode())
-		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < core.SearchOwnKeyLeadForTest || apitest.SearchResultOf(got, "issue", citing) == nil {
+		if len(got.Results) < 2 || got.Results[0].ID != w.issue || got.Results[0].Rank < searchkit.SearchOwnKeyLeadForTest || apitest.SearchResultOf(got, "issue", citing) == nil {
 			t.Fatalf("as_of=%q: named issue %s must lead and citing issue %s must also be found, got %+v", asOf, w.issue, citing, got.Results)
 		}
 		query.Set("q", w.issue+" -navigation")
@@ -61,7 +62,7 @@ func TestHistoricalSearchLeadsWithNamedIssuesInQueryOrder(t *testing.T) {
 			got := apitest.SearchResponse(t, w.handler, query.Encode())
 			var ids []string
 			for _, hit := range got.Results {
-				if hit.Kind != "issue" || hit.Rank < core.SearchOwnKeyLeadForTest {
+				if hit.Kind != "issue" || hit.Rank < searchkit.SearchOwnKeyLeadForTest {
 					t.Errorf("hit %s (%s) did not get the named issue lead: %v", hit.ID, hit.Kind, hit.Rank)
 				}
 				ids = append(ids, hit.ID)
@@ -121,7 +122,7 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"linux 5 kernel", []string{}},
 		{"deploy 5 now", []string{}},
 	} {
-		if keys := core.SearchKeysInForTest(core.SearchReadingWordsOfForTest(core.ReadSearchQueryForTest(c.query))); !slices.Equal(keys, c.keys) {
+		if keys := searchkit.SearchKeysInForTest(searchkit.SearchReadingWordsOfForTest(searchkit.ReadSearchQueryForTest(c.query))); !slices.Equal(keys, c.keys) {
 			t.Errorf("%q names %q, want %q", c.query, keys, c.keys)
 		}
 	}
@@ -136,7 +137,7 @@ func TestSearchReadsTheKeysALongerQueryNames(t *testing.T) {
 		{"core0", nil, 0},
 		{"core10", []string{"CORE-10"}, 0},
 	} {
-		if keys, number := core.SearchKeyFormsForTest(c.query); !slices.Equal(keys, c.keys) || number != c.number {
+		if keys, number := searchkit.SearchKeyFormsForTest(c.query); !slices.Equal(keys, c.keys) || number != c.number {
 			t.Errorf("searchKeyForms(%q) = %q, %d; want %q, %d", c.query, keys, number, c.keys, c.number)
 		}
 	}

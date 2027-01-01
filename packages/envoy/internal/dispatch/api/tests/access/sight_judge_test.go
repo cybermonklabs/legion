@@ -189,6 +189,14 @@ func (j *sightJudge) leak(route core.ApiRouteForTest, field, reader, evidence st
 
 func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apitest.SightCall, response *httptest.ResponseRecorder) {
 	j.t.Helper()
+	address, _, _ := strings.Cut(call.Target, " (")
+	for name, values := range response.Header() {
+		for _, leak := range apitest.SightLeaks(strings.Join(values, "\n"), j.markers, call) {
+			if !strings.Contains(address, leak.Marker) {
+				j.leak(route, "(header "+name+")", reader, fmt.Sprintf("%s\t%s\t%.160q", leak.Marker, call.Target, leak.Text))
+			}
+		}
+	}
 	body := j.pastDescribed(route, j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response)))
 	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
@@ -264,6 +272,7 @@ var (
 	sightNested       = regexp.MustCompile(`(content\[\]\.){2,}`)
 	sightTimes        = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)`)
 	sightNobodysIssue = regexp.MustCompile(`ZNOPE-\d+`)
+	sightNobodysAgent = regexp.MustCompile(`session-of-nobody-\d+`)
 	sightID           = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 )
 
@@ -305,7 +314,7 @@ func taken(response *httptest.ResponseRecorder) bool {
 }
 
 func (j *sightJudge) bare(response *httptest.ResponseRecorder) string {
-	text := sightNobodysIssue.ReplaceAllString(j.f.NobodysText(response.Body.String()), "ZNOPE-1")
+	text := sightNobodysAgent.ReplaceAllString(sightNobodysIssue.ReplaceAllString(j.f.NobodysText(response.Body.String()), "ZNOPE-1"), "session-of-nobody")
 	return sightID.ReplaceAllString(sightTimes.ReplaceAllString(text, "<time>"), "<id>")
 }
 
@@ -328,7 +337,9 @@ func (j *sightJudge) tells(route core.ApiRouteForTest, reader string, call apite
 	differs := map[string]string{}
 	for _, side := range []map[string]string{here, there} {
 		for field := range side {
-			if here[field] != there[field] {
+			one, inHere := here[field]
+			other, inThere := there[field]
+			if one != other || inHere != inThere {
 				differs[sightStableField(field)] = fmt.Sprintf("%.60q, and %.60q at a made-up name", here[field], there[field])
 			}
 		}

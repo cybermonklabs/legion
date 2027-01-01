@@ -155,7 +155,12 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 
 func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
 	t.Helper()
-	cookie := strings.SplitN(auth.IssueSessionCookie(email, generation, testSigningKey, true), ";", 2)[0]
+	return sessionCookieRequest(t, auth.IssueSessionCookie(email, generation, testSigningKey, true))
+}
+
+func sessionCookieRequest(t *testing.T, header string) *http.Request {
+	t.Helper()
+	cookie := strings.SplitN(header, ";", 2)[0]
 	name, value, ok := strings.Cut(cookie, "=")
 	if !ok {
 		t.Fatalf("invalid session cookie %q", cookie)

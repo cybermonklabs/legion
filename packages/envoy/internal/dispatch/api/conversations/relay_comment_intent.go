@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,7 +20,7 @@ import (
 )
 
 type CommentRelay struct {
-	S          *apiMoveCore.Server  `json:"-" dispatch:"private"`
+	S          *core.Server         `json:"-" dispatch:"private"`
 	Intent     model.DeliveryIntent `json:"-" dispatch:"private"`
 	Comment    model.Comment        `json:"-" dispatch:"private"`
 	read       model.CommentDelivery
@@ -39,7 +39,7 @@ var commentAttemptLeftToLaterRelease = `
 	where d.comment_id = $1 and d.target = $2 and d.attempt = $3`
 
 func (c *CommentRelay) load(ctx context.Context) (bool, error) {
-	comment, err := c.S.LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
+	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -60,7 +60,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var requestedBy *model.Actor
 	var heldUntil *time.Time
-	attempt, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	attempt, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
@@ -82,16 +82,29 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	var deliveredLater, mentionGone, documentGone, commentDeleted, anyPrivate bool
+	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
+		with `+access.HiddenProjectsCTE+`
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
 		       `+commentAttemptDocumentGone+`,
 		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true),
-		       `+access.AnyPrivateProjectSQL+`
+		       `+access.AnyPrivateProjectSQL+`,
+		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`
 		from comment_deliveries d
+		join comments c on c.id = d.comment_id
+		cross join lateral (
+			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
+			from events e
+			where exists (select from hidden_projects) and e.type = 'comment.created' and e.payload ->> 'id' = c.id::text
+			  and (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id)
+			union all
+			select 0, c.project_key, null, '{}', '{}'
+			order by seq desc limit 1
+		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt).Scan(
-		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate,
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted, &anyPrivate, &protected.Keys, &protected.Undecided,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -115,7 +128,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	state := relayAttemptState{
-		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, anyPrivate: anyPrivate,
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, anyPrivate: anyPrivate, protected: protected,
 	}
 	switch {
 	case commentDeleted:
@@ -132,7 +145,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 }
 
 func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
-	comment, err := c.S.LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
+	comment, err := conversationkit.Of(c.S).LoadComment(ctx, c.S.Deps.Store.Pool, c.Intent.PostID)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
@@ -169,6 +182,13 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	}
 	c.target, c.recorded, c.renewed = target, recorded, renewed
 
+	if comment.EditedAt != nil {
+		column, owner := commentEventOwner(comment)
+		created.Actor, err = editor(ctx, c.S.Deps.Store.Pool, created.Actor, model.CommentEdited.Type(), column, owner, comment.ID, *comment.EditedAt)
+		if err != nil {
+			return resolvedDelivery{}, nil, err
+		}
+	}
 	event, err := mentionFrameEvent(created, comment)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
@@ -186,7 +206,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		project: created.Project, target: target, route: target.Target,
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
-		anyPrivate: state.anyPrivate, throughRoleService: c.throughRoleService,
+		anyPrivate: state.anyPrivate, protected: state.protected, throughRoleService: c.throughRoleService,
 	}, nil, nil
 }
 
@@ -237,7 +257,7 @@ func (c *CommentRelay) ownerEvent() model.Event {
 func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle) (settledAttempt, error) {
 	intent := c.Intent
 	if c.superseded {
-		row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+		row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 			update comment_deliveries d
 			set state = $5, error = $6, claimed_at = null,
 			    session_id = `+model.MentionSessionSQL("d")+`
@@ -257,7 +277,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 	if answered {
 		sessionID, resolveError = in.answered.sessionID, in.answered.resolveError
 	}
-	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
 		    session_id = case when $10::boolean then $11::text else d.session_id end,
@@ -277,7 +297,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 
 func (c *CommentRelay) readRow(ctx context.Context, tx pgx.Tx) (settledAttempt, bool, error) {
 	var mine bool
-	row, err := core.ScanCommentDelivery(tx.QueryRow(ctx, `
+	row, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`, `+pendingIntentHoldsClaim("comment_deliveries", "$4")+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
@@ -340,7 +360,7 @@ func (s *Server) RecordCommentIntentResolution(
 		return model.CommentDelivery{}, claim, false, err
 	}
 	renewed := claim
-	recorded, err := core.ScanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
+	recorded, err := conversationkit.ScanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
 		`,
 			    delivery = $4,
 			    session_id = case when $8 then $5 else coalesce(session_id, $5) end,

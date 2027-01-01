@@ -2914,7 +2914,12 @@ test("below the split width clearing the agent filter beside the column keeps a 
 
     act(() => width.setWidth(1440));
     await screen.findByTestId("inbox-pane");
-    await user.click(screen.getByRole("button", { name: /^Remove Asks from .+ filter$/ }));
+    await user.click(screen.getByRole("button", { name: /^Filter · \d+$/ }));
+    await user.click(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: /^Remove Asks from .+ filter$/,
+      })
+    );
     await waitFor(() => expect(params().get("agent")).toBeNull());
     expect(params().get("item")).toBe("ask-a");
 

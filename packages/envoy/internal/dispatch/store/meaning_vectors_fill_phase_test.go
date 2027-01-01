@@ -14,7 +14,7 @@ func TestMeaningVectorFillAdvancesOneKindAtATime(t *testing.T) {
 		`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 		 values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`,
 		`truncate meaning_vectors`,
-		`update meaning_vectors_fill set kind='comment_block', id='zzzz', done=false, paused=false, requires_backup=false`,
+		`update meaning_vectors_fill set kind='ask_part', id='zzzz', done=false, paused=false, requires_backup=false`,
 	} {
 		if _, err := db.Pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)
@@ -22,11 +22,11 @@ func TestMeaningVectorFillAdvancesOneKindAtATime(t *testing.T) {
 	}
 	batch, err := db.FillMeaningVectorsBatch(ctx)
 	if err != nil || batch.Written != 0 || batch.Done {
-		t.Fatalf("empty comment phase: batch=%+v error=%v", batch, err)
+		t.Fatalf("empty ask phase: batch=%+v error=%v", batch, err)
 	}
 	var kind, id string
-	if err := db.Pool.QueryRow(ctx, `select kind,id from meaning_vectors_fill`).Scan(&kind, &id); err != nil || kind != "document_block" || id != "" {
-		t.Fatalf("next phase: kind=%q id=%q error=%v; want document_block and empty cursor", kind, id, err)
+	if err := db.Pool.QueryRow(ctx, `select kind,id from meaning_vectors_fill`).Scan(&kind, &id); err != nil || kind != "issue" || id != "" {
+		t.Fatalf("next phase: kind=%q id=%q error=%v; want issue and empty cursor", kind, id, err)
 	}
 	for range 10 {
 		batch, err = db.FillMeaningVectorsBatch(ctx)

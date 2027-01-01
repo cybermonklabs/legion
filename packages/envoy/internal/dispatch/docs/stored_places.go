@@ -113,7 +113,7 @@ func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, before pmd
 	}
 	if op.write.rendered != nil {
 		rendered := *op.write.rendered
-		rendered.Tree = placed.Node()
+		rendered.Tree, rendered.Token = placed.Node(), ""
 		op.write.rendered = &rendered
 	}
 	return placed, &decision.settledPlaces, nil

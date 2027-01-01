@@ -73,10 +73,21 @@ var ErrFullMemberStays = errors.New("a sign-in by invitation makes no full membe
 // restricted member when it makes their row, so the broker gets a note of it (noteLimited), which
 // goes with the caller's transaction.
 //
+// The one write that makes the person restricted, a new person's row, is refused with
+// store.ErrRowSecurityNotReady while a request can still run without the row policies, as
+// SetMemberKind refuses one (store.RequireRowSecurity), and the caller rolls back, so no row is
+// written and a link stays unused. A sign-in that keeps the kind reads no switch. It shares the
+// switch's row only at that write, after the person's row and the caller's lock, where
+// SetMemberKind shares it before the person's row. By then tx holds a transaction id of its own
+// (from the insert), so the late share holds the feed's horizon no longer. And it waits on no
+// writer that holds the switch's row and waits for this person's row: SetMemberKind takes the
+// address's passkey lock, which this transaction holds, before the switch's row.
+//
 // lock, where it is not nil, takes the caller's own locks once the person's row is locked and the
 // invitation read, and before the note: an enrollment passes the lock of its link's row
 // (store.LockPasskeyLink). The locks of an enrollment, in order: the address's passkey lock; their
-// people row; the link's row (lock); then, in EnrollTx, their people row again, which holds the
+// people row; the link's row (lock); for a new person, the row security switch's row
+// (store.RequireRowSecurity); then, in EnrollTx, their people row again, which holds the
 // passkey account, the link's row again, and user_sessions. Each other writer takes the locks it
 // shares with this one in the same order: an access write takes owner locks, the approvals lock and
 // people rows, then the email's links lock, then link rows; a link's creation (store.MakeLinkTx)
@@ -124,6 +135,9 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		}
 	}
 	if isNew {
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return false, err
+		}
 		if err := noteLimited(ctx, tx, login); err != nil {
 			return false, err
 		}

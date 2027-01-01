@@ -65,24 +65,27 @@ defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
-The newest image drops the tables of the one-time fills, and the deployer starts it without asking.
-Where [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) asks for `legion-envoy-v51.1.1` first, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
+The newest image does none of the one-time work that earlier releases did, and the deployer starts it without asking.
+Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) have you run an earlier release first, such as `legion-envoy-v51.1.1` or `legion-envoy-v79.6.0`, for a late upgrade or on an old backup, take these steps from `packages/envoy/deploy`, with your own `COMPOSE_PROJECT` in place of `envoy-dispatch` if you set one:
 
 1. Stop the deployer's service, and keep it from starting with the host.
 
-2. Set `ENVOY_IMAGE_TAG=51.1.1` in `compose/.env`, and unset it in the shell, which overrides the file.
-   A release's image has the version alone as its tag, not `legion-envoy-v51.1.1`.
+2. Set `ENVOY_IMAGE_TAG` in `compose/.env` to the release that the guide has you run first, such as `51.1.1` or `79.6.0`, and unset it in the shell, which overrides the file.
+   A release's image has the version alone as its tag, not `legion-envoy-v79.6.0`.
 
 3. On an old backup, now restore the database, then take the steps of the upgrade guide that begin at **After you restore a backup and before Dispatch starts**, its last one apart.
 
-4. Start `legion-envoy-v51.1.1` with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
+4. Start that release with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml pull dispatch` and then `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml up -d --no-deps dispatch`.
 
-5. Once the guide's query answers `0`, start the deployer's service again, and let it start with the host.
-   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces `legion-envoy-v51.1.1` and records the new image.
+5. If you started `legion-envoy-v51.1.1`, wait until the guide's query on the one-time fills answers `0`.
+   Then stop it with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml stop dispatch`, set `ENVOY_IMAGE_TAG=79.6.0` in `compose/.env`, and take step 4 again.
+
+6. Once the work of `legion-envoy-v79.6.0` is done, as step 4 of the guide's upgrade steps says, start the deployer's service again, and let it start with the host.
+   `compose/.env` names another image than the newest one, so the deployer takes a dump, replaces the earlier release and records the new image.
 
 The deployer compares the newest image with `compose/.env`, never with the container that runs.
 While that file names the newest image, a pass starts nothing, but once a newer one is published, a pass starts Dispatch.
-So after a restore stop the deployer's service, take the same steps of the upgrade guide, and start Dispatch yourself with the second command of step 4, with `ENVOY_IMAGE_TAG` unset in the shell, before the deployer's service.
+So after a restore for which the guide has you run no earlier release, stop the deployer's service, take the same steps of the upgrade guide, and start Dispatch yourself with the second command of step 4, with `ENVOY_IMAGE_TAG` unset in the shell, before the deployer's service.
 
 Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
 (`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
@@ -160,38 +163,20 @@ Rely on the answer for a private project only once the hub is split into account
 Before that split, a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 
-### Waiting-items store
+### Fan-out's stores
 
-`envoy-infra topology apply` also creates `envoy_waiting_items`, which keeps the items whose receivers a listener cannot judge while Dispatch's session-access answer is missing ([its invariants](../ARCHITECTURE.md#invariants)).
-No listener of this release uses it, so deploying the store changes no delivery.
+`envoy-infra topology apply` also creates `envoy_fanout`, which keeps fan-out's rows, places, owners and behind marks, and `envoy_fanout_liveness`, whose keys end 7 seconds after their last write.
+It makes fan-out's 24 readers: eight of `envoy_fanout`, and sixteen of `ENVOY_NOTIFICATIONS`, whose configuration it leaves as it is.
+`envoy-infra topology list --json` names the readers of a declared store in its entry of `stores`, under `consumers`.
+It names the others under the top-level key `readers`, one entry `{"stream": …, "consumers": […]}` for each stream that the table does not declare and on which `apply` makes readers.
+A login that runs `apply` needs the create of each of these consumers, and no create or update of a stream that only `readers` names.
+No program of this release uses the two stores or the readers, so making them changes no delivery.
 
-At its limit of 4 GiB the store refuses new items and drops none.
-A full store is a delivery incident, since a listener cannot acknowledge the source of an item that the store refused.
-Restore the session-access answers and let the listener drain the store, and never purge or delete it to end an alert ([Waiting-items monitoring](../infra/docs/nats-hub.md#waiting-items-monitoring)).
-
-The logins of hosts, sessions and daemons must stand in another account than the store before the first project of the hub turns private.
-In the store's account such a login can fill the store, or store text of its choice under the key of an item that the listener has not stored yet, and the listener then loses that item.
-
-Before you deploy a listener that uses the store, take these steps in this order:
-
-1. Update every hub configuration and the NATS auth service to a build with the waiting-items grants, since the hub refuses step 2 without them.
-   Give each cluster listener a user of its own: a listener that connects as its host's or Dispatch's user gets none of the grants.
-   On a hub without the auth service, copy `natsgrant.Topology()` into the topology user's `permissions` again, and check that no other static user with `permissions` of its own reaches the store.
-   Reconnect each listener whose grant comes from the auth service, since a connection keeps the grant it opened with.
-   On a VM hub the new grants [replace the VM](../infra/docs/nats-hub.md#updating-a-hub); a clustered hub reloads them without a restart.
-
-2. Make room on three servers, then create the store.
-   `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each server.
-   The `maxFileStoreGb` that a clustered hub derives does not cover them all, so set it, and expect the pods to roll one at a time.
-   To grow the disks, expand the three volume claims first, then bring the StatefulSet to the new size without replacing it, and raise `maxFileStoreGb` last: a changed `diskSizeGb` alone makes Pulumi plan to replace the protected StatefulSet and fail.
-   Run `envoy-infra topology apply` while the topology user stands in the store's account, and again after each error, since it stops at the first stream that the server refuses.
-   Then `envoy-infra topology check` must report no difference.
-
-3. Set the clustered hub's `waitingItemsMetricsImage` to a digest-pinned Envoy image that contains the metadata collector, which also rolls the pods, and install the three waiting-items rules of `packages/envoy/alerts/delivery.rules.yaml` with alert policies and destinations of your own.
-   Check that the metrics are scraped, that `envoy_waiting_items_metadata_present` is `1` on exactly one server, and that this server reports an empty store.
-
-4. Deploy the listener only once the grants, the stream and the alerts are live.
-   Where the hub sets `accountLayout`, first run `envoy-infra step-read` with the hub's `auth.conf` as its `--expected-render`: it must pass.
+`envoy_fanout` has a limit of 16,558 MiB on each of three servers.
+At the limit it refuses new writes and drops nothing.
+Update the hub configuration and the NATS auth service first, since the hub refuses the new stores and readers without their grants.
+Then make room on three servers: `fileStore` in the output of `envoy-infra topology list --json` is what the declared stores need on each.
+On a clustered hub, set `maxFileStoreGb` to hold it and expect the pods to roll one at a time; if the disks are too small, follow the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement).
 
 ### Listener settings
 
@@ -218,6 +203,68 @@ Before you deploy a listener that uses the store, take these steps in this order
 | `ENVOY_WEBHOOKS` | no | Comma-separated enabled webhook providers. Without `github` the listener opens no CI store and publishes no CI settlements. With `github` the listener publishes GitHub's lane (`notifications.github.>`). Besides Dispatch's user and a `permissions` user whose rules allow it, two kinds of NATS user may publish on it directly: on a NATS whose users envoy-infra renders, a `listenerMachineId` user with `githubWebhook: true`; on a hub whose NATS auth service admits the listener, a `webhook-listener` entry of `BROKER_NATS_SERVICES`. On such a NATS, those publishes are refused under any other user. |
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
+
+### Cloud webhook intake
+
+Run `envoy-intake-receiver` at the public webhook address on Google Cloud or Amazon Web Services.
+The receiver checks each signature and waits for the cloud queue to confirm storage before it returns success.
+The listener takes events from separate queues for continuous integration (CI) events and all other events, then runs the same webhook handlers that answer direct HTTP requests.
+Keep the listener's webhook secrets set for the providers it handles so it can sign stored requests again after a secret change.
+
+| Program | Setting | Value |
+| --- | --- | --- |
+| Receiver and resend command | `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` | The two publish addresses. |
+| Listener | `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` | The two read addresses. |
+| Listener | `ENVOY_INTAKE_PUBSUB_REGION` | Google region for both work subscriptions, for example `us-west1`. |
+| Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
+| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive limits on deliveries in hand, including active handlers and deliveries awaiting acknowledgment, on either provider. CI defaults to 8 and the other lane to 4. |
+| Listener | `ENVOY_INTAKE_FAILURE_LIMIT` | Positive duration such as `90m`. Defaults to `12h` when unset. Empty, zero, negative and malformed values stop startup. |
+| Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
+
+The two lanes share a memory budget for decoded bodies. While a delivery waits for room, the reader renews its lease.
+
+On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
+Create the continuous integration, other-event, and failed-event subscriptions before starting any writer to their topics.
+Set message retention to 31 days on all three subscriptions and set their expiration policy to never expire, including the failed-event subscription that operators read only when resending.
+A publish to a topic with no subscription can succeed without preserving the message.
+Enable exactly-once delivery on both Pub/Sub work subscriptions and set `ENVOY_INTAKE_PUBSUB_REGION` to their serving region. This selects the same locational endpoint for every listener's pulls, lease changes, and acknowledgments.
+Envoy publishes up to 9.5 MB of compressed data per Pub/Sub delivery. At 128 CI deliveries in hand, those compressed bodies can retain about 1.2 GB before the other lane, transport buffers, and the listener's other work.
+Both queue lanes share a 64 MiB limit for decoded bodies. The listener keeps a waiting delivery leased until there is room to decode it.
+Include memory for decoded headers and handler allocations when sizing the listener.
+The listener counts only confirmed work acknowledgments. When Pub/Sub refuses a stale acknowledgment ID, the reader leaves the delivery with its current holder.
+On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
+Set message retention to 14 days on all three queues before starting the receiver and listener.
+Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
+For SQS, publish access is `sqs:SendMessage`. Read access includes `sqs:ReceiveMessage`, `sqs:DeleteMessage` and `sqs:ChangeMessageVisibility`.
+Protect work-queue publish access like the webhook signing secrets, because the listener signs and handles the events it reads from these queues.
+
+The listener warns after an hour of retryable failures, including when no other delivery passes.
+For a delivery queued more than three days ago, one hour of failures in the current listener is enough once another delivery in the same lane succeeds and the failing delivery has had another try.
+After seven days in a work queue, a delivery that still fails a retry moves to the failed queue even if no other delivery passes.
+Resending publishes a new work item with a new queue timestamp. The separate seven-day cutoff for continuous integration events uses their original receipt time and applies before the handler runs.
+
+To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
+Before enabling the reader, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply --webhook-intake`.
+The listener requires 72-hour retention, room for 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
+Use `fileStore` from `envoy-infra topology list --json --webhook-intake` to size each server before applying. The bucket adds 27.5 GiB per server including Raft headroom.
+On a Google clustered hub, set `maxFileStoreGb` explicitly for the intake capacity. Keep the existing claim template size and use the [disk-growth order](../infra/docs/nats-hub.md#a-reload-not-a-replacement) if the retained claims need more room. Check that the preview preserves the StatefulSet and volumes.
+Amazon's `aws:NatsService` uses elastic file storage. If your server configuration sets a separate `max_file_store` limit, give it the capacity from the topology list before applying.
+Use `envoy-infra topology check --webhook-intake` to check the bucket configuration after provisioning.
+
+If a prerelease created the bucket without a byte limit, pause the webhook writers and inspect `KV_envoy_webhook_handled` in the account that owns it.
+Once retained bytes are below 25 GiB and the servers have room, update the existing stream's byte limit to `26843545600` in place. Keep its retention, history, replica count, and discard policy.
+Read the stream back and check that it kept its stored records before resuming the writers. `topology apply` refuses to lower an unlimited stream's byte limit.
+
+For a delivery queued for up to three days, the configured failure limit counts retry time while other deliveries in the same lane succeed.
+At the limit, the listener moves the delivery to the failed queue with reason `retry_time_exceeded`.
+
+Run `envoy-infra intake resend --limit 10` with the operator's queue settings to send up to ten failed deliveries again.
+The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.
+The original arrival time still applies to the seven-day limit for CI events.
+
+On Pub/Sub, the resend command writes the same [backlog counts as the receiver](../cmd/intake-receiver/README.md#observations).
+The listener writes `acknowledged` at the time Pub/Sub confirms a work-queue acknowledgment, including after a delivery moves to the failed queue.
+Use the queue's native visible and in-flight message counts on Amazon.
 
 ### Rolling out the exact-copy absence proof
 
@@ -555,6 +602,7 @@ curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
 Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+It also passes `DISPATCH_NATIVE_NATS_URLS`, a second set of NATS servers for the live view of an agent, and unsets it where it is empty.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.

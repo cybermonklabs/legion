@@ -5,6 +5,7 @@
 # must fail: TestAWriteToABucketTakesOnlyItsStream/delete
 # must fail: TestAWriteToABucketTakesOnlyItsStream/put
 # must fail: TestAWriteToABucketTakesOnlyItsStream/remove
+# must fail: TestAWriteToABucketTakesOnlyItsStream/once
 --- a/packages/envoy/internal/kvpublish/kvpublish.go
 +++ b/packages/envoy/internal/kvpublish/kvpublish.go
 @@ -117,7 +117,7 @@

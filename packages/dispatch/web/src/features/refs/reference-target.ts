@@ -1,33 +1,15 @@
 import {
-  type FetchStatus,
   type QueryClient,
-  type QueryFunctionContext,
   type QueryKey,
-  type QueryMeta,
   QueryObserver,
   type QueryObserverOptions,
   type QueryObserverResult,
-  type QueryStatus,
   queryOptions,
-  type UseQueryOptions,
-  type UseQueryResult,
-  useQueries,
-  useQuery,
-  useQueryClient,
 } from "@tanstack/react-query";
 import { useContext } from "react";
 
-import {
-  ApiError,
-  api,
-  artifactVersionPath,
-  isArtifactDeleted,
-  isNoRoute,
-  isNotOfferedYet,
-  isRefusal,
-} from "../../api/client";
+import { ApiError, api, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
-import { routeUrl } from "../../api/paths";
 import {
   heldIssueQuery,
   issueCollaboratorsQuery,
@@ -35,23 +17,15 @@ import {
   referenceTargetsQuery,
   usersQuery,
 } from "../../api/queries";
-import { owesRefresh } from "../../api/query-refresh";
 import type {
   Actor,
   ArchitectureComponentRead,
-  Artifact,
-  ArtifactText,
-  ArtifactVersionContent,
-  ArtifactWithTrees,
   AskRead,
   CommentRead,
   DisplayTree,
-  DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
   MessageRead,
-  ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
@@ -68,12 +42,29 @@ import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
 import { linkTitleMax } from "./reference-names";
-import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
-  type ReadsTogether,
-  useHoldReadsTogether,
-  useReadsTogether,
-} from "./reference-reads-together";
+  agentArtifactQuery,
+  agentReferenceArtifact,
+  answeredNotFound,
+  answerStillOut,
+  architectureQuery,
+  artifactTextQuery,
+  blockQuery,
+  blockReferenceOf,
+  documentSummaryQuery,
+  EVENT_FRESH,
+  type FourSlotQuerySelection,
+  issueSummaryQuery,
+  REFERENCE_READ,
+  type ReferenceArtifact,
+  singleRead,
+  summarySpec,
+  useFourSlotReferenceQuery,
+  useReferenceQuery,
+  useWholeRouteRead,
+} from "./reference-queries";
+import { ReferenceReadsHeld } from "./reference-reads-held";
+import { useHoldReadsTogether } from "./reference-reads-together";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
   buildDispatchReference,
@@ -86,23 +77,8 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { WHOLE_TEXT } from "./task-comments";
-import {
-  excerptSource,
-  isSessionMessage,
-  prefixReference,
-  routeWithWholeIds,
-  type TextSource,
-  textSourceOf,
-} from "./text-references";
+import { excerptSource, isSessionMessage, type TextSource, textSourceOf } from "./text-references";
 import { useTreeRowWords } from "./tree-row-words";
-
-const refetchFailedOnFocus = (query: { readonly state: { readonly status: QueryStatus } }) =>
-  query.state.status === "error" ? "always" : false;
-
-export const EVENT_FRESH = {
-  refetchOnWindowFocus: refetchFailedOnFocus,
-  staleTime: Number.POSITIVE_INFINITY,
-} as const;
 
 export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
   return useMarginDrawer() === undefined ? undefined : EVENT_FRESH;
@@ -148,207 +124,11 @@ type ShownTarget = Omit<
 
 const TITLE_NAMING: ReferenceNaming = { names: new Map(), readsNone: true };
 
-function answeredMissing(error: unknown): boolean {
-  return answeredNotFound(error) && !isNoRoute(error) && !isNotOfferedYet(error);
-}
-
-function notAnsweredMissing(query: { readonly state: { readonly error: unknown } }): boolean {
-  return !answeredMissing(query.state.error);
-}
-
-type ClientRetry = NonNullable<ReturnType<QueryClient["getDefaultOptions"]>["queries"]>["retry"];
-
-function referenceRetry(own: NonNullable<ClientRetry>): (count: number, error: Error) => boolean {
-  return (failureCount, error) => {
-    if (answeredMissing(error)) return false;
-    if (typeof own === "function") return own(failureCount, error);
-    return typeof own === "number" ? failureCount < own : own;
-  };
-}
-
-function referenceFocus(
-  own: unknown
-): (query: { readonly state: { readonly error: unknown } }) => boolean | "always" {
-  return (query) => {
-    if (answeredMissing(query.state.error)) return false;
-    if (typeof own === "function") return (own as (query: unknown) => boolean | "always")(query);
-    return own === undefined ? true : (own as boolean | "always");
-  };
-}
-
-export const REFERENCE_READ = {
-  refetchOnMount: notAnsweredMissing,
-  retryOnMount: notAnsweredMissing,
-} as const;
-
-interface SingleReadMarks {
-  readonly enables?: true;
-  readonly unannounced?: true;
-}
-
-function singleRead(
-  pattern: string,
-  params: Readonly<Record<string, string | undefined>>,
-  query?: Readonly<Record<string, string | undefined>>,
-  { enables, unannounced }: SingleReadMarks = {}
-): {
-  meta?: {
-    readonly referenceRead: string;
-    readonly referenceReadEnables?: true;
-    readonly referenceReadUnannounced?: true;
-  };
-} {
-  const values = [...Object.values(params), ...Object.values(query ?? {})];
-  if (values.some((value) => value === undefined || value === "")) return {};
-  return {
-    meta: {
-      referenceRead: routeUrl(pattern, params, query),
-      ...(enables === undefined ? {} : { referenceReadEnables: enables }),
-      ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
-    },
-  };
-}
-
-export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
-  options: TOptions,
-  together: ReadsTogether | undefined
-): TOptions {
-  const read = options.meta?.referenceRead;
-  if (together === undefined || typeof read !== "string") return options;
-  const enables = options.meta?.referenceReadEnables === true;
-  const freshness =
-    options.meta?.referenceReadUnannounced === true
-      ? {}
-      : { ...EVENT_FRESH, refetchOnWindowFocus: referenceFocus(EVENT_FRESH.refetchOnWindowFocus) };
-  return {
-    ...options,
-    ...freshness,
-    queryFn: (context: QueryFunctionContext) => {
-      const own = context.client.getQueryState(context.queryKey);
-      const refresh = own?.data !== undefined;
-      const firstFetch =
-        own !== undefined &&
-        !refresh &&
-        own.dataUpdateCount === 0 &&
-        own.errorUpdateCount === 0 &&
-        own.fetchFailureCount === 0 &&
-        !own.isInvalidated;
-      if (firstFetch) {
-        const sibling = context.client
-          .getQueryCache()
-          .getAll()
-          .find(
-            (query) =>
-              query.meta?.referenceRead === read &&
-              query.meta?.referenceReadAnswersSiblings === true &&
-              query.state.status === "success" &&
-              query.state.fetchStatus === "idle" &&
-              !query.state.isInvalidated &&
-              !owesRefresh(context.client, query) &&
-              query.state.data !== undefined
-          );
-        if (sibling !== undefined) return sibling.state.data;
-      }
-      return together.read(read, enables, refresh);
-    },
-  } as TOptions;
-}
-
-export function useReferenceQuery<
-  TQueryFnData,
-  TData = TQueryFnData,
-  TQueryKey extends QueryKey = QueryKey,
->(
-  options: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey> | undefined
-): UseQueryResult<TData, Error> | undefined {
-  const held = useContext(ReferenceReadsHeld);
-  const together = useReadsTogether();
-  const defaults = useQueryClient().getDefaultOptions().queries;
-  const queries: UseQueryOptions<TQueryFnData, Error, TData, TQueryKey>[] =
-    options === undefined
-      ? []
-      : [
-          readTogetherOptions(
-            {
-              ...REFERENCE_READ,
-              ...options,
-              retry: referenceRetry(options.retry ?? defaults?.retry ?? 3),
-              refetchOnWindowFocus: referenceFocus(
-                options.refetchOnWindowFocus ?? defaults?.refetchOnWindowFocus
-              ),
-            },
-            together
-          ),
-        ];
-  const [result] = useQueries({ queries, subscribed: !held });
-  return result as UseQueryResult<TData, Error> | undefined;
-}
-
-export function answerStillOut(
-  result:
-    | {
-        readonly data: unknown;
-        readonly fetchStatus: FetchStatus;
-        readonly isLoading: boolean;
-        readonly status: QueryStatus;
-      }
-    | undefined
-): boolean {
-  if (result === undefined || result.data !== undefined) return false;
-  if (result.isLoading) return true;
-  return result.status === "error" && result.fetchStatus === "fetching";
-}
-
-export const issueSummaryQuery = (key: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-summary", key],
-    queryFn: () => api.getIssueSummary(key ?? ""),
-    ...singleRead("/api/v1/issues/{key}/summary", { key }),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: refetchFailedOnFocus,
-  });
-
-export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
-  queryOptions({
-    queryKey: ["doc-summary", project, slug],
-    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
-    ...singleRead("/api/v1/projects/{key}/artifacts/{slug}/summary", { key: project, slug }),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: refetchFailedOnFocus,
-  });
-
 export const messageQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({
     queryKey: ["issue-message", key, id],
     queryFn: () => api.getMessage(key ?? "", id ?? ""),
     ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
-  });
-
-export const agentArtifactQuery = (session: string | undefined, slug: string | undefined) =>
-  queryOptions({
-    queryKey: ["agent-artifacts", session, slug],
-    queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
-    ...singleRead(
-      "/api/v1/agents/{session_id}/artifacts/{slug}",
-      { session_id: session, slug },
-      undefined,
-      { unannounced: true }
-    ),
-  });
-
-export const agentArtifactsQuery = (session: string | undefined) =>
-  queryOptions({
-    queryKey: ["agent-artifacts", session],
-    queryFn: () => api.listAgentArtifacts(session ?? ""),
-  });
-
-export const artifactTextQuery = (id: string | undefined, version: number | undefined) =>
-  queryOptions<ArtifactText | ArtifactVersionContent>({
-    queryKey: ["artifact", id, version ?? "text"],
-    queryFn: () =>
-      version === undefined
-        ? api.getArtifactText(id ?? "")
-        : api.getArtifactVersion(id ?? "", version),
   });
 
 export const askQuery = (id: string | undefined) =>
@@ -373,187 +153,6 @@ const commentReferenceQuery = (id: string | undefined) =>
 
 const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
   queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
-
-export const architectureQuery = (project: string | undefined) =>
-  queryOptions({
-    queryKey: ["architecture", project],
-    queryFn: () => api.getArchitecture(project ?? ""),
-    ...singleRead("/api/v1/projects/{key}/architecture", { key: project }),
-  });
-
-export const referencesQuery = (reference: string | undefined) =>
-  queryOptions({
-    queryKey: ["references", "to", reference] as const,
-    queryFn: () => api.getReferences(reference ?? ""),
-    ...singleRead("/api/v1/references", {}, { to: reference }),
-  });
-
-export const referenceNodeQuery = (reference: string | undefined) =>
-  queryOptions({
-    queryKey: ["references", "to", reference, "node"] as const,
-    queryFn: () => api.getReferences(reference ?? "", { view: "node" }),
-    ...singleRead("/api/v1/references", {}, { to: reference, view: "node" }),
-  });
-
-export const blockQuery = (reference: string | undefined) => {
-  const graphRead = referenceNodeQuery(reference);
-  return queryOptions({
-    ...graphRead,
-    ...(graphRead.meta === undefined
-      ? {}
-      : { meta: { ...graphRead.meta, referenceReadEnables: true as const } }),
-    staleTime: Number.POSITIVE_INFINITY,
-    refetchOnWindowFocus: refetchFailedOnFocus,
-  });
-};
-
-const SOURCE_BINDING = { sourceBinding: true } as const;
-
-export const questionsQuery = (source: Pick<TextSource, "id" | "kind">) =>
-  queryOptions({
-    queryKey: ["references", "questions", source.kind, source.id] as const,
-    queryFn: async () => await api.getReferenceQuestions(source.kind, source.id),
-    retry: false,
-    ...EVENT_FRESH,
-    meta: {
-      ...singleRead(
-        "/api/v1/references/questions",
-        {},
-        { id: source.id, kind: source.kind },
-        { enables: true }
-      ).meta,
-      ...(source.kind === "artifact" ? {} : SOURCE_BINDING),
-    },
-  });
-
-function documentQuestionsQuery(document: string) {
-  return questionsQuery({ id: document, kind: "artifact" });
-}
-
-interface QuestionMapRead {
-  readonly answer: ReferenceQuestions | undefined;
-  readonly awaiting: boolean;
-}
-
-export function useQuestionMap(source: TextSource | undefined, enabled: boolean): QuestionMapRead {
-  const held = useContext(ReferenceReadsHeld);
-  const named = source?.document;
-  const sourceRead = useReferenceQuery(
-    enabled && source !== undefined && named === undefined ? questionsQuery(source) : undefined
-  );
-  const sourceAnswer = answeredMissing(sourceRead?.error) ? undefined : sourceRead?.data;
-  const document =
-    named !== undefined
-      ? (named ?? undefined)
-      : source?.kind === "artifact"
-        ? undefined
-        : sourceAnswer?.document;
-  const documentRead = useReferenceQuery(
-    enabled && document !== undefined ? documentQuestionsQuery(document) : undefined
-  );
-  return {
-    answer: documentRead?.data ?? sourceAnswer,
-    awaiting: !held && (answerStillOut(sourceRead) || answerStillOut(documentRead)),
-  };
-}
-
-export function questionReferences(
-  answer: ReferenceQuestions | undefined
-): Readonly<Record<string, string>> | undefined {
-  if (answer === undefined) {
-    return undefined;
-  }
-  const questions: Record<string, string> = {};
-  for (const question of answer.questions ?? []) {
-    if (question.reference !== "") {
-      questions[question.block_id] = question.reference;
-    }
-  }
-  return questions;
-}
-
-export type ReferenceArtifact = Pick<
-  IssueReferenceSummaryDocument,
-  "id" | "kind" | "latest_version" | "name"
->;
-
-function agentReferenceArtifact(artifact: Artifact): ReferenceArtifact {
-  return {
-    id: artifact.id,
-    kind: artifact.kind,
-    latest_version: (artifact.versions ?? []).at(-1)?.number ?? null,
-    name: artifact.name,
-  };
-}
-
-type FourSlotQueryKey = (string | undefined)[];
-
-type FourSlotQueryTypes = {
-  issue: {
-    raw: IssueReferenceSummary;
-    data: IssueReferenceSummary;
-    key: FourSlotQueryKey;
-  };
-  messageQueryResult: {
-    raw: MessageRead;
-    data: MessageRead;
-    key: FourSlotQueryKey;
-  };
-  projectDocument: {
-    raw: DocumentReferenceSummary;
-    data: DocumentReferenceSummary;
-    key: FourSlotQueryKey;
-  };
-  sessionArtifact: {
-    raw: ArtifactWithTrees;
-    data: ReferenceArtifact;
-    key: FourSlotQueryKey;
-  };
-};
-
-type FourSlotQuerySlot = keyof FourSlotQueryTypes;
-
-type FourSlotQuerySelection<TSlot extends FourSlotQuerySlot = FourSlotQuerySlot> = {
-  [TSelected in TSlot]: {
-    slot: TSelected;
-    options: UseQueryOptions<
-      FourSlotQueryTypes[TSelected]["raw"],
-      Error,
-      FourSlotQueryTypes[TSelected]["data"],
-      FourSlotQueryTypes[TSelected]["key"]
-    >;
-  };
-}[TSlot];
-
-type FourSlotQueryAnswer<TSlot extends FourSlotQuerySlot = FourSlotQuerySlot> = {
-  [TSelected in TSlot]: {
-    slot: TSelected;
-    result: UseQueryResult<FourSlotQueryTypes[TSelected]["data"], Error> | undefined;
-  };
-}[TSlot];
-
-function useFourSlotReferenceQuery<TSlot extends FourSlotQuerySlot>(
-  selection: FourSlotQuerySelection<TSlot> | undefined
-): FourSlotQueryAnswer<TSlot> | undefined {
-  const result = useReferenceQuery<
-    FourSlotQueryTypes[TSlot]["raw"],
-    FourSlotQueryTypes[TSlot]["data"],
-    FourSlotQueryTypes[TSlot]["key"]
-  >(selection?.options);
-  return selection === undefined ? undefined : { slot: selection.slot, result };
-}
-
-export function summarySpec(
-  summary: IssueReferenceSummary | undefined
-): IssueReferenceSummaryDocument | undefined {
-  return (summary?.documents ?? []).find((document) => document.primary);
-}
-
-function blockReferenceOf(route: DispatchReferenceRoute | undefined): string | undefined {
-  return route !== undefined && "block" in route && route.block !== undefined
-    ? buildDispatchReference(route)
-    : undefined;
-}
 
 export interface ReferenceData {
   readonly issue: IssueReferenceSummary | undefined;
@@ -667,51 +266,6 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       });
     }
   }
-}
-
-export function resolvedPrefixItems(
-  answer: GraphReferences | undefined
-): Readonly<Record<string, string>> {
-  const node = answer?.node;
-  const reference = node?.ref;
-  if (node === undefined || reference === undefined) {
-    return {};
-  }
-  const id = node.block_id ?? node.id;
-  return id === "" ? {} : { [id]: reference };
-}
-
-export interface WholeRouteRead {
-  readonly prefix: string | undefined;
-  readonly resolution: UseQueryResult<GraphReferences>;
-  readonly route: DispatchReferenceRoute | undefined;
-}
-
-export function useWholeRouteRead(
-  route: DispatchReferenceRoute | undefined,
-  observer: Partial<typeof REFERENCE_READ> = {}
-): WholeRouteRead {
-  const prefix = route === undefined ? undefined : prefixReference(route);
-  const held = useContext(ReferenceReadsHeld);
-  const resolution = useQuery({
-    ...referenceNodeQuery(prefix),
-    ...observer,
-    enabled: prefix !== undefined,
-    subscribed: !held,
-  });
-  useHoldReadsTogether(!held && answerStillOut(resolution));
-  return {
-    prefix,
-    resolution,
-    route:
-      route === undefined || prefix === undefined
-        ? route
-        : routeWithWholeIds(route, resolvedPrefixItems(resolution.data)),
-  };
-}
-
-function answeredNotFound(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 404;
 }
 
 export function useReferenceData(
@@ -954,38 +508,6 @@ export function useReferenceData(
       (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
       [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
   };
-}
-
-export function useBlockDocument(
-  route: DispatchReferenceRoute | undefined
-): ReferenceArtifact | undefined {
-  const named =
-    route === undefined || blockReferenceOf(route) === undefined || itemOfBlock(route) !== undefined
-      ? undefined
-      : route;
-  const project = named?.kind === "document" ? named : undefined;
-  const issueKey =
-    named !== undefined && named.kind !== "document" && "key" in named ? named.key : undefined;
-  const issue = useQuery({
-    ...issueSummaryQuery(issueKey),
-    ...REFERENCE_READ,
-    enabled: issueKey !== undefined,
-  });
-  const projectDocument = useQuery({
-    ...documentSummaryQuery(project?.project, project?.slug),
-    ...REFERENCE_READ,
-    enabled: project !== undefined,
-  });
-  switch (named?.kind) {
-    case "document":
-      return projectDocument.data;
-    case "spec":
-      return summarySpec(issue.data);
-    case "artifact":
-      return artifactAtAddress(issue.data?.documents, named.slug);
-    default:
-      return undefined;
-  }
 }
 
 export function blockText(node: GraphReferences["node"]): string | undefined {
@@ -1320,6 +842,24 @@ export function watchPicturePath(
   }
   onPicture(undefined);
   return () => {};
+}
+
+export async function fetchArtifactID(
+  queryClient: QueryClient,
+  route: DispatchReferenceRoute
+): Promise<string | undefined> {
+  switch (route.kind) {
+    case "artifact": {
+      const issue = await queryClient.fetchQuery(issueSummaryQuery(route.key));
+      return artifactAtAddress(issue.documents, route.slug)?.id;
+    }
+    case "document":
+      return (await queryClient.fetchQuery(documentSummaryQuery(route.project, route.slug))).id;
+    case "agent-artifact":
+      return (await queryClient.fetchQuery(agentArtifactQuery(route.session, route.slug))).id;
+    default:
+      return undefined;
+  }
 }
 
 export function needsSpecSlug(

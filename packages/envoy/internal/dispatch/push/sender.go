@@ -21,7 +21,6 @@ const (
 	compareGap     = 2 * time.Second
 	comparePeriod  = time.Minute
 	deliveryAge    = 24 * time.Hour
-	membershipAge  = time.Hour
 	lastRequestAge = 30 * 24 * time.Hour
 	requestTimeout = 3 * time.Second
 	recordTimeout  = 3 * time.Second
@@ -55,8 +54,7 @@ type Config struct {
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
-	AskWaitsOn                                    func(context.Context, store.Queryer, string, string, time.Time) (bool, error)
-	ConfirmMembership                             func(context.Context, string) error
+	ConfirmMembership                             func(context.Context, string) (time.Time, error)
 	Key                                           *ecdsa.PrivateKey
 	CanonicalOrigin                               string
 	ServedOrigins, FormerOrigins, EndpointOrigins []string
@@ -184,9 +182,8 @@ func deliveryErrorClass(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "context deadline exceeded"
 	}
-	var dbErr *pgconn.PgError
-	if errors.As(err, &dbErr) {
-		return "PostgreSQL SQLSTATE " + dbErr.SQLState()
+	if refused := store.ReadSQLState(err).PgError(); refused != nil {
+		return "PostgreSQL SQLSTATE " + refused.Code
 	}
 	return "delivery error"
 }

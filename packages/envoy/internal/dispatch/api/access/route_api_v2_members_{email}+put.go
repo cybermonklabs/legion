@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"administrator sees. An email that names nobody or another kind is 400 MEMBER_INPUT. Answers the person as " +
 			"the write left them.",
 		Handler:     (&Server{Server: s}).putMember,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: memberInput{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: model.Member{}},
 		Scope:       core.ScopeDeploymentForAPI,

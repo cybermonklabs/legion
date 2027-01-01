@@ -7,6 +7,7 @@ import { colorRoles, rolesReadIn } from "../../checks";
 import {
   Button,
   Checkbox,
+  ChoiceMark,
   Combobox,
   ComboboxChip,
   ComboboxChipRemove,
@@ -20,6 +21,7 @@ import {
   ComboboxStatus,
   ComboboxTextarea,
   ComboboxTrigger,
+  DisclosureButton,
   Field,
   GrowingTextarea,
   IconButton,
@@ -101,6 +103,19 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     />,
   ],
   ["Checkbox", <Checkbox checked key="checkbox" label="Shown" />],
+  [
+    "ChoiceMark",
+    <span key="marks">
+      <ChoiceMark aria-label="One" type="radio" />
+      <ChoiceMark aria-label="Several" type="checkbox" />
+    </span>,
+  ],
+  [
+    "DisclosureButton",
+    <DisclosureButton key="disclosure" open={false}>
+      Show diff
+    </DisclosureButton>,
+  ],
   ["Switch", <Switch checked key="switch" label="Live" />],
   [
     "Listbox",

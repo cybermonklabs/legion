@@ -5,20 +5,26 @@ import (
 	"errors"
 	"flag"
 	"io"
+	"slices"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
 type listing struct {
-	FileStore int64         `json:"fileStore"`
-	Stores    []listedStore `json:"stores"`
+	FileStore int64           `json:"fileStore"`
+	Stores    []listedStore   `json:"stores"`
+	Readers   []listedReaders `json:"readers"`
+}
+
+type listedReaders struct {
+	Stream    string   `json:"stream"`
+	Consumers []string `json:"consumers"`
 }
 
 type listedStore struct {
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`
-	Owner     string   `json:"owner"`
 	MaxBytes  int64    `json:"maxBytes"`
 	MaxMsgs   int64    `json:"maxMsgs"`
 	MaxAge    string   `json:"maxAge"`
@@ -32,6 +38,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
+	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
 		stderrf(stderr, "%s", usageText)
@@ -42,7 +49,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 			stderrf(stderr, "%s", usageText)
 			return 0
 		}
-		return usage("a flag it does not take")
+		return usage("a flag it does not take, or a value it cannot parse")
 	}
 	if flags.NArg() > 0 {
 		return usage("it takes no words after its flags")
@@ -50,7 +57,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	data, err := listingJSON(topology.Declared())
+	data, err := listingJSON(selectedStores(*webhookIntake))
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -66,6 +73,7 @@ func listingJSON(rows []topology.Store) ([]byte, error) {
 	out := listing{
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
+		Readers:   []listedReaders{},
 	}
 	for _, row := range rows {
 		config := row.Config()
@@ -81,11 +89,22 @@ func listingJSON(rows []topology.Store) ([]byte, error) {
 			consumers = append(consumers, consumer.Config.Durable)
 		}
 		out.Stores = append(out.Stores, listedStore{
-			Name: row.Name(), Kind: kind, Owner: row.Owner,
+			Name: row.Name(), Kind: kind,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
 			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
 		})
+	}
+	for _, reader := range topology.FixedReaders() {
+		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == reader.Stream }) {
+			continue
+		}
+		at := slices.IndexFunc(out.Readers, func(listed listedReaders) bool { return listed.Stream == reader.Stream })
+		if at < 0 {
+			at = len(out.Readers)
+			out.Readers = append(out.Readers, listedReaders{Stream: reader.Stream})
+		}
+		out.Readers[at].Consumers = append(out.Readers[at].Consumers, reader.Consumer.Config.Durable)
 	}
 	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {

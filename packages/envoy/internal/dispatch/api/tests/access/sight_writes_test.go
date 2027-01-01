@@ -28,7 +28,7 @@ type sightWrite struct {
 	body                        map[string]any
 	headers                     map[string]string
 	sent                        []string
-	pair, later                 bool
+	pair, later, again          bool
 	keep                        func(*httptest.ResponseRecorder)
 }
 
@@ -48,7 +48,7 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if write.keep != nil {
 		write.keep(response)
 	}
-	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, write.sent...), Body: write.body}
+	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, w.carried(write)...), Body: write.body}
 	if writer.seesHidden() {
 		w.judge.witness(route, writer.who, call, response)
 		if write.method != http.MethodGet {
@@ -76,13 +76,41 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if other, changed := w.atNobodys(write); changed {
 		nobodys = sync.OnceValue(func() *httptest.ResponseRecorder { return w.send(writer, other) })
 	}
-	if nobodys != nil && (write.pair || writer.who == sightOutsiderReader && !taken(response)) {
+	if nobodys != nil && (write.pair || write.twin != "" || writer.who == sightOutsiderReader && !taken(response)) {
 		w.judge.tells(route, writer.who, call, response, nobodys())
 	}
 	if member := w.told[name+step]; member != nil && (writer.who == sightOutsiderReader || response.Code >= http.StatusInternalServerError) {
 		w.judge.status(route, writer.who, call, member, response, nobodys)
 	}
 	return response
+}
+
+func (w *sightWalk) carried(write sightWrite) []string {
+	w.t.Helper()
+	if write.again {
+		return write.sent
+	}
+	words := write.path + "\n" + w.wordsOf(write.body)
+	return slices.DeleteFunc(slices.Clone(write.sent), func(value string) bool { return !strings.Contains(words, value) })
+}
+
+func (w *sightWalk) wordsOf(body map[string]any) string {
+	w.t.Helper()
+	var words strings.Builder
+	for _, value := range body {
+		if file, held := value.([]byte); held {
+			words.Write(file)
+			words.WriteString("\n")
+		}
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		w.t.Fatalf("encode the body of a write: %v", err)
+	}
+	for _, value := range sightFlat(string(encoded)) {
+		words.WriteString(value + "\n")
+	}
+	return words.String()
 }
 
 const sightRefusesAll = "every caller is refused here"
@@ -173,7 +201,7 @@ func (w *sightWalk) statuses(writer sightCaller) {
 	w.try(writer, "", status("its status moves", http.MethodPost, key2+"/status-writes", two+"/status-writes", "todo",
 		map[string]any{"expected_sequence": seq(), "write_id": uuid.NewString()}))
 
-	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key1 + "/status-writes", path: one + "/status-writes",
+	w.try(writer, "", sightWrite{step: "a marked status write", method: http.MethodPost, pattern: key2 + "/status-writes", path: two + "/status-writes",
 		body: map[string]any{"status": "in_progress", "expected_sequence": seq(), "write_id": uuid.NewString()}})
 	w.try(writer, "", sightWrite{step: "a state with its reason", method: http.MethodPut, pattern: key2 + "/state", path: two + "/state",
 		body: map[string]any{"state": "todo", "reason": "Not yet."}})
@@ -235,6 +263,7 @@ func (w *sightWalk) walkStatuses() {
 
 func (w *sightWalk) walkWrites(part int, hub apitest.ProjectFixture) {
 	w.t.Helper()
+	w.f.NextNobody()
 	w.f.Typed = append(w.f.Typed, "dispatch://"+w.cited(), "dispatch://"+w.f.PlantedIDs["issue"][0])
 	switch part {
 	case 0:
@@ -347,7 +376,8 @@ func (w *sightWalk) onHidden() {
 				w.judge.unmounted("nobody is held on HIDDEN at " + name)
 				continue
 			}
-			call := apitest.SightCall{Target: write.path, Sent: []string{hidden.Issue, hidden.Comment, hidden.Document}}
+			said := write.path + "\n" + w.wordsOf(write.body)
+			call := apitest.SightCall{Target: write.path, Sent: slices.DeleteFunc([]string{hidden.Issue, hidden.Comment, hidden.Document}, func(value string) bool { return !strings.Contains(said, value) })}
 			for _, writer := range writers {
 				response := w.send(writer, write)
 				noteSight(w.judge.asked, name+" "+sightOnHidden, writer.who)

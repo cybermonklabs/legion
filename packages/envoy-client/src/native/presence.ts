@@ -69,10 +69,10 @@ export function fittingPresence(
       ...(given.tmux_place === undefined ? {} : { tmux_place: place(given.tmux_place) }),
     };
     if (!isNativeSessionId(given.session_id)) return { unfit: "session_id" };
-    if (!fits({ ...presence, tmux_place: undefined })) return { unfit: "client_instance_id" };
+    const { tmux_place: _place, ...withoutPlace } = presence;
+    if (!fits(withoutPlace)) return { unfit: "client_instance_id" };
     if (!fits(presence)) {
       tell("tmux_place", JSON.stringify(given.tmux_place));
-      const { tmux_place: _place, ...withoutPlace } = presence;
       return { presence: withoutPlace };
     }
     return { presence };

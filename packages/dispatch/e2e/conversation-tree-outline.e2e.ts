@@ -777,8 +777,18 @@ test.describe("with a finger", () => {
       scrolled
     );
     const box = await menu.boundingBox();
+    const bullet = await row.locator("[data-tree-bullet]").boundingBox();
     const room = await page.evaluate(() => window.innerHeight);
     expect(box, "the menu is drawn").not.toBeNull();
+    if (box !== null && bullet !== null) {
+      const gap = Math.max(box.y - (bullet.y + bullet.height), bullet.y - (box.y + box.height));
+      expect(gap, "the menu stands just over or under its bullet").toBeGreaterThanOrEqual(0);
+      expect(gap, "the menu stands just over or under its bullet").toBeLessThanOrEqual(8);
+      expect(
+        Math.abs(box.x - bullet.x),
+        "the menu starts where its bullet starts"
+      ).toBeLessThanOrEqual(8);
+    }
     expect(box === null ? -1 : box.y, "the menu's top stands in the window").toBeGreaterThanOrEqual(
       0
     );

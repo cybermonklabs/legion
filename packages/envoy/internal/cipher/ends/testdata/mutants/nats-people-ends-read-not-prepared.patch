@@ -1,0 +1,14 @@
+# nats-people-ends-read-not-prepared: the connections have another statement prepared than the one that a service waits for, one trip more.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInTakesOneTripForEachStatement
+--- a/packages/envoy/internal/cipher/ends/ends.go
++++ b/packages/envoy/internal/cipher/ends/ends.go
+@@ -216,7 +216,7 @@
+ // PrepareIsEnded prepares the statement of IsEnded on conn, so that a login waits for one answer on it: pgx
+ // finds a statement again that was prepared with its text as its name.
+ func (s Store) PrepareIsEnded(ctx context.Context, conn *pgx.Conn) error {
+-	statement := s.selectIsEnded()
++	statement := s.selectIsEnded() + ` limit 1`
+ 	if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+ 		return fmt.Errorf("ends: prepare the read of the ended pods and accounts: %w", err)
+ 	}

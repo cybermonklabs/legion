@@ -21,10 +21,10 @@ const otherProject = { key: "OTHER", name: "Other work" };
 const enrollBegin = "/auth/passkey/register/begin";
 const loginFinish = "/auth/passkey/login/finish";
 
-function postAnswer(page: Page, path: string) {
+function answerTo(page: Page, method: string, path: string) {
   return page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
+      response.request().method() === method &&
       decodeURIComponent(new URL(response.url()).pathname) === path
   );
 }
@@ -157,7 +157,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       const requestLink = async (email: string) => {
         await emailField.fill(email);
         const [answer] = await Promise.all([
-          postAnswer(adminPage, `/api/v2/members/${email}/passkey-links`),
+          answerTo(adminPage, "PATCH", `/api/v2/people/${email}`),
           createLink.click(),
         ]);
         return answer;
@@ -188,7 +188,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
 
       const { link, mint } = await test.step("the admin creates and copies the link", async () => {
         const answer = await requestLink(outsider);
-        expect(answer.status(), "mint for the directly listed email").toBe(201);
+        expect(answer.status(), "mint for the directly listed email").toBe(200);
         const shown = members.getByRole("status").filter({ hasText: outsider });
         const code = shown.locator("code");
         await expect(code).toBeVisible();
@@ -240,6 +240,15 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         expect(await sqlAt(database, [linkHashes]), "only the original link remains").toBe(stored);
       });
 
+      // A first enrollment makes a limited member, which Dispatch refuses while a request can
+      // still run without the row policies; in production an operator turns the switch on first.
+      await test.step("the operator turns row security on", async () => {
+        await sqlAt(database, [
+          "update row_security_switch set turned_on_at = coalesce(turned_on_at, clock_timestamp())",
+          "update row_security_switch set seen_at = coalesce(seen_at, clock_timestamp())",
+        ]);
+      });
+
       const outsiderContext = await browser.newContext({ baseURL });
       contexts.push(outsiderContext);
       const outsiderPage = await outsiderContext.newPage();
@@ -267,7 +276,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         await expect(passkeySignIn(outsiderPage)).toBeVisible();
         expect((await outsiderPage.request.get("/auth/whoami")).status()).toBe(401);
         const [answer] = await Promise.all([
-          postAnswer(outsiderPage, loginFinish),
+          answerTo(outsiderPage, "POST", loginFinish),
           passkeySignIn(outsiderPage).click(),
         ]);
         expect(answer.status(), "discoverable passkey sign-in").toBe(200);
@@ -278,7 +287,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         const context = await browser.newContext({ baseURL });
         contexts.push(context);
         const page = await context.newPage();
-        const [answer] = await Promise.all([postAnswer(page, enrollBegin), page.goto(link)]);
+        const [answer] = await Promise.all([answerTo(page, "POST", enrollBegin), page.goto(link)]);
         expect(answer.status(), "begin enrollment with the spent token").toBe(410);
         expect(await answer.json()).toMatchObject({ code: "INVITATION_USED" });
         await expect(page.getByRole("alert")).toHaveText(/\S/);
@@ -293,15 +302,17 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       });
 
       await test.step("admin deletion ends the session and refuses the old passkey", async () => {
-        const answer = await adminPage.request.delete(
-          `/api/v2/members/${encodeURIComponent(outsider)}/passkey-set`,
-          { headers: { Origin: baseURL }, maxRedirects: 0 }
-        );
-        expect(answer.status(), "delete the invited member's passkeys").toBe(204);
+        const answer = await adminPage.request.patch(`/api/v2/people/${encodeURIComponent(outsider)}`, {
+          data: { passkeys: null },
+          headers: { Origin: baseURL },
+          maxRedirects: 0,
+        });
+        expect(answer.status(), "delete the invited member's passkeys").toBe(200);
+        expect(await answer.json()).toMatchObject({ email: outsider, logins_ended: true });
         expect((await outsiderPage.request.get("/auth/whoami")).status()).toBe(401);
         await outsiderPage.reload();
         const [refusal] = await Promise.all([
-          postAnswer(outsiderPage, loginFinish),
+          answerTo(outsiderPage, "POST", loginFinish),
           passkeySignIn(outsiderPage).click(),
         ]);
         expect(refusal.status(), "sign-in with a deleted passkey").toBe(401);

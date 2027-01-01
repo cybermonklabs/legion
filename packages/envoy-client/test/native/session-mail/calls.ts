@@ -12,11 +12,17 @@ import {
   type HeartbeatMail,
   type SessionCallRefusal,
   type SessionMailPage,
+  type SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { listBase } from "./base";
+import { confirmGiven, isAnyGiven } from "./given-again";
+import { inheritedBy, wayOf } from "./handover-view";
+import { Handovers } from "./handovers";
 import type { Ledger } from "./ledger";
 import { Lists } from "./lists";
-import { Mailbox, PAGE_WAIT_MS } from "./mailbox";
+import { Mailbox } from "./mailbox";
+import { PAGE_WAIT_MS, Page } from "./page";
+import { readFrom } from "./recovery-view";
 import type { Call, Connection, Verb } from "./types";
 import type { ServiceView } from "./view";
 import { readable, scopeOf } from "./wire";
@@ -24,9 +30,11 @@ import { readable, scopeOf } from "./wire";
 export class Calls {
   readonly lists: Lists;
   readonly mailbox: Mailbox;
+  readonly handovers: Handovers;
 
   constructor(readonly ledger: Ledger) {
-    this.lists = new Lists(ledger);
+    this.handovers = new Handovers(ledger);
+    this.lists = new Lists(ledger, this.handovers);
     this.mailbox = new Mailbox(ledger);
   }
 
@@ -49,6 +57,7 @@ export class Calls {
   serve(call: Call, request_id: string, mailUnknown?: number): string {
     const connection = this.ledger.state.connections[call.connection];
     if (connection === undefined) throw new Error("unknown connection");
+    this.handovers.look();
     if (call.verb === "heartbeat")
       return this.#heartbeat(call, connection, request_id, mailUnknown);
     if (scopeOf(call.request, connection) === undefined)
@@ -76,7 +85,7 @@ export class Calls {
     const fail = (code: SessionCallRefusal) => this.refusal("list", request_id, code);
     if (request === undefined) return fail({ code: "bad_request" });
     const unavailable = () => fail(this.ledger.unavailable(session));
-    if (!this.ledger.isPlaced()) return unavailable();
+    if (!this.ledger.isPlaced() || this.ledger.state.back.has(session)) return unavailable();
     if ("end" in request) {
       if (!this.ledger.discover(session) || this.ledger.view(session).isLacking)
         return unavailable();
@@ -84,6 +93,7 @@ export class Calls {
       if (
         current !== undefined &&
         !current.ended &&
+        current.handover === undefined &&
         current.list.list_id === request.list_id &&
         this.ledger.write(session, { ...current.list, topics: [] }, current, true) === undefined
       )
@@ -143,21 +153,17 @@ export class Calls {
     if (request.mailbox_id !== undefined && request.mailbox_id !== this.ledger.state.mailboxes.id)
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
     const { session } = connection;
-    const settled = this.ledger.settle(session);
+    const settled = this.ledger.settle(session) && this.handovers.settle(session);
     const { current, isLacking, record } = this.ledger.view(session);
     const hasNoList = !isLacking && (current === undefined || current.ended);
-    if (record.gaps.length === 32 && (!settled || hasNoList))
+    const isReplaced = current?.handover !== undefined;
+    if (record.gaps.length === 32 && (!settled || hasNoList || isReplaced))
       return encodeSessionMailAnswer({ request_id, result: this.#fullPage(session) });
-    if (!settled || isLacking) return fail(this.ledger.unavailable(session));
+    if (!settled || isLacking || isReplaced) return fail(this.ledger.unavailable(session));
     if (current === undefined || current.ended) return fail({ code: "no_list" });
     return encodeSessionMailAnswer({
       request_id,
-      result: this.mailbox.page(
-        connection.session,
-        connection.rights,
-        request.after.get(connection.session),
-        request.reach
-      ),
+      result: new Page(this.ledger, session, connection.rights).answer(request),
     });
   }
 
@@ -183,16 +189,40 @@ export class Calls {
     if (request.mailbox_id !== this.ledger.state.mailboxes.id)
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
     const { session, context } = connection;
-    const confirmed = { place: request.places.get(session), context };
-    if (!this.ledger.settle(session, { ended: request.gaps, confirmed }))
+    const { state, clock } = this.ledger;
+    const { gaps: ended, places } = request;
+    const { current, record } = this.ledger.view(session);
+    const isOfNewestRights = (current?.context ?? record.context) === context;
+    const inherited = inheritedBy(state, session, clock.now());
+    if (
+      isOfNewestRights &&
+      inherited.some(({ session: name, newest }) => (places.get(name)?.seq ?? 0n) > newest)
+    ) {
+      this.ledger.settle(session, { ended });
+      this.handovers.settle(session, { ended });
+      return fail(this.ledger.unavailable(session));
+    }
+    const confirmed = { place: places.get(session), context };
+    if (
+      !this.ledger.settle(session, { ended, confirmed }) ||
+      !this.handovers.settle(session, { ended, ...(isOfNewestRights ? { places } : {}) })
+    )
       return fail(this.ledger.unavailable(session));
     this.mailbox.handled(session, request.handled);
+    for (const name of [session, ...inherited.map((one) => one.session)])
+      confirmGiven(this.ledger.record(name), name, request.given_again);
     return encodeSessionReceiptAnswer({
       request_id,
       result: {
         mailbox_id: this.ledger.state.mailboxes.id,
         log_id: this.ledger.state.log.id,
-        places: new Map([[session, this.ledger.place(session)]]),
+        places: new Map([
+          [session, this.ledger.place(session)],
+          ...inherited.map(({ session: name }): [string, SessionPlace] => [
+            name,
+            readFrom(this.ledger.record(name), this.ledger.current(name)),
+          ]),
+        ]),
       },
     });
   }
@@ -203,11 +233,15 @@ export class Calls {
     if (request === undefined) return fail({ code: "bad_request" });
     if (request.mailbox_id !== this.ledger.state.mailboxes.id)
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
-    if (!this.ledger.settle(connection.session))
-      return fail(this.ledger.unavailable(connection.session));
+    const { session, rights } = connection;
+    if (!this.ledger.settle(session) || !this.handovers.settle(session))
+      return fail(this.ledger.unavailable(session));
+    const { state, clock } = this.ledger;
+    const isRead =
+      request.session === session || wayOf(state, request.session, clock.now()).end === session;
     return encodeSessionRefuseAnswer({
       request_id,
-      result: { status: this.mailbox.refuse(connection.session, connection.rights, request) },
+      result: { status: isRead ? this.mailbox.refuse(rights, request) : "not_here" },
     });
   }
 
@@ -224,6 +258,7 @@ export class Calls {
       return this.refusal("heartbeat", request_id, { code: "unavailable", retry_after_ms: 1_000 });
     if ("end" in request) {
       own.delete(request.end);
+      if (own.size === 0) this.handovers.leave(connection.session);
       return encodeHeartbeatAnswer({ request_id, result: { presence: "ended" } });
     }
     own.set(request.presence.client_instance_id, {
@@ -242,11 +277,17 @@ export class Calls {
 
   #mailPart(connection: Connection, unknown?: number): HeartbeatMail {
     const { session } = connection;
-    if (unknown !== undefined || !this.ledger.settle(session) || !this.lists.takeOff(session))
+    if (
+      unknown !== undefined ||
+      !this.ledger.settle(session) ||
+      !this.handovers.settle(session) ||
+      !this.lists.takeOff(session)
+    )
       return { state: "unknown", retry_after_ms: unknown ?? 1_000 };
     const { record, current, isLacking, isRead, takenOff } = this.ledger.view(session);
     if (isLacking) return { state: "unknown", retry_after_ms: 1_000 };
-    const { state } = this.ledger;
+    const { state, clock } = this.ledger;
+    const inherited = inheritedBy(state, session, clock.now());
     return {
       state: "known",
       mailbox_id: state.mailboxes.id,
@@ -254,11 +295,15 @@ export class Calls {
       list_seq: current === undefined || current.ended ? null : current.list.list_seq,
       list_write: current === undefined || current.ended ? null : current.list.write,
       list_read: isRead,
-      newest: new Map([[session, this.ledger.newest(session)?.seq ?? 0n]]),
+      newest: new Map([
+        [session, this.ledger.newest(session)?.seq ?? 0n],
+        ...inherited.map(({ session: name, newest }): [string, bigint] => [name, newest]),
+      ]),
       taken_off: takenOff,
-      gaps: record.gaps.length > 0,
-      given_again: false,
-      replaces_wanted: record.stated_records_id !== state.records.id,
+      gaps: record.gaps.length > 0 || inherited.some(({ hasGaps }) => hasGaps),
+      given_again: isAnyGiven(record) || inherited.some(({ isGivenAgain }) => isGivenAgain),
+      replaces_wanted:
+        record.stated_records_id !== state.records.id || current?.handover !== undefined,
     };
   }
 }

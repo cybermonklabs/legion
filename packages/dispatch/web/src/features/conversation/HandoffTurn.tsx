@@ -2,6 +2,7 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { handoffQuery } from "../../api/queries";
+import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
@@ -38,9 +39,9 @@ export function HandoffFields({ handoffId, id }: { handoffId: string; id: string
   );
   if (handoff.isPending) {
     return (
-      <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
+      <LoadingLine className="mt-2 text-sm" id={id}>
         Loading handoff…
-      </p>
+      </LoadingLine>
     );
   }
   if (handoff.isError) {

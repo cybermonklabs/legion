@@ -11,7 +11,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -87,7 +88,7 @@ func newPrivateAskRig(t *testing.T) *testserver.PrivateProjectRig {
 	)
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
@@ -105,7 +106,7 @@ func answerRefusesWith(t *testing.T, answer *httptest.ResponseRecorder, code api
 
 func refusedForScope(t *testing.T, route core.ApiRouteForTest, answer *httptest.ResponseRecorder) bool {
 	t.Helper()
-	return len(api.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
+	return len(requestkit.CallerRuleScopesForTest(route.Caller)) > 0 && answer.Code == http.StatusForbidden && answerRefusesWith(t, answer, apicode.OAuthScopeRequired)
 }
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
@@ -137,6 +138,7 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 	}
 	var cases []sent
 	for _, caller := range callers {
+		var sharedAskIssue string
 		for _, write := range writes {
 			if write.OnFile {
 				ask := ""
@@ -148,7 +150,14 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 				cases = append(cases, sent{write: write, caller: caller, hidden: ask, control: ask, controlBy: rig.Presenting(t, rig.FileSessionToken())})
 				continue
 			}
-			issue := rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			issue := sharedAskIssue
+			// Reply preparation and issue-addressed requests can inspect the issue's own thread.
+			if write.Replied || strings.Contains(write.Path, "{key}") {
+				issue = rig.Issue(t, apitest.PrivateTestProject, "The asks of "+write.Path, nil)
+			} else if issue == "" {
+				sharedAskIssue = rig.Issue(t, apitest.PrivateTestProject, "The private ask route controls", nil)
+				issue = sharedAskIssue
+			}
 			hidden, control := rig.OpenAsk(t, issue), rig.OpenAsk(t, issue)
 			cases = append(cases, sent{write: write, caller: caller, issue: issue, hidden: hidden, control: control,
 				hiddenEvent: rig.Prepare(t, write, issue, hidden, apitest.UnlistedPerson), controlEvent: rig.Prepare(t, write, issue, control, apitest.ListedPerson),

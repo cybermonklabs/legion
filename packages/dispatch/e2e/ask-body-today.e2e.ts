@@ -1217,6 +1217,12 @@ test("Keep and Change in the margin write as DecisionActions writes", async ({ p
     name: `Decision: ${data.decisions.first.heading}`,
   });
   await expect(first).toHaveCount(2);
+  const [stated] = data.decisionCases[0]?.ties ?? [];
+  if (stated === undefined) throw new Error("the first decision shapes no statement");
+  await expect(
+    first.first().getByRole("link", { name: new RegExp(`^${literal(stated)}`) }),
+    "the words that the margin's cards refer to are not drawn, so its cards still grow"
+  ).toHaveCount(2);
   const keep = button(first.first(), "Keep");
   await expect(keep).toBeVisible();
   await keep.click();

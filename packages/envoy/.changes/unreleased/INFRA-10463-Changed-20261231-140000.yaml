@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The secrets broker reads Dispatch on `/api/v2` alone: an issue, the text of its spec and an ask for the
+  model judge, and a project's membership and a person's member kind for each decision that rests on a
+  project. `envoy-broker judge-dispatch-check` asks for the same routes. Start this broker only against a
+  Dispatch that admits the judge to `GET /api/v2/issues/{key}`, `GET /api/v2/issues/{key}/artifacts` and
+  `GET /api/v2/asks/{id}`.
+time: 2026-12-31T14:00:00Z
+custom:
+  Issue: INFRA-10463
