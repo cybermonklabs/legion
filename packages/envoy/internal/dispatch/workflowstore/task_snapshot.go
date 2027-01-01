@@ -586,7 +586,7 @@ func (projection nativeStepProjection) step(a *TaskAttempt, launch *AttemptLaunc
 		if at, known := projection.accepted[r.ID]; known {
 			step.EndedAt = &at
 		}
-		step.Report, step.EndCommit = textOrNull(r.HandoffID), textOrNull(r.Commit)
+		step.Report, step.EndCommit = textOrNull(r.Summary), textOrNull(r.Commit)
 		step.Rating, step.RatingReason = r.Rating, r.RatingReason
 		if pull := r.PullRequest; pull != nil {
 			step.Repo, step.PullRequest = textOrNull(pull.Repository), new(pull.Number)
