@@ -158,7 +158,7 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultSuperseded.New(core.IssueOwner(current.CheckIssueKey).Event(annotation.Actor), annotation.Actor, model.CheckResultSupersededEventPayload{
-		ResultID: current.ID, Supersedes: annotation.Supersedes, CheckBlockID: current.CheckBlockID, CommitSHA: current.CommitSHA,
+		ResultID: current.ID, Supersedes: annotation.Supersedes, CheckBlockID: current.CheckBlockID,
 	}))
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err

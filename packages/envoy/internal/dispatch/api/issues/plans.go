@@ -381,6 +381,15 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
+	checkAttestations := taskForm && holder.Current
+	var priorWorkflow *workflowstore.TaskWorkflow
+	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
+		priorWorkflow, err = workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, writer.CallerProject), tx, key)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
@@ -397,6 +406,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
+			checkAttestations: checkAttestations, priorWorkflow: priorWorkflow,
 		}, eligibility)
 	} else {
 		eligibility = nil
@@ -541,15 +551,17 @@ func (s *Server) refusePositionalPlan(r *http.Request, issue, project string, ac
 }
 
 type planSelection struct {
-	issue, project string
-	actor          *model.Actor
-	written        *workflowstore.Plan
-	previous       *workflowstore.Plan
-	taskForm       bool
-	trees          *treelocks.Trees
-	reasons        map[string]string
-	archives       map[string]workflowstore.TaskArchive
-	pullReads      taskPullReads
+	issue, project    string
+	actor             *model.Actor
+	written           *workflowstore.Plan
+	previous          *workflowstore.Plan
+	taskForm          bool
+	trees             *treelocks.Trees
+	reasons           map[string]string
+	archives          map[string]workflowstore.TaskArchive
+	pullReads         taskPullReads
+	checkAttestations bool
+	priorWorkflow     *workflowstore.TaskWorkflow
 }
 
 func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
@@ -571,6 +583,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	}
 	if !write.taskForm {
 		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
+	}
+	if write.checkAttestations {
+		if err := workflowstore.ValidateArchitectPlanAttestations(write.previous, selected, write.priorWorkflow, write.reasons); err != nil {
+			return nil, nil, err
+		}
 	}
 	if err := guardRemovedTasks(ctx, tx, write.issue, write.previous, selected, write.reasons, write.archives); err != nil {
 		return nil, nil, err

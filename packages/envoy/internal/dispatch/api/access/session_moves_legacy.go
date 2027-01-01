@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
 type sessionMoveAssigned struct {
@@ -22,6 +23,7 @@ type sessionMoveAssigned struct {
 
 var (
 	errSessionMoveLegacyRegistry     = errors.New("Dispatch cannot confirm the stopped Envoy registration for this legacy move")
+	errSessionMoveLegacySource       = errors.New("the legacy source session still has an Envoy registration; repeat the assignment once the listener removes it")
 	errSessionMoveLegacyRegistration = errors.New("legacy moves require an untagged keyless registration or a keyed registration of the configured legacy account")
 	errSessionMoveLegacyPending      = errors.New("a live box reservation holds this session's move")
 )
@@ -31,6 +33,9 @@ func (s *Server) readLegacyMoveRegistration(ctx context.Context, sessionID strin
 		return nil, errSessionMoveLegacyRegistry
 	}
 	registration, err := s.Deps.Envoy.StoppedMoveRegistration(ctx, sessionID)
+	if errors.Is(err, dispatchenvoy.ErrStillRegistered) {
+		return nil, errSessionMoveLegacySource
+	}
 	if err != nil {
 		return nil, errSessionMoveLegacyRegistry
 	}
