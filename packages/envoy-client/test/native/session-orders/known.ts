@@ -9,7 +9,7 @@ import type {
   StoredList,
 } from "../session-mail/types";
 import { ranked } from "./ranked";
-import { attemptOf, isAfterWaits, pastOf, sessionOf, toldSince } from "./step-known";
+import { attemptOf, isAfterWaits, notOver, pastOf, sessionOf, toldSince } from "./step-known";
 import type { World } from "./world";
 
 const UNANSWERED_MS = 5_000;
@@ -79,6 +79,7 @@ export function known(world: World, isHealing: boolean): string {
         isGone: host.isGone,
       },
       [world.late.next, world.late.save?.news, world.late.save?.asked, world.late.isAsked],
+      notOver(world.late.againAt, world.now),
       host.changes.map(({ id }) => world.askedAt.get(id)),
       heardRefusal(world, calls),
       [host.modes, world.copies.flatMap(({ id, mode }) => (mode && matters(id) ? [id] : []))],
@@ -144,6 +145,7 @@ function waysOf(world: World, calls: ReadonlyMap<number, string>, isHealing: boo
     return [
       connection === state.version,
       list.answeredCall === state.follows.answeredCall,
+      list.changedCall === state.follows.changedCall,
       toldSince(state.follows, list.savedNews),
       receipts === state.receipts,
       isAfterWaits(state, pages, world.now),
