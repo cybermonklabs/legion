@@ -666,7 +666,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Once it is loaded, it is charged for what it holds (`stateContent.charge`): a price for each piece, writer, nested type and key of its history, one for each byte of text, and still 96 bytes for each byte of the values in attributes and formats, which can take almost that much.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
   The same test holds the prices after a load to the heap of the shapes that cost the most.
-  An edit is charged at the price before a load until the next fold.
+  An edit is charged at the price before a load until the next fold, and each range that it deletes at the price of two pieces or more, because a deletion inside a piece leaves three.
   A document is also charged 40 bytes for each client id that it refuses: the writers of a history that a rebuild replaced, and those of whom the page check refused a parked part.
   Those ids live as long as the open document and the room's instance only points weakly at them (`roomClients`): an idle database connection keeps the context of its last query, and through it the instance of a closed document.
   A page writes only under the document's text (`prosemirror`) and its marks (`marks`): a room applies nothing of a page's update that writes under another root, and answers it as not applied (`installPageUpdateCheck`).

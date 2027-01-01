@@ -502,7 +502,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	case renderErr != nil:
 		return renderErr
 	}
-	content.valueBytes += int64(size) - scanned
+	content.valueBytes = max(0, content.valueBytes+int64(size)-scanned)
 	s.chargeLoaded(counted, int64(size), content, rows.clients)
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err

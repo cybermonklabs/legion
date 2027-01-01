@@ -151,11 +151,19 @@ func TestAWaitForALoadEnds(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name string
-		end  func(fake *clocktest.Fake, leave context.CancelFunc)
+		end  func(service *Service, fake *clocktest.Fake, leave context.CancelFunc)
+		fits bool
 		want error
 	}{
-		{"at its bound", func(fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(loadWait) }, nil},
-		{"with its page", func(_ *clocktest.Fake, leave context.CancelFunc) { leave() }, context.Canceled},
+		{"at its bound", func(_ *Service, fake *clocktest.Fake, _ context.CancelFunc) { fake.Advance(loadWait) }, false, nil},
+		{"at its bound, with space that came meanwhile", func(service *Service, fake *clocktest.Fake, _ context.CancelFunc) {
+			service.roomSlots.mu.Lock()
+			service.roomSlots.limit *= 2
+			service.roomSlots.mu.Unlock()
+			fake.Advance(loadWait)
+		}, true, nil},
+		{"with its page", func(_ *Service, _ *clocktest.Fake, leave context.CancelFunc) { leave() }, false, context.Canceled},
+		{"with its process", func(service *Service, _ *clocktest.Fake, _ context.CancelFunc) { service.stopAccepting() }, false, ErrServiceUnavailable},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -175,9 +183,9 @@ func TestAWaitForALoadEnds(t *testing.T) {
 				ended <- outcome{fits, err}
 			}()
 			testwait.Receive(t, "the second page to wait for the first document's load", first.waiting)
-			test.end(fake, leave)
-			if got := testwait.Receive(t, "the wait to end while the document still loads", ended); got.fits || !errors.Is(got.err, test.want) {
-				t.Errorf("the wait ended with space %t and %v, want no space and %v", got.fits, got.err, test.want)
+			test.end(service, fake, leave)
+			if got := testwait.Receive(t, "the wait to end while the document still loads", ended); got.fits != test.fits || !errors.Is(got.err, test.want) {
+				t.Errorf("the wait ended with space %t and %v, want %t and %v", got.fits, got.err, test.fits, test.want)
 			}
 		})
 	}

@@ -547,11 +547,13 @@ func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
 	if load == nil {
 		return
 	}
-	var n int64
+	var n, charge int64
 	var content stateContent
 	for _, update := range updates {
+		taken, price := takenUpdate(update)
 		n += int64(len(update))
-		content.add(stateContentOf(update))
+		charge += price
+		content.add(taken)
 	}
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
@@ -561,7 +563,7 @@ func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
 	load.content.add(content)
 	load.bytes += n
 	s.residentBytes.Add(n)
-	s.roomSlots.chargeLoadLocked(load, load.uncapped+n*roomHeapPerStoredByte)
+	s.roomSlots.chargeLoadLocked(load, load.uncapped+charge)
 	s.closeOverLimitLocked()
 }
 
@@ -654,7 +656,7 @@ func (s *Service) endLoadLocked(room string, at int) {
 		slot.loads = slices.Delete(slot.loads, at, at+1)
 		load.ended = true
 		s.residentBytes.Add(-load.bytes)
-		charge := load.charge
+		charge := max(load.uncapped, roomCharge(load.bytes))
 		s.roomSlots.chargeLocked(&load.charge, 0)
 		if slot.sockets > 0 && len(slot.loads) == 0 && slot.reserved == 0 {
 			s.roomSlots.chargeLocked(&slot.reserved, charge)

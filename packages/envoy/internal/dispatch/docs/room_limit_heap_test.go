@@ -10,6 +10,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,6 +62,14 @@ func alternateRows(writers, n int) [][]byte {
 		rows = append(rows, insert, deletes)
 	}
 	return rows
+}
+
+func deletionsAlone(n int) []byte {
+	deletes := binary.AppendUvarint([]byte{0}, uint64(n))
+	for client := range n {
+		deletes = append(binary.AppendUvarint(deletes, uint64(1<<30+client)), 1, 0, 1)
+	}
+	return deletes
 }
 
 func mergedRow(t *testing.T, rows [][]byte) [][]byte {
@@ -250,6 +259,7 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 		{"100,000 objects of one name each", func() [][]byte { return attributeRow(100, smallObjects) }, ""},
 		{"1 MB of edits from many sessions", func() [][]byte { return [][]byte{editedHistory(t, 1_000_000)} }, ""},
 		{"an empty document", func() [][]byte { return markdownRows(t, "") }, ""},
+		{"an empty document and 100,000 deletions", func() [][]byte { return append(markdownRows(t, ""), deletionsAlone(100_000)) }, ""},
 		{"a document whose history was replaced, with 115,000 earlier clients", func() [][]byte { return markdownRows(t, "") }, retiredClientRows},
 		{"a document that refuses 115,000 clients", func() [][]byte { return markdownRows(t, "") }, refusedClientRows},
 	} {
@@ -326,6 +336,35 @@ func TestTheChargeOfAFoldedDocumentCoversItsHeap(t *testing.T) {
 			}
 		})
 	}
+}
+
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeCoversDeletionsThatSplitALoadedText(t *testing.T) {
+	const writers, characters = 4, 16_000
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	service.srv.RoomIdleTimeout = time.Hour
+	ids := createDocuments(t, database, 2)
+	openAndCloseFirstDocument(t, service, server.URL, ids[0])
+	id := ids[1]
+	var texts, deletions [][]byte
+	for pair := range slices.Chunk(alternateRows(writers, characters), 2) {
+		texts, deletions = append(texts, pair[0]), append(deletions, pair[1])
+	}
+	storeRows(t, database, id, mergedRow(t, texts))
+	before := heldHeap(service)
+	openQuietPage(t, server.URL, id)
+	writeAsPage(t, service, server.URL, id, func(t *testing.T, page *docstest.Peer) {
+		for index, deletes := range deletions {
+			if err := crdt.ApplyUpdateV1(page.Doc, deletes, nil); err != nil {
+				t.Fatalf("delete every other character of text %d: %v", index, err)
+			}
+			if err := page.Write(ygsync.EncodeUpdate(deletes)); err != nil {
+				t.Fatalf("send the deletions of text %d: %v", index, err)
+			}
+		}
+	})
+	chargeCoversHeap(t, service, id, "after the deletions", before)
 }
 
 //nolint:paralleltest // it reads the heap of the whole process.

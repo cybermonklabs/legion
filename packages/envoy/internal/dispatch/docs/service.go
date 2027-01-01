@@ -1843,6 +1843,7 @@ func (s *Service) marksInRoom(ctx context.Context, room string) ([]anchoredMark,
 }
 
 func (s *Service) stopAccepting() {
+	defer s.endWaitsForSpace()
 	s.gateMu.Lock()
 	defer s.gateMu.Unlock()
 	s.stopping.Store(true)

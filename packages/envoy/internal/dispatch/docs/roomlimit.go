@@ -73,11 +73,15 @@ func (s *Service) takeSpace(ctx context.Context, room string, charge int64) (fit
 		if fits || loads == nil || err != nil {
 			return fits, err
 		}
+		if s.stopping.Load() {
+			return false, ErrServiceUnavailable
+		}
 		s.serviceSeams.runAwaitingLoads(room)
 		select {
 		case <-loads:
 		case <-waited.C():
-			return false, nil
+			fits, _, err := s.makeSpace(ctx, room, charge)
+			return fits, err
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
@@ -223,7 +227,14 @@ func (s *Service) reviseRoomCharge(ctx context.Context, room string) {
 	content := load.content
 	content.pieces, content.writers = pieces, writers
 	charge := content.charge(stored.bytes) + instance.clients.Value().count()*roomHeapPerClient
-	s.roomSlots.chargeLoadLocked(load, min(load.uncapped, charge+(unstored+load.bytes-received)*roomHeapPerStoredByte))
+	s.roomSlots.chargeLoadLocked(load, charge+(unstored+load.bytes-received)*roomHeapPerStoredByte)
+	s.closeOverLimitLocked()
+}
+
+func (s *Service) endWaitsForSpace() {
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	s.roomSlots.wakeWaitingLocked()
 }
 
 func (s *Service) receivedByRoom(room string, load *residentLoad) (received, unstored int64) {

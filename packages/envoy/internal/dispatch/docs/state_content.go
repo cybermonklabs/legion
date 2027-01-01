@@ -22,7 +22,7 @@ func (c *stateContent) add(other stateContent) {
 
 func piecesOf(live *crdt.Doc) (pieces, writers int64) {
 	waiting := live.PendingStats()
-	return int64(live.StructCount() + waiting.Items + waiting.Guarded), int64(live.ClientCount())
+	return int64(live.StructCount() + waiting.Items + waiting.Guarded + waiting.DeleteRanges), int64(live.ClientCount())
 }
 
 func (c stateContent) charge(stored int64) int64 {
@@ -64,9 +64,15 @@ const (
 	anyUndefined = 127
 )
 
+const maxValueDepth = 100
+
 func stateContentOf(update []byte) stateContent {
+	content, _ := updateContentOf(update)
+	return content
+}
+
+func updateContentOf(update []byte) (content stateContent, deletes []byte) {
 	r := updateReader{rest: update}
-	var content stateContent
 	for writers := r.number(); writers > 0 && !r.unreadable; writers-- {
 		pieces := r.number()
 		r.numbers(2)
@@ -75,9 +81,27 @@ func stateContentOf(update []byte) stateContent {
 		}
 	}
 	if r.unreadable {
-		return stateContent{valueBytes: int64(len(update))}
+		return stateContent{valueBytes: int64(len(update))}, nil
 	}
-	return content
+	return content, r.rest
+}
+
+func takenUpdate(update []byte) (content stateContent, charge int64) {
+	content, deletes := updateContentOf(update)
+	splits := 2 * deleteRanges(deletes) * roomHeapPerPiece
+	return content, int64(len(update)-len(deletes))*roomHeapPerStoredByte + max(int64(len(deletes))*roomHeapPerStoredByte, splits)
+}
+
+func deleteRanges(deletes []byte) (ranges int64) {
+	r := updateReader{rest: deletes}
+	for writers := r.number(); writers > 0 && !r.unreadable; writers-- {
+		r.number()
+		for left := r.number(); left > 0 && !r.unreadable; left-- {
+			r.numbers(2)
+			ranges++
+		}
+	}
+	return ranges
 }
 
 type updateReader struct {
@@ -173,20 +197,24 @@ func (r *updateReader) piece(content *stateContent) {
 		r.text()
 		content.valueBytes += int64(before - len(r.rest))
 	case wireAny:
-		r.values(r.number())
+		r.values(r.number(), 0)
 		content.valueBytes += int64(before - len(r.rest))
 	default:
 		r.fail()
 	}
 }
 
-func (r *updateReader) values(n uint64) {
+func (r *updateReader) values(n uint64, depth int) {
 	for ; n > 0 && !r.unreadable; n-- {
-		r.value()
+		r.value(depth)
 	}
 }
 
-func (r *updateReader) value() {
+func (r *updateReader) value(depth int) {
+	if depth > maxValueDepth {
+		r.fail()
+		return
+	}
 	switch r.octet() {
 	case anyUndefined, anyNull, anyTrue, anyFalse:
 	case anyInteger:
@@ -198,11 +226,11 @@ func (r *updateReader) value() {
 	case anyString, anyBytes:
 		r.text()
 	case anyArray:
-		r.values(r.number())
+		r.values(r.number(), depth+1)
 	case anyObject:
 		for entries := r.number(); entries > 0 && !r.unreadable; entries-- {
 			r.text()
-			r.value()
+			r.value(depth + 1)
 		}
 	default:
 		r.fail()

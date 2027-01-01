@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -91,14 +92,51 @@ func TestAnUpdateThatCannotBeReadIsPricedAsValues(t *testing.T) {
 	unread := docspeer.Transact(doc, func(txn *crdt.Transaction) {
 		txn.GetArray("array").Insert(txn, 0, []any{"a value"})
 	})
+	aValue, nested := []byte("\x77\x07a value"), append(bytes.Repeat([]byte{anyArray, 1}, maxValueDepth+1), anyNull)
 	for name, update := range map[string][]byte{
 		"an update cut short":                   whole[:len(whole)/2],
+		"a value that the decoder refuses":      bytes.Replace(unread, aValue, nested, 1),
 		"a kind of content that no page writes": append([]byte{1, 1, 1, 0, 0x0b}, unread...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			if got, want := stateContentOf(update), (stateContent{valueBytes: int64(len(update))}); got != want {
 				t.Errorf("the update is counted as %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestATakenUpdateIsPricedByItsBytesAndItsDeletions(t *testing.T) {
+	t.Parallel()
+	doc := crdt.New()
+	var run *crdt.YXmlText
+	written := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+		limitParagraph("")(txn)
+		run = crdt.NewYXmlText()
+		txn.GetXmlFragment(fragmentName).InsertText(txn, 0, run)
+		run.Insert(txn, 0, "abababab and the end", nil)
+	})
+	apart := docspeer.Transact(doc, func(txn *crdt.Transaction) {
+		for at := range 4 {
+			run.Delete(txn, at, 1)
+		}
+	})
+	together := docspeer.Transact(doc, func(txn *crdt.Transaction) { run.Delete(txn, 4, 4) })
+	const noPieces = 1
+	for _, test := range []struct {
+		name   string
+		update []byte
+		want   int64
+	}{
+		{"a paragraph", written, int64(len(written)) * roomHeapPerStoredByte},
+		{"four characters deleted apart", apart, noPieces*roomHeapPerStoredByte + 4*2*roomHeapPerPiece},
+		{"four characters deleted together", together, int64(len(together)) * roomHeapPerStoredByte},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if content, charge := takenUpdate(test.update); charge != test.want || content != stateContentOf(test.update) {
+				t.Errorf("the update is charged %d for %+v, want %d for %+v", charge, content, test.want, stateContentOf(test.update))
 			}
 		})
 	}

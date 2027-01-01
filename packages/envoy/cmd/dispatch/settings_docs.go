@@ -26,9 +26,10 @@ var _ = declareSettingGroup(settingGroup{
 				docs.OpenDocumentsShare, docs.OpenDocumentsUnknownMemory, docs.OpenDocumentsUnknownMemory/float64(1<<30)),
 			Description: "Bytes of memory that one process's open documents may be charged. A positive integer. " +
 				"Dispatch charges a document for the memory it holds, so leave this unset unless pages are refused " +
-				"as busy while the process has memory to spare. At the limit, the process closes open documents that " +
-				"nothing uses. A page that opens another document then gets 4503 `DOC_BUSY` until there is space. " +
-				"An agent's write, a save and a page that joins an open document are never refused. `/debug/vars` " +
+				"as busy while the process has memory to spare. Keep it well under the process's memory limit: before " +
+				"a collection, the heap can grow to twice what the documents hold. At the limit, the process closes open " +
+				"documents that nothing uses. A page that opens another document then gets 4503 `DOC_BUSY` until there " +
+				"is space. An agent's write, a save and a page that joins an open document are never refused. `/debug/vars` " +
 				"shows `charged_bytes` and `limit_bytes` under `dispatch_rooms`."},
 	},
 })

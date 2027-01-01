@@ -295,7 +295,10 @@ _LIMIT_HEAP = [
 _LIMIT_PEAK = ["TestTheOpenDocumentsOfThreePeaksFitTheLimit"]
 
 # keep
-_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+_FOLD_HEAP = [
+    "TestTheChargeCoversDeletionsThatSplitALoadedText",
+    "TestTheChargeOfAFoldedDocumentCoversItsHeap",
+]
 
 # keep
 _EDIT_REBUILD = [
