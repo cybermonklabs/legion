@@ -71,7 +71,7 @@ export function PlanFilterBody({
   root,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
-  children?: (steps: boolean) => ReactNode;
+  children?: (steps: boolean, landsTask: boolean) => ReactNode;
   filtered: boolean;
   issue: IssueDetails;
   /** The plan task, by its block id, that an address names for the chart to land on and open. */
@@ -224,10 +224,18 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  const timeline = useQuery({
+  const timelineRead = useQuery({
     ...issueTimelineQuery(issue.key),
     enabled: empty && drawsRows && !filtered,
-  }).data;
+  });
+  const timeline = timelineRead.data;
+  const landsTask =
+    landTask !== undefined &&
+    !timelineRead.isError &&
+    (timeline === undefined ||
+      timeline.tasks.some(
+        (task) => task.key === landTask && task.in_plan && task.issue_key === undefined
+      ));
   const timelineTasks = timeline?.tasks;
   const chartsWork =
     timeline === undefined || showsWork(timeline, ownDocumentRefs(issue, undefined));
@@ -348,7 +356,7 @@ export function PlanFilterBody({
           {ANSWER_LINES.steps_loading}
         </LoadingLine>
       ) : null}
-      {children?.(steps)}
+      {children?.(steps, landsTask)}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;

@@ -195,8 +195,8 @@ export function ViewPlanSlot({
           root={view.root}
           rootRow={view.rootRow}
         >
-          {(steps) => {
-            const chartOpens = task === undefined ? !fromSteps : landTask !== undefined;
+          {(steps, landsTask) => {
+            const chartOpens = task === undefined ? !fromSteps : landsTask;
             if (!answered || (!steps && chartOpens)) return null;
             const cards = view.root.children.flatMap((node) => {
               const document = documentOfNode(node.id, artifacts);

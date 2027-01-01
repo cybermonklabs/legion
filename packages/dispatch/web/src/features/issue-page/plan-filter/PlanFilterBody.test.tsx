@@ -2234,6 +2234,42 @@ test("an address naming a plan task opens its row on the chart with no box under
   }
 });
 
+test("an address naming a plan task the timeline leaves out opens that task's steps and runs under the chart, and so does one whose timeline read failed", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const reads = spyOn(api, "getIssueTimeline").mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "the timeline read failed" })
+  );
+  const names = spyNames();
+  const opened = async (client: QueryClient) => {
+    const view = renderSlot(client, issueRead(), {
+      path: `/issues/${KEY}/plan?task=t2`,
+      route: { key: KEY, kind: "plan" },
+    });
+    try {
+      await waitFor(() => expect(view.getByText("Steps and runs", { exact: true })).toBeDefined());
+      return view.container.querySelector<HTMLDetailsElement>('details[data-plan-task="t2"]')?.open;
+    } finally {
+      view.unmount();
+    }
+  };
+  try {
+    expect(
+      await opened(
+        slotClient({ timeline: timelineRead([timelineTask("t1")], { omitted_tasks: 1 }) })
+      )
+    ).toBe(true);
+    const failed = slotClient();
+    failed.removeQueries({ queryKey: issueTimelineQuery(KEY).queryKey });
+    expect(await opened(failed)).toBe(true);
+    expect(reads).toHaveBeenCalled();
+  } finally {
+    listSteps.mockRestore();
+    reads.mockRestore();
+    names.mockRestore();
+  }
+});
+
 // A refresh that reaches the steps read - here one that names it exactly, as an event of the
 // issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
 // read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
