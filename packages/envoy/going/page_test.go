@@ -28,3 +28,32 @@ func TestAPageIsSaidByWhatItShows(t *testing.T) {
 		}
 	}
 }
+
+func TestAPageShowsADocumentOnlyOnTheDocumentsOwnPage(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]bool{
+		"/issues/DEMO-12/spec":                      true,
+		"/issues/DEMO-12/spec/":                     true,
+		"/issues/DEMO-12/artifacts/plan-md":         true,
+		"/issues/DEMO-12/artifact/plan-md":          true,
+		"/issues/DEMO-12/handoffs/h-7":              true,
+		"/projects/DEMO/documents/style-guide":      true,
+		"/projects/DEMO/documents/style-guide?v=3":  true,
+		"/issues/DEMO-12/spec#b-r3":                 true,
+		"/issues/DEMO-12":                           false,
+		"/issues/DEMO-12/artifacts":                 false,
+		"/projects/DEMO/documents":                  false,
+		"/projects/DEMO/issues":                     false,
+		"/projects/DEMO":                            false,
+		"/agents/ses_01":                            false,
+		"/":                                         false,
+		"":                                          false,
+		"/settings/models":                          false,
+		"/issues/DEMO-12/spec/history":              false,
+		"/projects/DEMO/documents/style-guide/more": false,
+	} {
+		if got := (Page{Path: path}).ShowsDocument(); got != want {
+			t.Errorf("the page %q shows a document: %v, want %v", path, got, want)
+		}
+	}
+}

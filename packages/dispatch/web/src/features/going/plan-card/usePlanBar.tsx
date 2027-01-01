@@ -16,12 +16,7 @@ import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
-import {
-  type ApprovalMode,
-  LEVEL_BOUNDS,
-  type RunControlsModel,
-  type RunLevel,
-} from "../RunControls";
+import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import type { EndAction } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
@@ -159,8 +154,10 @@ export interface PlanBar {
         readonly value: string;
       }
     | undefined;
+  readonly askBelow: StepRow | undefined;
   readonly foot: StepRow | undefined;
   readonly fresh: (() => void) | undefined;
+  readonly newReply: (() => void) | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
@@ -393,6 +390,22 @@ function newestOffset(view: HTMLElement): number | undefined {
 
 function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
+}
+
+function followGrowth(view: HTMLElement, follow: () => void): () => void {
+  if (typeof ResizeObserver === "undefined") return () => undefined;
+  const sizes = new ResizeObserver(() => follow());
+  const watch = () => {
+    sizes.disconnect();
+    for (const part of view.children) sizes.observe(part);
+  };
+  watch();
+  const parts = new MutationObserver(watch);
+  parts.observe(view, { childList: true });
+  return () => {
+    sizes.disconnect();
+    parts.disconnect();
+  };
 }
 
 type Read = "none" | "some" | "all";
@@ -637,14 +650,7 @@ function waitsForChanges(live: Run, canChange: boolean): boolean {
 
 function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
   if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
-  const calls = run.used.calls;
-  return [
-    "Done",
-    LEVEL_BOUNDS.find((one) => one.level === run.level)?.label,
-    calls > 0 ? `${calls} model ${calls === 1 ? "call" : "calls"}` : undefined,
-  ]
-    .filter((part) => part !== undefined)
-    .join(" · ");
+  return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
 }
 
 export function restingModel(
@@ -778,27 +784,55 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const turnKey = shown?.ticket.key;
   const following = useRef(false);
   const placedAt = useRef<number | undefined>(undefined);
+  const placedTop = useRef(0);
   const followNewest = useCallback(() => {
     const view = viewRef.current;
     if (view === null || !following.current) return;
     showNewest(view);
     placedAt.current = newestOffset(view);
+    placedTop.current = view.scrollTop;
   }, []);
-  // The person scrolled away when the newest question moved in the view. The browser also scrolls
-  // the view when the content above the question grows, but it keeps the question where it was, so
-  // that is no move of the person's, and the view still follows.
+  // The person scrolled away when both the view and the newest question moved from where the view
+  // put them. The browser also scrolls the view when the content above the question grows, but it
+  // keeps the question where it was; and the content above can settle by a pixel while the view
+  // stays where it was put. Neither is a move of the person's, and the view still follows.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
     const now = newestOffset(view);
-    if (now === undefined || Math.abs(now - placedAt.current) > 1) following.current = false;
+    const top = view.scrollTop;
+    if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
+    else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
+    else following.current = false;
   }, []);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
     following.current = true;
     placedAt.current = undefined;
+    setBehind(false);
     followNewest();
   }, [followNewest, turnKey]);
+  const watched = useRef<{ readonly stop: () => void; readonly view: HTMLElement } | undefined>(
+    undefined
+  );
+  const [behind, setBehind] = useState(false);
+  const grew = useCallback(() => {
+    if (following.current) followNewest();
+    else setBehind(true);
+  }, [followNewest]);
+  const catchUp = useCallback(() => {
+    following.current = true;
+    placedAt.current = undefined;
+    setBehind(false);
+    followNewest();
+  }, [followNewest]);
+  useEffect(() => {
+    const view = viewRef.current;
+    if (watched.current?.view === view) return;
+    watched.current?.stop();
+    watched.current = view === null ? undefined : { stop: followGrowth(view, grew), view };
+  });
+  useEffect(() => () => watched.current?.stop(), []);
   const live = useRun(id, input.login);
   const { approve, ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
   if (run !== undefined && run.id !== levelOf) {
@@ -1341,7 +1375,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const row = step("do");
   const chosen = input.line;
   const doLeads = row !== undefined && chosen === "do";
-  const ask = doLeads || !input.asks || input.keyOrTitle ? undefined : step("ask");
+  const askRow = !input.asks || input.keyOrTitle ? undefined : step("ask");
+  const ask = doLeads ? undefined : askRow;
   const onTop = doLeads ? row : (ask ?? (chosen === "ask" ? undefined : row));
   const unread = shown?.opened === true && shown.id !== undefined && run === undefined;
   const working =
@@ -1391,6 +1426,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   if (shown === undefined) {
     return {
+      askBelow: doLeads ? askRow : undefined,
       box: undefined,
       foot: onTop === row ? undefined : row,
       fresh: undefined,
@@ -1409,6 +1445,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       controls: input.canChange ? controls : undefined,
       lead: onTop,
       marked: doLeads || (ask !== undefined && chosen === "ask"),
+      newReply: undefined,
       onKeyDown,
       place: undefined,
       stop: undefined,
@@ -1643,6 +1680,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     />
   ));
   return {
+    askBelow: undefined,
     head: {
       first:
         firstTurn === undefined
@@ -1694,6 +1732,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     controls,
     lead: undefined,
     marked: false,
+    newReply: behind ? catchUp : undefined,
     onKeyDown,
     place: shown.place,
     stop: working && startFailed === undefined ? stopWorking : undefined,

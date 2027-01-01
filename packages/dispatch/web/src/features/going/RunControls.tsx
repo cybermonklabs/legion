@@ -62,7 +62,7 @@ export function levelDetail(level: RunLevel): string {
   return `${gives}. Up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
 }
 
-const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
+export const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
   ask: "Ask",
   auto_review: "Auto-review",
 };
@@ -127,37 +127,39 @@ export function RunControls({
   return (
     <div className="mt-2" data-testid="run-controls">
       <div className="flex flex-wrap items-center gap-2">
-        <DisplayMenu
-          closeOnChoice
-          footer={<WhatWaits />}
-          label="Approvals for this conversation"
-          onOpenChange={setModeOpen}
-          open={modeOpen}
-          openOnArrow
-          sections={[
-            {
-              id: "mode",
-              label: "Approvals for this conversation",
-              onChange: (value) => {
-                const mode = MODES.find((one) => one === value);
-                if (mode !== undefined) controls.setMode(mode);
+        <span className="contents" data-run-mode="">
+          <DisplayMenu
+            closeOnChoice
+            footer={<WhatWaits />}
+            label="Approvals for this conversation"
+            onOpenChange={setModeOpen}
+            open={modeOpen}
+            openOnArrow
+            sections={[
+              {
+                id: "mode",
+                label: "Approvals for this conversation",
+                onChange: (value) => {
+                  const mode = MODES.find((one) => one === value);
+                  if (mode !== undefined) controls.setMode(mode);
+                },
+                options: MODES.map((mode) => ({
+                  detail: MODE_DETAILS[mode],
+                  label: MODE_LABELS[mode],
+                  value: mode,
+                })),
+                value: controls.mode,
               },
-              options: MODES.map((mode) => ({
-                detail: MODE_DETAILS[mode],
-                label: MODE_LABELS[mode],
-                value: mode,
-              })),
-              value: controls.mode,
-            },
-          ]}
-          trigger={
-            <>
-              Approvals: {MODE_LABELS[controls.mode]}
-              <Icon name="chevron-down" />
-            </>
-          }
-          triggerClassName={TRIGGER}
-        />
+            ]}
+            trigger={
+              <>
+                Approvals: {MODE_LABELS[controls.mode]}
+                <Icon name="chevron-down" />
+              </>
+            }
+            triggerClassName={TRIGGER}
+          />
+        </span>
         <DisplayMenu
           closeOnChoice
           label="Level"

@@ -29,6 +29,7 @@ import {
 } from "react";
 import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
+import { StatusMark } from "../../../components/list/status";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import {
   badgeHigh,
@@ -56,8 +57,11 @@ import { laneLabel, statusText } from "../../project/board-model";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
 import { PlainText } from "../../refs/plain-text";
+import { issueSummaryQuery } from "../../refs/reference-target";
+import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlock } from "../blocks/AnswerBlock";
+import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
 import { type Editor, rowEditors } from "./plan-edits";
@@ -88,16 +92,19 @@ import {
   type Part,
   partsText,
   planCount,
+  planTitle,
   type RowBody,
   type RowEdits,
   type RowView,
   rowView,
+  specLead,
   type ValueChange,
   type ValueView,
 } from "./plan-rows";
 import {
   APPROVAL_KEPT,
   hiddenUndoneWords,
+  madeChange,
   madeCounts,
   notMadeSentence,
   READING_AGAIN,
@@ -242,62 +249,73 @@ function counted<T>(
 
 const LEAD = "inline-flex h-9 shrink-0 items-center gap-2 md:h-7";
 
-function ReadField({
-  children,
-  label,
+function ItemLink({
+  issue,
+  title,
 }: {
-  readonly children: ReactNode;
-  readonly label: string;
+  readonly issue: string;
+  readonly title: string | undefined;
 }): ReactNode {
+  const summary = useQuery({ ...issueSummaryQuery(issue), enabled: false }).data;
+  const named = summary?.title ?? title;
   return (
-    <div className="flex min-w-0 flex-col gap-1">
-      <span className={`text-xs font-semibold ${textMutedOnSurface}`}>{label}</span>
+    <a
+      className="dispatch-inline-link inline-flex max-w-full align-middle no-underline"
+      data-plan-item=""
+      href={buildReferencePath({ key: issue, kind: "issue" })}
+    >
       <span
-        className={`flex h-9 min-w-0 items-center gap-2 rounded-md border px-2 text-sm md:h-7 ${borderDefault} ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+        className={`inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 text-sm leading-5 whitespace-nowrap ${borderDefault} ${surfaceMutedBg}`}
+        data-testid="item-chip"
       >
-        {children}
+        <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue}</span>
+        {summary === undefined ? null : <StatusMark status={summary.status} />}
+        {named === undefined ? null : (
+          <span className={`min-w-0 truncate ${textSecondaryOnSurface}`}>{named}</span>
+        )}
       </span>
-    </div>
+    </a>
   );
 }
 
-const LINE_ROOM = 56;
+const NEW_CHIP = `${CHIP} shrink-0 font-semibold ${diffAddedBg} ${diffAddedText}`;
 
-function fieldsCrowded(title: string, parent: Part | undefined, chips: readonly ValueChange[]) {
-  const parentWords = parent?.kind === "issue" ? (parent.title ?? "") : "";
-  const chipWords = chips.reduce((sum, change) => sum + partsText(change.after).length + 3, 0);
-  return title.length + parentWords.length + chipWords > LINE_ROOM;
-}
-
-function ParentValue({ part, short }: { readonly part: Part; readonly short: boolean }): ReactNode {
+function ParentWords({ part }: { readonly part: Part }): ReactNode {
   if (part.kind === "issue") {
     return (
       <>
         <IssueKey issue={part.key} />
         {part.title === undefined ? null : (
-          <span className={short ? "sr-only" : "sr-only md:not-sr-only md:truncate"}>
-            {part.title}
-          </span>
+          <>
+            {" "}
+            <span className="sr-only">{part.title}</span>
+          </>
         )}
       </>
     );
   }
-  if (part.kind === "new") {
-    return (
-      <>
-        <span className="truncate">{part.title}</span>
-        <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>(new)</span>
-      </>
-    );
-  }
+  if (part.kind === "new") return <>{part.title} (new)</>;
   return <PartView part={part} />;
 }
 
+const BARE_FIELDS: Readonly<Record<string, true>> = { labels: true, priority: true };
+
+function FieldWords({ change }: { readonly change: ValueChange }): ReactNode {
+  return (
+    <>
+      {BARE_FIELDS[change.field] === true ? null : `${change.label}: `}
+      <Parts parts={change.after} />
+    </>
+  );
+}
+
 function NewIssueFields({
+  marks,
   model,
   row,
   view,
 }: {
+  readonly marks: ReactNode;
   readonly model: RunModel;
   readonly row: number;
   readonly view: RowView;
@@ -306,61 +324,71 @@ function NewIssueFields({
   if (fields === undefined) return null;
   const [parent] = fields.parent;
   const assignee = view.chips.find((change) => change.field === "assignee");
-  const chips = view.chips.filter((change) => change !== assignee);
-  return (
-    <div
-      className="flex min-w-0 flex-wrap items-end gap-x-2 gap-y-2 md:gap-y-1"
-      data-plan-fields=""
-    >
-      <div className="flex min-w-0 max-w-full basis-full flex-col md:flex-1 md:basis-auto">
-        <Field label="Title">
-          <Input
-            aria-label={`Title of the new issue in row ${row + 1}`}
-            onChange={(event) => model.edit(row, "title", event.target.value)}
-            readOnly={model.busy === "approve"}
-            value={fields.title}
-          />
-        </Field>
-        <span
-          aria-hidden="true"
-          // biome-ignore lint/plugin: the hidden measure takes the 16 px font the page gives every input below 80rem, so the title box stays as wide as its words.
-          className="invisible h-0 min-w-56 max-w-full overflow-hidden whitespace-pre border-x px-4 text-sm max-xl:text-base"
-          data-plan-title-width=""
-        >
-          {fields.title}
-        </span>
-      </div>
-      <div className="flex min-w-0 max-w-full flex-wrap items-end gap-2" data-plan-field-line="">
-        <div className="shrink-0">
-          <ReadField label="Project">{fields.project}</ReadField>
-        </div>
-        {parent === undefined ? null : (
-          <div className="min-w-0 max-w-full md:max-w-60">
-            <ReadField label="Parent">
-              <ParentValue part={parent} short={fieldsCrowded(fields.title, parent, view.chips)} />
-            </ReadField>
-          </div>
-        )}
-        {assignee === undefined ? null : (
-          <div className="min-w-0 max-w-full">
-            <ReadField label={assignee.label}>
-              <span className="min-w-0 truncate">
+  const words: { readonly key: string; readonly words: ReactNode }[] = [
+    { key: "project", words: fields.project },
+    ...(parent === undefined
+      ? []
+      : [
+          {
+            key: "parent",
+            words: (
+              <>
+                under <ParentWords part={parent} />
+              </>
+            ),
+          },
+        ]),
+    ...view.chips
+      .filter((change) => change !== assignee)
+      .map((change) => ({ key: change.field, words: <FieldWords change={change} /> })),
+    ...(assignee === undefined
+      ? []
+      : [
+          {
+            key: "assignee",
+            words: (
+              <>
                 <Parts parts={assignee.after} />
-              </span>
-              {fields.assigneeDefault ? (
-                <span className={`shrink-0 ${textMutedOnSurfaceMuted}`}>(default)</span>
-              ) : null}
-            </ReadField>
-          </div>
-        )}
-        {chips.length === 0 ? null : (
-          <span className="inline-flex h-9 flex-wrap items-center gap-1 md:h-7">
-            {chips.map((change) => (
-              <Chip change={change} key={change.field} />
-            ))}
+                {fields.assigneeDefault ? " (default)" : null}
+              </>
+            ),
+          },
+        ]),
+  ];
+  return (
+    <div className="flex min-w-0 flex-col gap-1" data-plan-fields="">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className={NEW_CHIP} data-plan-new="">
+          New
+        </span>
+        <div className="flex min-w-0 max-w-full flex-1 flex-col">
+          <Field label="Title" labelHidden>
+            <Input
+              aria-label={`Title of the new issue in row ${row + 1}`}
+              onChange={(event) => model.edit(row, "title", event.target.value)}
+              readOnly={model.busy === "approve"}
+              value={fields.title}
+            />
+          </Field>
+          <span
+            aria-hidden="true"
+            // biome-ignore lint/plugin: the hidden measure takes the 16 px font the page gives every input below 80rem, so the title box stays as wide as its words.
+            className="invisible h-0 min-w-56 max-w-full overflow-hidden whitespace-pre border-x px-4 text-sm max-xl:text-base"
+            data-plan-title-width=""
+          >
+            {fields.title}
           </span>
-        )}
+        </div>
+        {marks}
       </div>
+      <p className={`min-w-0 break-words text-xs ${textMutedOnSurface}`} data-plan-field-line="">
+        {words.map((one, at) => (
+          <span key={one.key}>
+            {at === 0 ? null : <span aria-hidden="true"> · </span>}
+            {one.words}
+          </span>
+        ))}
+      </p>
     </div>
   );
 }
@@ -810,28 +838,41 @@ function SpecPart({
   readonly spec: string;
 }): ReactNode {
   const lines = spec.split("\n").length + Math.floor(spec.length / 72);
+  const lead = specLead(spec);
   return (
-    <details className="min-w-0 text-sm" data-plan-spec="">
-      <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>Spec</summary>
-      {editor === undefined ? (
+    <div className="flex min-w-0 flex-col gap-1">
+      {lead === "" ? null : (
         <p
-          className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}
+          className={`min-w-0 break-words text-sm leading-prose ${textSecondaryOnSurface}`}
+          data-plan-spec-lead=""
         >
-          {spec}
+          {lead}
         </p>
-      ) : (
-        <div className="mt-1">
-          <Field label={editor.label} labelHidden>
-            <Textarea
-              onChange={(event) => editor.onEdit(event.target.value)}
-              readOnly={editor.readOnly}
-              rows={Math.min(8, Math.max(2, lines))}
-              value={spec}
-            />
-          </Field>
-        </div>
       )}
-    </details>
+      <details className="min-w-0 text-sm" data-plan-spec="">
+        <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>
+          The whole spec
+        </summary>
+        {editor === undefined ? (
+          <p
+            className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}
+          >
+            {spec}
+          </p>
+        ) : (
+          <div className="mt-1">
+            <Field label={editor.label} labelHidden>
+              <Textarea
+                onChange={(event) => editor.onEdit(event.target.value)}
+                readOnly={editor.readOnly}
+                rows={Math.min(8, Math.max(2, lines))}
+                value={spec}
+              />
+            </Field>
+          </div>
+        )}
+      </details>
+    </div>
   );
 }
 
@@ -1002,6 +1043,57 @@ function PlanRowItem({
     : view.chips.filter(
         (change) => change.field !== "assignee" || partsText(change.after) !== model.asker
       );
+  const newIssue = reviewing && view.newIssue !== undefined;
+  const itemKey =
+    row.class === "field" &&
+    view.changes.length > 0 &&
+    row.issue !== undefined &&
+    ISSUE_KEY_WHOLE.test(row.issue)
+      ? row.issue
+      : undefined;
+  const marks = (
+    <>
+      {view.needs.map((need) => (
+        <span className={`ml-2 ${QUIET_CHIP}`} key={need}>
+          after {need + 1}
+        </span>
+      ))}
+      {model.changed.has(row.row) ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          Changed since the plan
+        </span>
+      ) : null}
+      {reversal === undefined && view.kept && row.state === "done" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          Sent, not undone
+        </span>
+      ) : null}
+      {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
+      {reversal === "kept" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          {row.class === "send" ? "Sent, not undone" : "Not undone"}
+        </span>
+      ) : null}
+      {reversal === "part" ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          Undone in part
+        </span>
+      ) : null}
+      {reviewing
+        ? null
+        : chips.map((change) => (
+            <span className="ml-2" key={`${change.field}:${partsText(change.after)}`}>
+              <Chip change={change} />
+            </span>
+          ))}
+      {view.changes.length === 0 && editing.editors.length > 0 ? (
+        <>
+          {" "}
+          <EditToggle editing={editing} row={row.row} />
+        </>
+      ) : null}
+    </>
+  );
   return (
     <li
       className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 any-pointer-coarse:pt-1 any-pointer-coarse:pb-3 ${borderDefault}`}
@@ -1027,48 +1119,20 @@ function PlanRowItem({
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-2 pt-2 md:pt-1">
         <div className="flex min-w-0 flex-col gap-1">
-          <p className={`min-w-0 break-words ${quiet ? textMutedOnSurface : textPrimaryOnSurface}`}>
-            <Parts parts={view.sentence} />
-            {view.needs.map((need) => (
-              <span className={`ml-2 ${QUIET_CHIP}`} key={need}>
-                after {need + 1}
-              </span>
-            ))}
-            {model.changed.has(row.row) ? (
-              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-                Changed since the plan
-              </span>
-            ) : null}
-            {reversal === undefined && view.kept && row.state === "done" ? (
-              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-                Sent, not undone
-              </span>
-            ) : null}
-            {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
-            {reversal === "kept" ? (
-              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-                {row.class === "send" ? "Sent, not undone" : "Not undone"}
-              </span>
-            ) : null}
-            {reversal === "part" ? (
-              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
-                Undone in part
-              </span>
-            ) : null}
-            {reviewing
-              ? null
-              : chips.map((change) => (
-                  <span className="ml-2" key={`${change.field}:${partsText(change.after)}`}>
-                    <Chip change={change} />
-                  </span>
-                ))}
-            {view.changes.length === 0 && editing.editors.length > 0 ? (
-              <>
-                {" "}
-                <EditToggle editing={editing} row={row.row} />
-              </>
-            ) : null}
-          </p>
+          {newIssue ? (
+            <NewIssueFields marks={marks} model={model} row={row.row} view={view} />
+          ) : (
+            <p
+              className={`min-w-0 break-words ${quiet ? textMutedOnSurface : textPrimaryOnSurface}`}
+            >
+              {itemKey === undefined ? (
+                <Parts parts={view.sentence} />
+              ) : (
+                <ItemLink issue={itemKey} title={plan.titles?.[itemKey]} />
+              )}
+              {marks}
+            </p>
+          )}
           {view.changes.length === 0 ? null : (
             <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
               {view.changes.map((change) => (
@@ -1083,9 +1147,7 @@ function PlanRowItem({
             </p>
           )}
         </div>
-        {reviewing && view.newIssue !== undefined ? (
-          <NewIssueFields model={model} row={row.row} view={view} />
-        ) : !reviewing || (chips.length === 0 && !warned) ? null : (
+        {newIssue || !reviewing || (chips.length === 0 && !warned) ? null : (
           <span className="flex min-w-0 flex-wrap items-center gap-1" data-plan-chips="">
             {warned ? <span className={LASTING_CHIP}>Cannot be undone</span> : null}
             {chips.map((change) => (
@@ -1157,7 +1219,7 @@ function PlanRowItem({
 }
 
 function undoSentence(rows: readonly PlanRow[]): string {
-  const made = rows.filter((row) => row.state === "done");
+  const made = rows.filter(madeChange);
   const undoes = made.filter((row) => !cannotUndo(row)).length;
   const what = `${made.length === 1 ? "change that was" : "changes that were"} made, newest first.`;
   return undoes === made.length
@@ -1274,6 +1336,49 @@ function PlanFoot({
   );
 }
 
+function sameWords(one: string, other: string): boolean {
+  const plain = (words: string) =>
+    words
+      .replace(/[.!?]+$/u, "")
+      .trim()
+      .toLowerCase();
+  return plain(one) === plain(other);
+}
+
+function approvalsTrigger(from: HTMLElement | null): HTMLElement | null {
+  for (let node = from?.parentElement ?? null; node !== null; node = node.parentElement) {
+    const found = node.querySelector<HTMLElement>("[data-run-mode] button");
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+function ApprovalLink({ mode }: { readonly mode: ApprovalMode }): ReactNode {
+  const place = useRef<HTMLSpanElement>(null);
+  const [reachable, setReachable] = useState(false);
+  useLayoutEffect(() => {
+    const found = approvalsTrigger(place.current) !== null;
+    setReachable((was) => (was === found ? was : found));
+  });
+  const words = `Approval: ${MODE_LABELS[mode]}`;
+  return (
+    <span className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`} data-plan-mode="" ref={place}>
+      {reachable ? (
+        <button
+          className="cursor-pointer hover:underline"
+          onClick={() => approvalsTrigger(place.current)?.click()}
+          type="button"
+        >
+          {words}
+          <span aria-hidden="true"> ›</span>
+        </button>
+      ) : (
+        words
+      )}
+    </span>
+  );
+}
+
 export function PlanList({
   model,
   now = false,
@@ -1313,18 +1418,20 @@ export function PlanList({
     }
   };
   const { asked, made } = madeCounts(rows);
+  const reviewing = model.phase === "review";
+  const title = planTitle(rows);
+  const summary = plan.summary.trim();
+  const summaryShown = reviewing && summary !== "" && !sameWords(summary, title);
   const header =
-    model.phase === "review"
-      ? "Plan"
-      : model.undo !== undefined
-        ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
-        : model.phase === "rejected" || plan.state === "rejected"
-          ? "Plan · rejected"
-          : model.phase === "landing"
-            ? model.waitsForChanges
-              ? "Plan · approved · waiting"
-              : "Plan · approved · making the changes"
-            : "Plan · approved";
+    model.undo !== undefined
+      ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
+      : model.phase === "rejected" || plan.state === "rejected"
+        ? "Plan · rejected"
+        : model.phase === "landing"
+          ? model.waitsForChanges
+            ? "Plan · approved · waiting"
+            : "Plan · approved · making the changes"
+          : "Plan · approved";
   return (
     <section
       aria-label="Plan"
@@ -1332,16 +1439,36 @@ export function PlanList({
       data-plan-now={now ? `${plan.plan}:${plan.version}` : undefined}
       onKeyDown={onKeyDown}
     >
-      <header
-        className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
-      >
-        <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
-        <span className={textMutedOnSurfaceMuted}>
-          {model.phase === "landing" && !model.waitsForChanges
-            ? `${made} of ${asked} made`
-            : planCount(rows)}
-        </span>
-      </header>
+      {reviewing ? (
+        <header className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 pt-3 pb-2">
+          <span
+            className={`min-w-0 text-sm font-semibold ${textPrimaryOnSurface}`}
+            data-plan-title=""
+          >
+            {title}
+          </span>
+          <ApprovalLink mode={plan.mode} />
+        </header>
+      ) : (
+        <header
+          className={`flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-t-md border-b px-3 py-2 text-xs ${borderDefault} ${surfaceMutedBg}`}
+        >
+          <span className={`font-semibold ${textSecondaryOnSurface}`}>{header}</span>
+          <span className={textMutedOnSurfaceMuted}>
+            {model.phase === "landing" && !model.waitsForChanges
+              ? `${made} of ${asked} made`
+              : planCount(rows)}
+          </span>
+        </header>
+      )}
+      {summaryShown ? (
+        <p
+          className={`min-w-0 break-words px-3 pb-2 text-sm ${textSecondaryOnSurface}`}
+          data-plan-summary=""
+        >
+          {summary}
+        </p>
+      ) : null}
       <ol className="min-w-0">
         {rows.map((row) => (
           <PlanRowItem key={row.row} model={model} plan={plan} row={row} running={running} />

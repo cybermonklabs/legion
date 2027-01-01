@@ -452,7 +452,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 		}
 	}
-	reasons, told := make(map[int]string), make(map[int]bool)
+	reasons, told, unchanged := make(map[int]string), make(map[int]bool), make(map[int]bool)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
@@ -461,8 +461,9 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(landing.Effect.Item)
 			continue
 		}
-		var answer struct{ Message string }
+		var answer goingUnchanged
 		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
+		unchanged[landing.Row] = answer.Unchanged
 		if !told[landing.Row] {
 			answer.Message = goingRowRefusedWords
 		}
@@ -485,6 +486,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 				}
 			}
 		}
+		plan.Rows[i].Unchanged = plan.Rows[i].State == "done" && unchanged[plan.Rows[i].Number]
 		said = append(said, GoingDispatchSaid(plan.Rows[i].Reason))
 	}
 	written, err := GoingRowWords(plan.Rows)

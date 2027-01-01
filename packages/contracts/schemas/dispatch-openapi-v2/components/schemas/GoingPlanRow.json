@@ -80,6 +80,9 @@
     "tool": {
       "type": "string"
     },
+    "unchanged": {
+      "type": "boolean"
+    },
     "undoable": {
       "type": "boolean"
     },

@@ -473,7 +473,7 @@ test("an approval's late answer does not replace a newer version of the plan tha
       plan: changePlan(threeRows.slice(0, 2), { version: "v2" }),
     });
     await give(bar, "run-1", "plan", { plan: 1, state: "waiting" });
-    expect(runView().textContent).toContain("Plan2 changes");
+    expect(runView().textContent).toContain("Approve 2 changes");
     bar.readFault.current = new TypeError("Failed to fetch");
     await act(async () =>
       late.resolve(
@@ -484,7 +484,7 @@ test("an approval's late answer does not replace a newer version of the plan tha
       )
     );
     await flush();
-    expect(runView().textContent).toContain("Plan2 changes");
+    expect(runView().textContent).toContain("Approve 2 changes");
     expect(runView().textContent).not.toContain("Making the changes…");
   } finally {
     bar.restore();

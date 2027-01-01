@@ -371,3 +371,46 @@ func TestAColumnItsChainDoesNotWriteIsToldTheColumnsItDoes(t *testing.T) {
 		t.Errorf("the table of a filter's rows drew %s, %v; want DEMO-4 with its estimate", got, err)
 	}
 }
+
+func TestAChartOfCountReadsDrawsTheTotalOfEachRead(t *testing.T) {
+	counted := func(step int, status string, total any) going.Result {
+		body, err := json.Marshal(map[string]any{"items": []map[string]any{{"key": "BIG-1", "status": status}}, "total": total, "limit": 1, "offset": 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		arguments, _ := json.Marshal(map[string]any{"method": "GET", "path": "/api/v2/issues", "query": map[string]string{"project": "BIG", "status": status, "limit": "1"}})
+		return going.Result{Step: step, Call: 1, Tool: "dispatch", Arguments: arguments, Status: 200, Body: body}
+	}
+	results := []going.Result{counted(3, "todo", 370), counted(4, "done", 277), counted(5, "triage", 93)}
+	spec := `{"kind":"chart","title":"Issues of BIG by status","x":"status","y":"issues","chain":[{"op":"sort","field":"issues","order":"desc"}],"steps":[` +
+		`{"step":3,"total":"issues","with":{"status":"todo"}},{"step":4,"total":"issues","with":{"status":"done"}},{"step":5,"total":"issues","with":{"status":"triage"}}]}`
+	block, err := going.ParseRunBlock(json.RawMessage(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	drawn, err := block.Draw(results)
+	if err != nil {
+		t.Fatalf("a chart of three count reads is refused: %v", err)
+	}
+	got := map[string]string{}
+	for _, row := range drawn.Rows {
+		got[fmt.Sprint(row["status"])] = fmt.Sprint(row["issues"])
+	}
+	if want := map[string]string{"todo": "370", "done": "277", "triage": "93"}; len(drawn.Rows) != 3 || !reflect.DeepEqual(got, want) {
+		t.Errorf("the chart draws %v, want %v", drawn.Rows, want)
+	}
+	for _, refused := range []struct{ name, step string }{
+		{"a read with no total", `{"step":6,"total":"issues","with":{"status":"testing"}}`},
+		{"rows and a total of one step", `{"step":3,"rows":"items","total":"issues"}`},
+		{"with but no total", `{"step":3,"with":{"status":"todo"}}`},
+	} {
+		results := append(slices.Clone(results), going.Result{Step: 6, Call: 1, Tool: "dispatch", Arguments: results[0].Arguments, Status: 200, Body: []byte(`{"items":[],"has_more":true}`)})
+		block, err := going.ParseRunBlock(json.RawMessage(`{"kind":"chart","title":"Issues","x":"status","y":"issues","chain":[],"steps":[` + refused.step + `]}`))
+		if err == nil {
+			_, err = block.Draw(results)
+		}
+		if err == nil {
+			t.Errorf("%s is drawn, want it refused", refused.name)
+		}
+	}
+}
