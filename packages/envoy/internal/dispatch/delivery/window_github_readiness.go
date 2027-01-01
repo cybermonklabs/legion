@@ -64,6 +64,7 @@ type windowReadinessRuleResult struct {
 	started  time.Time
 	policyAt time.Time
 	carried  bool
+	checked  time.Time
 }
 
 func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
@@ -279,10 +280,17 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		return out
 	}
 	ref := windowReadinessRulesRef(p)
-	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
-	if ok && result.carried {
-		_, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
-		ok = err == nil && policyAt.Equal(result.policyAt) && started.Before(result.started.Add(windowReadinessSweepInterval))
+	key := windowReadinessRuleKey{repo.full, ref}
+	result, ok := cost.readinessRules[key]
+	if ok && result.carried && !result.checked.Equal(started) {
+		var policyAt *time.Time
+		err := r.pool.QueryRow(ctx, `select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1`, repo.full).Scan(&policyAt)
+		ok = err == nil && started.Before(result.started.Add(windowReadinessSweepInterval)) &&
+			(policyAt == nil && result.policyAt.IsZero() || policyAt != nil && policyAt.Equal(result.policyAt))
+		if ok {
+			result.checked = started
+			cost.readinessRules[key] = result
+		}
 	}
 	if !ok {
 		rulesStarted, err := r.windowClock(ctx)

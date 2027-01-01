@@ -134,7 +134,7 @@ type windowReadinessScope struct {
 	repo          string
 	gap           *time.Time
 	gapSeconds    *float64
-	periodSeconds *float64
+	gapLimit      *float64
 	hourlySeconds *float64
 	pushSeconds   *float64
 	retryDelay    time.Duration
@@ -147,8 +147,7 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	rows, err := r.pool.Query(ctx, `
 		select w.repo, gap.at,
 			extract(epoch from (`+windowReadinessLastAttempt+` + $4::interval) - statement_timestamp())::float8,
-			extract(epoch from case when period.at is not null then least(period.at, gap.first) end
-				+ $4::interval - statement_timestamp())::float8,
+			extract(epoch from gap.first + $4::interval - statement_timestamp())::float8,
 			extract(epoch from (`+windowReadinessLastAttempt+` + $2::interval) - statement_timestamp())::float8,
 			extract(epoch from (`+windowReadinessFirstPush+` + $3::interval) - statement_timestamp())::float8,
 			greatest(0, extract(epoch from w.github_readiness_retry_at - statement_timestamp()))::float8,
@@ -158,12 +157,6 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 			select max(g.recorded_at) as at, min(g.recorded_at) as first from merge_window_event_gaps g
 			where `+windowReadinessGapOwed+`
 		) gap on true
-		left join lateral (
-			select max((f.github_readiness->>'read_at')::timestamptz) as at from pull_request_window_facts f
-			where f.repo = w.repo and f.github_readiness->>'non_candidate' = 'true'
-				and f.github_readiness->>'review' = 'REVIEW_REQUIRED'
-				and f.github_readiness#>'{rules,required}' not in ('[]'::jsonb, 'null'::jsonb)
-		) period on true
 		where w.repo = any($1)
 		order by w.repo`, r.readiness, windowColdReadAge, windowReadinessPushDelay, windowReadinessRetry)
 	if err != nil {
@@ -172,11 +165,15 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 	scopes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessScope, error) {
 		var scope windowReadinessScope
 		var seconds float64
-		err := row.Scan(&scope.repo, &scope.gap, &scope.gapSeconds, &scope.periodSeconds, &scope.hourlySeconds, &scope.pushSeconds,
+		err := row.Scan(&scope.repo, &scope.gap, &scope.gapSeconds, &scope.gapLimit, &scope.hourlySeconds, &scope.pushSeconds,
 			&seconds, &scope.failures)
 		scope.retryDelay = time.Duration(seconds * float64(time.Second))
 		return scope, err
 	})
+	if err != nil {
+		return time.Time{}, err
+	}
+	periods, err := r.readinessPeriodDeadlines(ctx, scopes)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -194,8 +191,10 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		case scope.gap != nil:
 			reason = "recorded event gap"
 			hold := scope.gapSeconds
-			if hold != nil && scope.periodSeconds != nil && *scope.periodSeconds > *hold {
-				hold = scope.periodSeconds
+			if period, ok := periods[strings.ToLower(scope.repo)]; ok && hold != nil && scope.gapLimit != nil {
+				if limit := min(period, *scope.gapLimit); limit > *hold {
+					hold = &limit
+				}
 			}
 			if hold != nil && *hold > 0 {
 				wait := *hold
@@ -270,6 +269,35 @@ func (r *WindowReconcile) readOwedGitHubReadiness(ctx context.Context) (time.Tim
 		}
 	}
 	return next, errors.Join(errs...)
+}
+
+func (r *WindowReconcile) readinessPeriodDeadlines(ctx context.Context, scopes []windowReadinessScope) (map[string]float64, error) {
+	var gapped []string
+	for _, scope := range scopes {
+		if scope.gap != nil {
+			gapped = append(gapped, scope.repo)
+		}
+	}
+	if len(gapped) == 0 {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx, windowReadinessDue+`
+		select lower(repo), extract(epoch from min(date_bin($2::interval, read_at,
+			coalesce(census_at, timestamptz '2000-01-01 00:00:00+00')) + $2::interval) - statement_timestamp())::float8
+		from observations where review_policy and coalesce(read_at >= empty_at, true)
+		group by lower(repo) having min(read_at) is not null`,
+		gapped, windowReadinessRetry, windowReadinessMergeabilityRetry, windowColdReadAge)
+	if err != nil {
+		return nil, err
+	}
+	periods := make(map[string]float64)
+	var repo string
+	var seconds float64
+	_, err = pgx.ForEachRow(rows, []any{&repo, &seconds}, func() error {
+		periods[repo] = seconds
+		return nil
+	})
+	return periods, err
 }
 
 func (r *WindowReconcile) readGitHubReadinessScope(ctx context.Context, scope windowReadinessScope, reason string) (bool, error) {

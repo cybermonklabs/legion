@@ -1738,13 +1738,26 @@ func TestReadinessLeavesTheLastPeriodOfAnHourToItsCensus(t *testing.T) {
 		{fiveMinuteBoundary + ` - interval '30 minutes'`, fiveMinuteBoundary + ` - interval '30 minutes 1 second'`, 1},
 		{fiveMinuteBoundary + ` - interval '55 minutes 0.001 seconds'`, fiveMinuteBoundary + ` - interval '0.001 seconds'`, 0},
 	} {
-		setReadinessPeriod(t, r, step.census, step.read)
-		before := readinessByNumberReads(fake, 7)
-		if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if got := readinessByNumberReads(fake, 7) - before; got != step.want {
-			t.Fatalf("with the census at %s and a read at %s, the repair read #7 %d times, want %d", step.census, step.read, got, step.want)
+		for attempt := 0; ; attempt++ {
+			setReadinessPeriod(t, r, step.census, step.read)
+			before := readinessByNumberReads(fake, 7)
+			if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			got := readinessByNumberReads(fake, 7) - before
+			var crossed bool
+			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp() >= github_readiness_complete_at + interval '1 hour'
+				from merge_window_repositories where repo = 'acme/widgets'`).Scan(&crossed); err != nil {
+				t.Fatal(err)
+			}
+			if crossed && attempt < 2 {
+				continue
+			}
+			if got != step.want || crossed {
+				t.Fatalf("with the census at %s and a read at %s, the repair read #7 %d times, want %d (hour passed: %t)",
+					step.census, step.read, got, step.want, crossed)
+			}
+			break
 		}
 	}
 }
@@ -1771,21 +1784,26 @@ func TestReadinessReadsOnlyAMissedReviewPolicyPullWhileItsCensusWaitsToRetry(t *
 	}
 }
 
-func TestReadinessCensusForAGapWaitsForThePeriodOfAReviewPolicyRead(t *testing.T) {
+func TestReadinessCensusForAGapTakesThePlaceOfTheNextPeriodRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, read string
-		want       int
+		name, setup string
+		more        []int
+		read        string
+		wait        time.Duration
 	}{
-		{"a gap after a read in this period", `now() - interval '1 minute'`, 0},
-		{"a gap after the period of the read ended", `now() - interval '6 minutes'`, 1},
+		{"a gap after a read in this period", "", nil, `now() - interval '1 minute'`, 3 * time.Minute},
+		{"a gap beside a closed pull read just before it", `update issues set closed_at = now(), status = 'done' where key = 'LINK-8';
+			update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(now() - interval '1 second'))
+			where repo = 'acme/widgets' and number = 8;`, []int{8}, `now() - interval '1 minute'`, 3 * time.Minute},
+		{"a gap after the period of the read ended", "", nil, `now() - interval '6 minutes'`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE")
+			r, fake := primeNativeReviewPolicyPull(t, "MERGEABLE", tc.more...)
 			setReadinessPeriod(t, r, `now() - interval '7 minutes'`, tc.read)
-			if _, err := r.pool.Exec(t.Context(), `insert into merge_window_event_gaps (repo, reason, recorded_at)
-				values ('acme/widgets', 'test gap', clock_timestamp())`); err != nil {
+			if _, err := r.pool.Exec(t.Context(), tc.setup+`
+				insert into merge_window_event_gaps (repo, reason, recorded_at) values ('acme/widgets', 'test gap', now())`); err != nil {
 				t.Fatal(err)
 			}
 			var rules atomic.Int64
@@ -1793,18 +1811,44 @@ func TestReadinessCensusForAGapWaitsForThePeriodOfAReviewPolicyRead(t *testing.T
 			fake.readinessRuleTime = func(string) { rules.Add(1) }
 			reads, lists := fake.initialReads[7], fake.listReads
 			fake.mu.Unlock()
-			if _, err := r.readOwedGitHubReadiness(t.Context()); err != nil {
+			count := func() (int, int) {
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				return fake.initialReads[7] - reads, fake.listReads - lists
+			}
+			next, err := r.readOwedGitHubReadiness(t.Context())
+			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.refreshGitHubReadiness(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			fake.mu.Lock()
-			reads, lists = fake.initialReads[7]-reads, fake.listReads-lists
-			fake.mu.Unlock()
-			if lists != tc.want || reads != tc.want || rules.Load() != int64(tc.want) {
-				t.Fatalf("with %s, the census and the repair listed %d times, read #7 %d times and read the rules %d times, want %d of each",
-					tc.name, lists, reads, rules.Load(), tc.want)
+			read, listed := count()
+			if tc.wait == 0 {
+				if listed != 1 || read != 1 || rules.Load() != 1 {
+					t.Fatalf("with %s, the census and the repair listed %d times, read #7 %d times and read the rules %d times, want 1 of each",
+						tc.name, listed, read, rules.Load())
+				}
+				return
+			}
+			if wait := next.Sub(r.clock.Now()); listed != 0 || read != 0 || rules.Load() != 0 || wait <= tc.wait-10*time.Second || wait > tc.wait {
+				t.Fatalf("with %s, the census and the repair listed %d times, read #7 %d times and read the rules %d times, "+
+					"and set the census %s ahead; want none and %s", tc.name, listed, read, rules.Load(), wait, tc.wait)
+			}
+			shift := fmt.Sprintf("interval '%d seconds'", int((tc.wait+time.Second)/time.Second))
+			if _, err := r.pool.Exec(t.Context(), `update merge_window_repositories
+					set github_readiness_complete_at = github_readiness_complete_at - `+shift+` where repo = 'acme/widgets';
+				update pull_request_window_facts set github_readiness = jsonb_set(github_readiness, '{read_at}',
+					to_jsonb((github_readiness->>'read_at')::timestamptz - `+shift+`)) where repo = 'acme/widgets';
+				update merge_window_event_gaps set recorded_at = recorded_at - `+shift+` where repo = 'acme/widgets'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.readOwedGitHubReadiness(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if read, listed = count(); listed != 1 || read != 1 || rules.Load() != 1 {
+				t.Fatalf("at the deadline, the census listed %d times, read #7 %d times and read the rules %d times, want 1 of each",
+					listed, read, rules.Load())
 			}
 		})
 	}
