@@ -45,8 +45,10 @@ var categories = map[string]acp.SessionConfigOptionCategory{
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
 // Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
-// answers. Apart from Set and TakeBack, it dials no session whose plugin does, so a fault on the way to an agent
-// costs a terminal nothing.
+// answers. Apart from Set and TakeBack, it dials a session only when the plugins' stream gave no answer for it, so
+// a fault on the way to an agent costs a terminal whose plugin answers nothing. While a set of servers is down, the
+// plugins' stream cannot say that nobody serves a terminal, and each request of one costs a dial that finds it
+// answers no ACP.
 type Source struct {
 	dial   Dial
 	others agentstream.Source

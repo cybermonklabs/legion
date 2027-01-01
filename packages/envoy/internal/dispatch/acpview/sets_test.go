@@ -3,13 +3,20 @@
 package acpview
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -47,8 +54,23 @@ func TestAnAgentOverACPOpensWhileOneSetOfServersIsDown(t *testing.T) {
 	if answer, err := newSource(t, l, plugins).History(ctx, dispatchSession, contracts.AgentStreamHistoryProbe); err != nil || !strings.Contains(string(answer), `"kind":"history"`) {
 		t.Errorf("the question for earlier rows answered %s, %v, want an answer of the agent", answer, err)
 	}
-	if answer, err := newSource(t, l, plugins).Interrupt(ctx, ctx, dispatchSession, "t0", ana); err != nil || !strings.Contains(string(answer), string(agentstream.NothingToStop)) {
-		t.Errorf("the stop of a turn that has ended answered %s, %v, want %s from the agent", answer, err, agentstream.NothingToStop)
+	answers := make(chan string, 1)
+	go func() {
+		answer, err := newSource(t, l, plugins).Interrupt(ctx, ctx, dispatchSession, "t1", ana)
+		answers <- fmt.Sprint(string(answer), err)
+	}()
+	stops := func() []string {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return slices.Clone(l.cancels)
+	}
+	testwait.Eventually(t, "the stop reaches the launcher", func() bool { return len(stops()) != 0 })
+	l.say(programSession, turnEnded("t1", "cancelled"))
+	if got, want := testwait.Receive(t, "the answer to the stop", answers), `{"outcome":"stopped","v":1,"withdrawn":[]}<nil>`; got != want {
+		t.Errorf("the stop of the turn that runs answered %s, want %s", got, want)
+	}
+	if got := stops(); len(got) != 1 || got[0] != "write "+ana+" stops root t1" {
+		t.Errorf("the launcher got %q, want one stop of t1 in %s's name", got, ana)
 	}
 }
 
@@ -75,4 +97,83 @@ func TestNobodyOverACPWhileOneSetIsDownIsNotCalledNobody(t *testing.T) {
 	if l.dials < 3 {
 		t.Errorf("the agent was dialled %d times, want once for each of the three requests", l.dials)
 	}
+}
+
+// countedAgent is the near end of an agent's connection. It counts its own closes, and those of all agents.
+type countedAgent struct {
+	net.Conn
+	own, all *atomic.Int32
+}
+
+func (a countedAgent) Close() error {
+	a.own.Add(1)
+	a.all.Add(1)
+	return a.Conn.Close()
+}
+
+// TestADialOnEachSetKeepsTheFirstAgentThatAnswers: the relay is dialled on each set of servers at once. The first
+// agent that answers is kept without a wait for a set that does not answer, and one that answers later is closed.
+// Nobody serves the session only where each set says so.
+func TestADialOnEachSetKeepsTheFirstAgentThatAnswers(t *testing.T) {
+	t.Parallel()
+	closes := new(atomic.Int32)
+	serves := func(context.Context, string) (io.ReadWriteCloser, error) {
+		near, _ := net.Pipe()
+		return countedAgent{near, new(atomic.Int32), closes}, nil
+	}
+	nobody := func(context.Context, string) (io.ReadWriteCloser, error) {
+		return nil, fmt.Errorf("a set: %w", acprelay.ErrNobody)
+	}
+	down := errors.New("no server of the set answers")
+	away := func(context.Context, string) (io.ReadWriteCloser, error) { return nil, down }
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	stalls := func(context.Context, string) (io.ReadWriteCloser, error) {
+		<-held
+		return nil, down
+	}
+	ctx := testwait.Context(t)
+
+	for name, dial := range map[string]Dial{
+		"on the second set":                          OnEachSet(nobody, serves),
+		"on the first set, while the second is down": OnEachSet(serves, away),
+		"on the one set":                             OnEachSet(serves),
+	} {
+		agent, err := dial(ctx, dispatchSession)
+		if err != nil {
+			t.Errorf("the agent %s: the dial answered %v, want the agent", name, err)
+			continue
+		}
+		_ = agent.Close()
+	}
+	answered := make(chan error, 1)
+	go func() {
+		agent, err := OnEachSet(stalls, serves)(ctx, dispatchSession)
+		if err == nil {
+			err = agent.Close()
+		}
+		answered <- err
+	}()
+	if err, ok := testwait.Within(answered, 10*time.Second); !ok {
+		t.Errorf("the dial waits for the set that does not answer")
+	} else if err != nil {
+		t.Errorf("the agent on a set, while the other does not answer: the dial answered %v, want the agent", err)
+	}
+	if _, err := OnEachSet(nobody, nobody)(ctx, dispatchSession); !errors.Is(err, acprelay.ErrNobody) {
+		t.Errorf("nobody on either set: the dial answered %v, want %v", err, acprelay.ErrNobody)
+	}
+	if _, err := OnEachSet(nobody, away)(ctx, dispatchSession); !errors.Is(err, down) || errors.Is(err, acprelay.ErrNobody) {
+		t.Errorf("nobody on one set, the other down: the dial answered %v, want %v", err, down)
+	}
+
+	closes.Store(0)
+	agent, err := OnEachSet(serves, serves)(ctx, dispatchSession)
+	if err != nil {
+		t.Fatalf("an agent on each set: the dial answered %v, want an agent", err)
+	}
+	testwait.Eventually(t, "the agent that answered later is closed", func() bool { return closes.Load() == 1 })
+	if kept, ok := agent.(countedAgent); !ok || kept.own.Load() != 0 {
+		t.Errorf("the dial gave %T, or closed the agent that it kept", agent)
+	}
+	_ = agent.Close()
 }
