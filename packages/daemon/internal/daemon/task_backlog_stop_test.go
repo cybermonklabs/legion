@@ -185,8 +185,18 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 
 func (d *backlogStopDispatch) moveWithStatusRole(t *testing.T, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
+	return d.moveWith(t, 0, key, changed, by, role, change)
+}
+
+func (d *backlogStopDispatch) moveWithEventID(t *testing.T, id int64, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
+	return d.moveWith(t, id, key, changed, by, "", change)
+}
+
+func (d *backlogStopDispatch) moveWith(t *testing.T, id int64, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
 	d.mu.Lock()
-	raw, err := d.commit(key, changed, by, role, change)
+	raw, err := d.commit(id, key, changed, by, role, change)
 	d.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +212,7 @@ func (d *backlogStopDispatch) moveWithStatusRole(t *testing.T, key, changed stri
 	return issue
 }
 
-func (d *backlogStopDispatch) commit(key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) (json.RawMessage, error) {
+func (d *backlogStopDispatch) commit(id int64, key, changed string, by dispatch.Actor, role string, change func(*dispatch.IssueSummary)) (json.RawMessage, error) {
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
 		return nil, fmt.Errorf("the stand-in Dispatch shows no %s", key)
@@ -232,7 +242,10 @@ func (d *backlogStopDispatch) commit(key, changed string, by dispatch.Actor, rol
 		eventType = "issue.closed"
 		payload["closed_at"] = time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC)
 	}
-	raw := issueEvent(key, summary.LastSeq, eventType, by, payload)
+	if id == 0 {
+		id = 1000 + summary.LastSeq
+	}
+	raw := issueEventWithID(id, key, summary.LastSeq, eventType, by, payload)
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
 	}
@@ -343,7 +356,7 @@ func (d *backlogStopDispatch) CheckIssueAdmission(_ context.Context, key string,
 	if !moveToActive {
 		return summary.LastSeq, nil
 	}
-	if _, err := d.commit(key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "", backlogStopTo("in_progress")); err != nil {
+	if _, err := d.commit(0, key, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "", backlogStopTo("in_progress")); err != nil {
 		return 0, err
 	}
 	d.statuses = append(d.statuses, "in_progress")

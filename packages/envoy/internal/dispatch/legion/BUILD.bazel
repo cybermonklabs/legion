@@ -7,6 +7,7 @@ go_library(
     name = "legion",
     srcs = [
         "apply.go",
+        "batch_projects.go",
         "board_rules.go",
         "client.go",
         "crowded.go",
@@ -53,6 +54,7 @@ go_test(
     name = "legion_test",
     timeout = "eternal",  # keep
     srcs = [
+        "batch_projects_test.go",
         "board_rules_test.go",
         "client_test.go",
         "crowded_hooks_test.go",
@@ -126,6 +128,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/legion/legionseed",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
