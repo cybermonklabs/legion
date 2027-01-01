@@ -421,6 +421,7 @@ func TestMergeBotMakesAGitHubStackOfAChainWhoseBottomTheWindowHoldsOnlyForItsLay
 			r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 				return acceptedIssueResults(), nil
 			}
+			s.Producer = mergebot.CheckProducer()
 			r.readiness.Evaluation = evaluateConflicting(*s, [2]string{"head-20", "head-1"})
 			kinds := map[int]mergewindow.VerdictKind{}
 			for _, h := range r.readiness.Evaluation.Heads {
