@@ -136,6 +136,7 @@ SMALL_PARTS = {
 go_test(
     name = "mergestate_test",
     srcs = [
+        "absent_requests_test.go",
         "base_push_test.go",
         "callers_recovery_drive_test.go",
         "canonical_replay_test.go",

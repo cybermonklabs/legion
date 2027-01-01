@@ -128,8 +128,17 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	p.mu.Lock()
 	state := p.parked[key]
 	if state == nil {
+		held := p.holding()
+		if held == nil {
+			p.mu.Unlock()
+			return nil
+		}
+		if ctx.Err() == nil {
+			p.queueParked("")
+		}
 		p.mu.Unlock()
-		return nil
+		p.signal()
+		return heldBrokerWrite(repo, held)
 	}
 	now := p.clock.Now()
 	canTry := !p.trying && !now.Before(p.tryAt(now, state)) && ctx.Err() == nil
@@ -158,10 +167,27 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 
 	var missing []string
 	var cause error
-	var served []int
+	served := map[string][]string{}
+	together := map[string]*jointTry{}
 	answeredAfterOutage := false
 	for i, profile := range profiles {
-		err := p.probe(ctx, asked[i], profile)
+		failed, err := p.broker.ProbeEach(ctx, p.apiBase, asked[i], profile)
+		if err == nil {
+			err = failed[state.repo]
+		}
+		for _, other := range asked[i][1:] {
+			try := together[other]
+			if try == nil {
+				try = &jointTry{}
+				together[other] = try
+			}
+			try.profiles = append(try.profiles, profile)
+			if failed != nil && failed[other] == nil {
+				served[profile] = append(served[profile], other)
+			} else if failed != nil && !brokertokens.Unanswered(failed[other]) {
+				try.refusal = failed[other]
+			}
+		}
 		if ctx.Err() != nil {
 			cause = ctx.Err()
 			missing = append(missing, profiles[i:]...)
@@ -179,9 +205,7 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 			cause = err
 			missing = append(missing, profile)
 			p.log.WarnContext(ctx, "dispatch: secrets broker refused a recovery profile", "repository", state.repo, "profile", profile, "error", err)
-			continue
 		}
-		served = append(served, i)
 	}
 
 	p.mu.Lock()
@@ -195,26 +219,72 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 		state.profiles, state.cause = missing, cause
 	}
 	var resumed []string
-	for _, i := range served {
-		resumed = append(resumed, p.servedTogether(asked[i][1:], profiles[i])...)
+	for _, profile := range profiles {
+		resumed = append(resumed, p.servedTogether(served[profile], profile)...)
 	}
 	if answeredAfterOutage {
 		p.queueParked(key)
 	}
+	for other, try := range together {
+		p.triedTogether(other, try, state.lastTry)
+	}
+	held := p.holding()
 	p.mu.Unlock()
 	p.signal()
 	for _, other := range resumed {
-		p.log.InfoContext(ctx, "dispatch: merge bot and label writes resumed", "repository", other)
+		p.logConfirmed(ctx, other, held)
 	}
-	if len(missing) == 0 {
-		p.log.InfoContext(ctx, "dispatch: merge bot and label writes resumed", "repository", state.repo)
+	if len(missing) > 0 {
+		return parkedBrokerWrite(repo, cause)
+	}
+	p.logConfirmed(ctx, state.repo, held)
+	if held != nil {
+		return heldBrokerWrite(repo, held)
+	}
+	return nil
+}
+
+type jointTry struct {
+	profiles []string
+	refusal  error
+}
+
+func (p *mergeBrokerProbes) triedTogether(repo string, try *jointTry, at time.Time) {
+	state := p.parked[strings.ToLower(repo)]
+	if state == nil {
+		return
+	}
+	state.lastTry = at
+	if try.refusal != nil {
+		state.cause = try.refusal
+	}
+	if !slices.ContainsFunc(state.profiles, func(profile string) bool { return !slices.Contains(try.profiles, profile) }) {
+		state.pending = false
+	}
+}
+
+func (p *mergeBrokerProbes) holding() *parkedBrokerRepository {
+	if len(p.parked) == 0 {
 		return nil
 	}
-	return parkedBrokerWrite(repo, cause)
+	return p.parked[slices.Min(slices.Collect(maps.Keys(p.parked)))]
+}
+
+func (p *mergeBrokerProbes) logConfirmed(ctx context.Context, repo string, held *parkedBrokerRepository) {
+	if held == nil {
+		p.log.InfoContext(ctx, "dispatch: merge bot and label writes resumed", "repository", repo)
+		return
+	}
+	p.log.InfoContext(ctx, "dispatch: merge bot and label profiles confirmed; writes wait for every parked repository", "repository", repo, "parked", held.repo)
 }
 
 func parkedBrokerWrite(repo string, cause error) error {
 	return fmt.Errorf("writes to %s are parked until the secrets broker serves its required profiles: %w", repo, cause)
+}
+
+func heldBrokerWrite(repo string, held *parkedBrokerRepository) error {
+	return fmt.Errorf("writes to %s wait, as the start before its cap waits, until the secrets broker serves every repository's profiles; %s is still parked: %w",
+		repo, held.repo, held.cause)
 }
 
 func (p *mergeBrokerProbes) tryAt(now time.Time, state *parkedBrokerRepository) time.Time {

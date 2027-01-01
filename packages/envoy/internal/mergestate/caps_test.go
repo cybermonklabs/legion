@@ -606,3 +606,91 @@ func TestARecoveredCatalogResolvesEachWokenTopicInItsPass(t *testing.T) {
 			catalog.installationLists, len(catalog.installationsRead), len(r.queries), FailedMost+1)
 	}
 }
+
+// A wake that comes while a parked topic's try is in flight keeps its own try also when the
+// topic's next try was already due, so the wake leaves its deadline as it was: whether the wake is
+// an event of its pull request or an answer that wakes parked records.
+func TestAWakeDuringATryThatWasAlreadyDueKeepsItsTry(t *testing.T) {
+	t.Parallel()
+	wakers := map[string]func(r *pacedRig, listener *Listener, topic PullRequest) error{
+		"an event of its pull request": func(_ *pacedRig, listener *Listener, _ PullRequest) error {
+			return listener.Observe(context.Background(), "pull_request", pullRequestBody("synchronize", "open", "main"))
+		},
+		"an answer that wakes parked records": func(r *pacedRig, _ *Listener, topic PullRequest) error {
+			r.reader.wakeTopics(r.bucket, []Record{r.record(topic)})
+			return nil
+		},
+	}
+	for name, wake := range wakers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, during := range []bool{false, true} {
+				r := newPacedRig(t)
+				listener := rigListener(r, staticSubscribers{})
+				topic := testPR
+				topic.TopicOnly = true
+				tried := r.now.Add(-FailedWait)
+				holdRecords(t, r.bucket, Record{PullRequest: topic, Owed: true, OwedSeq: 1, Failed: FailedMost,
+					TriedAt: ms(tried), ParkedAt: ms(tried.Add(-FailedWait)), NextReadAt: ms(tried.Add(LadderWait))})
+				if !r.record(topic).Due(r.now) {
+					t.Fatal("control: the held topic, woken before, is not due")
+				}
+				resolutions := 0
+				r.reader.NewResolver = func() RepositoryResolver {
+					return func(context.Context, PullRequest) ([]PullRequest, error) {
+						resolutions++
+						if during {
+							if err := wake(r, listener, topic); err != nil {
+								t.Fatal(err)
+							}
+						}
+						r.now = r.now.Add(time.Second)
+						return nil, errors.New("502")
+					}
+				}
+				r.reader.ResolveTopics(t.Context())
+				if resolutions != 1 {
+					t.Fatalf("control: the parked topic was resolved %d times, want once", resolutions)
+				}
+				rec := r.record(topic)
+				if due := rec.Due(r.now.Add(LadderWait)); due != during {
+					t.Errorf("woken during the try %t: the failed resolution left the next try %s away, want due after %s only with the wake",
+						during, time.UnixMilli(rec.NextReadAt).Sub(r.now), LadderWait)
+				}
+			}
+		})
+	}
+}
+
+// Past the window of hourly tries, a new subscriber of a parked topic wakes a try no sooner than
+// an hour after its last one, as an event does: a new subscriber each minute tries it once an hour.
+func TestNewSubscribersOfAParkedTopicPastTheWindowTryItOnceAnHour(t *testing.T) {
+	t.Parallel()
+	r := newPacedRig(t)
+	topic := testPR
+	topic.TopicOnly = true
+	tried := r.now.Add(-time.Minute)
+	holdRecords(t, r.bucket, Record{PullRequest: topic, Owed: true, OwedSeq: 1, Failed: FailedMost, Observed: []string{"s0"},
+		TriedAt: ms(tried), ParkedAt: ms(tried.Add(-FailedWindow)), NextReadAt: ms(tried.Add(FailedWait))})
+	var tries []time.Duration
+	r.reader.NewResolver = func() RepositoryResolver {
+		return func(context.Context, PullRequest) ([]PullRequest, error) {
+			tries = append(tries, r.at())
+			return nil, errors.New("502")
+		}
+	}
+	subscribers := staticSubscribers{topic: {"s0"}}
+	l := rigListener(r, subscribers)
+	for minute := 1; r.at() < 2*FailedWait; minute++ {
+		r.now = r.now.Add(time.Minute)
+		subscribers[topic] = append(slices.Clone(subscribers[topic]), fmt.Sprintf("s%d", minute))
+		if err := l.Scan(); err != nil {
+			t.Fatal(err)
+		}
+		r.reader.ResolveTopics(t.Context())
+	}
+	if len(tries) != 2 {
+		t.Fatalf("past the %s window, a new subscriber each minute for %s tried the parked topic at %v, want twice, an hour apart", FailedWindow, 2*FailedWait, tries)
+	}
+	requireBetween(t, "the wait between the tries", tries[1]-tries[0], FailedWait, FailedWait+time.Minute)
+}

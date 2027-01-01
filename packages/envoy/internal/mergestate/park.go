@@ -98,12 +98,14 @@ func (r *Reader) wakeEach(b Bucket, recs []Record, wakes func(Record) bool) (wok
 		if !wakes(rec) {
 			continue
 		}
-		_, changed, err := update(b, rec.PullRequest, false, func(current *Record) error {
-			before := current.NextReadAt
+		shortened := false
+		_, _, err := update(b, rec.PullRequest, false, func(current *Record) error {
+			before, stamped := current.NextReadAt, current.WokenAt
 			if wakes(*current) {
 				current.wake(r.now())
 			}
-			if current.NextReadAt == before {
+			shortened = current.NextReadAt != before
+			if !shortened && current.WokenAt == stamped {
 				return ErrUnchanged
 			}
 			return nil
@@ -112,7 +114,7 @@ func (r *Reader) wakeEach(b Bucket, recs []Record, wakes func(Record) bool) (wok
 			r.log().Warn("merge state record not woken", slog.String("key", Key(rec.PullRequest)), slog.String("error", err.Error()))
 			continue
 		}
-		if changed {
+		if shortened {
 			woken++
 		}
 	}

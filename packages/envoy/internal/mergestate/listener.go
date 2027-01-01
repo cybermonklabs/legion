@@ -149,9 +149,9 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 func (l *Listener) wakeTopic(p PullRequest) error {
 	p.TopicOnly = true
 	_, _, err := update(l.Bucket, p, false, func(r *Record) error {
-		before := r.NextReadAt
+		before, stamped := r.NextReadAt, r.WokenAt
 		r.wake(l.now())
-		if r.NextReadAt == before {
+		if r.NextReadAt == before && r.WokenAt == stamped {
 			return ErrUnchanged
 		}
 		return nil
@@ -421,7 +421,7 @@ func (l *Listener) scanOne(p PullRequest) error {
 			}
 			r.oweAt("", l.now())
 			r.Resolved = false
-			if p.TopicOnly {
+			if p.TopicOnly && !r.parked() {
 				r.NextReadAt = 0
 			}
 		}

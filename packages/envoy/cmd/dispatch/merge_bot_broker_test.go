@@ -835,8 +835,8 @@ func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other, third)
 		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer).Tokens
 		time.Sleep(2 * time.Minute)
-		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
-			t.Fatalf("the first answered recovery did not open the repository: %v", err)
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), "is still parked") {
+			t.Fatalf("the first answered recovery confirmed %s while two repositories stay parked, and its write = %v, want it held as main's start holds it", brokerBotRepo, err)
 		}
 		time.Sleep(20 * time.Minute)
 		synctest.Wait()
@@ -844,6 +844,9 @@ func TestMergeBotAnswerWakesOtherParkedRepositories(t *testing.T) {
 			if !slices.ContainsFunc(stand.probeCalls(), func(call brokerCall) bool { return call.what == "GET /repos/"+repo }) {
 				t.Errorf("service recovery did not probe %s before its first hourly try", repo)
 			}
+		}
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Errorf("after service recovery confirmed every repository, the write of %s = %v, want its grant", brokerBotRepo, err)
 		}
 	})
 }
@@ -871,6 +874,55 @@ func TestMergeBotRecoveryRefusalLeavesTheRepositoryParked(t *testing.T) {
 		time.Sleep(2 * time.Minute)
 		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
 			t.Fatalf("staging after a later served recovery = %v", err)
+		}
+	})
+}
+
+// Main's start writes nothing until the broker serves every repository's profiles, so a
+// repository whose profiles the start confirmed writes nothing while another stays parked: its
+// write is held and asks the broker nothing, and its demand brings the parked one's try.
+func TestAConfirmedRepositoryWritesNothingWhileAnotherIsParked(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other = "acme/other"
+		boot.MergeBotModes[other] = mergebot.ModeStage
+		var otherDown atomic.Bool
+		otherDown.Store(true)
+		stand.readStatus = func(repo, _ string) int {
+			if repo == other && otherDown.Load() {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other)
+		confirmed := func(repo string) bool {
+			writer.probes.mu.Lock()
+			defer writer.probes.mu.Unlock()
+			return writer.probes.parked[strings.ToLower(repo)] == nil
+		}
+		if !confirmed(brokerBotRepo) || confirmed(other) {
+			t.Fatalf("control: the start confirmed %s %t and %s %t, want the first confirmed and the second parked",
+				brokerBotRepo, confirmed(brokerBotRepo), other, confirmed(other))
+		}
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer).Tokens
+		synctest.Wait()
+		grants, reads := stand.grantCount(), len(stand.probeCalls())
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), other) {
+			t.Fatalf("a write of the confirmed %s while %s is parked = %v, want it held until %s is confirmed", brokerBotRepo, other, err, other)
+		}
+		synctest.Wait()
+		if stand.grantCount() != grants || len(stand.probeCalls()) != reads {
+			t.Fatalf("the held write sent %d grant requests and %d reads, want none", stand.grantCount()-grants, len(stand.probeCalls())-reads)
+		}
+		otherDown.Store(false)
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		if !confirmed(other) {
+			t.Fatalf("the held write's demand did not bring %s's try within %s", other, brokerRecoverySpacing)
+		}
+		if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err != nil {
+			t.Fatalf("after %s was confirmed, the write of %s = %v, want its grant", other, brokerBotRepo, err)
 		}
 	})
 }

@@ -310,6 +310,7 @@ func (r *Record) Fail(now time.Time, wait time.Duration) {
 func (r *Record) unresolved(now time.Time) {
 	r.Fail(now, UnresolvedWait)
 	r.Failed, r.ParkedAt = 0, 0
+	r.Unsettled, r.UnsettledHead = 0, ""
 }
 
 // GiveBack ends a claim whose query told nothing of the record, which stays due.

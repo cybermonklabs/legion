@@ -338,6 +338,88 @@ func TestParkedLabelRepositoriesRecoverInOneProbe(t *testing.T) {
 	})
 }
 
+func parkedLabelRepositories(probes *mergeBrokerProbes) []string {
+	probes.mu.Lock()
+	defer probes.mu.Unlock()
+	return slices.Sorted(maps.Keys(probes.parked))
+}
+
+// A probe of the parked label repositories together keeps each repository's reply: the one that
+// GitHub refuses stays parked, and the one it serves is confirmed, whichever is read first.
+func TestAGroupedLabelProbeKeepsEachRepositorysResult(t *testing.T) {
+	for _, refused := range []string{"acme/label-only", brokerBotRepo} {
+		t.Run("refused "+refused, func(t *testing.T) {
+			withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+				stand.grantStatus = func(call int) int {
+					if call <= brokerStartupProbeCap {
+						return http.StatusServiceUnavailable
+					}
+					return http.StatusOK
+				}
+				stand.readStatus = func(repo, _ string) int {
+					if repo == refused {
+						return http.StatusForbidden
+					}
+					return http.StatusOK
+				}
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+				gated := []string{brokerBotRepo, "acme/label-only"}
+				if _, err := newMergeWindowLabelsWith(ctx, probes, app, gated); err != nil {
+					t.Fatalf("label writer blocked startup at the cap: %v", err)
+				}
+				probes.startRecovery(ctx)
+				time.Sleep(time.Hour + brokerRecoverySpacing + time.Second)
+				synctest.Wait()
+				left, reads := parkedLabelRepositories(probes), stand.probeCalls()
+				if !slices.Equal(left, []string{refused}) || stand.grantCount() != brokerStartupProbeCap+1 || len(reads) != len(gated) {
+					t.Fatalf("after the hourly try with %s refused, parked %v after %d grant requests and reads %v, want only %s parked after %d requests and %d reads",
+						refused, left, stand.grantCount(), reads, refused, brokerStartupProbeCap+1, len(gated))
+				}
+			})
+		})
+	}
+}
+
+// A probe of the parked label repositories together is a try of each of them: an hourly try
+// sends one grant request for both, and past the 24 hours, a write of one that brings a try makes
+// a write of the other wait for its own hour.
+func TestAGroupedLabelProbeCountsAsATryOfEachRepository(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(int) int { return http.StatusServiceUnavailable }
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		if err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		parked := probes.parkedAt
+		time.Sleep(time.Until(parked.Add(brokerHourlyRecovery + 30*time.Minute)))
+		synctest.Wait()
+		if got, want := stand.grantCount(), brokerStartupProbeCap+24; got != want {
+			t.Fatalf("the 24 hourly tries of two repositories parked together sent %d grant requests with the start's, want %d: one for both each hour", got, want)
+		}
+		step := func(at time.Duration, repo string, want int, why string) {
+			t.Helper()
+			time.Sleep(time.Until(parked.Add(at)))
+			if repo != "" {
+				_, _ = labels.AddHeld(ctx, repo, 7)
+			}
+			synctest.Wait()
+			if got := stand.grantCount(); got != want {
+				t.Fatalf("at %s after the park, %d grant requests, want %d: %s", at, got, want, why)
+			}
+		}
+		step(brokerHourlyRecovery+time.Hour+time.Second, brokerBotRepo, brokerStartupProbeCap+25, "a write an hour after the last try brings one")
+		step(brokerHourlyRecovery+time.Hour+brokerRecoverySpacing+2*time.Second, "acme/label-only", brokerStartupProbeCap+25,
+			"the other repository was tried with the first, so its write waits for its hour")
+		step(brokerHourlyRecovery+2*time.Hour+5*time.Second, "", brokerStartupProbeCap+26, "the waiting write is tried at the end of its hour")
+	})
+}
+
 func TestTheBrokerProbeCapsKeepTheRulingsValues(t *testing.T) {
 	t.Parallel()
 	if brokerStartupProbeCap != 10 || brokerRecoverySpacing != 2*time.Minute || brokerHourlyRecovery != 24*time.Hour {
