@@ -52,6 +52,16 @@ REASONS = {
 FILE = "100644"
 
 
+def planted_reason_text(v):
+    if v.get("planted_empty_reason"):
+        return ""
+    if v.get("planted_reason_of_other_departure"):
+        return REASONS["not_ready"] + "."
+    if v.get("planted_reason_words_unknown"):
+        return "it failed its own test on the test branch."
+    return None
+
+
 def sha(name):
     return hashlib.sha1(name.encode()).hexdigest()
 
@@ -298,7 +308,7 @@ def render(**v):
     if v.get("missing_land"):
         s1_left = [departure("s1", 103, head(103), "not_ready", 9001, "the pull request is a draft", "10:06:50")]
     s1 = staging("s1", "g1", main0, g1, "10:02:00", push(9001, "10:02:05", "10:02:10"),
-                 ended=None if v.get("restart_refusal_after_window") or v.get("restart_call_posted_after_window") else "10:08:30", left=s1_left)
+                 ended=None if v.get("restart_refusal_after_window") or v.get("restart_call_posted_after_window") or v.get("restart_call_answered_after_window") else "10:08:30", left=s1_left)
     run(9001, s1["sha"], [("10:02:20", "10:06:00", "success")])
     m101 = merge(101)
     merged101 = ("10:07:21", "10:07:20") if v.get("restart_merge_in_restart_second") else ("10:06:35", "10:06:34")
@@ -396,6 +406,9 @@ def render(**v):
         if v.get("restart_refusal_after_window") or v.get("restart_call_posted_after_window"):
             row(34, s1, 103, head(103), "", "11:59:59" if v.get("restart_call_posted_after_window") else "12:05:00", "12:05:01", action="failure_posted", refused_kind="github_refused",
                 refused_reason=REFUSAL_409, refused_at="12:05:02", failure_at="12:05:03", main_before=m103)
+        if v.get("restart_call_answered_after_window"):
+            row(34, s1, 103, head(103), "", "11:59:58", "11:59:59", action="failure_posted", refused_kind="github_refused",
+                refused_reason=REFUSAL_409, refused_at="12:00:01", failure_at="12:00:02", main_before=m103)
         if v.get("restart_github_not_merged"):
             pull(103, h=h103)
         else:
@@ -411,7 +424,9 @@ def render(**v):
     g4 = [(401, head(401))]
     group("g4", tip[0], g4, "10:19:00")
     s4 = staging("s4", "g4", tip[0], g4, "10:20:00", push(9401, "10:20:05", "10:20:10"),
-                 ended=None if v.get("merge405_later_call_after_window") or v.get("merge405_call_posted_after_window") else "10:28:40")
+                 ended=None if v.get("merge405_later_call_after_window") or v.get("merge405_call_posted_after_window") or v.get("merge405_call_answered_after_window") else "10:28:40")
+    if v.get("staging_started_day_before"):
+        s4["started_at"] = DAY_BEFORE + "T23:59:00Z"
     run(9401, s4["sha"], [("10:20:20", "10:24:00", "success")])
     before = tip[0]
     if v.get("missing_405"):
@@ -454,6 +469,9 @@ def render(**v):
             if v.get("merge405_later_call_after_window") or v.get("merge405_call_posted_after_window"):
                 row(11, s4, 401, head(401), "", "11:59:59" if v.get("merge405_call_posted_after_window") else "12:05:00", "12:05:01", action="failure_posted", refused_kind="github_refused",
                     refused_reason=refusal, refused_at="12:05:02", failure_at="12:05:03", main_before=m401)
+            if v.get("merge405_call_answered_after_window"):
+                row(11, s4, 401, head(401), "", "11:59:58", "11:59:59", action="failure_posted", refused_kind="github_refused",
+                    refused_reason=refusal, refused_at="12:00:01", failure_at="12:00:02", main_before=m401)
 
     base2 = tip[0]
     g2 = [(201, head(201)), (202, head(202)), (203, head(203))]
@@ -511,7 +529,7 @@ def render(**v):
     told_late = v.get("planted_told_after_window")
     left201 = [departure("s2b", 201, h201_left, "failed_alone", 9202, "//tests:planted (fail-on-test-branch is present)", "12:05:01" if told_late else "10:57:31",
                          tell=not (v.get("planted_no_reason") or v.get("planted_reason_on_pull") or v.get("planted_pull_comments_repeat")),
-                         reason_text="" if v.get("planted_empty_reason") else None)]
+                         reason_text=planted_reason_text(v))]
     if v.get("planted_pull_header_late"):
         pull_comments[201] = [{"id": 7001202, "user": {"login": "someone", "type": "User"}, "body": told_body[0].split("\n")[0] + "\n",
                                "created_at": at("12:05:00"), "updated_at": at("12:05:00"), "author_association": "NONE"}]
@@ -560,9 +578,9 @@ def render(**v):
         row(50, s2b, 201, head(201), m201, "10:53:20", "10:53:21", "10:53:25", "10:53:24", main_before=before)
         pull(201, merged="10:53:24", commit=m201)
     else:
-        late, early = v.get("planted_merged_after_window"), v.get("planted_merged_before_window")
+        late, early, edge = v.get("planted_merged_after_window"), v.get("planted_merged_before_window"), v.get("planted_merged_in_until_second")
         pull(201, h=head(201, "-moved") if v.get("planted_head_moved") else None,
-             merged="12:30:00" if late else ("09:50:00" if early else None), commit=sha("late merge 201") if late or early else None)
+             merged="12:30:00" if late else ("12:00:00" if edge else ("09:50:00" if early else None)), commit=sha("late merge 201") if late or early or edge else None)
     stack_row = v.get("stack_row_upper_untimed")
     if v.get("others_not_run_again"):
         pull(202)
@@ -764,6 +782,12 @@ def render(**v):
             disputed = [dict(r, action="failure_posted", refused_kind="github_refused", refused_reason=REFUSAL_409, refused_at=at("10:08:09"),
                              confirmed_at=None, layers=[dict(l, commit="", landed_at=None) for l in r["layers"]]) for r in journal if r["id"] == 33]
             put("dispatch journal " + next_day, {"entries": disputed})
+        elif v.get("next_day_other_row_disputed"):
+            for route, key in (("groups", "groups"), ("staging", "stagings"), ("staging-ended", "stagings")):
+                put("dispatch %s %s" % (route, next_day), {key: []})
+            disputed = [dict(r, action="failure_posted", refused_kind="github_refused", refused_reason=REFUSAL_409, refused_at=at("10:26:40"),
+                             confirmed_at=None, layers=[dict(l, commit="", landed_at=None) for l in r["layers"]]) for r in journal if r["id"] == 5]
+            put("dispatch journal " + next_day, {"entries": disputed})
         elif v.get("next_day_journal_only_unread"):
             for route, key in (("groups", "groups"), ("staging", "stagings"), ("staging-ended", "stagings")):
                 put("dispatch %s %s" % (route, next_day), {key: []})
@@ -940,6 +964,13 @@ CASES = {
     "planted-head-moved": ({"planted_head_moved": True}, "As good, and #201's pull request moved to a new head after its staging: the planted file is read from the staging's commits."),
     "staging-started-before-window": ({"since": DAY + "T10:03:00Z"}, "As good, and the window starts after group 1's staging started: the staging lands in the window."),
     "survivors-run-updated-after-merge": ({"survivors_run_updated_after_merge": True}, "GitHub last updated #202's passing run after the merge, and its job ended before it: whether GitHub showed the run as passed when #202 merged is unknown."),
+    "merge405-call-answered-after-window": ({"merge405_call_answered_after_window": True}, "As merge405-later-call-after-window, and the bot posted that call's status at 11:59:59, in the window, and GitHub refused it at 12:00:01, after it: whether the call came in the window is unknown."),
+    "restart-call-answered-after-window": ({"restart_call_answered_after_window": True}, "As good, and #103's staging has not ended: the bot posted a later call's status at 11:59:59, after #103 merged and in the window, and GitHub refused it at 12:00:01, after the window: whether the call came in the window is unknown."),
+    "planted-merged-in-until-second": ({"planted_merged_in_until_second": True}, "As good, and GitHub merged #201 at 12:00:00, in the second where the window ends: GitHub gives whole seconds, so whether #201 merged in the window is unknown."),
+    "staging-started-day-before": ({"staging_started_day_before": True}, "As good, and #401's staging started at 23:59 the day before the window's first day: the journal of that day is not read, so its receipts and calls are unknown."),
+    "planted-reason-of-other-departure": ({"planted_reason_of_other_departure": True}, "As good, and #201's departure comment, by the bot, gives the bot's words for not_ready, though #201 left for failed_alone."),
+    "planted-reason-words-unknown": ({"planted_reason_words_unknown": True}, "As good, and #201's departure comment, by the bot, gives words the bot writes for no reason: whether it tells #201's reason is unknown."),
+    "restart-other-head-next-day-row-disputed": ({"restart_other_head": True, "until": "2027-01-03T01:00:00Z", "next_day_other_row_disputed": True}, "As restart-other-head, and the window runs into the next day, whose journal gives #401's row 5 differently: the dispute is in #401's staging, so #103's merge at another head still FAILs."),
     "merge405-call-posted-after-window": ({"merge405_call_posted_after_window": True}, "As merge405-later-call-after-window, and the bot's intent of that call is at 11:59:59, in the window: its status post, and so its call, comes after the window."),
     "merge405-later-call-after-window": ({"merge405_later_call_after_window": True}, "As good, and #401's staging has not ended: a refused call comes after the window."),
     "planted-reason-on-pull": ({"planted_reason_on_pull": True}, "#201's departure is told only in a GitHub App's comment on its pull request: no merge bot code writes one, so whether the bot told it is unknown."),
