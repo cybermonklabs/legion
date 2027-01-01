@@ -117,6 +117,9 @@ type unevenLookups struct {
 var lookupTimes = []time.Duration{150 * time.Millisecond, 0, 90 * time.Millisecond, 0, 0, 30 * time.Millisecond}
 
 func (l *unevenLookups) lookUp(ctx context.Context) {
+	if l.late == nil {
+		return
+	}
 	l.mu.Lock()
 	took := lookupTimes[l.looked%len(lookupTimes)]
 	l.looked++
@@ -207,7 +210,12 @@ func TestTheVerifyLoopStartsAtMostOneRequestEachVerifyPace(t *testing.T) {
 		t.Fatalf("the verify request of #%d names no claim, so no hold of it reads its pull request: %+v", running.number, request)
 	}
 	late := &lateWaits{Fake: paced, budgets: map[*lateBudget]bool{}}
-	h.reconciler.GitHub = h.github.client(&unevenLookups{Limits: h.reconciler.Limits, late: late}, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	lookups := &unevenLookups{Limits: h.reconciler.Limits}
+	h.reconciler.GitHub = h.github.client(lookups, githubapp.WithHTTPClient(&http.Client{Transport: reads}))
+	if _, _, err := h.reconciler.GitHub.RepositoryTokenWithStatuses(h.ctx, gitHubOwner, gitHubName); err != nil {
+		t.Fatalf("mint the installation token the answers share: %v", err)
+	}
+	lookups.late = late
 	h.reconciler.passClock = late
 	h.reconciler.VerifyPace = VerifyRequestPace
 

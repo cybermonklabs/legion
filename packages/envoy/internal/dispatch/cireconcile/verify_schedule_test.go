@@ -1867,9 +1867,6 @@ func TestRequestsAreAnsweredOldestFirstPastTheBound(t *testing.T) {
 	t.Parallel()
 	const each = 200
 	s := newVerifySim(t, 1)
-	if _, _, err := s.processes[0].GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
-		t.Fatalf("mint the installation token the answers share: %v", err)
-	}
 	later := func() { s.clock.Set(s.clock.Now().Add(10 * time.Millisecond)) }
 	for i := range int64(verifyAnswerConcurrency) {
 		s.opened(39000+i, 1, "open", openKind)
