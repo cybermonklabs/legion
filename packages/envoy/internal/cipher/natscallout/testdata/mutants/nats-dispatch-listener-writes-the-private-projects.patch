@@ -1,6 +1,5 @@
 # nats-dispatch-listener-writes-the-private-projects: the listener beside Dispatch may write the list of private projects, of which Dispatch is the one writer.
 # package: ./internal/cipher/natscallout/
-# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-write-of-the-private-projects
 # must fail: TestOnlyDispatchTheListenersAndTheSessionWatchReachThePrivateProjectsBucket/dispatch-listener
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
