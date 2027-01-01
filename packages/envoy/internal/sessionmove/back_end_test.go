@@ -329,11 +329,15 @@ func TestAPlaceCountsInTheLogThatStandsAtTheClose(t *testing.T) {
 	n := onNative(t)
 	n.during(native.TransferStepEnd, 5*time.Minute, func() {
 		n.before, n.through, n.id, n.renamed = n.id, 600, "log-one.b2", n.clock.Now()
+		n.subagents = map[string]uint64{"ses_moved.b": 605}
 		n.countIsDown()
 	}, func() { n.answers = nil })
 	out := n.goBack()
 	n.requireClosed(t, out, sessionmove.ExitDone, "10:15:11")
 	n.requireStart(t, begins{seq: 600, unread: "02 09:12:22"})
+	if left := n.start().Back.Left; left == nil || !slices.Equal(left.Subagents, []string{"ses_moved.b"}) {
+		t.Errorf("mail of a subagent at 605 is not in the record:\n%s", n.raw)
+	}
 
 	n = onNative(t)
 	n.on(n.step(native.TransferStepEnd), func() {
