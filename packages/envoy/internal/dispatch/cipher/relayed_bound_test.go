@@ -40,6 +40,13 @@ func TestCallTimeoutOutlastsTheRelayedBound(t *testing.T) {
 	}
 }
 
+func TestLossesTimeoutOutlastsTheBrokersBound(t *testing.T) {
+	if left := LossesTimeout - cipherwire.LossesDeadline; left < cipherwire.CallerMargin {
+		t.Fatalf("LossesTimeout %s ends %s after the broker's bound %s, want at least %s: a note that waits for a lock would end as Dispatch's leaving, with no failure line",
+			LossesTimeout, left, cipherwire.LossesDeadline, cipherwire.CallerMargin)
+	}
+}
+
 // TestARelayedCallReadsTheBrokersFailureBeforeItGivesUp: each of Dispatch's calls of a route the
 // broker bounds at cipherwire.RelayedDeadline, against a stand-in broker whose store never answers.
 // A caller that leaves once its request reached the stalled store ends the call with an error that
