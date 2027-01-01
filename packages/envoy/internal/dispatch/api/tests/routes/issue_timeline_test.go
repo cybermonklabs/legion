@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type timelineTestOutput struct {
@@ -214,10 +215,30 @@ func TestIssueTimelineKeepsRunsOfRemovedTasks(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
-	tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
+	selected := tour.WritePlan(t, issue, uuid.NewString(), map[string]any{"source": "default", "generation": 1,
 		"tasks": []map[string]any{{"id": "removed", "steps": []string{"implementer"}}, {"id": "never-ran", "steps": []string{"implementer"}}}})
 	timelineRun(t, tour, issue, "removed", "old-worker", apitest.DatabaseClock(t, tour.Database).Add(-time.Hour), nil)
-	tour.IssueDocument(t, issue.Key, "plan.md", fmt.Sprintf(timelinePlan, issue.Key))
+	document := tour.IssueDocument(t, issue.Key, "plan.md", `:::plan_task{#removed}
+Retired task
+:::
+
+:::plan_task{#never-ran}
+Retired before it ran
+:::
+`)
+	before := timelineAnswer(t, tour, issue.Key, "alice")
+	if len(before.Tasks) != 2 || before.Tasks[0].Key != "removed" || !before.Tasks[0].InPlan ||
+		before.Tasks[1].Key != "never-ran" || !before.Tasks[1].InPlan {
+		t.Fatalf("the previous document must list both tasks: %+v", before.Tasks)
+	}
+	if latest := testserver.UploadIssueDocument(t, tour.Handler, issue.Key, "plan.md", fmt.Sprintf(timelinePlan, issue.Key)); latest.ID != document.ID {
+		t.Fatalf("replacing the plan made document %s, want a new version of %s", latest.ID, document.ID)
+	}
+	plan, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, issue.Key)
+	if err != nil || plan == nil || plan.ID != selected.ID || len(plan.Tasks) != 2 ||
+		plan.Tasks[0].ID != "removed" || plan.Tasks[1].ID != "never-ran" {
+		t.Fatalf("Legion must still select both tasks after the document removes them, got %+v, %v", plan, err)
+	}
 	answer := timelineAnswer(t, tour, issue.Key, "alice")
 	if len(answer.Tasks) != 3 || answer.Tasks[0].Key != "ready" || answer.Tasks[1].Key != "work" {
 		t.Fatalf("tasks = %+v, want ready, work, removed in that order", answer.Tasks)

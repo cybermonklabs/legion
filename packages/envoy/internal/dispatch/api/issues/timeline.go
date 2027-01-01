@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -69,15 +69,15 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		var project string
-		if err := tx.QueryRow(ctx, `select project_key, to_char(due_date, 'YYYY-MM-DD'), closed_at, transaction_timestamp() from issues where key = $1`, key).
-			Scan(&project, &answer.DueDate, &answer.ClosedAt, &answer.AsOf); err != nil {
+		var project, title string
+		if err := tx.QueryRow(ctx, `select project_key, title, to_char(due_date, 'YYYY-MM-DD'), closed_at, transaction_timestamp() from issues where key = $1`, key).
+			Scan(&project, &title, &answer.DueDate, &answer.ClosedAt, &answer.AsOf); err != nil {
 			return err
 		}
 		if !core.ProjectSeen(ctx)(project) {
 			return pgx.ErrNoRows
 		}
-		return answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos)
+		return answer.readFacts(legionkit.TaskDependencyContext(ctx, tie), tx, viewer, s.Deps.MergeWindowRepos, title)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
@@ -86,7 +86,7 @@ func (s *Server) getIssueTimeline(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, viewer model.Viewer, reviewRepos []string) error {
+func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string) error {
 	key := answer.IssueKey
 	facts, err := issueStepFacts(ctx, q, key, true)
 	if err != nil {
@@ -104,7 +104,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, vie
 	if facts.selectedPlan != nil {
 		selected = *facts.selectedPlan
 	}
-	if err := answer.readPlan(ctx, q, selected, labels); err != nil {
+	if err := answer.readPlan(ctx, q, selected, labels, title); err != nil {
 		return err
 	}
 	index := answer.addRuns(facts.steps.Tasks, labels)
@@ -132,7 +132,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q store.Queryer, vie
 	return answer.readDocuments(ctx, q)
 }
 
-func (answer *issueTimeline) readPlan(ctx context.Context, q store.Queryer, selected workflowstore.Plan, labels map[string]string) error {
+func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.Plan, labels map[string]string, title string) error {
 	var selectedID string
 	if selected.Document != nil {
 		selectedID = selected.Document.ArtifactID
@@ -141,26 +141,58 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q store.Queryer, sele
 	if err != nil {
 		return err
 	}
-	if doc == nil {
-		keys := make(map[string]string, len(selected.Tasks))
+	var unmarked map[string]bool
+	if doc != nil {
+		current := answer.addDocumentTasks(doc)
+		missing := make(map[string]bool)
 		for _, task := range selected.Tasks {
-			keys[task.TaskKey()] = task.ID
+			if !current[task.ID] {
+				missing[task.ID] = true
+			}
 		}
+		unmarked, err = docs.UnmarkedPlanTaskIDs(ctx, q, doc.ID, missing)
+		if err != nil {
+			return err
+		}
+	} else {
+		unmarked = make(map[string]bool)
 		for _, task := range selected.Tasks {
-			label := cmp.Or(contracts.FirstNonEmptyLine(task.Text), labels[task.ID])
-			entry := newTimelineTask(task.ID, label, true)
-			if task.Needs != nil {
-				entry.Needs = append(entry.Needs, *task.Needs...)
+			if task.BlockID == "" {
+				unmarked[task.ID] = true
 			}
-			for _, need := range task.QualifiedNeeds {
-				if key := keys[need.TaskKey]; need.Issue == answer.IssueKey && key != "" && !slices.Contains(entry.Needs, key) {
-					entry.Needs = append(entry.Needs, key)
-				}
-			}
-			answer.Tasks = append(answer.Tasks, entry)
 		}
-		return nil
 	}
+	keys := make(map[string]string, len(selected.Tasks))
+	for _, task := range selected.Tasks {
+		keys[task.TaskKey()] = task.ID
+	}
+	for _, task := range selected.Tasks {
+		if doc != nil && !unmarked[task.ID] {
+			continue
+		}
+		label := contracts.FirstNonEmptyLine(task.Text)
+		if label == "" {
+			label = labels[task.ID]
+			if unmarked[task.ID] && len(unmarked) == 1 && (label == "" || label == task.ID) {
+				label = title
+			}
+		}
+		entry := newTimelineTask(task.ID, label, true)
+		if task.Needs != nil {
+			entry.Needs = append(entry.Needs, *task.Needs...)
+		}
+		for _, need := range task.QualifiedNeeds {
+			if key := keys[need.TaskKey]; need.Issue == answer.IssueKey && key != "" && !slices.Contains(entry.Needs, key) {
+				entry.Needs = append(entry.Needs, key)
+			}
+		}
+		answer.Tasks = append(answer.Tasks, entry)
+	}
+	return nil
+}
+
+func (answer *issueTimeline) addDocumentTasks(doc *documentkit.IssuePlanDocument) map[string]bool {
+	authored := make(map[string]bool)
 	for _, block := range doc.Blocks {
 		if block.Type != "plan_task" {
 			continue
@@ -181,8 +213,9 @@ func (answer *issueTimeline) readPlan(ctx context.Context, q store.Queryer, sele
 			}
 		}
 		answer.Tasks = append(answer.Tasks, task)
+		authored[block.ID] = true
 	}
-	return nil
+	return authored
 }
 
 func newTimelineTask(key, label string, inPlan bool) timelineTask {

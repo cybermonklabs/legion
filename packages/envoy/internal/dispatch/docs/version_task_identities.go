@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -346,12 +350,9 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 		if number != reached-1 || text == nil {
 			return reached, nil
 		}
-		if err := (versions.Stored{Number: number, Text: *text, SchemaVersion: schemaVersion}).Admit(); err != nil {
-			return 0, fmt.Errorf("admit version %d: %w", number, documentSchemaError(err))
-		}
-		stored, err := pmdoc.VersionSource(*text)
+		stored, err := planTaskVersionSource(versions.Stored{Number: number, Text: *text, SchemaVersion: schemaVersion})
 		if err != nil {
-			return 0, fmt.Errorf("parse version %d: %w", number, documentSchemaError(err))
+			return 0, err
 		}
 		extended := false
 		for _, block := range stored {
@@ -366,4 +367,66 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 		reached = number
 	}
 	return reached, rows.Err()
+}
+
+// UnmarkedPlanTaskIDs returns candidate slugs that never named a plan task before the newest
+// version. It reads stored text because the block index can omit a version. Unreadable history
+// cannot prove that a candidate never had a block.
+func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, candidates map[string]bool) (map[string]bool, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	unmarked := maps.Clone(candidates)
+	var unreadable error
+	err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+		rows, err := savepoint.Query(ctx, `
+			select v.number, `+versions.TextOf("v")+`, coalesce(`+versions.SchemaVersionOf("v")+`, 0)
+			from artifact_versions v where v.artifact_id = $1 and `+versions.IsDocument("v")+`
+			order by v.number desc offset 1
+		`, artifactID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for len(unmarked) != 0 && rows.Next() {
+			var stored versions.Stored
+			if err := rows.Scan(&stored.Number, &stored.Text, &stored.SchemaVersion); err != nil {
+				return err
+			}
+			source, err := planTaskVersionSource(stored)
+			if err != nil {
+				unreadable = err
+				break
+			}
+			for _, block := range source {
+				if block.Type == planTaskBlockType {
+					delete(unmarked, block.SavedID)
+				}
+			}
+		}
+		rows.Close()
+		return rows.Err()
+	})
+	if store.ReadSQLState(err).Is(pgerrcode.DataCorrupted, pgerrcode.CharacterNotInRepertoire) {
+		unreadable, err = err, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if unreadable != nil {
+		slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in timeline", "artifact", artifactID, "error", unreadable)
+		return nil, nil
+	}
+	return unmarked, nil
+}
+
+func planTaskVersionSource(stored versions.Stored) ([]pmdoc.SourceBlock, error) {
+	if err := stored.Admit(); err != nil {
+		return nil, fmt.Errorf("admit version %d: %w", stored.Number, documentSchemaError(err))
+	}
+	source, err := pmdoc.VersionSource(stored.Text)
+	if err != nil {
+		return nil, fmt.Errorf("parse version %d: %w", stored.Number, documentSchemaError(err))
+	}
+	return source, nil
 }

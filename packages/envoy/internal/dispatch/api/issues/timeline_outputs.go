@@ -52,7 +52,7 @@ type timelinePullRequest struct {
 	Draft             bool       `json:"draft"`
 	OpenedAt          *time.Time `json:"opened_at"`
 	FirstReviewAt     *time.Time `json:"first_review_at"`
-	AwaitsFirstReview bool       `json:"awaits_first_review"`
+	AwaitsFirstReview bool       `json:"awaits_first_review" description:"True when an open, non-draft pull request in a configured repository still awaits its first review. A review that only comments does not count."`
 	MergedAt          *time.Time `json:"merged_at"`
 	ClosedAt          *time.Time `json:"closed_at"`
 }
@@ -74,6 +74,10 @@ func addTimelinePull(pulls map[delivery.PullRequestKey]map[int]bool, task int, r
 	pulls[key][task] = true
 }
 
+const timelinePullDraft = `coalesce(h.state = 'open' and coalesce(
+	case when cf.head_sha = h.head_sha then cf.draft end,
+	case when f.head_sha = h.head_sha then f.draft end), false)`
+
 const timelinePulls = `
 	with wanted as (
 		select * from unnest($2::text[], $3::int[]) as refs(repo, number)
@@ -82,12 +86,11 @@ const timelinePulls = `
 	)
 	select coalesce(h.repo, d.repo), w.number, coalesce(nullif(h.title, ''), d.title, ''),
 		coalesce(nullif(h.url, ''), nullif(d.url, ''), 'https://github.com/' || coalesce(h.repo, d.repo) || '/pull/' || w.number),
-		coalesce(h.state, 'merged'), coalesce(h.state = 'open' and coalesce(
-			case when cf.head_sha = h.head_sha then cf.draft end,
-			case when f.head_sha = h.head_sha then f.draft end), false),
+		coalesce(h.state, 'merged'), ` + timelinePullDraft + `,
 		coalesce(d.created_at, h.opened_at),
 		least(f.first_review_at, cf.first_review_at),
 		coalesce(h.state = 'open' and config.repo is not null
+			and not ` + timelinePullDraft + `
 			and least(f.first_review_at, cf.first_review_at) is null
 			and not exists (
 				select 1 from pull_request_reviews r where r.repo = any(array[w.repo, config.repo]) and r.number = w.number

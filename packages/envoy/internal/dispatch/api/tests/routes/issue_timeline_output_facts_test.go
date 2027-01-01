@@ -314,7 +314,8 @@ func TestIssueTimelineReadsDraftFromMixedCaseWindowFacts(t *testing.T) {
 		repo != timelineReviewRepo || !draft {
 		t.Fatalf("stored window facts = %q with draft %t, %v; want %q with draft true", repo, draft, err, timelineReviewRepo)
 	}
-	if output := timelineReviewOutputs(t, tour, issue)[pull]; output.State != "open" || !output.Draft {
-		t.Errorf("pull #%d is %q with draft %t, want open with draft true", pull, output.State, output.Draft)
+	if output := timelineReviewOutputs(t, tour, issue)[pull]; output.State != "open" || !output.Draft ||
+		output.AwaitsReview == nil || *output.AwaitsReview {
+		t.Errorf("pull #%d = %+v, want an open draft that is not awaiting review", pull, output)
 	}
 }
