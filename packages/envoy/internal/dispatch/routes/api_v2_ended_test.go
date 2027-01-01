@@ -2,14 +2,40 @@ package routes
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+func TestAnEndedRoutesFileIsReadUnderItsEscapedNameAlone(t *testing.T) {
+	t.Parallel()
+	readme := &fstest.MapFile{Data: []byte("# The routes\n")}
+	for _, tc := range []struct {
+		what, file string
+		ended      map[string]string
+		refused    string
+	}{
+		{"the escaped name of a route", "GET%20%2Fapi%2Fv2%2Fpaints%2F%7Bid%7D", map[string]string{"GET /api/v2/paints/{id}": "GET /api/v2/paints"}, ""},
+		{"a name whose placeholder is not escaped", "GET%20%2Fapi%2Fv2%2Fpaints%2F{id}", nil, "v2/ended/GET%20%2Fapi%2Fv2%2Fpaints%2F{id} is not the escaped name of a route"},
+		{"a name that does not unescape", "GET%2", nil, "v2/ended/GET%2 is not the escaped name of a route"},
+		{"a name that is not escaped, which makes directories", "GET /api/v2/paints", nil, "v2/ended/GET  is not the escaped name of a route"},
+		{"a file in a directory", "paints/colour", nil, "v2/ended/paints"},
+	} {
+		ended, err := loadEndedV2(fstest.MapFS{
+			endedV2Dir + "/" + endedV2Readme: readme,
+			endedV2Dir + "/" + tc.file:       {Data: []byte("GET /api/v2/paints\n")},
+		})
+		if !maps.Equal(ended, tc.ended) || (err == nil) != (tc.refused == "") || err != nil && !strings.Contains(err.Error(), tc.refused) {
+			t.Errorf("%s: read %q with the error %v, want %q and an error that says %q", tc.what, ended, err, tc.ended, tc.refused)
+		}
+	}
+}
 
 func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()

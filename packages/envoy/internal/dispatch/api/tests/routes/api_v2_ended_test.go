@@ -25,7 +25,7 @@ const v2RoutesOf31DecemberFile = "../../testdata/v2-routes-2026-12-31.txt"
 var routePlaceholder = regexp.MustCompile(`\{[^}]*\}`)
 
 var (
-	endedV2Route    = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2/[^ ?]+$`)
+	endedV2Route    = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2(/([^/ ?{}]+|\{[a-z_]+\}))+$`)
 	programsAddress = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/internal/[^ ?]+$`)
 )
 
@@ -57,6 +57,9 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
 		{"PATCH /api/v2/widgets/colour", routes.NoSuccessor, "PATCH /api/v2/widgets/colour is still served, as PATCH /api/v2/widgets/{id}"},
 		{"GET /api/v1/paint", routes.NoSuccessor, "GET /api/v1/paint is no /api/v2 route"},
+		{"GET /api/v2/paint/{$}", routes.NoSuccessor, "GET /api/v2/paint/{$} is no /api/v2 route"},
+		{"GET /api/v2/paint/{id...}", routes.NoSuccessor, "GET /api/v2/paint/{id...} is no /api/v2 route"},
+		{"GET /api/v2/paint/", routes.NoSuccessor, "GET /api/v2/paint/ is no /api/v2 route"},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/paints?colour={id}", `GET /api/v2/paint names the query key "colour", which GET /api/v2/paints does not take`},

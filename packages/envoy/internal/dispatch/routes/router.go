@@ -1093,18 +1093,18 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	form := routeRefusalForm(req)
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
-	successor, ended := r.ctx.endedV2.successorOf(req)
+	successor, endedV2 := r.ctx.endedV2.successorOf(req)
+	endedV1 := underAPIV1(req) && !awaitsAPIV1Route(req)
 	switch {
-	case ended:
+	case endedV2:
 		code = apicode.APIRouteEnded
 		message, hint = endedV2Refusal(call, successor)
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
-	case underAPIV1(req) && !awaitsAPIV1Route(req):
-		ended = true
+	case endedV1:
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
 	}
-	if ended && webcaps.RequestNamesPageBuild(req) {
+	if (endedV1 || endedV2) && webcaps.RequestNamesPageBuild(req) {
 		message, hint = endedPageMessage, message
 	}
 	w.Header().Set("Connection", "close")

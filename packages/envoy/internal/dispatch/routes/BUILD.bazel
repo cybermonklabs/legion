@@ -21,7 +21,7 @@ go_library(
         "service_desc.go",
         "testhooks.go",
     ],
-    embedsrcs = glob(["v2/ended/*"]),  # keep
+    embedsrcs = glob(["v2/ended/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/routes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

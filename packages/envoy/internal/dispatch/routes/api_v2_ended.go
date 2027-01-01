@@ -3,6 +3,7 @@ package routes
 import (
 	"embed"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
@@ -28,28 +29,36 @@ const (
 
 // EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
 var EndedV2Routes = func() map[string]string {
-	files, err := endedV2Files.ReadDir(endedV2Dir)
+	ended, err := loadEndedV2(endedV2Files)
 	if err != nil {
 		panic(err)
 	}
+	return ended
+}()
+
+func loadEndedV2(files fs.FS) (map[string]string, error) {
+	listed, err := fs.ReadDir(files, endedV2Dir)
+	if err != nil {
+		return nil, err
+	}
 	ended := map[string]string{}
-	for _, file := range files {
+	for _, file := range listed {
 		if file.Name() == endedV2Readme {
 			continue
 		}
 		name := path.Join(endedV2Dir, file.Name())
 		route, err := url.PathUnescape(file.Name())
-		if err != nil {
-			panic(fmt.Errorf("%s: %w", name, err))
+		if err != nil || url.PathEscape(route) != file.Name() {
+			return nil, fmt.Errorf("%s is not the escaped name of a route, such as %s", name, url.PathEscape("GET /api/v2/widgets/{id}"))
 		}
-		line, err := endedV2Files.ReadFile(name)
+		line, err := fs.ReadFile(files, name)
 		if err != nil {
-			panic(err)
+			return nil, err
 		}
 		ended[route] = strings.TrimSpace(string(line))
 	}
-	return ended
-}()
+	return ended, nil
+}
 
 type endedRoutes struct {
 	patterns   *http.ServeMux
