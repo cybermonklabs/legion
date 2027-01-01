@@ -380,7 +380,15 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 			{name: "a stop from above read after a person's later todo", steps: []rootStep{stopFromAbove, todoRoot}, order: "late", ends: "runs", restarts: true},
 			{name: "a stop from above read after a listing that shows a person's later todo", steps: []rootStep{stopFromAbove, todoRoot}, order: "late to a listing", ends: "runs", restarts: true},
 			{name: "a stop from above and a person's later todo by a listing", steps: []rootStep{stopFromAbove, todoRoot}, order: "listed at the last", ends: "runs", restarts: true},
-			{name: "a stop from above and the daemon's later todo that a person asked for by a listing", steps: []rootStep{stopFromAbove, askedTodo}, order: "listed at the last", ends: "runs"},
+			{name: "a stop from above and the daemon's later todo that a person asked for", steps: []rootStep{stopFromAbove, askedTodo}, ends: "runs", restarts: true},
+			{name: "a missed stop from above and the daemon's later todo that a person asked for", steps: []rootStep{stopFromAbove, askedTodo}, order: "only the last", ends: "runs", restarts: true},
+			{name: "a stop from above and, by a listing, the daemon's later todo that a person asked for", steps: []rootStep{stopFromAbove, askedTodo}, order: "last by a listing", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that a person asked for by a listing", steps: []rootStep{stopFromAbove, askedTodo}, order: "listed at the last", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that a person asked for after a restart", steps: []rootStep{stopFromAbove, askedTodo}, order: "restarted", ends: "runs", restarts: true},
+			{name: "a stop from above and the daemon's later todo that nobody asked for", steps: []rootStep{stopFromAbove, unaskedTodo}, ends: "stopped"},
+			{name: "a close with proof and the daemon's later todo that a person asked for", steps: []rootStep{provenClose, askedTodo}, ends: "stopped"},
+			{name: "a close with proof, a stop from above and, by its event, the daemon's later todo that a person asked for", steps: []rootStep{provenClose, stopFromAbove, askedTodo}, order: "only the last"},
+			{name: "a close with proof, a person's todo, a stop from above and the daemon's later todo that a person asked for", steps: []rootStep{provenClose, todoRoot, stopFromAbove, askedTodo}, order: "the last two", ends: "runs", restarts: true},
 			{name: "a stop from above and the controller's later todo by a listing", steps: []rootStep{stopFromAbove, controlTodo}, order: "listed at the last", ends: "stopped"},
 			{name: "a person's park, a session's park and an edit by a listing, and the session's todo", hidden: rootStep{status: "icebox"}, steps: []rootStep{sessionPark.withEdit(), editRoot, sessionTodo}, order: "listed until the last", ends: "stopped"},
 			{name: "a person's todo and a park", steps: []rootStep{todoRoot, parkRoot}, ends: "stopped"},
@@ -406,9 +414,10 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 					hint := h.store(step)
 					order, last := tc.order, i == len(tc.steps)-1
 					switch {
-					case order == "listed until the last" && i == 0, order == "listed at the last" && !last:
+					case order == "listed until the last" && i == 0, order == "listed at the last" && !last,
+						order == "only the last" && !last, order == "restarted" && !last, order == "the last two" && i < len(tc.steps)-2:
 						continue
-					case order == "listed until the last" && !last, order == "listed at the last":
+					case order == "listed until the last" && !last, order == "listed at the last", order == "last by a listing" && last:
 						order = "listed"
 					case order == "late to a listing" && !last:
 						order = "late"
@@ -420,6 +429,9 @@ func TestAStopAndAPersonsTodoOfALinkedRootNeedNoLogBeforeThem(t *testing.T) {
 						late = append([]intake.IssueHint{hint}, late...)
 					case "listed":
 						h.list(false)
+						h.admit()
+					case "restarted":
+						h.restart()
 						h.admit()
 					default:
 						h.deliver(hint)

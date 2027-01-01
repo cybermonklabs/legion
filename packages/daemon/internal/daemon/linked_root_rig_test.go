@@ -54,6 +54,7 @@ var (
 	otherClose    = rootStep{status: record.DoneStatus, closes: true, unverified: true}
 	begunBySome   = rootStep{status: "in_progress", session: "ses_other"}
 	askedTodo     = rootStep{status: "todo", session: dispatch.DaemonSession(xpRoot), asked: true}
+	unaskedTodo   = rootStep{status: "todo", session: dispatch.DaemonSession(xpRoot)}
 	begunByPerson = rootStep{status: "in_progress"}
 	sessionTodo   = rootStep{status: "todo", session: "ses_other"}
 	sessionPark   = rootStep{status: "backlog", session: "ses_other"}
