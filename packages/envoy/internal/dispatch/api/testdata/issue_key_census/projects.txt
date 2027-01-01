@@ -21,7 +21,7 @@ access.CreateProjectInput default_assignee none
 access.CreateProjectInput key none
 access.CreateProjectInput name none
 access.memberInput member_kind none
-access.PatchPersonInput passkeys none decoded as null alone, else refused with 400 MEMBER_INPUT; holds no issue key
+access.PatchPersonInput passkeys none decoded as null alone, else refused with 400 INVALID_INPUT; holds no issue key
 access.PatchProjectV2Input actor.act.agent none
 access.PatchProjectV2Input actor.act.run none
 access.PatchProjectV2Input actor.act.scopes[] none

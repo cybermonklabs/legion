@@ -29,13 +29,25 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
 	},
 	"PATCH /api/v2/people/{email}": {
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.InvalidInput},
+		{Name: "passkeys that is not null", Change: refusalBody("passkeys", []any{}), Code: apicode.InvalidInput},
+		{Name: "no passkeys named", Change: refusalPersonWithoutChange, Code: apicode.InvalidInput},
+	},
+	"POST /api/v2/people/{email}/passkey-links": {
 		{Name: "a link for an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
-		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
-		{Name: "no change named", Change: refusalBody("passkey_link", nil), Code: apicode.MemberInput},
-		{Name: "both changes named", Change: refusalBody("passkeys", nil), Code: apicode.MemberInput},
-		{Name: "passkeys that is not null", Change: refusalBody("passkeys", []any{}), Code: apicode.MemberInput},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.InvalidInput},
 	},
 })
+
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	// A link is shown once and names no node.
+	"POST /api/v2/people/{email}/passkey-links": {postCall: noObject},
+})
+
+func refusalPersonWithoutChange(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Body = map[string]any{}
+	return request
+}
 
 var _ = controllerSettingsWritesByModule.Add("controllerSettingsWritesByModule", map[string]func(project string) []controllerSettingsWrite{
 	"projects": func(project string) []controllerSettingsWrite {

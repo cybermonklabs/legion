@@ -157,7 +157,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
       const requestLink = async (email: string) => {
         await emailField.fill(email);
         const [answer] = await Promise.all([
-          answerTo(adminPage, "PATCH", `/api/v2/people/${email}`),
+          answerTo(adminPage, "POST", `/api/v2/people/${email}/passkey-links`),
           createLink.click(),
         ]);
         return answer;
@@ -188,7 +188,7 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
 
       const { link, mint } = await test.step("the admin creates and copies the link", async () => {
         const answer = await requestLink(outsider);
-        expect(answer.status(), "mint for the directly listed email").toBe(200);
+        expect(answer.status(), "mint for the directly listed email").toBe(201);
         const shown = members.getByRole("status").filter({ hasText: outsider });
         const code = shown.locator("code");
         await expect(code).toBeVisible();

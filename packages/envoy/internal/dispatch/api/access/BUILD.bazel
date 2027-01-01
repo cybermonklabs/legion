@@ -113,6 +113,7 @@ go_library(
         "route_api_v2_members+get.go",
         "route_api_v2_members_{email}+put.go",
         "route_api_v2_people_{email}+patch.go",
+        "route_api_v2_people_{email}_passkey-links+post.go",
         "route_api_v2_projects+get.go",
         "route_api_v2_projects+post.go",
         "route_api_v2_projects_{key}+patch.go",

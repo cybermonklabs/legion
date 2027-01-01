@@ -2639,15 +2639,8 @@ export class DispatchApiClient {
     return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
   }
 
-  async createPasskeyLink(email: string, bounds: WriteBounds) {
-    const person = await this.patch(
-      "/api/v2/people/{email}",
-      { email },
-      { passkey_link: {} },
-      bounds
-    );
-    if (person.passkey_link === undefined) throw new Error("the server answered no passkey link");
-    return person.passkey_link;
+  createPasskeyLink(email: string, bounds: WriteBounds) {
+    return this.post("/api/v2/people/{email}/passkey-links", { email }, undefined, bounds);
   }
 
   private passkeyStep<T>(path: string, body: unknown): Promise<T> {

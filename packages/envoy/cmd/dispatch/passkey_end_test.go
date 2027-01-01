@@ -38,7 +38,7 @@ func TestAWorkspaceAddressGetsNoPasskeyLink(t *testing.T) {
 			h.createProject(t, "INVITED", passkeyAdmin)
 			const email = "listed@example.com"
 			h.invite(t, "INVITED", email)
-			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", uuid.NewString())
+			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
 			requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_WORKSPACE_EMAIL")
 			if links := h.count(t, "passkey_links", email); links != 0 {
 				t.Fatalf("the refusal wrote %d links, want none", links)
@@ -493,12 +493,11 @@ func (h *passkeyHarness) deletePasskeys(t *testing.T, email string) bool {
 	t.Helper()
 	answer := h.write(t, http.MethodPatch, personPath(email), map[string]any{"passkeys": nil}, http.StatusOK)
 	var person struct {
-		Email       string          `json:"email"`
-		LoginsEnded bool            `json:"logins_ended"`
-		PasskeyLink json.RawMessage `json:"passkey_link"`
+		Email       string `json:"email"`
+		LoginsEnded bool   `json:"logins_ended"`
 	}
-	if err := json.Unmarshal(answer.body, &person); err != nil || person.Email != email || person.PasskeyLink != nil {
-		t.Fatalf("passkeys null answered %s, want the email %s and no link (%v)", answer, email, err)
+	if err := json.Unmarshal(answer.body, &person); err != nil || person.Email != email {
+		t.Fatalf("passkeys null answered %s, want the email %s (%v)", answer, email, err)
 	}
 	return person.LoginsEnded
 }

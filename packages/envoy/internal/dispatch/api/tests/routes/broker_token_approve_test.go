@@ -29,7 +29,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
-	"PATCH /api/v2/people/{email}":                    nil,
+	"POST /api/v2/people/{email}/passkey-links":       nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
@@ -85,8 +85,8 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 						}
 					}
 					var payload any = body
-					if route.Pattern == "/api/v2/people/{email}" {
-						payload = map[string]any{"passkey_link": map[string]any{}}
+					if strings.HasSuffix(target, "/passkey-links") {
+						payload = nil
 					}
 					kind.record.RecordID, kind.record.State = kind.id, "pending"
 					broker.BodyByRoute["POST /v1/machine-logins/lookup"] = apitest.AsJSON(t, kind.record)

@@ -268,17 +268,12 @@ type passkeyLink struct {
 
 func (h *passkeyHarness) makeLink(t *testing.T, email, origin string) passkeyLink {
 	t.Helper()
-	answer := passkeyRequest(t, h.process, origin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", uuid.NewString())
-	requirePasskeyStatus(t, answer, http.StatusOK, "")
-	var person struct {
-		Email       string      `json:"email"`
-		LoginsEnded bool        `json:"logins_ended"`
-		PasskeyLink passkeyLink `json:"passkey_link"`
+	answer := passkeyRequest(t, h.process, origin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
+	requirePasskeyStatus(t, answer, http.StatusCreated, "")
+	var link passkeyLink
+	if err := json.Unmarshal(answer.body, &link); err != nil || link.ExpiresAt.IsZero() {
+		t.Fatalf("mint did not return a link with expiry: %s (%v)", answer, err)
 	}
-	if err := json.Unmarshal(answer.body, &person); err != nil || person.Email != email || person.LoginsEnded || person.PasskeyLink.ExpiresAt.IsZero() {
-		t.Fatalf("mint did not return the email and a link with expiry: %s (%v)", answer, err)
-	}
-	link := person.PasskeyLink
 	parsed, err := url.Parse(link.Link)
 	if err != nil || parsed.Scheme+"://"+parsed.Host != passkeyOrigin || parsed.Path != "/enroll" || parsed.RawQuery != "" {
 		t.Fatal("mint did not return the canonical /enroll address")

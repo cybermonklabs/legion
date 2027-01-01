@@ -21,6 +21,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/projects",
 	"GET /api/v2/projects: with their default assignees",
 	"PATCH /api/v2/people/{email}",
+	"POST /api/v2/people/{email}/passkey-links",
 	"POST /api/v2/projects",
 	"PUT /api/v2/members/{email}",
 })
