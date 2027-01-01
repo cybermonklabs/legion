@@ -33,7 +33,7 @@ $$;
 
 // RowSecurityDocumentRoomsSQL renders the keys of doc_room_state and the function that passes a document's keys on to it.
 func RowSecurityDocumentRoomsSQL() (string, error) {
-	classes := contentOnlyRegistry(beforeAgreements(contentInstalledRegistry()))
+	classes := contentFinalRegistry()
 	stamp, err := classes.stampSQL(documentRoomState)
 	if err != nil {
 		return "", err

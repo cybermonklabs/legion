@@ -87,13 +87,13 @@ func insertPassSQL(classes RowSecurityList) (string, error) {
 
 // RowSecurityInsertPassSQL renders the propagations of insertPassTables, whose inserts look for no earlier row.
 func RowSecurityInsertPassSQL() (string, error) {
-	sql, err := insertPassSQL(beforeAgreements(contentNewestRegistry()))
+	sql, err := insertPassSQL(contentBeforeDirectPosts())
 	return triggersAtOnce(insertPassHead + sql), err
 }
 
 // RowSecurityInsertPassDownSQL puts back the propagations that stood before.
 func RowSecurityInsertPassDownSQL() (string, error) {
-	classes := beforeAgreements(contentFinalRegistry())
+	classes := contentFinalRegistry()
 	sql, err := insertPassSQL(classes)
 	return insertPassDownHead + classes.readsStopped("500ms", insertPassTables,
 		"drop trigger "+insertPassTrigger+" on public.messages;\n"+sql), err

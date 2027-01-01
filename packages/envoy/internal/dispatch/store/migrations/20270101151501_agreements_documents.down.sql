@@ -64,7 +64,7 @@ end if;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'comments' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
-  perform 1 from public.comments t, (select (new).*) p where p.id = t.artifact_id order by t.id for update of t;
+  perform 1 from public.comments t, (select (new).*) p where p.id = t.artifact_id order by t.created_at, t.id for update of t;
 end if;
 update public.comments t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
 get diagnostics passed = row_count;
@@ -74,7 +74,7 @@ end if;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'comments' = any(started)) then
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id or new.project_key is distinct from old.project_key or new.session_id is distinct from old.session_id or new.ref_key is distinct from old.ref_key) then
-  perform 1 from public.comments t, (select (old).*) p where p.id = t.artifact_id order by t.id for update of t;
+  perform 1 from public.comments t, (select (old).*) p where p.id = t.artifact_id order by t.created_at, t.id for update of t;
 end if;
 update public.comments t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
 get diagnostics passed = row_count;

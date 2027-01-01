@@ -181,6 +181,17 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("messages", "the message that it answers", columnValues{"body": "words", "in_reply_to": unstoredID, "target": "session:sa"}, "messages")
 	excused(add("messages", "the message that it quotes", columnValues{"body": "words", "in_reply_to": unstoredID, "replies_to_quote": "words", "target": "session:sa"}, "messages"), heldByKey)
 	add("messages", "the question that it rewrites", columnValues{"author": columnValues{"kind": "system", "id": "dispatch-reviewer"}, "body": "Ask " + unstoredID + " again, so that", "target": "session:sa"}, "asks")
+	for name, values := range map[string]columnValues{
+		"the agent of its conversation":              {"direct_session_id": unstoredAgent},
+		"its writer, to a known agent":               {"author": agentOf(unstoredAgent), "direct_session_id": "sa"},
+		"the agent that a person acts through":       {"author": personThroughAgent(), "direct_session_id": "sa"},
+		"the conversation of a known agent's answer": {"author": agentOf("sa"), "direct_session_id": unstoredAgent},
+	} {
+		add("comments", name, with(columnValues{"body": "words"}, values), "agent_sessions")
+	}
+	add("comments", "the post that it answers", columnValues{"body": "words", "answers": unstoredID, "direct_session_id": "sa"}, "comments")
+	excused(add("comments", "the post that it quotes", columnValues{"body": "words", "answers": unstoredID, "replies_to_quote": "words", "direct_session_id": "sa"}, "comments"), heldByKey)
+	add("comments", "the question that it rewrites", columnValues{"author": columnValues{"kind": "system", "id": "dispatch-reviewer"}, "body": "Ask " + unstoredID + " again, so that", "direct_session_id": "sa"}, "asks")
 	for table, values := range map[string]columnValues{
 		"message_deliveries": {"message_id": unstoredRowID(31), "attempt": 3},
 		"comment_deliveries": {"comment_id": unstoredRowID(11), "target": "session:sa", "attempt": 3},
@@ -190,6 +201,8 @@ func unstoredSources(tables []string) []unstoredSource {
 	recipient := columnValues{"id": unstoredID, "issue_key": "KXB-1", "body": "late", "broadcast_id": unstoredRowID(77)}
 	broadcast := add("broadcasts", "its messages", columnValues{"id": unstoredRowID(77), "body": "words"}, "messages")
 	broadcast.source.values, broadcast.follows = recipient, true
+	postedCopy := add("broadcasts", "its comments", columnValues{"id": unstoredRowID(78), "body": "words"}, "comments")
+	postedCopy.source.values, postedCopy.follows = columnValues{"id": unstoredID, "direct_session_id": "sb", "body": "late", "broadcast_id": unstoredRowID(78)}, true
 	add("broadcasts", "its writer", columnValues{"body": "words", "author": agentOf(unstoredAgent)}, "agent_sessions")
 
 	file := columnValues{"slug": "file", "name": "words", "kind": "file"}

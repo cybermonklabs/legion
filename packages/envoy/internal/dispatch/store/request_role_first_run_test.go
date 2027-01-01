@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -55,9 +54,8 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role, a function or a policy that one of them makes, or the table
-// agreements, which takes the place of their policies on answer_agreements. It stands on none that drops a table either,
-// because one of them can name it.
+// to lastOfOpenRole, and on no later one that names the role, or a function or a policy that one of them makes, or that drops a
+// table, because one of them can name it, or that changes what they made, as those of the direct posts and of the agreements do.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -69,10 +67,15 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		admin := adminDatabaseURL(t)
 		template := migratedTemplates.template(t, admin, migrationBefore(t, openRoleMigration))
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
-		ofOpenRole := regexp.MustCompile(OpenRole + `|public\.dispatch_session_recorded\(|alter policy dispatch_search_|\bagreements\b|\ndrop table `)
 		var others []int
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > lastOfOpenRole && !ofOpenRole.MatchString(migration.SQL) {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "alter policy dispatch_search_", "\ndrop table "}, func(made string) bool {
+				return strings.Contains(migration.SQL, made)
+			})
+			rests = rests || slices.ContainsFunc([]string{"_direct_post_", "_direct_posts_fill", "_agreements"}, func(named string) bool {
+				return strings.Contains(migration.Name, named)
+			})
+			if migration.Version > lastOfOpenRole && !rests {
 				others = append(others, migration.Version)
 			}
 		}

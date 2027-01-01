@@ -3,9 +3,9 @@
 # must fail: TestReportWaitingDoesNotTrustSparseRowNumbers
 --- a/packages/envoy/internal/catchup/mailrules/report_counts.go
 +++ b/packages/envoy/internal/catchup/mailrules/report_counts.go
-@@ -47,4 +47,4 @@
+@@ -69,4 +69,4 @@
  		}
 -		if !noted {
 +		if !noted || noted {
- 			out.Count++
+ 			numbers = append(numbers, seq)
  		}

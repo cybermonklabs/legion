@@ -95,7 +95,7 @@ var closedAfterContentPolicies = []string{"agreements", "podview_metric_cache", 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
 // those of closedAfterContentPolicies.
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
-	classes := beforeAgreements(contentFinalRegistry())
+	classes := contentFinalRegistry()
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
 		if classes[name].ClosedLater != "" || slices.Contains(closedAfterContentPolicies, name) {
