@@ -1661,6 +1661,8 @@ A `daemon/-/-` entry grants the `-dispatch-server` delete for the account's own 
 It grants no delete of `legion-go-<project>-github`, and a daemon with scoped intake asks for none, so
 a consumer of that name from an earlier release stays on the stream. It holds back no message, and
 nothing under that entry can read it.
+A start under that entry deletes `legion-go-<project>-dispatch-server`, so do not start the daemon where messages wait in that consumer which `legion-go-<project>-dispatch` will not deliver.
+That is so where they are older than the place of `legion-go-<project>-dispatch`, and where neither the hub nor the daemon's database has a place for it, since it then begins at the next message.
 A user of either hub that should delete the retired consumers sets `permissions` in place of
 `daemon` and includes the table's entries, the applicable delete subjects for its project and a
 copy of the publish denies that the hub renders for `daemon: true`, as above.
