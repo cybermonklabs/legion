@@ -375,6 +375,12 @@ func runtimeLand(t *testing.T) {
 			runtimeLandOpenGatesOnly(t)
 		})
 	}
+	if runtimeSelect(t, "land", "next-group") {
+		t.Run("next-group", func(t *testing.T) {
+			t.Parallel()
+			runtimeLandNextGroup(t)
+		})
+	}
 }
 
 func runtimeLandTestedHeads(t *testing.T) {
@@ -448,6 +454,56 @@ func runtimeLandOpenGatesOnly(t *testing.T) {
 		map[string]any{"landed": landed, "merge_requests_for_2": asked})
 }
 
+// runtimeLandNextGroup lands one group and then the next. #2 waits behind a closed design gate
+// while #1 lands, and its gate opens after that. The stand-in GitHub made #2's test merge commit on
+// the main that #1's merge replaced, and keeps it there (testMerge), so #2 lands only where the
+// merge bot takes a pull request into a group without a new test merge commit from GitHub.
+func runtimeLandNextGroup(t *testing.T) {
+	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "next-group", BuildService: true, Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
+	h.releaseStaging("both heads to be judged", func(g mergebot.Group) bool { return runtimeGroupDecided(g, 2) })
+	first := h.acceptBuildPassForLanding()
+	landed := h.awaitLanded(first)
+	main := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
+	h.assert("first-group-lands-without-the-gated-member", "c-next-group", nil,
+		len(first.Members) == 1 && len(landed) == 1 && landed[0].Number == 1 && main == landed[0].Commit,
+		map[string]any{"members": first.Members, "landed": landed, "main": main})
+	h.mu.Lock()
+	shown := h.testMerge(2)
+	h.mu.Unlock()
+	want := first.BaseSHA
+	if *mergeBotRuntimeFreshTestMerges {
+		want = main
+	}
+	h.assert("gated-member-test-merge-base", "c-next-group", nil, shown.base == want,
+		map[string]any{"test_merge_base": shown.base, "want": want, "main": main, "fresh_test_merges": *mergeBotRuntimeFreshTestMerges})
+	if _, err := h.database.Pool.Exec(t.Context(), `update design_gate_publications set open=true, open_present=true, published_at=now() where issue='ACME-2'`); err != nil {
+		t.Fatal(err)
+	}
+	limit := 2 * time.Minute
+	until := time.Now().Add(limit)
+	testwait.Until(t, "a later group to stage #2", func() (withOutput[string], bool) {
+		rows := h.stagings()
+		found := slices.ContainsFunc(rows, func(s mergebot.Staging) bool {
+			return s.ID != first.ID && slices.ContainsFunc(s.Members, func(m mergebot.Member) bool { return m.Number == 2 })
+		})
+		if !found && time.Now().After(until) {
+			h.mu.Lock()
+			shown := h.testMerge(2)
+			h.mu.Unlock()
+			h.assert("next-group-stages-the-gated-member", "c-next-group", nil, false,
+				map[string]any{"limit": limit.String(), "test_merge_base": shown.base, "main": main, "stagings": rows})
+		}
+		return readWith(fmt.Sprintf("stagings %+v", rows), h.process.Output), found
+	})
+	h.expect("next-group-stages-the-gated-member", "c-next-group", nil, true, "a later staging holds #2")
+	second := h.acceptBuildPassForLanding()
+	next := h.awaitLanded(second)
+	head := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/main")
+	h.assert("next-group-lands-the-gated-member", "c-next-group", nil,
+		len(next) == 1 && next[0].Number == 2 && head == next[0].Commit,
+		map[string]any{"landed": next, "main": head})
+}
+
 func runtimeGroupDecided(g mergebot.Group, heads int) bool {
 	decided := len(g.Members)+len(g.LeftOut) == heads
 	for _, left := range g.LeftOut {
@@ -462,13 +518,18 @@ type runtimeLanded struct {
 	Journal      int64
 }
 
+// awaitLanded waits until each member of staging is merged and confirmed and the landing ended.
+// The reads use the test's own context, so the status in the deadline failure is what the
+// database held when the limit passed (reads on a context that expired with the limit failed
+// and named no landed member, even where GitHub had merged one, as in live run
+// 20270101T044405Z-a012b044ae03-3eae).
 func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded {
 	h.t.Helper()
 	ctx := testwait.ReadingContext(h.t)
 	var landed []runtimeLanded
 	var complete bool
 	var status string
-	testwait.Holds(testwait.Bounded(h.t, time.Minute, testwait.Margin()), testwait.Poll, func() bool {
+	testwait.Holds(testwait.Bounded(h.t, h.bound(time.Minute), testwait.Margin()), testwait.Poll, func() bool {
 		landed = nil
 		h.mu.Lock()
 		pulls := slices.Clone(h.pulls)

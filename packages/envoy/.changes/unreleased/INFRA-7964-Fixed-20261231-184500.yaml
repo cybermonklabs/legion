@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A batch of GitHub reads that fails no longer stops the batches after it, in the readiness repair and in its sweep. After a conflict result that GitHub left open for a long time, a read that fails is repeated after a minute, not an hour.
+time: 2026-12-31T18:45:00Z
+custom:
+  Issue: INFRA-7964

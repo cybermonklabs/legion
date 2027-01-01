@@ -1,0 +1,40 @@
+# The merge bot's tester on cybermonklabs/merge-queue-spike (INFRA-7964 takeover rehearsals).
+#
+# Dispatch's GitHub tester reads this file by its name, ci.yaml, in the one-job layout: one job
+# named ci (contracts.CIJob) whose step "Build and test" (runner.BazelBuildStep) runs bazel test.
+# A staging push (automation/merge-bot/<staging>/<n>) runs it with the merged-range stamps, a pull
+# request with the pull-request stamps; a failed run keeps bazel's event stream as the artifact
+# bazel-bep, which Dispatch reads to name the failed test and the member whose files it holds.
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ["automation/merge-bot/**"]
+permissions:
+  contents: read
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and test
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: tests/ci.sh
+      - name: Keep the event stream
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bazel-bep
+          path: bep.json
+          if-no-files-found: ignore
+          retention-days: 14

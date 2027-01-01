@@ -50,12 +50,22 @@ const runtimeBuildsEnv = "DISPATCH_MERGE_BOT_RUNTIME_BUILDS"
 
 var mergeBotRuntimeControl = flag.String("control", os.Getenv("LEGION_MERGE_BOT_RUNTIME_CONTROL"), "plant one merge-bot runtime fault (see assertions.json)")
 
-const runtimeOwner = "cybermonklabs"
-const runtimeName = "legion"
-const runtimeRepo = runtimeOwner + "/" + runtimeName
-const runtimeRepoPath = "/repos/" + runtimeRepo
+// mergeBotRuntimeFreshTestMerges makes the stand-in GitHub make a new test merge commit at each read,
+// as GitHub did before 2026-02-19 (testMerge). It is the control that shows which waits of a run the
+// stale test merge commits cause.
+var mergeBotRuntimeFreshTestMerges = flag.Bool("fresh-test-merges", false, "make the stand-in GitHub's test merge commit new at each read, as before 2026-02-19")
 
-const runtimeRepoID = 1
+// The repository the runtime's Dispatch serves. They are variables so that the live mode
+// (merge_bot_rehearsal_live_test.go) can name the scratch repository it runs against; the
+// stand-in keeps these values.
+var (
+	runtimeOwner    = "cybermonklabs"
+	runtimeName     = "legion"
+	runtimeRepo     = runtimeOwner + "/" + runtimeName
+	runtimeRepoPath = "/repos/" + runtimeRepo
+	runtimeRepoID   = 1
+)
+
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 const runtimeResultSession = "merge-bot-runtime"
 
@@ -89,6 +99,12 @@ type runtimePull struct {
 	Merged        bool
 	MergeCommit   string
 	MergedAt      time.Time
+
+	// What the stand-in GitHub keeps of an open pull request's base (testMerge): the base it recorded
+	// at the first read or the last head change, and the base, head and time of its test merge commit.
+	RecordedBase                 string
+	TestMergeBase, TestMergeHead string
+	TestMergeAt                  time.Time
 }
 
 func runtimePullFile(number int) string {
@@ -156,6 +172,19 @@ type runtimeScenario struct {
 	Overflowed                []int
 	NoRecordRow               []int
 	CompletedReadAgo          time.Duration
+	// GitHub, when set, answers each GitHub request in place of the stand-in. It gets the
+	// request, its body and next, which gives the stand-in's own answer, and it returns the
+	// status and body that Dispatch receives. The rehearsals plant GitHub's faults here (an
+	// UNKNOWN mergeable, a 405, a lost reply). It runs outside the harness's lock; next takes it.
+	GitHub func(h *mergeBotRuntime, r *http.Request, body []byte, next func() (int, []byte)) (int, []byte)
+	// SquashTree, when set, gives the tree of the stand-in's squash of p in place of the clean
+	// merge's tree, so GitHub's own squash commit, its reply and its events hold that tree. It runs
+	// under the harness's lock. Rehearsal 1a's tree-drift fault plants here.
+	SquashTree func(h *mergeBotRuntime, p runtimePull, tree string) (string, error)
+	// StackRoute names the repository in DISPATCH_MERGE_BOT_STACKS, as a repository whose stack
+	// route is proven, so that land mode groups a stack's unit (Stacked) in place of leaving each
+	// layer out. The spec rehearsal 1b's stack case sets it.
+	StackRoute bool
 }
 type mergeBotRuntime struct {
 	t                                                                *testing.T
@@ -188,7 +217,14 @@ type mergeBotRuntime struct {
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
 	assertions                                                       []runtimeAssertion
-	stagingArtifactRead                                              bool
+	// live, when set, runs the scenario against a real repository (merge_bot_rehearsal_live_test.go).
+	live *runtimeLive
+	// served is the repository the stand-in's answers read when it differs from bare: in the
+	// live mode's dry run the stand-in is the upstream and bare is the harness's mirror.
+	served string
+	// accepted holds the stagings acceptBuildPassForLanding accepted, so a later call takes the next.
+	accepted            []uuid.UUID
+	stagingArtifactRead bool
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -275,6 +311,7 @@ func runtimeZipEntries(entries ...runtimeZipEntry) []byte {
 func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *mergeBotRuntime {
 	t.Helper()
 	h := &mergeBotRuntime{t: t, mode: mode, scenario: scenario, runs: map[int64]runtimeRun{}, pushed: map[string]string{}, nextCheck: 5000, ready: make(chan struct{})}
+	h.live = runtimeLiveFor(t)
 	pulls := scenario.Pulls
 	if pulls == 0 {
 		pulls = 3
@@ -332,30 +369,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if err := os.Symlink(h.origin.Repository(), h.bare); err != nil {
 		t.Fatal(err)
 	}
-	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
-	for number := 1; number <= pulls; number++ {
-		file := h.pullFile(number)
-		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
-	}
-	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
-	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
-	for i := range pulls {
-		file := h.pullFile(i + 1)
-		parent, baseRef := h.base, "main"
-		if scenario.Stacked && i == 1 {
-			parent, baseRef = h.pulls[0].Head, h.headRef(1)
-		}
-		var head string
-		if other := scenario.SharedHead[i+1]; other > 0 {
-			head = h.pulls[other-1].Head
-			file = h.pullFile(other)
-		} else {
-			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
-		}
-		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
-		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1,
-			PullNumber: i + 1, BaseRef: baseRef, BaseSHA: parent}
-		h.runs[run.ID] = run
+	if h.live != nil {
+		h.live.start(h, h.bare, pulls)
+	} else {
+		h.standInPulls(pulls)
 	}
 	h.database = storetest.Open(t)
 	requireProductionPools(t, serverPoolBudget(t, h.database.Pool.Config().ConnString()),
@@ -418,7 +435,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		worker = cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
 	}
 	cmd := exec.Command(worker)
-	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
+	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.workerOrigin(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	h.worker = cmdtest.Start(t, "real conflict worker", cmd)
 	var address string
@@ -537,6 +554,36 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	return h
 }
 
+// standInPulls writes the stand-in's base commit on main and the scenario's members.
+func (h *mergeBotRuntime) standInPulls(pulls int) {
+	t, scenario := h.t, h.scenario
+	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
+	for number := 1; number <= pulls; number++ {
+		file := h.pullFile(number)
+		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
+	}
+	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
+	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
+	for i := range pulls {
+		file := h.pullFile(i + 1)
+		parent, baseRef := h.base, "main"
+		if scenario.Stacked && i == 1 {
+			parent, baseRef = h.pulls[0].Head, h.headRef(1)
+		}
+		var head string
+		if other := scenario.SharedHead[i+1]; other > 0 {
+			head = h.pulls[other-1].Head
+			file = h.pullFile(other)
+		} else {
+			head = h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
+		}
+		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
+		run := runtimeRun{ID: int64(100 + i), SHA: head, Branch: h.headRef(i + 1), Event: "pull_request", Title: "pull request CI", Status: "completed", Conclusion: "success", Attempt: 1,
+			PullNumber: i + 1, BaseRef: baseRef, BaseSHA: parent}
+		h.runs[run.ID] = run
+	}
+}
+
 func (h *mergeBotRuntime) releaseStaging(name string, ready func(mergebot.Group) bool) mergebot.Group {
 	h.t.Helper()
 	st := mergebotstore.New(h.database.Pool)
@@ -558,8 +605,12 @@ func (h *mergeBotRuntime) releaseWholeGroup() {
 }
 
 func (h *mergeBotRuntime) pullFile(number int) string {
+	number = h.member(number)
 	if other, held := h.scenario.SameFile[number]; held {
 		number = other
+	}
+	if h.live != nil {
+		return h.live.file(number)
 	}
 	if h.scenario.OneCIJob && number == 1 {
 		return "tools/tagged-tests/probe.go"
@@ -601,18 +652,34 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	h.t.Helper()
 	var s mergebot.Staging
-	testwait.Eventually(h.t, "the build-service staging to send its push", func() bool {
+	const what = "the build-service staging to send its push"
+	sent := func() bool {
 		for _, row := range h.stagings() {
-			if row.Tester == mergebot.TesterBuild && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
+			if row.Tester == mergebot.TesterBuild && !slices.Contains(h.accepted, row.ID) && row.SHA != "" && len(row.Pushes) == 1 && !row.Pushes[0].SentAt.IsZero() {
 				s = row
 				return true
 			}
 		}
 		return false
-	})
+	}
+	if h.onGitHub() {
+		// On GitHub the staging waits for the pull requests' own ci and the window's reads of GitHub.
+		limit := h.bound(time.Minute)
+		until := time.Now().Add(limit)
+		testwait.Until(h.t, what, func() (withOutput[string], bool) {
+			found := sent()
+			if !found && time.Now().After(until) {
+				h.t.Fatalf("%s: not within %s on GitHub: stagings %+v", what, limit, h.stagings())
+			}
+			return readWith(fmt.Sprintf("stagings %+v", h.stagings()), h.process.Output), found
+		})
+	} else {
+		testwait.Eventually(h.t, what, sent)
+	}
 	if s.Repo != runtimeRepo || s.StartedMode != mergebot.ModeLand || !s.EndedAt.IsZero() || s.Pushes[0].Run != 0 {
 		h.t.Fatalf("want an in-flight build-service staging in land mode: %+v", s)
 	}
+	h.accepted = append(h.accepted, s.ID)
 	const target = "//pkg:x_test"
 	push := s.Pushes[0].N
 	members := make([]mergebot.BuildReportMember, 0, len(s.Members))
@@ -650,6 +717,11 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 		}
 		return evidence != nil
 	})
+	if h.live != nil {
+		if err := h.live.sync(h); err != nil {
+			h.t.Fatalf("fetch the staging push into the mirror: %v", err)
+		}
+	}
 	return s
 }
 
@@ -675,6 +747,9 @@ func (h *mergeBotRuntime) startServer() {
 		env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = mergebot.TesterBuild
 		env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = buildTesterFile(h.t)
 		env["DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"] = uuid.NewString()
+	}
+	if h.scenario.StackRoute {
+		env["DISPATCH_MERGE_BOT_STACKS"] = runtimeRepo
 	}
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"
@@ -721,9 +796,13 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 }
 
 func (h *mergeBotRuntime) headRef(number int) string {
+	number = h.member(number)
 	if h.scenario.LegionBranches[number] {
 		issue, _ := h.issueOf(number)
 		return fmt.Sprintf("legion/ACME-%d", issue)
+	}
+	if h.live != nil {
+		return h.live.branch(number)
 	}
 	return fmt.Sprintf("feature-%d", number)
 }
@@ -753,6 +832,7 @@ func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 }
 
 func (h *mergeBotRuntime) issueOf(number int) (issue int, named bool) {
+	number = h.member(number)
 	if issue, named := h.scenario.Issues[number]; named {
 		return issue, true
 	}

@@ -4,4 +4,6 @@ ignore_directories([
     ".worktrees",
     "**/node_modules",
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
+    # The scratch repository's own workspace (scripts/e2e/merge-bot-rehearsals/spike-setup.sh).
+    "scripts/e2e/merge-bot-rehearsals/spike",
 ])
