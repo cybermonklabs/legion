@@ -900,6 +900,7 @@ Triggers keep the two tables equal, and never the program, so the new build has 
 Every write takes the row in old first and the row in new after it, so two builds cannot wait for each other.
 
 **In the first release, the new build reads and writes new alone.**
+New has each foreign key that old has, with the same action on a delete.
 Its migration takes these steps in one transaction and in this order:
 
 1. Lock both tables in `share row exclusive` mode with `nowait`.
@@ -960,16 +961,17 @@ Two rules come from the project keys of the rows, which Dispatch itself changes 
 
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
-The migration compares the tables for the last time and moves each foreign key from old to new.
-Then it replaces the function with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
+Before it, point each function of the database that writes old to new: the migration makes old refuse that write too, and with it the act that called the function.
+The migration compares the tables for the last time, moves each foreign key that names old to new, and drops each foreign key that old itself has.
+The delete of a parent row still reaches new through the foreign keys that new has since the first release; on old it would be a write, and be refused.
+Then the migration replaces the function of step 6 with one that always answers yes, and the triggers with one that refuses every insert, every update of a value and every delete on old:
 
 ```sql
 create trigger <name> before insert or update of <value columns> or delete on old
-  for each statement when (pg_trigger_depth() = 0) execute function <refuse>();
+  for each statement execute function <refuse>();
 ```
 
 It runs for each statement, because a trigger for each row does not run where old has no such row, and the write would be lost in silence.
-Its condition lets a delete through that follows a foreign key when a parent row goes, so new has the same foreign keys with `on delete cascade` as old.
 From then on old falls behind, so the build of the first release must not ask it any more, and a process of an older build that still runs gets an error instead of losing its write.
 The program does not touch old any more.
 It still locks the row in new before it reads a value from it, because the build of the first release runs beside it.
