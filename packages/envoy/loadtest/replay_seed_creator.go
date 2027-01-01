@@ -1,6 +1,13 @@
 package main
 
-import "fmt"
+import (
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"strings"
+)
 
 const replaySeedSchema = 114
 const replaySeedDumpSHA256 = "9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0"
@@ -60,4 +67,66 @@ func runReplayCreatorSQL(args []string) error {
 	}
 	fmt.Print(statement)
 	return nil
+}
+
+//go:embed replay-*.json
+var replaySeedManifests embed.FS
+
+func refuseUnnamedSeed(named fs.FS, m *seedManifest) error {
+	files, err := fs.Glob(named, "replay-*.json")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		raw, err := fs.ReadFile(named, file)
+		if err != nil {
+			return err
+		}
+		var ours seedManifest
+		if err := json.Unmarshal(raw, &ours); err != nil {
+			return fmt.Errorf("the repository's %s is not a replay manifest: %w", file, err)
+		}
+		if ours.Seed == nil || ours.Seed.DumpSHA256 != m.Seed.DumpSHA256 {
+			continue
+		}
+		for _, fact := range []struct{ name, given, want string }{
+			{"creator_event_prepared", seedFact(m.Seed.CreatorEventPrepared), seedFact(ours.Seed.CreatorEventPrepared)},
+			{"unindexed_documents", seedFact(m.Seed.UnindexedDocuments), seedFact(ours.Seed.UnindexedDocuments)},
+		} {
+			if fact.given != fact.want {
+				return fmt.Errorf("the manifest's seed.%s is %s, and the repository's %s, which names the same seed, says %s", fact.name, fact.given, file, fact.want)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("no replay manifest of the repository (%s) names the seed dump sha256 %q", strings.Join(files, ", "), m.Seed.DumpSHA256)
+}
+
+func seedFact[T any](v *T) string {
+	if v == nil {
+		return "absent"
+	}
+	return fmt.Sprint(*v)
+}
+
+func runReplaySeedNamed(args []string) error {
+	fs := newCommandFlagSet("replay-seed-named", "-manifest <file>",
+		"Refuses a replay manifest whose seed.dump_sha256 stands in none of the repository's replay manifests\n"+
+			"(replay-*.json beside loadgen's source, which the binary carries), or whose seed.creator_event_prepared\n"+
+			"or seed.unindexed_documents is not what the repository's manifest of that seed says.")
+	path := fs.String("manifest", "", "the replay manifest whose seed is asked about")
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *path == "" {
+		return errors.New("-manifest is required")
+	}
+	m, _, err := readSeedManifest(*path)
+	if err != nil {
+		return err
+	}
+	return refuseUnnamedSeed(replaySeedManifests, m)
 }

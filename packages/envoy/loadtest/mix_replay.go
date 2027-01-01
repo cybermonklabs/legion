@@ -324,7 +324,9 @@ type mixSetup struct {
 	pin              int
 	credentials      mixCredentials
 	edits            *mixEditWalks
-	callers          *mixCallers
+	// unsent says that the drawn requests are only counted, so the copy gets no record of the items that they would make.
+	unsent  bool
+	callers *mixCallers
 }
 
 func (s *mixSetup) mode() string {

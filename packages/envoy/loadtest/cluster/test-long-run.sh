@@ -476,7 +476,7 @@ history_swap() {
   SWAP_FAIL_LINE="time=2026-12-22T10:30:00Z level=ERROR msg=\"dispatch: building a search index failed\" error=$(printf '%0120000d' 0)"
   SWAP_WHY="the build's first failure line: $SWAP_FAIL_LINE"
   swap_post
-  jq -e '(.servers | length) == 450 and .build_failure.at == "2026-12-22T10:30:00Z" and (.build_failure.line | length) > 120000 and (.why | length) > 120000' "$history_step/$SWAP_FILE" &&
+  jq -e '(.servers | length) == 450 and .build_failure.at == "2026-12-22T10:30:00Z" and .build_failure.line == "2026-12-22T10:30:00Z" and (.why | length) > 120000' "$history_step/$SWAP_FILE" &&
     jq -e 'length == 1 and .[0].name == "swap_index" and (.[0].pods | length) == 450' "$history_step/$KEPT_PERIODS_FILE"
 }
 
@@ -540,6 +540,23 @@ history_registry() {
   jq -e '.session_list.sessions.added_registry_live' "$STATE"
 }
 
+<<<<<<< 2255ab3e063f4e52e1e5fe4d3205d8282a887d6b
+=======
+history_phase() {
+  local stub
+  for stub in replay_phase_count stub_legion_publishing scale_to prewindow_rooms_start endpoints prewindow_probe_start runner_start prewindow_probe_ended prewindow_rooms_end prewindow_probe_finish; do eval "$stub() { :; }"; done
+  dispatch_replicas() { echo "$DISPATCH_WORKER 1"; }
+  runner_wait() { echo 0; }
+  prewindow_probe_records() { echo '[]'; }
+  replay_phase_stop_pods() { jq -c '{cutoff: "2026-12-22T10:00:00Z", rooms_stopped_at: "2026-12-22T10:00:01Z", pods: .}' "$RUN_DIR/pods.json"; }
+  echo '{}' >"$RUN_DIR/mix.json"
+  OPT=([mix]=$RUN_DIR/mix.json [background-multiple]=10 [phase-duration]=1m [embed-pending]=2000) PHASE_EMBED_FLOOR=1000 PREWINDOW_EXIT="" REPLAY_CREDENTIAL_FLAGS=()
+  replay_prewindow shape mix.json peak
+  jq -e --arg sha "$(sha256_of "$RUN_DIR/mix.json")" '(.pods | length) == 450 and .cutoff == "2026-12-22T10:00:00Z" and .multiple == 10 and .receipt_probes == [] and
+    .mix == {file: "mix.json", sha256: $sha}' "$history_step/$PREWINDOW_FILE"
+}
+
+>>>>>>> bf5e0d176363820ee613fc79021a23c7820eb3ff
 history_lost_pods() {
   local out
   SWAP_PODS_SEEN='' SWAP_MODE=swap SWAP_ENDED=built

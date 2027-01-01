@@ -9,9 +9,10 @@ import (
 
 // TestEachStandInTheRunStartedHasAGatedLine: each key of stand-ins.json has a gated line of its own,
 // which passes on the answers of a stand-in alive at the window's start and end with no refusal, no
-// abandoned call and no failed publish, and is unmeasured, saying why, where the step read nothing
-// it served, it was not alive, it refused, a caller left before its answer or a publish failed; a
-// caller that left the front of the real listener waited for that listener, so the line counts it;
+// abandoned call and at least 95% of its publishes taken, and is unmeasured, saying why, where the
+// step read nothing it served, it was not alive, it refused, a caller left before its answer or
+// more of its publishes failed; a caller that left the front of the real listener waited for that
+// listener, so the line counts it;
 // where its sample is of a day other than the mix's, the UTC date where the mix's day runs 04:00Z to
 // 04:00Z among them. A stand-in that served nothing is unmeasured, even in a low-rate window:
 // no answered call measured its replacement service. An unmeasured stand-in's line is named by
@@ -50,6 +51,8 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 		{"a refusal in front of the real listener", fronting(&standInServed{Alive: true, Answered: 9, Refused: 1, Abandoned: 2}), measureUnmeasured, "1 requests it refused, beside"},
 		{"a front that only lost its callers", fronting(&standInServed{Alive: true, Abandoned: 2}), measureUnmeasured, "served nothing"},
 		{"a failed publish", sampleOf(1440, &standInServed{Alive: true, Answered: 9, FailedPublishes: 3}), measureUnmeasured, "3 messages it failed to publish"},
+		{"under 95% of its publishes taken", sampleOf(1440, &standInServed{Alive: true, Answered: 9, FailedPublishes: 6, Published: 94}), measureUnmeasured, "6 messages it failed to publish"},
+		{"95% of its publishes taken", sampleOf(1440, &standInServed{Alive: true, Answered: 9, FailedPublishes: 5, Published: 95}), measurePass, "95 of the 100 messages"},
 		{"nothing served in a busy day", sampleOf(1440, alive(0)), measureUnmeasured, "served nothing"},
 		{"nothing served in a quiet day", sampleOf(72, alive(0)), measureUnmeasured, "served nothing"},
 		{"nothing served at the fallback", &standIn{AnswerTime: standInFallback, Latency: "1s", Why: "no record", Served: alive(0)}, measureUnmeasured, "served nothing"},
@@ -67,6 +70,19 @@ func TestEachStandInTheRunStartedHasAGatedLine(t *testing.T) {
 		}
 		if _, named := reportExit(ms); slices.Contains(named, id) != (c.want == measureUnmeasured) {
 			t.Errorf("%s: the judge's exit names %v, want %s named only where it is unmeasured", c.name, named, id)
+		}
+	}
+
+	for _, key := range []string{stubChatKey, stubGatewayKey} {
+		id := "standin." + key + ".served"
+		for name, c := range map[string]struct {
+			served *standInServed
+			gated  bool
+		}{"no call": {alive(0), false}, "a refused call": {&standInServed{Alive: true, Refused: 1}, true}, "not alive": {&standInServed{}, true}} {
+			ms := runJudgeMeasures(judgeInput{StandIns: &stepStandIns{key: sampleOf(1440, c.served)}, MixDay: mixDay})
+			if m := measureByID(t, ms, id); m.State != measureUnmeasured || m.Gated != c.gated || m.Reason == "" {
+				t.Errorf("%s with %s is %+v, want it unmeasured with a reason, gated %t: a day may hold no question for it", id, name, m, c.gated)
+			}
 		}
 	}
 
@@ -159,5 +175,45 @@ func TestTheStandInsSectionSaysASampleOfStubChatPredatesMainsModelChange(t *test
 	renderStandInsMarkdown(&b, &stepStandIns{"chat": sampleOf("2026-12-21")}, nil)
 	if strings.Contains(b.String(), stubChatModelChange) {
 		t.Errorf("a sample of stub-chat after %s is named beside it:\n%s", stubChatModelChange, b.String())
+	}
+}
+
+// TestAFallbackAsLongAsTheLimitFailsNoRun: where a stand-in answers at a stated fallback that is at a
+// line's limit or over it, and answered more of the line's requests than the limit lets pass, the
+// line's failure is reported and not gated, saying so. It stays gated where the fallback is under
+// the limit, where a sample times the answers, where the stand-in answered too few of the line's
+// requests to make it fail or may have answered another line's, and where the line passes.
+func TestAFallbackAsLongAsTheLimitFailsNoRun(t *testing.T) {
+	t.Parallel()
+	const upload, uploads = "POST /api/v1/issues/{key}/artifacts", 100
+	fallback := func(latency string, answered int64) *standIn {
+		return &standIn{AnswerTime: standInFallback, Latency: latency, Why: "no sample", Served: &standInServed{Alive: true, Answered: answered}}
+	}
+	sample := &standIn{AnswerTime: standInSample, Day: "2026-11-30", Source: "the access log", Answers: 1440, P50Seconds: 0.5, P95Seconds: 1, Served: &standInServed{Alive: true, Answered: uploads}}
+	for _, c := range []struct {
+		name   string
+		in     *standIn
+		took   float64
+		others int
+		state  measureState
+		gated  bool
+	}{
+		{"a fallback over the limit", fallback("1s", uploads), 1.1, 0, measureFail, false},
+		{"a fallback under the limit", fallback("100ms", uploads), 1.1, 0, measureFail, true},
+		{"a sample", sample, 1.1, 0, measureFail, true},
+		{"too few of the line's requests answered", fallback("1s", 4), 1.1, 0, measureFail, true},
+		{"answers another line's requests may have had", fallback("1s", uploads), 1.1, uploads, measureFail, true},
+		{"a line that passes", fallback("1s", uploads), 0.1, 0, measurePass, true},
+	} {
+		delta := map[string]float64{}
+		httpObs(delta, "POST", "/api/v1/issues/{key}/artifacts", "2xx", slices.Repeat([]float64{c.took}, uploads)...)
+		httpObs(delta, "GET", "/api/v1/artifacts/{id}/versions/{number}", "2xx", slices.Repeat([]float64{0.1}, c.others)...)
+		ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{{familyDocuments, kindWrite}},
+			RouteDaily: map[string]int64{upload: 5000}, StandIns: &stepStandIns{stubFileStoreKey: c.in}})
+		for _, id := range []string{"route." + upload + ".p95", "family.documents.write.p95"} {
+			if m := measureByID(t, ms, id); m.State != c.state || m.Gated != c.gated || strings.Contains(m.Reason, standInFallbackFails) == c.gated {
+				t.Errorf("%s: %s is %+v, want %s, gated %t", c.name, id, m, c.state, c.gated)
+			}
+		}
 	}
 }

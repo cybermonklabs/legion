@@ -207,6 +207,9 @@ func openServedDatabase(t *testing.T) *store.Store {
 	if _, err := texttreefill.FinishRows(t.Context(), db.Pool); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Pool.Exec(t.Context(), "update anchor_artifact_spelling_fill set done = true"); err != nil {
+		t.Fatalf("end the anchors' spelling fill, as a server's boot does where no anchor needs it: %v", err)
+	}
 	for seeded := false; !seeded; {
 		batch, err := refs.SeedOneSourceBatch(t.Context(), db.Pool, 1000, text.Origins{}, clock.Real())
 		if err != nil {

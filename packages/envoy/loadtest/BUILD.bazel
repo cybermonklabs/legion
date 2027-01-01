@@ -332,6 +332,7 @@ go_library(
         "campaign.go",
         "campaign_connection_memory.go",
         "campaign_first.go",
+        "campaign_handover.go",
         "campaign_job_files.go",
         "campaign_loads.go",
         "campaign_neighbour_hours.go",
@@ -533,6 +534,7 @@ go_library(
         "mix_request.go",
         "mix_routes.go",
         "mix_schedule.go",
+        "mix_target_check.go",
         "mix_target_pool.go",
         "mix_targets.go",
         "mix_topup.go",
@@ -653,6 +655,7 @@ go_library(
         "roster_authors.go",
         "roster_sessions.go",
         "rosterfront.go",
+        "route_answers.go",
         "route_seed_ids.go",
         "routecensus.go",
         "routecost.go",
@@ -664,6 +667,7 @@ go_library(
         "schedule.go",
         "scrape_processes.go",
         "search_availability.go",
+        "search_extract.go",
         "search_pool_file.go",
         "search_pools.go",
         "search_profile.go",
@@ -690,6 +694,11 @@ go_library(
         "seedtokens.go",
         "sender_transport.go",
         "server_latency.go",
+        "server_log.go",
+        "server_log_linux.go",
+        "server_log_other.go",
+        "server_log_read.go",
+        "server_log_store.go",
         "server_network.go",
         "server_round_trip.go",
         "server_speed.go",
@@ -752,11 +761,13 @@ go_library(
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
         "replay-2026-10-26.json",
+        "replay-2026-12-31.json",
         "request-roles.sql",
         "routes-2026-10-26-1719Z.txt",
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
         "copy-ledger-084016198.json",
+        "copy-ledger-93d02b75b.json",
         "copy-ledger-f86034166.json",
         "copy_checkpoint.go",
         "copy_empty_columns.go",
@@ -944,6 +955,54 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# gazelle:exclude server_log_long_test.go
+# gazelle:exclude server_log_rate_test.go
+# gazelle:exclude server_log_test.go
+# gazelle:exclude server_log_values_test.go
+# keep
+go_test(
+    name = "loadtest_server_log_test",
+    size = "small",
+    srcs = [
+        "server_log_rate_test.go",
+        "server_log_test.go",
+        "server_log_values_test.go",
+        "testmain_test.go",
+    ],
+    data = ["//packages/envoy:go_tree"],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logging",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_server_log_long_test",
+    size = "medium",
+    srcs = [
+        "server_log_long_test.go",
+        "server_log_rate_test.go",
+        "server_log_test.go",
+        "testmain_test.go",
+    ],
+    args = ["-test.run=^TestServerLogLosesNothingFor45Seconds"],
+    embed = [":loadtest_lib"],
+    tags = ["manual"],
+    deps = [
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logging",
     ],
 )
 
@@ -1221,6 +1280,7 @@ go_test(
         "report_test.go",
         "request_line_fixture_test.go",
         "request_line_forms_test.go",
+        "route_answers_test.go",
         "route_counts_test.go",
         "routecensus_test.go",
         "routecost_test.go",
@@ -3102,6 +3162,7 @@ go_test(
 # gazelle:exclude mix_search_input_test.go
 # gazelle:exclude mix_search_test.go
 # gazelle:exclude mix_targets_test.go
+# gazelle:exclude mix_target_check_test.go
 # gazelle:exclude mix_target_identity_test.go
 # gazelle:exclude mix_topup_test.go
 # gazelle:exclude mix_trees_test.go
@@ -3178,6 +3239,7 @@ go_test(
         "mix_replay_test.go",
         "mix_search_input_test.go",
         "mix_search_test.go",
+        "mix_target_check_test.go",
         "mix_target_identity_test.go",
         "mix_targets_test.go",
         "mix_topup_test.go",
@@ -4230,6 +4292,7 @@ _CLUSTER_GO_TOOLS = [
 
 # keep
 _CLUSTER_PARTS_WITH_LOADGEN = [
+    "prepare-seed-fields",
     "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-restarts",
@@ -4335,6 +4398,7 @@ go_test(
 # gazelle:exclude campaign_production_flags_test.go
 # gazelle:exclude campaign_public_projects_test.go
 # gazelle:exclude campaign_cluster_args_test.go
+# gazelle:exclude campaign_handover_test.go
 # gazelle:exclude campaign_job_files_test.go
 # gazelle:exclude campaign_recall_fixes_test.go
 # gazelle:exclude campaign_recall_inputs_test.go
@@ -4462,6 +4526,30 @@ go_test(
         "campaign_rulings_test.go",
         "campaign_search_index_test.go",
         "campaign_window_times_test.go",
+        "catalog_fixture_test.go",
+        "cloudsql_fixture_test.go",
+        "judge_fixture_test.go",
+        "shape_fixture_test.go",
+        "shapes_report_fixture_test.go",
+    ],
+    args = ["-test.parallel=4"],
+    embed = [":loadtest_lib"],
+    tags = ["cpu:4"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testpg/testdb",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+# keep
+go_test(
+    name = "loadtest_campaign_handover_test",
+    size = "small",
+    srcs = [
+        "campaign_fixture_test.go",
+        "campaign_handover_test.go",
+        "campaign_records_fixture_test.go",
         "catalog_fixture_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
@@ -5291,5 +5379,8 @@ go_test(
     srcs = ["server_step_test.go"],
     embed = [":loadtest_lib"],
     tools = ["git"],
-    deps = ["//packages/envoy/internal/pgmigrate"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
 )

@@ -147,7 +147,7 @@ func (r callResult) arrival() int64 {
 	return r.start
 }
 
-var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL"}
+var refusalCodes = []string{"OVERLOADED", "DATABASE_BUSY", "REQUEST_TIMEOUT", "EDIT_QUEUE_FULL", "BROKER_TOKEN_RATE_LIMITED"}
 
 const (
 	connectTimeout  = "connect_timeout"

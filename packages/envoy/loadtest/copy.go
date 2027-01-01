@@ -117,6 +117,7 @@ type copySource struct {
 	SeedDumpSHA256       string        `json:"seed_dump_sha256,omitempty"`
 	SeedManifest         string        `json:"seed_manifest,omitempty"`
 	SeedIssue            string        `json:"seed_issue,omitempty"`
+	UnindexedDocuments   *int64        `json:"unindexed_documents,omitempty"`
 	RestoredAt           *time.Time    `json:"restored_at,omitempty"`
 	AcceptedDump         *acceptedDump `json:"accepted_dump,omitempty"`
 	ScrubbedDump         *scrubbedDump `json:"scrubbed_dump,omitempty"`

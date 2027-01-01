@@ -255,7 +255,7 @@ func (h *handedOverCluster) Fetch(ctx context.Context, name string, from, to tim
 	}
 	srv := httptest.NewServer(&fakeJobLogging{lines: lines, at: from})
 	defer srv.Close()
-	return jobFilesFetchCommand(ctx, []string{"-project", cloudsqlTestProject, "-namespace", "example-namespace", "-job", name, "-run", name,
+	return jobFilesFetchCommand(ctx, []string{"-project", cloudsqlTestProject, "-view", testLogView, "-namespace", "example-namespace", "-job", name, "-run", name,
 		"-from", stampUTC(from), "-to", stampUTC(to), "-out", dir, "-logging-api", srv.URL}, cloudsqlTestTokens, loggingPacing{})
 }
 

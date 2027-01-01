@@ -207,6 +207,10 @@ It prepares only the seed dump whose SHA-256 `loadgen replay-creator-sql` accept
 On the cluster copy, `replay-prepare` does the same, each replay step keeps *replay-prepared.json*, and the report prints its changed-event count, or *Unrecorded* without one.
 It then resets from that template and replays every write of each selected issue within the chosen window, and writes the step tables; the source log holds writes alone, so any reads the replay adds are simulated.
 
+`cluster.sh prepare --seed-manifest` also takes a seed whose manifest says `creator_event_prepared`: its dump holds that preparation, and may hold several projects.
+It takes such a seed only where a *replay-\*.json* file beside this one names its `dump_sha256` and says the same of it.
+`loadgen` carries those files, so add a new seed's manifest here, run `bazel run //:gazelle`, and build the loadtest image from that commit.
+
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you already have.
 After restoring the bundle, inspect the plan without sending load.
 The following uses the default root if `LOADTEST_ROOT` is unset:
@@ -689,6 +693,10 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      `roster-sessions.json` gives the driver and proxy the same registered and added ids.
      Registered ids include the copied-item authors with the most planned writes.
      Author-bound target pools use those registered authors without changing route rates.
+     A comment's edit and a result's retraction that the day sent on a broker token go out as the item's author.
+     The token then names that session and the person it is tied to, and `stub-broker` answers with them.
+     Each author's token is a look-up of its own, and *summary.json*'s `refusals.codes` counts the requests that Dispatch refused for too many of them (`BROKER_TOKEN_RATE_LIMITED`).
+     `shape` runs `loadgen mix-targets` on its clone after it wrote the pull request heads and before a Dispatch is up: it walks the planned load with the run's own draw, and ends the run where more than 5% of a route's requests by one kind of caller find no item. Its time and memory were measured on copies at 1 and at 2, not on a copy at 10.
      A plan with an empty eligible author pool is refused before load.
      Added ids come from distinct session actors in the copy's events, most recent first.
      A seed can fill a shortfall with generated ids, but a production copy cannot.

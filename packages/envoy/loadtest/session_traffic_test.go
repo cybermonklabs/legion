@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestListedMixSessionsExcludePullRequestSubscribers(t *testing.T) {
@@ -24,7 +25,7 @@ func TestListedMixSessionsExcludePullRequestSubscribers(t *testing.T) {
 		{"subscriber record unread", 22990, nil, "subscriber heartbeat failed", measureUnmeasured},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows := loadMeasures(judgeInput{Floors: floorsTenfold, Load: &loadFacts{RegisteredScheduled: 2289, SessionsScheduled: 22890, SessionsListed: &listedSessions{Path: listedSessionsPath, Reads: 60, Lowest: &tc.listed, Highest: &tc.listed}, Subscribers: tc.subscribers, SubscribersReason: tc.why}})
+			rows := loadMeasures(judgeInput{Floors: floorsTenfold, Load: &loadFacts{RegisteredScheduled: 2289, SessionsScheduled: 22890, SessionsListed: &listedSessions{Path: listedSessionsPath, Reads: 60, Lowest: &tc.listed, LowestAt: new(time.Unix(0, 0)), Highest: &tc.listed}, Subscribers: tc.subscribers, SubscribersReason: tc.why}})
 			for _, m := range rows {
 				if m.ID != measureLoadLiveSessions {
 					continue

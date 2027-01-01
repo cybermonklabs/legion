@@ -209,7 +209,7 @@ server_starts() {
     argv=()
     while IFS= read -r word; do argv+=("$(base64 -d <<<"$word")"); done < <(jq -r '(.command + .args)[] | @base64' <<<"$container")
     FAKE_GETENT=$reading PATH=$tmp/getent-bin:$real_path "${argv[@]}" >"$tmp/init" 2>&1 || return 1
-  done < <(jq -c '.initContainers[]? | select(.restartPolicy != "Always")' <<<"$pod")
+  done < <(jq -c '.initContainers[]? | select(.name == "embedder-host")' <<<"$pod")
 }
 
 part_embedder_host() {
@@ -397,7 +397,7 @@ cmp -s "$run_dir/steps/pw/phase.json" "$fake/runner/work/steps/pw/phase.json" ||
   grep -qE '^pw [^ ]+ .* background-start\.json background-end\.json( |$)' "$fake/job-files-runs"; } ||
   fail "replay-mix does not ship the phase's files and the window sender's record with the step's files"
 
-! grep -qF -- ' -c envoy-dispatch --timestamps ' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
+! grep -qF -- ' server-log-read -dir /var/run/server-log -timestamps -since-time=' "$fake/kubectl.log" || fail "a pre-window phase that passed read the Dispatch pods' logs"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window run exited $RC: $(cat "$tmp/out")"
 pass "replay-mix --background-multiple, run from the loadtest image's files alone, runs the pre-window phase's steps 0 to 3 and 5 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, step 0's floor 0 on a seed's copy, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, the Legion stand-in's copies held again once they end, phase.json (M, T, the target, the floor and why, state.json's stub embedder record and an empty list of pods) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step; it runs no step 4, no open-documents drive and no receipt probe"
@@ -405,15 +405,20 @@ pass "replay-mix --background-multiple, run from the loadtest image's files alon
 
 part_prewindow_failures() {
 
+<<<<<<< 2255ab3e063f4e52e1e5fe4d3205d8282a887d6b
 local fake_image rates utc_rates bgbase hook got mark deadline_err unbound_err ci_read pod first second
+=======
+local fake_image rates utc_rates bgbase hook got mark deadline_err unbound_err settle_failed ci_read pod at
+>>>>>>> bf5e0d176363820ee613fc79021a23c7820eb3ff
 prewindow_setup
 deadline_err="cistore: the watch of the keys of #41 at $(printf 'b%.0s' {1..40}) ended before it delivered them all: context deadline exceeded"
 unbound_err='NATS is not connected, so the CI record reader cannot be bound yet'
+settle_failed='level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed (SQLSTATE 57P01)"'
 ci_read='level=WARN msg="dispatch: read the CI record of a head whose check states are owed; the issue is settled again later"'
 printf '%s\n' \
   '2026-12-20T10:00:01.000000000Z time=2026-12-20T10:00:01.000Z level=INFO msg="dispatch: check states settled" issue=BGW-1 marks=1 events=0' \
   "2026-12-20T10:00:02.000000000Z time=2026-12-20T10:00:02.000Z $ci_read issue=BGW-4 repo=acme/app head=bbbb error=\"$deadline_err\"" \
-  '2026-12-20T10:00:04.000000000Z time=2026-12-20T10:00:04.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed"' \
+  "2026-12-20T10:00:04.000000000Z time=2026-12-20T10:00:04.000Z $settle_failed" \
   '2026-12-20T10:00:05.000000000Z time=2026-12-20T10:00:05.000Z level=WARN msg="dispatch: refresh the term statistics" error=x' >"$fake/podlog.dispatch-a1"
 printf '%s\n' \
   "2026-12-20T10:00:01.500000000Z time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
@@ -427,14 +432,15 @@ FAKE_RC_FAIL_JOB=background-drain-pf run_cluster replay-mix --namespace "$ns" pf
 ! awk -v b="$mark" 'NR > b' "$fake/kubectl.log" | grep -q 'scale deployment dispatch-worker --replicas 0' || fail "the run stopped the worker after a failed step 1"
 got=$(awk -v b="$mark" 'NR > b' "$fake/kubectl.log")
 for pod in dispatch-a1 dispatch-a2 dispatch-worker-w1; do
-  grep -qE -- "^-n $ns logs $pod -c envoy-dispatch --timestamps --since-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\$" <<<"$got" ||
-    fail "the failed count did not read $pod's log since the phase began in namespace $ns: $(grep -F " logs $pod " "$fake/kubectl.log")"
+  grep -qE -- "^-n $ns exec $pod -c envoy-dispatch -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-log -timestamps -since-time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\$" <<<"$got" ||
+    fail "the failed count did not read $pod's log since the phase began in namespace $ns: $(grep -F " exec $pod " "$fake/kubectl.log")"
 done
 grep -qE "^cluster.sh: replay-mix pf: the check states settler's failures in the Dispatch pods' logs since the pre-window phase began at [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z: 3 failed reads of a head's CI record and 1 other lines\$" "$tmp/out" ||
   fail "the failed count did not say it found 3 failed CI reads and 1 other line of the check states settler since the phase began: $(cat "$tmp/out")"
-for want in "cluster.sh: replay-mix pf:   2: ${deadline_err:0:120}" "cluster.sh: replay-mix pf:   1: $unbound_err" \
-  "2026-12-20T10:00:01.500000000Z dispatch-worker-w1 time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
+got=$run_dir/logs/settler-pf.log
+printf '%s\n' "2026-12-20T10:00:01.500000000Z dispatch-worker-w1 time=2026-12-20T10:00:01.500Z $ci_read issue=BGW-5 repo=acme/app head=cccc error=\"$deadline_err\"" \
   "2026-12-20T10:00:02.000000000Z dispatch-a1 time=2026-12-20T10:00:02.000Z $ci_read issue=BGW-4 repo=acme/app head=bbbb error=\"$deadline_err\"" \
+<<<<<<< 2255ab3e063f4e52e1e5fe4d3205d8282a887d6b
   "2026-12-20T10:00:06.000000000Z dispatch-worker-w1 time=2026-12-20T10:00:06.000Z $ci_read issue=BGW-6 repo=acme/app head=eeee error=\"$unbound_err\"" \
   '2026-12-20T10:00:04.000000000Z dispatch-a1 time=2026-12-20T10:00:04.000Z level=WARN msg="dispatch: settle the check states of an issue" issue=BGW-2 error="read whether BGW-2 exists: conn closed"'; do
   grep -qxF -- "$want" "$tmp/out" || fail "the failed count did not print the line '$want': $(cat "$tmp/out")"
@@ -454,6 +460,14 @@ FAKE_RC_FAIL_JOB=background-drain-pz run_cluster replay-mix --namespace "$ns" pz
 ! grep -qE 'fake runner log|PRIVATE-7159|acme/app|issue=BGW|the watch of the keys|NATS is not connected' "$tmp/out" ||
   fail "on a dump's database the failed count prints its own log or the Dispatch pods': $(cat "$tmp/out")"
 identity_state 'del(.from_snapshot)'
+=======
+  "2026-12-20T10:00:04.000000000Z dispatch-a1 time=2026-12-20T10:00:04.000Z $settle_failed" \
+  "2026-12-20T10:00:06.000000000Z dispatch-worker-w1 time=2026-12-20T10:00:06.000Z $ci_read issue=BGW-6 repo=acme/app head=eeee error=\"$unbound_err\"" | cmp - "$got" ||
+  fail "$got does not hold the settler's four lines alone, in time order across the pods: $(cat "$got")"
+grep -qF "replay-mix pf: those lines stand in $got of the pod $HOSTNAME; the SQLSTATE codes in them: SQLSTATE 57P01 in 1" "$tmp/out" ||
+  fail "the failed count does not say where the lines stand and which SQLSTATE codes they hold: $(cat "$tmp/out")"
+! grep -qE 'BGW-[0-9]|acme/app|conn closed|check states settled|refresh the term statistics' "$tmp/out" || fail "the failed count printed the text of a line: $(cat "$tmp/out")"
+>>>>>>> bf5e0d176363820ee613fc79021a23c7820eb3ff
 FAKE_RC_FAIL_JOB=webhooks-phase-ps run_cluster replay-mix --namespace "$ns" ps --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
   --mix-hour peak --duration 2m --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500
 { ((RC != 0)) && grep -qF 'replay-mix ps: the pre-window phase stopped at step 3: its webhook sender ended with 1' "$tmp/out"; } ||
@@ -477,7 +491,11 @@ FAKE_LEGION_PUBLISHING_FAIL=phase run_cluster replay-mix --namespace "$ns" pl --
 ! grep -qE '^(phase-pl|replay-mix-pl) ' "$fake/runner-starts" || fail "the run went on to step 3's writes past the Legion stand-in's refusal"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the pre-window phase's failure runs exited $RC: $(cat "$tmp/out")"
+<<<<<<< 2255ab3e063f4e52e1e5fe4d3205d8282a887d6b
 pass "the pre-window phase stops the run naming why at a failed step 1 count (printing the check states settler's failures in the Dispatch pods' logs since the phase began, in time order, and on a dump's database their counts and class alone), a failed step 3 sender, a failed step 3 loadgen run (whose webhook sender is then stopped), subscribers that registered no session and a Legion stand-in that refused the phase's copies"
+=======
+pass "the pre-window phase stops the run naming why at a failed step 1 count (counting the check states settler's failures in the Dispatch pods' logs since the phase began, which it keeps in time order in a file that it names), a failed step 3 sender, a step 3 drive that never synced every socket, subscribers that registered no session and a Legion stand-in that refused the phase's copies (stopping and deleting the drive as it exits)"
+>>>>>>> bf5e0d176363820ee613fc79021a23c7820eb3ff
 }
 
 part_prewindow_copies() {

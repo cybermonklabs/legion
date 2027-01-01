@@ -422,7 +422,7 @@ job=$(cat "$tmp/out")
 jq -e --arg h "$head" --arg b "$bf" --arg m "$commit_ok" --arg i "$pod_image" '(.items[] | select(.kind == "ConfigMap") | .data["ci-backfill-check"] | fromjson
     | .main == $m and .backfill == $b and .head == $h and .image == $i and (.files | length == 6))
   and (.items[] | select(.kind == "Job") | .spec.template.spec.containers[0].args
-    | .[-2:] == ["--ci-backfill-check", "/etc/loadtest-run-job/ci-backfill-check/ci-backfill-check.json"]
+    | .[-4:] == ["--ci-backfill-check", "/etc/loadtest-run-job/ci-backfill-check/ci-backfill-check.json", "--log-run", "i0001-7"]
       and index(["one line\n--ci-lane\nserve"]) != null and (map(select(. == "--ci-lane")) | length == 1))' <<<"$job" >/dev/null ||
   fail "run-job did not carry its check of the backfill commit into the Job's ConfigMap and args, or split a value at its newlines into args: $job"
 set +e

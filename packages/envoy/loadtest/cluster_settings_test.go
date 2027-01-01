@@ -265,7 +265,8 @@ const copyTestRun = "lt-20261220t000000-abcd"
 func copyUpState(image, hex string) string {
 	return fmt.Sprintf(`{"namespace": %[3]q, "run": %[5]q, "storage_class": "premium-rwo",
   "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77", "file_store_ip": "10.96.0.78",
-  "images": {"dispatch": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q, "nats": %[1]q},
+  "log_run": "i0001-1",
+  "images": {"dispatch": %[1]q, "loadgen": %[1]q, "listener": %[1]q, "postgres": %[1]q, "socat": %[1]q, "runner": %[1]q, "nats": %[1]q},
   "postgres": {"tier": "db-custom-16-61440", "cpu": "16", "memory": "60Gi", "volume": "100Gi",
     "settings": {"max_connections": "1000", "shared_buffers": "20480MB", "effective_cache_size": "45GB", "work_mem": "4MB",
       "maintenance_work_mem": "1GB", "max_wal_size": "4GB"}},
@@ -780,6 +781,7 @@ const (
 	whyLocal        = "a local harness's setting, which no deployment sets"
 	whyCommandBar   = "the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
 	whyNewer        = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
+	whyFileSearch   = "production sets none: infra/gcp's render has no input for it, and production's dispatch and dispatch-worker held none on 2026-12-31, so the server's default, off, applies; a run whose copy records file_search all sets it at run time, with --dispatch-env (README.md)"
 	whyNamedNowhere = "production sets none: infra/gcp's render has no input for it, and " + agentInfraNow + "dispatch names it nowhere, so the server's default applies, in production and in the copy alike"
 )
 
@@ -834,6 +836,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_REVIEWER_RULES":                    {"", whyDefault},
 	"DISPATCH_REWRITE_DEFINE_MODEL_API_VERSION":  {"", "production sets none, and an anthropic group refuses one"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":        {"", "production sets none, and an anthropic group refuses one"},
+	"DISPATCH_FILE_SEARCH":                       {"", whyFileSearch},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"", whyNewer},
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"", "production sets none: agent-infra's program renders it only for its config key searchHedgeAfter, which production's stack sets not (" + agentInfra + "dispatch/main.go:2050-2052,2766-2778)"},
 	"DISPATCH_SESSION_COPY_FORM":                 {"", whyNewer},

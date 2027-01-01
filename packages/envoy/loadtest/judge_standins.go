@@ -46,6 +46,10 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 		m.Reason = "it did not answer at the window's start or end"
 		return m
 	}
+	failedPublishes, fewFailed := served.FailedPublishes, served.fewFailedPublishes()
+	if fewFailed {
+		failedPublishes = 0
+	}
 	abandoned := served.Abandoned
 	if s.AnswerTime == standInListener {
 		abandoned = 0
@@ -57,7 +61,7 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	}{
 		{served.Refused, "requests it refused"},
 		{abandoned, "calls whose caller left before an answer was written"},
-		{served.FailedPublishes, "messages it failed to publish"},
+		{failedPublishes, "messages it failed to publish"},
 	} {
 		if c.n > 0 {
 			lost = append(lost, fmt.Sprintf("%d %s", c.n, c.what))
@@ -69,6 +73,10 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	}
 	if served.Answered == 0 {
 		m.Reason = "it served nothing in the window, so no answered call measured the replacement service"
+		if key == stubChatKey || key == stubGatewayKey {
+			m.Gated = false
+			m.Reason = "no call reached it in the window, and it answered at both ends, so no reading holds a time or an error of it"
+		}
 		return m
 	}
 	answered := float64(served.Answered)
@@ -77,7 +85,15 @@ func standInMeasure(key string, s standIn, in judgeInput) measure {
 	if s.AnswerTime == standInListener {
 		m.Reason = fmt.Sprintf("%d answers, no refusal; %d callers left while the listener worked", served.Answered, served.Abandoned)
 	}
+	if fewFailed {
+		m.Reason = fmt.Sprintf("%d answers, no refusal or abandoned call; the bus took %d of the %d messages it published, at least %.0f%% of them",
+			served.Answered, served.Published, served.Published+served.FailedPublishes, mixUnmeasuredBelow*100)
+	}
 	return m
+}
+
+func (s standInServed) fewFailedPublishes() bool {
+	return s.FailedPublishes > 0 && float64(s.Published) >= mixUnmeasuredBelow*float64(s.Published+s.FailedPublishes)
 }
 
 func standInDayRefusal(s standIn, mixDay *reportWindow) string {
@@ -151,9 +167,34 @@ func (s answerTimedStandIn) calledBy(keep func(map[string]string) bool) bool {
 	return false
 }
 
-func withStandInAnswers(measures []measure, standIns *stepStandIns) []measure {
+const standInFallbackFails = "; the fallback alone is at the limit or over it for more of the line's requests than the limit lets pass it, so this failure is not laid to the server"
+
+func (s answerTimedStandIn) fallbackFails(in judgeInput, m measure, keep func(map[string]string) bool) bool {
+	quantile := 0.99
+	if strings.HasSuffix(m.ID, ".p95") {
+		quantile = 0.95
+	}
+	record := (*in.StandIns)[s.key]
+	if !m.Gated || m.State != measureFail || m.Limit == nil || record == nil || record.AnswerTime != standInFallback || record.Served == nil {
+		return false
+	}
+	latency, err := time.ParseDuration(record.Latency)
+	if err != nil || latency.Seconds() < *m.Limit {
+		return false
+	}
+	callers := func(ofLine bool) float64 {
+		return aggregateHistogram(in.Window.Delta, httpDurationMetric, func(labels map[string]string) bool {
+			_, calls := s.routes[labels["method"]+" "+labels["route"]]
+			return calls && keep(labels) == ofLine
+		}).Count
+	}
+	all := aggregateHistogram(in.Window.Delta, httpDurationMetric, keep).Count
+	return min(callers(true), float64(record.Served.Answered)-callers(false)) > (1-quantile)*all
+}
+
+func withStandInAnswers(measures []measure, in judgeInput) []measure {
 	for _, s := range answerTimedStandIns {
-		note := s.note(standIns)
+		note := s.note(in.StandIns)
 		if note == "" {
 			continue
 		}
@@ -161,8 +202,14 @@ func withStandInAnswers(measures []measure, standIns *stepStandIns) []measure {
 			if m.Unit != unitSeconds || !strings.HasPrefix(m.ID, "route.") && !strings.HasPrefix(m.ID, "family.") {
 				continue
 			}
-			if keep := lineSeriesOf(m.ID); keep != nil && s.calledBy(keep) {
-				measures[i].Reason = joinReasons(m.Reason, note)
+			keep := lineSeriesOf(m.ID)
+			if keep == nil || !s.calledBy(keep) {
+				continue
+			}
+			measures[i].Reason = joinReasons(m.Reason, note)
+			if s.fallbackFails(in, m, keep) {
+				measures[i].Gated = false
+				measures[i].Reason += standInFallbackFails
 			}
 		}
 	}

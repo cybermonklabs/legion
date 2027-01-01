@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -538,7 +539,12 @@ func TestDispatchTakesTheMoreWritesOnTheDaysCredential(t *testing.T) {
 func TestDispatchTakesAnAuthorsWriteOnTheAuthorsOwnBrokerToken(t *testing.T) {
 	c := writeTargetCopy(t)
 	editTestOK(t, c.handler, http.MethodPost, "/api/v1/issues/ED-2/comments", "bob", map[string]any{"body": "Another person's comment."})
+	var served lockedBuffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&served, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(before) })
 	c, creds := c.onBroker(t)
+	var presented []string
 	const (
 		commentBody = `select body from comments where id = $1::uuid`
 		commentBy   = `select author->>'id' from comments where id = $1::uuid`
@@ -575,12 +581,13 @@ func TestDispatchTakesAnAuthorsWriteOnTheAuthorsOwnBrokerToken(t *testing.T) {
 			if tc.mount == editCommentMount {
 				control := mixRequest{entry: req.entry, method: req.method, path: req.path, caller: req.caller, credential: req.credential, body: req.body}
 				if status := c.send(t, mr, control); status != http.StatusForbidden || c.value(t, tc.state, id) != before {
-					t.Errorf("the control %s %s as %s was answered %d and left %q, want 403 and %q", req.method, req.path, mixBrokerSession, status, c.value(t, tc.state, id), before)
+					t.Errorf("the control %s %s as %s was answered %d and left %q, want 403 and %q", req.method, req.path, control.namedSender(control.body), status, c.value(t, tc.state, id), before)
 				}
 			}
-			if sender := req.author.session; sender != author {
+			if sender := req.namedSender(req.body); sender != author {
 				t.Errorf("the write of %s is counted as one of %q, want its author %q", req.path, sender, author)
 			}
+			presented = append(presented, creds.of(req).token)
 			if status := c.send(t, mr, req); status/100 != 2 || c.value(t, tc.state, id) == before {
 				t.Fatalf("%s %s as its author %s was answered %d and left %q", req.method, req.path, author, status, c.value(t, tc.state, id))
 			}
@@ -591,6 +598,17 @@ func TestDispatchTakesAnAuthorsWriteOnTheAuthorsOwnBrokerToken(t *testing.T) {
 				t.Errorf("after the write %s is tied to %q, want %q", author, owners, tc.want)
 			}
 		})
+	}
+	logged := served.String()
+	if len(presented) == 0 || !strings.Contains(logged, "committed a searchable write") {
+		t.Fatalf("%d tokens were presented, and the served server's log holds no line of an edit:\n%s", len(presented), logged)
+	}
+	for _, token := range presented {
+		for _, part := range append(strings.Split(token, "."), token) {
+			if part != "" && strings.Contains(logged, part) {
+				t.Errorf("the served server's log holds an author's token or a part of it")
+			}
+		}
 	}
 }
 

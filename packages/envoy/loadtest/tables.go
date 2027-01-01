@@ -114,6 +114,7 @@ var tableDefinitions = []tableDefinition{
   503 DATABASE_BUSY: A database pool did not supply a connection within its acquire bound.
   503 REQUEST_TIMEOUT: A read exceeded its server deadline.
   429 EDIT_QUEUE_FULL: The document's writer gate refused another edit.
+  429 BROKER_TOKEN_RATE_LIMITED: The server refused to look up another broker token from the load's address.
   A transport error is a send or response read that did not complete, such as a dial failure, reset, EOF or client timeout.
   A failed spec read before an upload also counts as a write transport error, even without a connection failure (for example, no token).
   A 429 or 503 at that read counts as the write's HTTP refusal, with the read's code and latency, not as a transport error.
@@ -127,7 +128,7 @@ var tableDefinitions = []tableDefinition{
 			{"sessions", "Count of simulated sessions (config.sessions)."},
 			{eventsRateHeader, "Writes per second: config.events_per_s times the time-weighted mean factor of config.schedule, then events.offered_per_s and events.committed_per_s. The factor is 1 without a schedule. A zero target shows 0. Unread commits show -."},
 			{writeErrorsHeader, "Counts of writes with non-2xx responses and writes with transport errors (events.write_errors.non_2xx and events.write_errors.transport)."},
-			{"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "Counts of non-2xx write responses by JSON code (events.refusals.codes). Other non-2xx responses are in events.refusals.other_non_2xx."},
+			{"write refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL / BROKER_TOKEN_RATE_LIMITED", "Counts of non-2xx write responses by JSON code (events.refusals.codes). Other non-2xx responses are in events.refusals.other_non_2xx."},
 			{"write connect timeout / refused / reset / response timeout", "Counts of write transport errors by connection failure (events.refusals.connection_failures)."},
 			{"write refusal ms p50 / p99", "Milliseconds from arrival to the end of a write's 429 or 503 response (events.refusals.refusal_ms)."},
 			{arrivalDeliveryHeader, "Milliseconds from the write's arrival to each issue-topic receipt of its primary event (events.delivery_ms_from_arrival). Unread commits show -."},
@@ -136,7 +137,7 @@ var tableDefinitions = []tableDefinition{
 			{requestRateHeader, "Requests per second: config.requests_per_s times the time-weighted mean factor of config.schedule, then requests.sent_per_s. The factor is 1 without a schedule. A zero target shows 0. requests.below_target adds " + belowTargetMark + "."},
 			{requestOKHeader, "Percent of sent requests that got a 2xx status (requests.ok_2xx divided by requests.sent)."},
 			{requestLatencyHeader, "Milliseconds from arrival to the end of the response body or failure (requests.latency_ms). If the trace did not record arrival, the clock starts when the client began the request."},
-			{"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL", "Counts of non-2xx request responses by JSON code (requests.refusals.codes). Other non-2xx responses are in requests.refusals.other_non_2xx."},
+			{"req refusals OVERLOADED / DATABASE_BUSY / REQUEST_TIMEOUT / EDIT_QUEUE_FULL / BROKER_TOKEN_RATE_LIMITED", "Counts of non-2xx request responses by JSON code (requests.refusals.codes). Other non-2xx responses are in requests.refusals.other_non_2xx."},
 			{"req connect timeout / refused / reset / response timeout", "Counts of request transport errors by connection failure (requests.refusals.connection_failures)."},
 			{"req refusal ms p50 / p99", "Milliseconds from arrival to the end of a request's 429 or 503 response (requests.refusals.refusal_ms)."},
 			{"requests dropped at the in-flight cap", fmt.Sprintf("Count of scheduled requests the generator did not send because %s requests were already in flight (requests.dropped_inflight_cap).", num(maxRequestsInFlight, 0))},

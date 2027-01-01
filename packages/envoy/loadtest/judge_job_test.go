@@ -103,7 +103,7 @@ func runJudgeJob(t *testing.T, monitoring http.Handler, extra ...string) (string
 	step := t.TempDir()
 	args := append([]string{
 		"-step", step, "-job", "tenfold", "-namespace", "dispatch-scratch",
-		"-project", cloudsqlTestProject, "-instance", cloudsqlTestInstance, "-run", "run-7",
+		"-project", cloudsqlTestProject, "-view", mixTestView, "-instance", cloudsqlTestInstance, "-run", "run-7",
 		"-from", winStart.Format(time.RFC3339), "-to", windowEnd.Add(time.Hour).Format(time.RFC3339),
 		"-logging-api", logSrv.URL, "-monitoring-api", monSrv.URL,
 	}, extra...)

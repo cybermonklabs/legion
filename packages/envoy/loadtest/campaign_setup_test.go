@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,11 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "--private-projects none alone, and it must be given. The copy finds by itself the projects that were private at the recovery point; for one switched to private since, restore from a newer recovery point"},
+		{"no log view", func(c *testCampaign) { c.start = dropFlags(c.start, "-log-view") }, "-log-view is required"},
+		{"a log view that is no view's name", func(c *testCampaign) { c.start = append(c.start, "-log-view", "example-view") }, `-log-view: -view "example-view" is not projects/`},
+		{"no issue", func(c *testCampaign) { c.start = dropFlags(c.start, "-issue") }, "-issue is required"},
+		{"an issue of no key", func(c *testCampaign) { c.start = append(c.start, "-issue", "EXAMPLE") }, `-issue "EXAMPLE" is not`},
+		{"an issue over four digits", func(c *testCampaign) { c.start = append(c.start, "-issue", "EXAMPLE-10000") }, `-issue "EXAMPLE-10000" is not`},
 		{"no list of the title check's columns", func(c *testCampaign) { c.start = dropFlags(c.start, "-title-check-accept") }, "-title-check-accept is required"},
 		{"an empty list of the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "" }, "names no column"},
 		{"a pattern for the title check's columns", func(c *testCampaign) { c.start[slices.Index(c.start, "-title-check-accept")+1] = "comments.*" }, "no table.column"},
@@ -397,6 +403,94 @@ func TestCampaignRehearsalRunsWithNoScheduleAndSaysSo(t *testing.T) {
 	}
 }
 
+func TestCampaignRehearsalRunsWithNoRecallCheckWhereItIsAskedForAndSaysSo(t *testing.T) {
+	t.Parallel()
+	const said = "recall check: not run in this rehearsal"
+	tc := newTestCampaign(t, nil)
+	if err := tc.run(testNoCheckRehearsal(tc, "a first try")...); err != nil {
+		t.Fatalf("the rehearsal with no recall check ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	runs := 0
+	for _, name := range tc.cluster.creates {
+		switch tc.cluster.jobs[name].role {
+		case campaignRoleRecall:
+			t.Errorf("the rehearsal with no recall check made the check's Job %s", name)
+		case campaignRoleShape:
+			runs++
+		}
+	}
+	if runs == 0 || len(tc.tools.reports) == 0 || len(st.Dumps[0].Copies) == 0 {
+		t.Fatalf("the rehearsal made %d runs, %d reports and %d copies, want some of each", runs, len(tc.tools.reports), len(st.Dumps[0].Copies))
+	}
+	for _, cp := range st.Dumps[0].Copies {
+		if cp.Recall == nil || cp.Recall.NotRun != said {
+			t.Errorf("the state says of the copy %s's check %+v, want %q", cp.Key, cp.Recall, said)
+		}
+	}
+	files := []string{filepath.Join(st.Reports[len(st.Reports)-1], shapesReportMarkdownFile), filepath.Join(st.Reports[len(st.Reports)-1], shapesReportFile)}
+	for _, name := range []string{campaignStateFile, campaignResultFile, campaignPostDatabase, campaignPostStorage} {
+		files = append(files, filepath.Join(tc.state, name))
+	}
+	for _, file := range files {
+		if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), said) {
+			t.Errorf("%s does not say %q (%v):\n%s", filepath.Base(file), said, err, b)
+		}
+	}
+	if d := reportDecision(t, st.Reports[len(st.Reports)-1]); !strings.Contains(d, said) || strings.Contains(d, "has given no record") {
+		t.Errorf("the last report's decision is %q, want it to say %q in place of a check that gave no record", d, said)
+	}
+}
+
+func TestCampaignTakesNoRecallCheckForARehearsalAlone(t *testing.T) {
+	t.Parallel()
+	drop := func(args []string, name string) []string {
+		return slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == name })
+	}
+	for _, test := range []struct {
+		name, want string
+		start      func(t *testing.T, tc *testCampaign) []string
+	}{
+		{"a counted start with the flag", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
+			return append(tc.start, "-no-recall-check")
+		}},
+		{"a counted start with the flag and no check", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
+			return append(slices.DeleteFunc(dropFlags(tc.start, "-recall-command", "-recall-input", "-recall-source", "-recall-commit", "-recall-goarch", "-recall-build-lock",
+				"-recall-root-issue", "-recall-time", "-depth-constant", "-recall-dry-run"), func(a string) bool { return a == "-recall-launcher" }), "-no-recall-check")
+		}},
+		{"a dry run that is no rehearsal", "-no-recall-check goes with -rehearsal", func(_ *testing.T, tc *testCampaign) []string {
+			start := dropFlags(testNoCheckRehearsal(tc, "a first try"), "-rehearsal")
+			return append(start, "-schedule", argAfter(tc.start, "-schedule"), "-neighbour-releases", argAfter(tc.start, "-neighbour-releases"))
+		}},
+		{"a rehearsal with neither the check nor the flag", "give -recall-command", func(_ *testing.T, tc *testCampaign) []string {
+			return drop(testNoCheckRehearsal(tc, "a first try"), "-no-recall-check")
+		}},
+		{"a rehearsal with both", "-no-recall-check and -recall-command", func(_ *testing.T, tc *testCampaign) []string {
+			return append(testDryRunStart(tc.start), "-rehearsal", "a first try", "-floors", "none", "-no-recall-check")
+		}},
+		{"a rehearsal at ten times", "-floors none", func(_ *testing.T, tc *testCampaign) []string {
+			return append(dropFlags(testNoCheckRehearsal(tc, "a first try"), "-floors"), "-floors", floorsTenfold)
+		}},
+		{"a rehearsal of seed-shared", "seed-shared", func(t *testing.T, tc *testCampaign) []string {
+			table := testShapeTable()
+			table["shapes"].([]any)[0].(map[string]any)["name"] = "seed-shared"
+			return append(testNoCheckRehearsal(tc, "a first try"), "-table", writeShapeTable(t, t.TempDir(), table), "-first-wave-waits", "seed-shared")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			err := tc.run(test.start(t, tc)...)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("the start ended with %v, want a refusal that names %q", err, test.want)
+			}
+			if _, err := os.Stat(filepath.Join(tc.state, campaignStateFile)); len(tc.cluster.creates) != 0 || !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused start made the Jobs %v and a state (%v)", tc.cluster.creates, err)
+			}
+		})
+	}
+}
+
 func TestCampaignGivesEachRunTheAuthProxyAndKeepsItAcrossAResume(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, map[string][]string{"large-48/first": {"void-cpu"}})
@@ -658,5 +752,41 @@ func TestCampaignImageDigestClassifiesRegistryFailures(t *testing.T) {
 				t.Errorf("registry %d returned %v; not-found classification %t", status, err, errors.Is(err, os.ErrNotExist))
 			}
 		})
+	}
+}
+
+func TestCampaignNumbersEachRun(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashAt = 6
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the pod's loss; it printed:\n%s", err, &tc.out)
+	}
+	tc.cluster.crashAt = 0
+	if err := tc.run("-state", tc.state, "-resume"); err != nil {
+		t.Fatalf("the resumed campaign ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	number := regexp.MustCompile(`^i0002-[0-9]{1,6}$`)
+	held := map[string]string{}
+	counted := 0
+	for _, j := range tc.stateNow().Jobs {
+		made := tc.cluster.jobs[j.Name]
+		if made != nil && made.logRun != j.LogRun {
+			t.Errorf("the %s Job %s was made with the number %q, and the state records %q", j.Role, j.Name, made.logRun, j.LogRun)
+		}
+		if !slices.Contains([]string{campaignRolePrepare, campaignRoleDerive, campaignRoleShape}, j.Role) {
+			if j.LogRun != "" {
+				t.Errorf("the %s Job %s has the number %q", j.Role, j.Name, j.LogRun)
+			}
+			continue
+		}
+		counted++
+		if other, twice := held[j.LogRun]; twice || !number.MatchString(j.LogRun) {
+			t.Errorf("the %s Job %s has the number %q, want one of the form %s that no other Job has (%s)", j.Role, j.Name, j.LogRun, number, other)
+		}
+		held[j.LogRun] = j.Name
+	}
+	if counted < 6 {
+		t.Errorf("the campaign numbered %d Jobs, want each copy and run", counted)
 	}
 }

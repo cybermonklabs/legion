@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -469,8 +471,8 @@ func TestReplayBrokerAuthorMismatchKeepsItsWireCredential(t *testing.T) {
 	route.Peers.Credentials = map[string]mixCount{accesslog.KindBrokerToken: {Requests: 1000}}
 	_, d = c.drawerFor(t, route)
 	req, ok = d.draw(rand.New(rand.NewPCG(3, 9)))
-	if author := c.value(t, `select author->>'id' from comments where id = $1::uuid`, id); !ok || req.credential != accesslog.KindBrokerToken || req.author.session != author {
-		t.Fatalf("the broker's comment edit was drawn %t as %q under %q, want its author %q under a broker's token", ok, req.author.session, req.credential, author)
+	if author := c.value(t, `select author->>'id' from comments where id = $1::uuid`, id); !ok || req.credential != accesslog.KindBrokerToken || req.namedSender(req.body) != author {
+		t.Fatalf("the broker's comment edit was drawn %t as %q under %q, want its author %q under a broker's token", ok, req.namedSender(req.body), req.credential, author)
 	}
 }
 
@@ -708,5 +710,50 @@ func TestReplayGeneratedFamilyPersistenceFailureDoesNotFeedARating(t *testing.T)
 	}
 	if now := mr.setup.pools.targets[mixRatingRoute].unusedAll; now != held {
 		t.Fatalf("failed persistence fed a rating: %d became %d", held, now)
+	}
+}
+
+// The rows of a multiplied copy find their source in a fixed number of passes over the copy. The
+// planner expects one row of a target's read, so a join over that read goes over it once for each row.
+func TestTheReplicasOfATargetAreFoundInAFixedNumberOfPasses(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	c.exec(t, `
+		insert into comments (issue_key, author, body) select 'ED-1', '{"kind":"session","id":"ses-writer"}', 'Bulk source.' from generate_series(1, 700);
+		insert into comments (id, issue_key, author, body)
+			select md5(c.id::text || ':' || k)::uuid, c.issue_key, c.author, 'Bulk replica.' from comments c cross join generate_series(1, 2) k where c.body = 'Bulk source.';
+		analyze comments`)
+	c.exec(t, copyProgressDDL)
+	c.exec(t, `insert into loadtest_copy_progress (copy_id, step, table_name, replica, record)
+		select 'bulk', 'mix-target-family', 'comments:' || c.id, 1, jsonb_build_object('id', md5(c.id::text || ':1')::uuid, 'source', c.id) from comments c where c.body = 'Bulk source.'`)
+	const (
+		written = 3 * 700
+		held    = `select c.id::text, '', '', '' from public.comments c where left(c.body, 4) = 'Bulk' and left(c.body, 5) = 'Bulk '`
+	)
+	for name, form := range map[string]mixReplicaForm{
+		"a copy at one times":   {multiple: 1, replicated: true, table: mixIDTable{Table: "comments", Column: "id"}},
+		"a copy at three times": {multiple: 3, replicated: true, table: mixIDTable{Table: "comments", Column: "id"}, copyID: "bulk", closes: &mixCloseHold{}},
+	} {
+		var rows []mixTarget
+		c.readsAtMost(t, name, 60*written, func(conn *pgx.Conn) (err error) {
+			rows, err = readMixTargets(context.Background(), conn, held, "", nil, nil, mixPoolLimit, form)
+			return err
+		})
+		families := map[string][]int{}
+		for _, row := range rows {
+			families[row.source] = append(families[row.source], row.replica)
+		}
+		sources := c.value(t, `select count(*)::text from comments where body like 'Bulk %'`)
+		if form.multiple > 1 {
+			sources = c.value(t, `select count(*)::text from comments where body = 'Bulk source.'`)
+		}
+		if got := strconv.Itoa(len(families)); got != sources {
+			t.Errorf("%s holds comments of %s sources, want %s", name, got, sources)
+		}
+		for source, replicas := range families {
+			if want := []int{0, 1, 2}[:form.multiple]; !slices.Equal(replicas, want) {
+				t.Errorf("%s holds the replicas %v of %s, want %v", name, replicas, source, want)
+			}
+		}
 	}
 }

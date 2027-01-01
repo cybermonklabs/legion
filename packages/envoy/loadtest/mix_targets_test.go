@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1277,5 +1279,47 @@ func TestReplayRefusedResultCannotNameALegalStoredCheck(t *testing.T) {
 		if after := c.value(t, `select count(*)::text from check_results`); after != before {
 			t.Fatalf("intended refusal recorded a result: %s became %s", before, after)
 		}
+	}
+}
+
+// Each node names its issue, and each approval request its documents, in a JSON column. The reads
+// that follow these names go over the copy's rows a fixed number of times.
+func TestTheRowsThatAJSONColumnNamesAreFoundInAFixedNumberOfPasses(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	writeWorkflowCopy(t, c)
+	editTestOK(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.specOf(t, "ED-1")+"/approval-requests", "", map[string]any{
+		"summary": "Approve the spec.", "actor": map[string]any{"kind": "session", "id": "ses-writer"}})
+	c.exec(t, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+			select 'ED-' || (1000 + n), 'ED', 1000 + n, 'Bulk issue ' || n, 'triage', '{"kind":"user","id":"alice"}', 'm' || (1000 + n) from generate_series(1, 800) n;
+		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select made.kind, md5(made.kind || n)::uuid::text, replace(w.supertag, w.kind, made.kind), w.visibility, w.state,
+				w.attributes || jsonb_build_object('issue', 'ED-' || (1000 + n), 'task', 'bulk', 'generation', n), w.made_at, w.made_by, w.source_event
+			from (values ('plan', '`+workflowDefaultPlan+`'), ('step', '`+workflowEndedStep+`'), ('attestation', '`+workflowDefaultPlan+`')) made(kind, like_id)
+			join workflow_nodes w on w.id = made.like_id cross join generate_series(1, 800) n;
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select 'ED-' || (1 + n % 3), 'ED', 'bulk-' || n, 'bulk-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}' from generate_series(1, 1600) n;
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+			select a.id, 1, 'Bulk text.', '[]' from artifacts a where a.slug like 'bulk-%';
+		insert into asks (issue_key, author, question, options, kind, approval)
+			select a.issue_key, k.author, 'Bulk request.', k.options, k.kind, k.approval || jsonb_build_object('artifact_id', a.id,
+				'documents', jsonb_build_array(k.approval->'documents'->0 || jsonb_build_object('artifact_id', a.id)))
+			from asks k join artifacts a on a.slug like 'bulk-%' and split_part(a.slug, '-', 2)::integer > 800 where k.kind = 'approval';
+		analyze issues; analyze workflow_nodes; analyze artifacts; analyze artifact_versions; analyze asks`)
+	const written = 800 + 3*800 + 1600 + 1600 + 800
+	for _, mount := range []string{"PUT /api/v1/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/steps/{id}", "PUT /api/v1/issues/{key}/steps/{id}/commit-set",
+		"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "POST /api/v1/artifacts/{id}/approval-requests"} {
+		var rows []mixTarget
+		c.readsAtMost(t, mount, 30*written, func(conn *pgx.Conn) (err error) {
+			rows, err = readMixTargets(context.Background(), conn, mixTargetSpecs[mount].held, "", nil, nil, mixPoolLimit, mixReplicaForm{multiple: 1})
+			return err
+		})
+		if len(rows) < 800 {
+			t.Errorf("%s holds %d targets, want each of the 800 written here", mount, len(rows))
+		}
+	}
+	if requested := c.value(t, `select count(*)::text from asks where kind = 'approval' and state = 'open'`); requested != "801" {
+		t.Errorf("the copy holds %s open approval requests, want 801", requested)
 	}
 }

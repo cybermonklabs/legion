@@ -41,8 +41,6 @@ const (
 	cpuMaxLimit = 0.85
 )
 
-const cpuMinuteCompleteness = 0.90
-
 const measurePoolAcquireFormat = "db.pool.%s.acquire_p99"
 
 type judgeInput struct {
@@ -329,7 +327,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	measures = withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in.StandIns), in.AnswerSizes), in.NamedChanges)
+	measures = withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in), in.AnswerSizes), in.NamedChanges)
 	return withLighterRoutes(measures, in.comparedRoutes())
 }
 
@@ -2466,17 +2464,13 @@ func cpuMeasures(cpu *cloudsqlCPUFile, file string, minutesExpected int, window 
 			return out
 		}
 	}
-	complete, short := cpuMinuteCompleteness, ", below 90%"
-	if cpu != nil && cpu.Source == cloudsqlCPUSource {
-		complete, short = 1, ""
-	}
 	switch {
 	case cpu == nil:
 		return unmeasured("the step holds no database CPU (" + podCPUFileName + " or " + cloudsqlCPUFileName + ")")
 	case cpu.Samples == 0:
 		return unmeasured(fmt.Sprintf("%s holds no CPU sample", file))
-	case float64(cpu.Samples) < complete*float64(minutesExpected):
-		out := unmeasured(fmt.Sprintf("%s held %d of the window's %d minutes%s", file, cpu.Samples, minutesExpected, short))
+	case cpu.Samples < minutesExpected:
+		out := unmeasured(fmt.Sprintf("%s held %d of the window's %d minutes", file, cpu.Samples, minutesExpected))
 		if highest := atMostMeasure(measureDBCPUMax, cpu.UtilizationMax, maxLimit, unitRatio); highest.State == measureFail {
 			highest.Reason = out[1].Reason + ", and one of them is over the limit"
 			out[1] = highest
@@ -2644,6 +2638,7 @@ func andList(items []string) string {
 const judgeInputFile = "judge-input.json"
 
 type judgeInputJSON struct {
+	calls                   callTallies
 	Run                     reportRun                `json:"run"`
 	Window                  windowSeries             `json:"window"`
 	Families                []routeClass             `json:"families"`
