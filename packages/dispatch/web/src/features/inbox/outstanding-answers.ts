@@ -27,11 +27,11 @@ import { endedWithoutVerdict } from "../writes/keyed-write";
 import {
   type KeyedPress,
   type KeyedWriteOptions,
+  type SubjectWriteOptions,
   type SubjectWrites,
   useDrawn,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import type { Write } from "../writes/write-store";
 import {
   type AskPress,
   type AskRetryRefusals,
@@ -75,7 +75,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
     focus: WritePress
   ) => void;
   readonly onKeptRefusal?: (refusal: Error, id: number) => void;
-  readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
+  readonly onKeptSuccess?: SubjectWriteOptions<TData>["onKeptSuccess"];
   readonly onSettled?: () => void;
   readonly onSuccess?: (data: TData | null, variables: TVariables, focus: WritePress) => void;
 }

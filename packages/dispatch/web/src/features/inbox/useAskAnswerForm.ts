@@ -426,7 +426,7 @@ export function useAskAnswerForm({
       }
       if (writes.once(row, "for its refusal")) readAgain(ask.id, error);
     },
-    onKeptSuccess: (updatedAsk, write, body) => {
+    onKeptSuccess: (updatedAsk, write, { body }) => {
       const at = pressOfKeptRetry(queryClient, write.id, refusalSurface, write.about);
       justAnsweredByReader.current = at.byReader;
       settlePress(at);
@@ -546,7 +546,7 @@ export function useAskAnswerForm({
     drawnFor: clarificationSubject(ask.id),
     label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.clarification_done,
-    onKeptSuccess: (comment, _write, body) => {
+    onKeptSuccess: (comment, _write, { body }) => {
       const sentText = comment?.body ?? keptClarificationText(body);
       if (sentText !== undefined) {
         clearAnswerQuestionBack(ask.id, sentText);

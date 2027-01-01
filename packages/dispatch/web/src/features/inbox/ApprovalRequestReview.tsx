@@ -352,7 +352,7 @@ export function ApprovalRequestReview({
         readRequestAgain(queryClient, ask.approval);
       }
     },
-    onKeptSuccess: (answered, write, body) => {
+    onKeptSuccess: (answered, write, { body }) => {
       dropSentNote(
         ask.id,
         answered === null ? keptAnswerText(body) : (answered.answer?.text ?? "")

@@ -92,9 +92,14 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   KeyedWriteMade<TData, TVariables> &
   KeyedWriteKind<TVariables, D, K>;
 
+export interface KeptLanding {
+  readonly body: unknown;
+  readonly pressedHere: boolean;
+}
+
 export interface SubjectWriteOptions<TData> {
   readonly drawnFor?: string;
-  readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
+  readonly onKeptSuccess?: (data: TData | null, write: Write, landing: KeptLanding) => void;
   readonly onKeptRefusal?: (refusal: Error, id: number) => void;
 }
 
@@ -898,7 +903,7 @@ export function useSubjectWrites<TData>({
           );
         } else if (outcome.kind === "landed" && keptWrite) {
           const answer = outcome.answer as TData | null;
-          onKeptSuccessRef.current?.(answer, write, outcome.request?.body);
+          onKeptSuccessRef.current?.(answer, write, { body: outcome.request?.body, pressedHere });
         }
       }),
     [tell, writes]

@@ -343,11 +343,11 @@ export function AskReplyComposer({
     drawnFor: replySubject(ask.id),
     label: (press) => `Reply on “${press.questionWords}”`,
     made: REPLY_WORDS.made,
-    onKeptSuccess: (comment, _write, retriedHere) => {
+    onKeptSuccess: (comment, _write, { pressedHere }) => {
       if (comment !== null && clearReplyDraft(ask.id, comment.body)) {
         resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "reply" }), "");
       }
-      if (retriedHere !== undefined && replyDraft(ask.id) === "") onSent?.();
+      if (pressedHere && replyDraft(ask.id) === "") onSent?.();
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     },
     refreshesUnanswered: (press) => press.inboxSend,
