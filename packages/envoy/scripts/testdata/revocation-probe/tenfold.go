@@ -681,9 +681,9 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 			return controlFault
 		}
 	}
-	// Each process's scalar verifier introspects as Dispatch's and the listener's do, on a clone
-	// of http.DefaultTransport (newProductionTransport). The batch renewers keep the wide
-	// transport: no production consumer of the batch route exists in this tree to model.
+	// Each process's scalar verifier introspects as Dispatch's and the listener's do, on
+	// ciphertoken.NewTransport (newProductionTransport). The batch renewers keep a transport of the
+	// probe's own: no production consumer of the batch route exists in this tree to model.
 	for i, b := range []*broker{w.a, w.b} {
 		transport := newProductionTransport()
 		transport.measure = newTransportMeasure()
