@@ -266,7 +266,7 @@ var matrixStatedDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.
 	"browser": apitest.CallRefused("NOT_AN_ISSUE_MESSAGE"), "project-scoped": apitest.CallRefused("PROJECT_SCOPE"),
 })
 
-var matrixPrivateMessageCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.CallWant{
+var matrixPrivateMessageCorrection = matrixMessagesWant(matrixIssuesGate, targetHidden, map[string]apitest.CallWant{
 	"browser": apitest.CallRefused("NOT_AUTHOR"), "project-scoped": apitest.CallRefused("PROJECT_SCOPE"),
 })
 
@@ -275,17 +275,17 @@ var (
 	matrixEditedBody = "An edit the matrix makes."
 )
 
-var matrixLaterPostAtCall = apitest.CallAnswers(http.StatusServiceUnavailable, "RECOVERY_UNREADABLE")
+var matrixLaterPost = apitest.CallAnswers(http.StatusServiceUnavailable, "RECOVERY_UNREADABLE")
 
 var matrixLaterPostReply = writeMatrixCase{tool: "dispatch_message", state: "delivery-reply-to-a-later-builds-post",
 	targets: map[string]string{"in_reply_to": matrixMessageID(matrixLaterBuildsPost)}, arguments: map[string]any{"body": matrixPostedBody},
 	added: map[string]any{"attempt": 1},
-	want: matrixMessagesWant(matrixIssuesGate, matrixLaterPostAtCall, map[string]apitest.CallWant{
+	want: matrixMessagesWant(matrixIssuesGate, matrixLaterPost, map[string]apitest.CallWant{
 		"browser": apitest.CallRefused("REPLY_FORBIDDEN"), "writing-personal": targetHidden,
 		"shared-agent": targetHidden, "service-token": targetHidden,
 	}),
-	delegated:  &matrixLaterPostAtCall,
-	restricted: &matrixLaterPostAtCall,
+	delegated:  &matrixLaterPost,
+	restricted: &matrixLaterPost,
 }
 
 func TestAReplyToALaterBuildsPostWhileNoProjectIsPrivate(t *testing.T) {
@@ -294,7 +294,7 @@ func TestAReplyToALaterBuildsPostWhileNoProjectIsPrivate(t *testing.T) {
 	rig := newWriteMatrixRig(t, writeMatrixFamilies["messages"], "browser")
 	leaveNoPrivateProject(t, rig.WriteRig)
 	reply := matrixLaterPostReply
-	reply.want = matrixMessagesWant(matrixIssuesGate, matrixLaterPostAtCall, map[string]apitest.CallWant{"browser": apitest.CallRefused("REPLY_FORBIDDEN")})
+	reply.want = matrixMessagesWant(matrixIssuesGate, matrixLaterPost, map[string]apitest.CallWant{"browser": apitest.CallRefused("REPLY_FORBIDDEN")})
 	reply.delegated = new(apitest.CallRefused("DELEGATION_ONLY_TOKEN"))
 	for _, class := range rig.Classes {
 		writeMatrixRig{WriteRig: rig.WriteRig, class: class}.Run(t, reply)
@@ -341,10 +341,10 @@ var writeMatrixMessagesCases = []writeMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, apitest.CallTaken(), nil)},
 	{tool: "dispatch_message", state: "on-a-private-issue",
 		targets: map[string]string{"issue": matrixMessagesPrivate + "-1"}, arguments: map[string]any{"body": matrixPostedBody},
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.CallWant{"browser": apitest.CallTaken(), "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
+		want: matrixMessagesWant(matrixIssuesGate, targetHidden, map[string]apitest.CallWant{"browser": apitest.CallTaken(), "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
 	{tool: "dispatch_message", state: "on-a-missing-issue",
 		targets: map[string]string{"issue": matrixMessagedKey(999)}, arguments: map[string]any{"body": matrixPostedBody},
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
+		want: matrixMessagesWant(matrixIssuesGate, targetHidden, matrixUnreadableTarget)},
 	{tool: "dispatch_message", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, arguments: map[string]any{"body": matrixPostedBody},
 		added: map[string]any{"actor": matrixOtherSession},
@@ -359,23 +359,21 @@ var writeMatrixMessagesCases = []writeMatrixCase{
 		restricted: matrixBodyBeforeTheTarget("DECISION_BLOCK_IN_BODY")},
 	{tool: "dispatch_message", state: "delivery-reply",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, arguments: map[string]any{"body": matrixPostedBody},
-		added: map[string]any{"attempt": 1},
-		want: matrixMessagesWant(matrixIssuesGate, apitest.CallTakenOr("REPLY_FORBIDDEN"), map[string]apitest.CallWant{
-			"browser": apitest.CallRefused("REPLY_FORBIDDEN"),
-		}),
-		restricted: new(wantTargetNotReadable())},
+		added:      map[string]any{"attempt": 1},
+		want:       matrixMessagesWant(matrixIssuesGate, apitest.CallRefused("REPLY_FORBIDDEN"), nil),
+		restricted: &targetHidden},
 	{tool: "dispatch_message", state: "delivery-reply-in-its-sessions-conversation",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixSessionConversationMessage)}, arguments: map[string]any{"body": matrixPostedBody},
 		added: map[string]any{"attempt": 1},
-		want: matrixMessagesWant(matrixIssuesGate, apitest.CallTakenOr("REPLY_FORBIDDEN"), map[string]apitest.CallWant{
-			"browser": apitest.CallRefused("REPLY_FORBIDDEN"),
+		want: matrixMessagesWant(matrixIssuesGate, apitest.CallTaken(), map[string]apitest.CallWant{
+			"browser": apitest.CallRefused("REPLY_FORBIDDEN"), "writing-personal": apitest.CallRefused("REPLY_FORBIDDEN"),
+			"shared-agent": apitest.CallRefused("REPLY_FORBIDDEN"), "service-token": apitest.CallRefused("REPLY_FORBIDDEN"),
 		}),
-		delegated:  new(apitest.CallTakenOr("DELEGATION_ONLY_TOKEN")),
-		restricted: new(apitest.CallTakenOr("REPLY_FORBIDDEN"))},
+		delegated: &matrixDelegatedTaken},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": writeMissingID}, arguments: map[string]any{"body": matrixPostedBody},
-		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.CallWant{"browser": apitest.CallRefused("REPLY_FORBIDDEN")}),
-		delegated: new(wantTargetNotReadable())},
+		want:      matrixMessagesWant(matrixIssuesGate, targetHidden, map[string]apitest.CallWant{"browser": apitest.CallRefused("REPLY_FORBIDDEN")}),
+		delegated: &targetHidden},
 	matrixLaterPostReply,
 	{tool: "dispatch_message", state: "persons-reply-in-a-targeted-thread",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, arguments: map[string]any{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage), "body": matrixPostedBody},
@@ -434,7 +432,7 @@ var writeMatrixMessagesCases = []writeMatrixCase{
 		want: matrixSessionAuthorWant(apitest.CallRefused("POST_DELETED"))},
 	{tool: "dispatch_edit_message", state: "missing-message",
 		targets: map[string]string{"message": writeMissingID}, arguments: map[string]any{"body": matrixEditedBody},
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
+		want: matrixMessagesWant(matrixIssuesGate, targetHidden, matrixUnreadableTarget)},
 	{tool: "dispatch_edit_message", state: "private-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPrivateMessage)}, arguments: map[string]any{"body": matrixEditedBody},
 		want: matrixPrivateMessageCorrection},
@@ -473,7 +471,7 @@ var writeMatrixMessagesCases = []writeMatrixCase{
 		want:    matrixMessagesWant(matrixIssuesGate, apitest.CallRefused("NOT_AUTHOR"), matrixProvingSession)},
 	{tool: "dispatch_delete_message", state: "missing-message",
 		targets: map[string]string{"message": writeMissingID},
-		want:    matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
+		want:    matrixMessagesWant(matrixIssuesGate, targetHidden, matrixUnreadableTarget)},
 	{tool: "dispatch_delete_message", state: "private-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPrivateMessage)},
 		want:    matrixPrivateMessageCorrection},

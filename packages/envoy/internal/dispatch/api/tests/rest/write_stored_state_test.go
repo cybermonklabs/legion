@@ -69,13 +69,16 @@ func writeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool
 	for _, each := range family.cases {
 		// These cases rest on a private project or on the people row.
 		want := matrixWantOf(each, rig.class)
-		if !runs(each.tool) || strings.Contains(each.state, "private") || each.state == "no-default-assignee" ||
-			want == wantTargetNotReadable() || want == targetHidden {
+		if !runs(each.tool) || strings.Contains(each.state, "private") || each.state == "no-default-assignee" || want == targetHidden {
 			continue
 		}
 		if _, onIssue := each.targets["issue"]; onIssue && name == "uploads" {
 			// The gate that refuses an upload to a closed issue reads the project by its name alone.
 			each.want = matrixIssuesWant(apitest.CallAnswers(http.StatusNotFound, "ISSUE_NOT_FOUND"), nil)
+		}
+		if each.state == "near-copy" {
+			// The near-copy gate compares the issues that its caller may see, and this caller sees none.
+			each.want = matrixCreateWant(apitest.CallTaken(), nil)
 		}
 		cases = append(cases, each)
 	}

@@ -203,17 +203,12 @@ func matrixWantOf(each writeMatrixCase, class apitest.CredentialClass) apitest.C
 		case matrixRowsHiddenAtTheGate[each.tool], matrixTargetHiddenAtTheGate(each),
 			each.tool == "dispatch_result" && each.targets["issue"] == "":
 			return apitest.CallRefused("PROJECT_SCOPE")
-		case !want.Taken && (want.Code == "PROJECT_SCOPE" || matrixBeforeTheTargets[want.Code]):
-			return want
+		case each.tool == "dispatch_artifact" && each.targets["issue"] != "" && want.Code != "PROJECT_SCOPE":
+			return targetHidden
 		}
-		return apitest.CallWant{}
+		return want
 	}
 	return each.want(class)
-}
-
-var matrixBeforeTheTargets = map[string]bool{
-	"OAUTH_SCOPE_REQUIRED": true, "ACTOR_SESSION_MISMATCH": true, "SESSION_SCOPE": true, "ISSUE_CREATE_SCOPE_REQUIRED": true,
-	"PROJECT_SCOPE_DEPLOYMENT": true,
 }
 
 func matrixBodyBeforeTheTarget(code string) *apitest.CallWant {
@@ -237,8 +232,6 @@ func matrixTargetHiddenAtTheGate(each writeMatrixCase) bool {
 	return false
 }
 
-var matrixUnseenTarget = wantTargetNotReadable()
-
 const matrixRestrictedPerson = "matrix-restricted@example.com"
 
 func restrictedCredentialClass(t *testing.T, project string, rig *testserver.BrokerTokenRig) apitest.CredentialClass {
@@ -252,11 +245,6 @@ func restrictedCredentialClass(t *testing.T, project string, rig *testserver.Bro
 	return apitest.CredentialClass{Name: "project-scoped-restricted", Session: apitest.BrokerTestSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
 		return caller.Presenting(t, method, path, "restricted", body)
 	}}
-}
-
-// A target that its caller may not read answers 404, or the write is taken where the caller reads it.
-func wantTargetNotReadable() apitest.CallWant {
-	return apitest.CallWant{Taken: true, Status: http.StatusNotFound}
 }
 
 var targetHidden = apitest.CallWant{Status: http.StatusNotFound}

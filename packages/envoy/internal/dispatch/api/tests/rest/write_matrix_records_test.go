@@ -147,7 +147,7 @@ func TestWriteMatrixDeployRecorder(t *testing.T) {
 			beforeGitHub := len(github.Requests())
 			rig.Run(t, each)
 			requests := github.Requests()[beforeGitHub:]
-			if want := each.want(rig.class); want.Code != "" && !want.Taken {
+			if want := each.want(rig.class); !want.Taken {
 				if rows := apitest.CountRows(t, rig.Database, `select count(*) from deploys`); rows != beforeRows {
 					t.Errorf("the refused recorder left %d deploy rows, want %d", rows, beforeRows)
 				}
@@ -741,9 +741,9 @@ var matrixOtherPersons = map[string]apitest.CallWant{
 var matrixAtBrowser = map[string]apitest.CallWant{"browser": apitest.CallRefused("HANDOFF_FORBIDDEN")}
 
 var matrixLensAuthor = map[string]apitest.CallWant{
-	"browser": apitest.CallTakenOr("VISIBILITY_WIDER_THAN_PARENT"), "person-broker": apitest.CallTakenOr("VISIBILITY_WIDER_THAN_PARENT"),
-	"project-scoped": apitest.CallTakenOr("VISIBILITY_WIDER_THAN_PARENT"), "box-sign-in": apitest.CallTakenOr("VISIBILITY_WIDER_THAN_PARENT"),
-	"writing-personal": apitest.CallTakenOr("VISIBILITY_WIDER_THAN_PARENT"),
+	"browser": apitest.CallRefused("VISIBILITY_WIDER_THAN_PARENT"), "person-broker": apitest.CallRefused("VISIBILITY_WIDER_THAN_PARENT"),
+	"project-scoped": apitest.CallRefused("VISIBILITY_WIDER_THAN_PARENT"), "box-sign-in": apitest.CallRefused("VISIBILITY_WIDER_THAN_PARENT"),
+	"writing-personal": apitest.CallRefused("VISIBILITY_WIDER_THAN_PARENT"),
 }
 
 var writeMatrixDeployRecorderCases = []writeMatrixCase{
@@ -767,10 +767,10 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_result", state: "setters-repeat",
 		lookup: map[string]string{"retract": matrixRetractedResult}, arguments: map[string]any{"reason": matrixRetractedReason},
 		want: matrixRecordsWant(apitest.CallRefused("RETRACTION_FORBIDDEN"), map[string]apitest.CallWant{"browser": apitest.CallTaken()}, matrixOtherPersons)},
-	{tool: "dispatch_result", state: "setters-repeat-without-the-reason",
+	{tool: "dispatch_result", state: "setters-repeat-with-another-reason",
 		lookup:    map[string]string{"retract": matrixRetractedResult},
 		arguments: map[string]any{"reason": "Another reason altogether."},
-		want:      matrixRecordsWant(apitest.CallRefused("RETRACTION_FORBIDDEN"), map[string]apitest.CallWant{"browser": apitest.CallTakenOr("RESULT_RETRACTED")}, matrixOtherPersons)},
+		want:      matrixRecordsWant(apitest.CallRefused("RETRACTION_FORBIDDEN"), map[string]apitest.CallWant{"browser": apitest.CallRefused("RESULT_RETRACTED")}, matrixOtherPersons)},
 	{tool: "dispatch_result", state: "retract-a-missing-result",
 		targets: map[string]string{"retract": writeMissingID}, arguments: map[string]any{"reason": "No run recorded it."},
 		want:   matrixRecordsWant(targetHidden, map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")}),
@@ -816,7 +816,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		targets: map[string]string{"issue": matrixRecord(matrixCIChecks)},
 		arguments: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",
 			"verdict": "fail", "commit": apitest.HeadCommit},
-		want: matrixRecordsWant(apitest.CallTakenOr("RESULT_COMMIT_UNKNOWN"))},
+		want: matrixRecordsWant(apitest.CallTaken())},
 	{tool: "dispatch_result", state: "an-unpinned-check-ci-proves-in-an-approved-verification",
 		targets:   map[string]string{"issue": matrixRecord(matrixApprovedChecks)},
 		arguments: map[string]any{"check": "c1", "verdict": "fail", "commit": apitest.HeadCommit},
@@ -833,7 +833,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_result", state: "a-pinned-pass-with-no-negative-control",
 		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
 		arguments:  map[string]any{"check": matrixUnlinkedCheck, "verdict": "pass", "commit": apitest.HeadCommit},
-		want:       matrixRecordsWant(apitest.CallTakenOr("NEGATIVE_CONTROL_REQUIRED")),
+		want:       matrixRecordsWant(apitest.CallRefused("NEGATIVE_CONTROL_REQUIRED")),
 		restricted: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "an-after-merge-pass-with-no-negative-control",
 		targets: map[string]string{"issue": matrixUnlinked(matrixUnlinkedChecks)},
@@ -860,7 +860,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		restricted: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "a-check-its-private-parent-shares",
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)}, arguments: map[string]any{"check": "k1", "verdict": "fail", "commit": apitest.HeadCommit},
-		want: matrixRecordsWant(apitest.CallTakenOr("CHECK_PROVED_BY_CI"), map[string]apitest.CallWant{"browser": apitest.CallRefused("CHECK_AMBIGUOUS")})},
+		want: matrixRecordsWant(apitest.CallTaken(), map[string]apitest.CallWant{"browser": apitest.CallRefused("CHECK_AMBIGUOUS")})},
 	{tool: "dispatch_result", state: "a-private-parents-pinned-check",
 		targets:   map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
 		arguments: map[string]any{"check": matrixPrivateCarry, "verdict": "fail", "commit": apitest.NewHeadCommit},
@@ -880,12 +880,12 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_result", state: "record",
 		targets:   map[string]string{"issue": matrixRecord(matrixResults)},
 		arguments: map[string]any{"check": "k1", "verdict": "pass", "commit": apitest.HeadCommit, "negative_control": "Removed the guard and the test failed."},
-		want:      matrixRecordsWant(apitest.CallTakenOr("CHECK_PROVED_BY_CI"))},
+		want:      matrixRecordsWant(apitest.CallTaken())},
 	{tool: "dispatch_result", state: "actor-of-another-session",
 		targets:   map[string]string{"issue": matrixRecord(matrixResults)},
 		arguments: map[string]any{"check": "k2", "verdict": "fail", "commit": apitest.HeadCommit},
 		added:     map[string]any{"actor": matrixOtherSession},
-		want:      matrixRecordsWant(apitest.CallTakenOr("CHECK_PROVED_BY_CI"), matrixProvingSession)},
+		want:      matrixRecordsWant(apitest.CallTaken(), matrixProvingSession)},
 	{tool: "dispatch_result", state: "carry-a-pinned-standing-pass",
 		targets:   map[string]string{"issue": matrixRecord(matrixCarryResults)},
 		arguments: map[string]any{"check": matrixCarryCheck, "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
@@ -1003,7 +1003,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 
 	{tool: "dispatch_deploy", state: "deploy",
 		arguments:  map[string]any{"repo": "acme/matrix-deploys", "program": "worker", "commit": apitest.HeadCommit},
-		want:       matrixRecordsWant(apitest.CallTakenOr("DEPLOY_COMMIT_UNKNOWN"), matrixDeploymentGate),
+		want:       matrixRecordsWant(apitest.CallTaken(), matrixDeploymentGate),
 		restricted: new(apitest.CallRefused("RESTRICTED_MEMBER"))},
 
 	{tool: "dispatch_project", state: "new-key",
@@ -1037,7 +1037,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_project", state: "no-default-assignee",
 		arguments: map[string]any{"key": "MXRECD", "name": "A project that names no default assignee"},
 		want: matrixRecordsWant(apitest.CallTaken(), matrixDeploymentGate, map[string]apitest.CallWant{
-			"shared-agent": apitest.CallTakenOr("INVALID_PROJECT"), "service-token": apitest.CallTakenOr("INVALID_PROJECT"),
+			"shared-agent": apitest.CallRefused("INVALID_PROJECT"), "service-token": apitest.CallRefused("INVALID_PROJECT"),
 		}),
 		restricted: new(apitest.CallRefused("RESTRICTED_MEMBER"))},
 	{tool: "dispatch_project", state: "actor-of-another-session",
@@ -1067,7 +1067,7 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		restricted: new(apitest.CallRefused("PROJECT_SCOPE"))},
 	{tool: "dispatch_architecture_sync", state: "missing-project",
 		targets: map[string]string{"project": "MXNONE"},
-		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
+		want:    matrixRecordsWant(targetHidden, map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
 
 	{tool: "dispatch_handoff_write", state: "handoff",
 		targets: map[string]string{"issue": matrixRecord(matrixHandoffs)}, arguments: map[string]any{"phase": "implement", "body": `{"note": "The matrix's handoff."}`},
@@ -1080,26 +1080,25 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 		want: matrixRecordsWant(apitest.CallRefused("HANDOFF_INPUT"), matrixAtBrowser)},
 	{tool: "dispatch_handoff_write", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixRecord(matrixHandoffs)}, arguments: map[string]any{"phase": "review", "body": `{"note": "A handoff naming another session."}`},
-		added:      map[string]any{"actor": matrixOtherSession},
-		want:       matrixRecordsWant(apitest.CallTaken(), matrixAtBrowser, matrixProvingSession),
-		restricted: new(apitest.CallWant{})},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixRecordsWant(apitest.CallTaken(), matrixAtBrowser, matrixProvingSession)},
 	{tool: "dispatch_lens", state: "on-the-spec",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": matrixLensSpec, "kind": "trade-off"},
 		want: matrixRecordsWant(apitest.CallTaken())},
 	{tool: "dispatch_lens", state: "on-a-private-issue",
 		targets:   map[string]string{"issue": matrixRecordsPrivate + "-1"},
 		arguments: map[string]any{"on": "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md", "kind": "trade-off"},
-		want:      matrixRecordsWant(wantTargetNotReadable(), map[string]apitest.CallWant{"browser": apitest.CallTaken(), "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
+		want:      matrixRecordsWant(targetHidden, map[string]apitest.CallWant{"browser": apitest.CallTaken(), "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})},
 	{tool: "dispatch_lens", state: "unknown-kind",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": matrixLensSpec, "kind": "matrix-no-such-kind"},
 		want: matrixRecordsWant(apitest.CallRefused("INVALID_POINTER"))},
 	{tool: "dispatch_lens", state: "missing-on",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, arguments: map[string]any{"on": core.LensAddressForTest(matrixMissingLens), "kind": "trade-off"},
-		want: matrixRecordsWant(wantTargetNotReadable())},
+		want: matrixRecordsWant(targetHidden)},
 	{tool: "dispatch_lens", state: "missing-trigger",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
 		arguments: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": core.LensAddressForTest(matrixMissingLens)},
-		want:      matrixRecordsWant(wantTargetNotReadable())},
+		want:      matrixRecordsWant(targetHidden)},
 	{tool: "dispatch_lens", state: "trigger-of-no-lens",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
 		arguments: map[string]any{"on": matrixLensSpec, "kind": "trade-off", "triggered_by": matrixLensSpec},
@@ -1113,8 +1112,8 @@ var writeMatrixRecordsCases = []writeMatrixCase{
 	{tool: "dispatch_lens", state: "project-lens-on-an-author-only-lens",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
 		arguments: map[string]any{"on": core.LensAddressForTest(matrixAuthorLens), "kind": "inversion", "visibility": graphstore.VisibilityProject},
-		want:      matrixRecordsWant(wantTargetNotReadable(), matrixLensAuthor),
-		unseen:    &matrixUnseenTarget},
+		want:      matrixRecordsWant(targetHidden, matrixLensAuthor),
+		unseen:    &targetHidden, restricted: &targetHidden},
 	{tool: "dispatch_lens", state: "author-only",
 		targets:   map[string]string{"issue": matrixRecord(matrixLenses)},
 		arguments: map[string]any{"on": matrixLensSpec, "kind": "botec", "visibility": graphstore.VisibilityAuthor},

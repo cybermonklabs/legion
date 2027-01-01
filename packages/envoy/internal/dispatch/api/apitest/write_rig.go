@@ -67,9 +67,8 @@ type CallResult struct {
 	Method, Path string
 }
 
-// CallWant is what a write answers: taken, refused with Code, or, where it holds both, either of
-// them. Status narrows the answer to one, whose code is any where Code is empty. The zero value
-// says only that the server does not fail.
+// CallWant is what a write answers: taken, or refused with Code, Status or both. The zero value
+// holds of no answer.
 type CallWant struct {
 	Taken         bool
 	Status        int
@@ -82,33 +81,23 @@ func CallTaken() CallWant { return CallWant{Taken: true} }
 
 func CallRefused(code string) CallWant { return CallWant{Code: code} }
 
-func CallTakenOr(code string) CallWant { return CallWant{Taken: true, Code: code} }
-
 func CallAnswers(status int, code string) CallWant { return CallWant{Status: status, Code: code} }
 
 func (want CallWant) String() string {
-	var said []string
 	if want.Taken {
-		said = append(said, "the write taken")
+		return "the write taken"
 	}
-	if want.Status != 0 || want.Code != "" {
-		said = append(said, strings.TrimSpace(fmt.Sprintf("the refusal or status %d %s %s", want.Status, want.Code, want.Message)))
-	}
-	if len(said) == 0 {
-		return "an answer that is no failure of the server"
-	}
-	return strings.Join(said, " or ")
+	return strings.TrimSpace(fmt.Sprintf("the refusal or status %d %s %s", want.Status, want.Code, want.Message))
 }
 
 func (want CallWant) holds(call CallResult) bool {
-	taken := call.Status >= http.StatusOK && call.Status < http.StatusMultipleChoices
-	refused := call.Status >= http.StatusBadRequest && call.Status < http.StatusInternalServerError
-	if want.Taken && taken {
-		return true
+	if want.Taken {
+		return call.Status >= http.StatusOK && call.Status < http.StatusMultipleChoices
 	}
 	if want.Status == 0 && want.Code == "" {
-		return !want.Taken && (taken || refused)
+		return false
 	}
+	refused := call.Status >= http.StatusBadRequest && call.Status < http.StatusInternalServerError
 	var refusal RefusalAnswer
 	_ = json.Unmarshal([]byte(call.Body), &refusal)
 	return (want.Status == call.Status || want.Status == 0 && refused) && (want.Code == "" || call.Code == want.Code) && strings.Contains(refusal.Error, want.Message)

@@ -253,18 +253,18 @@ func TestANumberThatIsNoWholeOneIsRefused(t *testing.T) {
 	contract := testserver.NewTourContract(t)
 	writer := rig.Class(t, "person-broker")
 	create := `{"project":"` + apitest.BrokerTestProject + `","title":"Numbered","force":true,"priority":`
-	for _, row := range []struct{ name, method, pattern, path, body string }{
-		{"priority 1.0", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1.0}`},
-		{"priority 1e0", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1e0}`},
-		{"priority 1e999", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1e999}`},
-		{"priority 1, repeated as 1.0", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1,"priority":1.0}`},
-		{"expected_sequence 1.0", http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/" + apitest.WriteIssueTitled, `{"title":"Numbered","expected_sequence":1.0}`},
+	for _, row := range []struct{ name, code, method, pattern, path, body string }{
+		{"priority 1.0", "INVALID_PRIORITY", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1.0}`},
+		{"priority 1e0", "INVALID_PRIORITY", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1e0}`},
+		{"priority 1e999", "INVALID_PRIORITY", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1e999}`},
+		{"priority 1, repeated as 1.0", "INVALID_PRIORITY", http.MethodPost, "/api/v2/issues", "/api/v2/issues", create + `1,"priority":1.0}`},
+		{"expected_sequence 1.0", "INVALID_JSON", http.MethodPatch, "/api/v2/issues/{key}", "/api/v2/issues/" + apitest.WriteIssueTitled, `{"title":"Numbered","expected_sequence":1.0}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Serve(writer.Request(t, row.method, row.path, json.RawMessage(row.body)))
 			contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: row.method, Pattern: row.pattern}}, response)
-			if code := apitest.GateRefusalOf(response).Code; response.Code != http.StatusBadRequest || code != "INVALID_JSON" {
-				t.Errorf("%s answered %d %s, want 400 INVALID_JSON", row.name, response.Code, response.Body)
+			if code := apitest.GateRefusalOf(response).Code; response.Code != http.StatusBadRequest || code != row.code {
+				t.Errorf("%s answered %d %s, want 400 %s", row.name, response.Code, response.Body, row.code)
 			}
 		})
 	}

@@ -43,7 +43,7 @@ const (
 	matrixAskResolveActor   = "Which resolve names another session?"
 	matrixAskResolveBlank   = "Which resolve gives a blank reason?"
 	matrixAskRepeated       = "Which resolve does its setter repeat?"
-	matrixAskReasonLeftOut  = "Which resolve leaves its reason out?"
+	matrixAskAnotherReason  = "Which resolve gives another reason?"
 	matrixAskFollow         = "Which ask does the session follow?"
 	matrixAskFollowActor    = "Which follow names another session?"
 	matrixAskFollowed       = "Which ask does the session unfollow?"
@@ -213,7 +213,7 @@ func fillWriteMatrixAsks(t *testing.T, fill writeMatrixFill) error {
 	asks := map[string]string{}
 	for _, question := range []string{
 		matrixAskReword, matrixAskEditActor, matrixAskAnswered, matrixAskResolveOpen, matrixAskResolveActor,
-		matrixAskResolveBlank, matrixAskRepeated, matrixAskReasonLeftOut, matrixAskFollow, matrixAskFollowActor,
+		matrixAskResolveBlank, matrixAskRepeated, matrixAskAnotherReason, matrixAskFollow, matrixAskFollowActor,
 		matrixAskFollowed, matrixAskNotFollowed, matrixAskUnfollowActor,
 	} {
 		asks[question] = open("/api/v1/issues/"+matrixAskIssue(matrixAskHolder)+"/asks", question)
@@ -242,7 +242,7 @@ func fillWriteMatrixAsks(t *testing.T, fill writeMatrixFill) error {
 	apitest.RequireTaken(t, "answer "+matrixAskAnswered, fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+asks[matrixAskAnswered]+"/answer", map[string]any{
 		"text": "The matrix answers it.", "expected_edited_at": nil,
 	}), http.StatusOK)
-	for _, question := range []string{matrixAskRepeated, matrixAskReasonLeftOut} {
+	for _, question := range []string{matrixAskRepeated, matrixAskAnotherReason} {
 		apitest.RequireTaken(t, "resolve "+question, fill.AsPerson(t, http.MethodPost, "/api/v1/asks/"+asks[question]+"/resolve", map[string]any{
 			"kind": "resolved", "reason": matrixAskResolvedReason,
 		}), http.StatusOK)
@@ -374,17 +374,17 @@ var writeMatrixAsksCases = []writeMatrixCase{
 	{tool: "dispatch_ask", state: "anchored",
 		targets:   map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
 		arguments: map[string]any{"question": "Does this passage hold?", "anchor": map[string]any{"artifact": "spec", "quote": matrixAskQuoted}},
-		want:      matrixIssuesWant(apitest.CallTakenOr("TARGET_NOT_FOUND"), nil)},
+		want:      matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_ask", state: "artifact-of-the-anchored-document",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
 		arguments: map[string]any{"question": "Does the spec's passage hold?", "artifact": "spec",
 			"anchor": map[string]any{"artifact": "matrix-no-such-document", "quote": matrixAskQuoted}},
-		want: matrixIssuesWant(apitest.CallTakenOr("TARGET_NOT_FOUND"), nil)},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_ask", state: "artifact-of-no-document",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)},
 		arguments: map[string]any{"question": "Which document holds this passage?", "artifact": "matrix-no-such-document",
 			"anchor": map[string]any{"artifact": "spec", "quote": matrixAskQuoted}},
-		want: matrixIssuesWant(wantTargetNotReadable(), nil)},
+		want: matrixIssuesWant(targetHidden, nil)},
 	{tool: "dispatch_ask", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixAskIssue(matrixAskedIssue)}, arguments: map[string]any{"question": "Who asks this?"},
 		added: map[string]any{"actor": matrixOtherSession},
@@ -404,7 +404,7 @@ var writeMatrixAsksCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-private-project",
 		targets: map[string]string{"issue": matrixAsksPrivate + "-1"}, arguments: map[string]any{"question": "Which way does the private work go?"},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want: matrixIssuesWant(targetHidden, matrixAskPrivate)},
 
 	{tool: "dispatch_edit_ask", state: "reword",
 		lookup: matrixAskBy(matrixAskReword), arguments: map[string]any{"question": "Which wording did the matrix reword?"},
@@ -437,26 +437,20 @@ var writeMatrixAsksCases = []writeMatrixCase{
 	{tool: "dispatch_edit_ask", state: "question-of-a-block-ask",
 		lookup: matrixAskOfBlock, arguments: map[string]any{"question": "Which block ask did the matrix reword?"},
 		want: matrixIssuesWant(apitest.CallAnswers(http.StatusOK, ""), matrixAskNotAuthor)},
-	{tool: "dispatch_resolve_ask", state: "another-reason-left-out-on-a-closed-issue",
+	{tool: "dispatch_resolve_ask", state: "another-reason-on-a-closed-issue",
 		lookup: matrixAskBy(matrixAskResolvedThenClosed), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
-		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), map[string]apitest.CallWant{
-			"browser": apitest.CallTakenOr("ISSUE_CLOSED"), "person-broker": apitest.CallTakenOr("ISSUE_CLOSED"),
-			"box-sign-in": apitest.CallTakenOr("ISSUE_CLOSED"), "writing-personal": apitest.CallTakenOr("ISSUE_CLOSED"),
-		}), pod: new(apitest.CallRefused("ISSUE_CLOSED"))},
-	{tool: "dispatch_resolve_ask", state: "another-reason-left-out-on-a-deleted-document",
+		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
+	{tool: "dispatch_resolve_ask", state: "another-reason-on-a-deleted-document",
 		lookup: matrixAskBy(matrixAskResolvedThenDeleted), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
-		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), map[string]apitest.CallWant{
-			"browser": apitest.CallTakenOr("ARTIFACT_DELETED"), "person-broker": apitest.CallTakenOr("ARTIFACT_DELETED"),
-			"box-sign-in": apitest.CallTakenOr("ARTIFACT_DELETED"), "writing-personal": apitest.CallTakenOr("ARTIFACT_DELETED"),
-		}), pod: new(apitest.CallRefused("ARTIFACT_DELETED"))},
+		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
 
-	{tool: "dispatch_resolve_ask", state: "same-reason-left-out-on-a-closed-issue",
+	{tool: "dispatch_resolve_ask", state: "same-reason-on-a-closed-issue",
 		lookup: matrixAskBy(matrixAskResolvedThenClosed), arguments: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
 		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), map[string]apitest.CallWant{
 			"browser": apitest.CallAnswers(http.StatusOK, ""), "person-broker": apitest.CallAnswers(http.StatusOK, ""),
 			"box-sign-in": apitest.CallAnswers(http.StatusOK, ""), "writing-personal": apitest.CallAnswers(http.StatusOK, ""),
 		}), pod: new(apitest.CallRefused("ISSUE_CLOSED"))},
-	{tool: "dispatch_resolve_ask", state: "same-reason-left-out-on-a-deleted-document",
+	{tool: "dispatch_resolve_ask", state: "same-reason-on-a-deleted-document",
 		lookup: matrixAskBy(matrixAskResolvedThenDeleted), arguments: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
 		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), map[string]apitest.CallWant{
 			"browser": apitest.CallAnswers(http.StatusOK, ""), "person-broker": apitest.CallAnswers(http.StatusOK, ""),
@@ -471,7 +465,7 @@ var writeMatrixAsksCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_resolve_ask", state: "block-ask",
 		lookup: matrixAskOfBlock, arguments: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
-		want: matrixIssuesWant(apitest.CallTakenOr("REQUEST_TOO_LARGE"), nil)},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_resolve_ask", state: "actor-of-another-session",
 		lookup: matrixAskBy(matrixAskResolveActor), arguments: map[string]any{"kind": "retracted", "reason": "Asked in error."},
 		added: map[string]any{"actor": matrixOtherSession},
@@ -482,12 +476,9 @@ var writeMatrixAsksCases = []writeMatrixCase{
 	{tool: "dispatch_resolve_ask", state: "setter-repeat",
 		lookup: matrixAskBy(matrixAskRepeated), arguments: map[string]any{"kind": "resolved", "reason": matrixAskResolvedReason},
 		want: matrixIssuesWant(apitest.CallRefused("ASK_RESOLVED"), matrixPersonScoped), pod: new(apitest.CallRefused("ASK_RESOLVED"))},
-	{tool: "dispatch_resolve_ask", state: "setter-reason-left-out",
-		lookup: matrixAskBy(matrixAskReasonLeftOut), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
-		want: matrixIssuesWant(apitest.CallRefused("ASK_RESOLVED"), map[string]apitest.CallWant{
-			"browser": apitest.CallTakenOr("ASK_RESOLVED"), "person-broker": apitest.CallTakenOr("ASK_RESOLVED"),
-			"box-sign-in": apitest.CallTakenOr("ASK_RESOLVED"), "writing-personal": apitest.CallTakenOr("ASK_RESOLVED"),
-		}), pod: new(apitest.CallRefused("ASK_RESOLVED"))},
+	{tool: "dispatch_resolve_ask", state: "setter-gives-another-reason",
+		lookup: matrixAskBy(matrixAskAnotherReason), arguments: map[string]any{"kind": "resolved", "reason": "Another reason the matrix gives."},
+		want: matrixIssuesWant(apitest.CallRefused("ASK_RESOLVED"), nil)},
 	{tool: "dispatch_resolve_ask", state: "approval-request-of-another-session",
 		lookup: matrixAskApproval, arguments: map[string]any{"kind": "retracted", "reason": "Asked for in error."},
 		want: matrixIssuesWant(apitest.CallTaken(), matrixAskNotAuthor), pod: &matrixAskPodDecision},
@@ -499,10 +490,10 @@ var writeMatrixAsksCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallRefused("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_resolve_ask", state: "on-a-private-project",
 		lookup: matrixAskBy(matrixAskOnPrivate), arguments: map[string]any{"kind": "resolved", "reason": "Settled in private."},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want: matrixIssuesWant(targetHidden, matrixAskPrivate)},
 	{tool: "dispatch_resolve_ask", state: "missing-ask",
 		targets: map[string]string{"ask": writeMissingID}, arguments: map[string]any{"kind": "resolved", "reason": "Settled where no ask stands."},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+		want: matrixIssuesWant(targetHidden, matrixUnreadableTarget)},
 
 	{tool: "dispatch_follow", state: "open",
 		lookup: matrixAskBy(matrixAskFollow),
@@ -513,10 +504,10 @@ var writeMatrixAsksCases = []writeMatrixCase{
 		want:   matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
 	{tool: "dispatch_follow", state: "missing-ask",
 		targets: map[string]string{"ask": writeMissingID},
-		want:    matrixAskFollowWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
 	{tool: "dispatch_follow", state: "on-a-private-project",
 		lookup: matrixAskBy(matrixAskOnPrivate),
-		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want:   matrixAskFollowWant(targetHidden, matrixAskPrivate)},
 
 	{tool: "dispatch_unfollow", state: "followed",
 		lookup: matrixAskBy(matrixAskFollowed),
@@ -530,8 +521,8 @@ var writeMatrixAsksCases = []writeMatrixCase{
 		want:   matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
 	{tool: "dispatch_unfollow", state: "missing-ask",
 		targets: map[string]string{"ask": writeMissingID},
-		want:    matrixAskFollowWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+		want:    matrixAskFollowWant(targetHidden, matrixUnreadableTarget)},
 	{tool: "dispatch_unfollow", state: "on-a-private-project",
 		lookup: matrixAskBy(matrixAskOnPrivate),
-		want:   matrixAskFollowWant(wantTargetNotReadable(), matrixAskPrivate)},
+		want:   matrixAskFollowWant(targetHidden, matrixAskPrivate)},
 }

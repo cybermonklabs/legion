@@ -266,7 +266,7 @@ func matrixRemovalWant(want func(apitest.CredentialClass) apitest.CallWant) func
 }
 
 func matrixPrivateDocumentWant(reader apitest.CallWant) func(apitest.CredentialClass) apitest.CallWant {
-	return matrixIssuesWant(wantTargetNotReadable(), map[string]apitest.CallWant{"browser": reader, "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})
+	return matrixIssuesWant(targetHidden, map[string]apitest.CallWant{"browser": reader, "project-scoped": apitest.CallRefused("PROJECT_SCOPE")})
 }
 
 var matrixEditOps = []any{map[string]any{"op": "insert", "after": "end", "markdown": "A paragraph the matrix adds."}}
@@ -274,13 +274,13 @@ var matrixEditOps = []any{map[string]any{"op": "insert", "after": "end", "markdo
 var writeMatrixDocumentsCases = []writeMatrixCase{
 	{tool: "dispatch_doc_edit", state: "anchored-in-the-live-document",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": matrixEditOps},
-		want: matrixIssuesWant(apitest.CallTakenOr("TARGET_NOT_FOUND"), nil)},
+		want: matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_doc_edit", state: "under-a-precondition",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": matrixEditOps, "precondition": map[string]any{"document": "sha256:the-matrix-read-another"}},
-		want: matrixIssuesWant(apitest.CallTakenOr("PRECONDITION_FAILED"), nil)},
+		want: matrixIssuesWant(apitest.CallRefused("PRECONDITION_FAILED"), nil)},
 	{tool: "dispatch_doc_edit", state: "precondition-naming-no-token",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": matrixEditOps, "precondition": map[string]any{}},
-		want: matrixIssuesWant(apitest.CallTakenOr("INVALID_PRECONDITION"), nil)},
+		want: matrixIssuesWant(apitest.CallRefused("INVALID_PRECONDITION"), nil)},
 	{tool: "dispatch_doc_edit", state: "precondition-naming-a-blank-token",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": matrixEditOps, "precondition": map[string]any{"document": ""}},
 		want: matrixIssuesWant(apitest.CallRefused("INVALID_PRECONDITION"), nil)},
@@ -295,10 +295,7 @@ var writeMatrixDocumentsCases = []writeMatrixCase{
 	{tool: "dispatch_doc_edit", state: "table-edit-under-a-precondition-naming-a-document-and-blocks",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": []any{map[string]any{"op": "delete_row", "block": "matrix-no-such-table", "index": 99}},
 			"precondition": map[string]any{"document": matrixStaleToken, "blocks": []any{map[string]any{"id": "b1", "token": matrixStaleToken}}}},
-		want: matrixIssuesWant(apitest.CallTakenOr("TARGET_NOT_FOUND"), nil)},
-	{tool: "dispatch_doc_edit", state: "replace-naming-no-with",
-		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": matrixEditOps},
-		want: matrixIssuesWant(apitest.CallTakenOr("REPLACE_FIELDS"), nil)},
+		want: matrixIssuesWant(apitest.CallRefused("TARGET_NOT_FOUND"), nil)},
 	{tool: "dispatch_doc_edit", state: "replace-carrying-markdown-for-with",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha", "markdown": "beta"}}},
 		want:       matrixIssuesWant(apitest.CallRefused("REPLACE_FIELDS"), nil),
@@ -321,10 +318,10 @@ var writeMatrixDocumentsCases = []writeMatrixCase{
 	{tool: "dispatch_doc_edit", state: "actor-of-another-session",
 		lookup: matrixDocument(matrixEdited), arguments: map[string]any{"ops": matrixEditOps},
 		added: map[string]any{"actor": matrixOtherSession},
-		want:  matrixIssuesWant(apitest.CallTakenOr("TARGET_NOT_FOUND"), matrixProvingSession)},
+		want:  matrixIssuesWant(apitest.CallTaken(), matrixProvingSession)},
 	{tool: "dispatch_doc_edit", state: "private-project",
 		lookup: matrixPrivateProjectDocument, arguments: map[string]any{"ops": matrixEditOps},
-		want: matrixPrivateDocumentWant(apitest.CallTakenOr("TARGET_NOT_FOUND"))},
+		want: matrixPrivateDocumentWant(apitest.CallTaken())},
 
 	{tool: "dispatch_request_approval", state: "opens-a-request",
 		lookup: matrixDocument(matrixApproved), arguments: map[string]any{"summary": "The matrix asks the human to approve this."},
@@ -368,9 +365,6 @@ var writeMatrixDocumentsCases = []writeMatrixCase{
 	{tool: "dispatch_request_approval", state: "waits-on-the-human",
 		lookup: matrixDocument(matrixWaiting), arguments: map[string]any{"summary": "Another summary of what the human approves."},
 		want: matrixIssuesWant(apitest.CallRefused("APPROVAL_WAITS_ON_HUMAN"), nil)},
-	{tool: "dispatch_request_approval", state: "waits-on-the-human-with-no-summary",
-		lookup: matrixDocument(matrixWaiting), arguments: map[string]any{"summary": "Another summary of what the human approves."},
-		want: matrixIssuesWant(apitest.CallTakenOr("APPROVAL_WAITS_ON_HUMAN"), nil)},
 	{tool: "dispatch_request_approval", state: "breaks-the-form",
 		lookup: matrixSpecOf(matrixDocumentIssue(matrixDocumentsBrokenSpec)), arguments: map[string]any{"summary": "Approve a spec that breaks the form."},
 		want: matrixIssuesWant(apitest.CallRefused("SPEC_FORM"), nil)},
@@ -379,9 +373,8 @@ var writeMatrixDocumentsCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallRefused("SPEC_FORM"), nil)},
 	{tool: "dispatch_request_approval", state: "actor-of-another-session",
 		lookup: matrixDocument(matrixApprovedByActor), arguments: map[string]any{"summary": "A session asks for this approval."},
-		added:      map[string]any{"actor": matrixOtherSession},
-		want:       matrixIssuesWant(apitest.CallTaken(), matrixProvingSession),
-		restricted: new(apitest.CallWant{})},
+		added: map[string]any{"actor": matrixOtherSession},
+		want:  matrixIssuesWant(apitest.CallTaken(), matrixProvingSession)},
 	{tool: "dispatch_request_approval", state: "private-project",
 		lookup: matrixPrivateProjectDocument, arguments: map[string]any{"summary": "A private document's approval."},
 		want: matrixPrivateDocumentWant(apitest.CallTaken())},
