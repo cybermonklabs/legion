@@ -2614,8 +2614,8 @@ Take these steps for each deploy and each rollback that crosses `legion-envoy-v6
   The new release refuses to start with it above 0 in a process without `worker`, and below the number of its lease callers, which is 52 in `legion-envoy-v66.0.0`, in a process with it.
 
 - Where you set a [connection budget](/legion/dispatch/server/database-limits/#connection-budget), count for each process the larger number of connections that the two releases open, both before the deploy and before a rollback.
-  At the default pool sizes that is at most 81 for a process with `api` and without `worker`, at most 142 for one with `worker` and without `api`, and at most 145 for one with both.
-  Those are the numbers of `legion-envoy-v66.0.0` and the release before it; a later release can need fewer.
+  At the default pool sizes that is at most 81 for a process with `api` and without `worker`, at most 143 for one with `worker` and without `api`, and at most 145 for one with both.
+  Those are the largest numbers of `legion-envoy-v66.0.0`, the release before it and this release; another release can need fewer.
 
 - Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL`, `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and `DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND` on the processes with `worker`.
   Keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.

@@ -6,8 +6,8 @@ body: |-
   server of an earlier release can still write them until it stops. If a query of your own reads
   these tables, its answer no longer changes.
   This saves each process that runs `worker` one lease connection. In this release such a process
-  needs 51 of them, and at the default pool sizes it opens up to 141 connections to Postgres
-  without `api`, and up to 142 with it.
+  needs 53 of them, and at the default pool sizes it opens up to 143 connections to Postgres,
+  with or without `api`.
   An open Legion board now follows an issue that has no card on it and stands above a card, as its
   parent or as the tree that its daemon reports: when someone moves that issue to another tree, the
   board shows the cards below it in the new tree at once.
