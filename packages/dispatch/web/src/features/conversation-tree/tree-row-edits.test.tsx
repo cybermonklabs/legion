@@ -83,10 +83,6 @@ for (const { kind, row: id } of EDITS) {
           : TREE_WORDS.notes.textUnsaved("This row takes no edit.")
       );
       expect(fieldOf(again.row(id))).toBeNull();
-      expect(
-        again.row(id).querySelector("[data-tree-label] [data-node-byline]"),
-        "the row keeps its author and day"
-      ).not.toBeNull();
       await rest(50);
       expect(server.sent).toHaveLength(1);
     }));

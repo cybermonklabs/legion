@@ -789,7 +789,7 @@ test.describe("with a finger", () => {
   });
 });
 
-for (const { byline, height, line, touch, width } of FIELD_STATES) {
+for (const { height, line, touch, width } of FIELD_STATES) {
   test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
     test.use({ hasTouch: touch, viewport: { height, width } });
 
@@ -852,9 +852,10 @@ for (const { byline, height, line, touch, width } of FIELD_STATES) {
       await expect(saved).toHaveCount(1);
       expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
       expect(await topOf(above), "the save moved the row above").toBe(aboveTop);
-      expect(await topOf(below), "the author and time under the words move the row below").toBe(
-        belowTop + line + byline
-      );
+      expect(
+        await topOf(below),
+        "the saved row is as high as the line it takes the place of: no name or time stands under its words"
+      ).toBe(belowTop + line);
     });
   });
 }
@@ -1214,11 +1215,11 @@ async function threeRows(title: string) {
 }
 
 // SLOW(>=2s): one issue at three widths, then one issue at each of two widths answered and accepted.
-test("tree-label-place: long words keep their label at the right of the first line at 1440 px and under the words at 800 and 390 px, never flow under it, and answering or accepting moves neither words nor label", async ({
+test("tree-label-place: long words keep their label at the right of the first line at 1440 px and under the words at 800 and 390 px, never flow under it, a post draws none, and answering or accepting moves neither words nor label", async ({
   page,
 }) => {
   const seeded = await threeRows("Labels beside long words");
-  const ids = [seeded.post, `ask/${seeded.question}`, nodeRow(seeded.rule.address)];
+  const ids = [`ask/${seeded.question}`, nodeRow(seeded.rule.address)];
   for (const width of [1440, 800, 390] as const) {
     await test.step(`${width} px: where the label stands`, async () => {
       await page.setViewportSize({ height: 900, width });
@@ -1242,7 +1243,9 @@ test("tree-label-place: long words keep their label at the right of the first li
           );
         }
       }
-      const post = await boxIn(rowOf(page, seeded.post), "[data-tree-words]");
+      const postRow = rowOf(page, seeded.post);
+      await expect(postRow.locator("[data-tree-label]"), "a post draws no label").toHaveCount(0);
+      const post = await boxIn(postRow, "[data-tree-words]");
       expect(post.height, "the long post takes more than one line").toBeGreaterThan(30);
     });
   }
@@ -1253,7 +1256,7 @@ test("tree-label-place: long words keep their label at the right of the first li
       await page.goto(`/issues/${fresh.key}/conversation?conversation=tree`);
       const question = rowOf(page, `ask/${fresh.question}`);
       const rule = rowOf(page, nodeRow(fresh.rule.address));
-      await expect(rule.locator("[data-tree-label] [data-node-state]")).toHaveText("Waits for you");
+      await expect(rule.locator("[data-tree-label] [data-tree-act]")).toHaveCount(3);
       const read = async () => ({
         questionLabel: await boxIn(question, "[data-tree-label]"),
         questionWords: await boxIn(question, "[data-tree-words]"),

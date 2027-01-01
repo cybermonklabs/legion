@@ -6,15 +6,7 @@ import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
-import {
-  BULLET,
-  depthStyle,
-  HERE_MARK,
-  ROW_GRID,
-  ROW_SPACE,
-  rowDomId,
-  SELECTED_FILL,
-} from "./TreeRow";
+import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
 import {
   holdsNoWords,
@@ -66,7 +58,6 @@ export interface TreeLineProps {
   readonly siblings: number;
   readonly selected: boolean;
   readonly tabStop: boolean;
-  readonly here: boolean;
   readonly live: boolean;
   readonly maySettle: boolean;
   readonly kinds: readonly LineKind[];
@@ -83,7 +74,6 @@ function TreeLineView({
   siblings,
   selected,
   tabStop,
-  here,
   live,
   maySettle,
   kinds,
@@ -133,17 +123,13 @@ function TreeLineView({
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: line.key }}
-      {...(here ? { "data-tree-here": "" } : {})}
     >
       <span className="col-start-1 row-start-1" />
       <span
         aria-hidden
         className="col-start-2 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6"
       >
-        <span
-          className={`grid size-4 place-items-center rounded-full ${here ? HERE_MARK : ""}`}
-          {...(here ? { "data-tree-here-mark": "" } : {})}
-        >
+        <span className="grid size-4 place-items-center">
           <span className={`block size-[7px] ${BULLET[line.kind]} ${LINE_FILL[line.kind]}`} />
         </span>
       </span>

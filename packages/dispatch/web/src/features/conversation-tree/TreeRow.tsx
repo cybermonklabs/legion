@@ -45,8 +45,6 @@ export interface RowHands {
   stopAnswer(id: string): void;
 }
 
-export const HERE_MARK = "shadow-[0_0_0_2px_var(--color-page-quiet)]";
-
 export interface ServedRow {
   readonly id: string;
   readonly words: string;
@@ -89,7 +87,6 @@ export interface TreeRowProps {
   readonly near: NearCards;
   readonly position: number;
   readonly siblings: number;
-  readonly here: boolean;
   readonly parentNode: string | null;
   readonly answering: boolean;
   readonly asked: boolean;
@@ -488,7 +485,6 @@ function TreeRowView({
   near,
   position,
   siblings,
-  here,
   parentNode,
   answering,
   asked,
@@ -526,7 +522,6 @@ function TreeRowView({
       style={depthStyle(depth)}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
-      {...(here ? { "data-tree-here": "" } : {})}
     >
       {hasChildren ? (
         // biome-ignore lint/plugin/native-control: the fold mark is an icon that takes no focus; the design Button takes only a string child
@@ -557,8 +552,7 @@ function TreeRowView({
           type="button"
         >
           <span
-            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""} ${here ? HERE_MARK : ""}`}
-            {...(here ? { "data-tree-here-mark": "" } : {})}
+            className={`grid size-4 place-items-center rounded-full ${folded ? "bg-page-guide" : ""}`}
           >
             <span
               className={`block size-[7px] ${decided ? "rotate-45 rounded-xs" : BULLET[row.kind]} ${hollow ? `border-2 ${colour.ring}` : colour.fill}`}
