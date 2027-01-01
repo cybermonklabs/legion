@@ -1132,21 +1132,21 @@ func (s *server) liveSocketHandler(open http.HandlerFunc) http.Handler {
 		open(w, core.ObserveAndClearAuthTime(r))
 	}
 	admitted := s.RefuseLimitedToken(core.SocketRoute(core.LiveSocketPattern), requestkit.TrackTransactions(apiusecases.Of(s.Server).SocketGate(core.LiveSocketPattern,
-		(&apiaccess.Server{Server: s.Server}).HoldUntilPrivate("GET "+core.LiveSocketPattern, s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
+		apiaccess.CarryViewer(s.liveSocketViewer, apiusecases.Of(s.Server).WriteSocketRefusal,
 			apiaccess.Of(s.Server).RefuseUnstorableParameters(core.LiveSocketPattern, serve)))))
 	return apiusecases.NameCaller(accesslog.HandlerOn(core.LiveSocketPattern, requestkit.Of(s.Server).TrackBrokerSocketKept(awaitLiveUpgrade(apiusecases.Of(s.Server).WhileCallerResolves(
 		s.CallerStillResolves, nil, requestkit.Of(s.Server).TimeAuth(requestkit.Of(s.Server).DecideBrokerToken(admitted))))), s.Clock(), s.Deps.Logger, s.Deps.Shares))
 }
 
-// liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). The
+// liveSocketViewer reads what the live socket's caller may see (CarryViewer). The
 // caller gate in front of it has resolved the caller (socketGate), so it signals the resolution
 // (liveUpgradeResolved), so the socket's checks start, and then reads the admitted caller's viewer
 // (liveSocketViewerOf). An upgrade the caller gate refuses signals nothing and ends its checks'
 // wait with its request. A check that closes the socket while that read waits cancels it with the
-// socket's context (WhileCallerResolves), and the gate answers what the check found, not the read
+// socket's context (WhileCallerResolves), and the upgrade answers what the check found, not the read
 // it cut (WriteSocketRefusal). With no check's end held, as when the client went away, the read's
 // own error stands.
-func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+func (s *server) liveSocketViewer(r *http.Request) (*http.Request, error) {
 	liveUpgradeResolved(r)
 	return (&apiaccess.Server{Server: s.Server}).LiveSocketViewerOf(r)
 }
