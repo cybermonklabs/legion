@@ -101,7 +101,6 @@ func newPrivacyRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *priva
 func (rig *privacyRig) hideOpenAgent(t *testing.T) {
 	t.Helper()
 	apitest.SeedSession(t, rig.Database, openAgent, "VAULT")
-	rig.passAccessRefresh(t)
 }
 
 func (rig *privacyRig) changeAccess(t *testing.T, change func(*testing.T, *privacyRig)) {
@@ -183,7 +182,7 @@ func (rig *privacyRig) passQuietCheck(t *testing.T) {
 }
 
 func readsRestriction(query pgx.TraceQueryStartData) bool {
-	return strings.Contains(query.SQL, "select exists (select 1 from projects where visibility = 'private')")
+	return strings.Contains(query.SQL, "select exists (select 1 from projects where visibility is distinct from 'public')")
 }
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
@@ -1189,7 +1188,7 @@ func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 		{"the project lists the reader", vaultAgent, func(t *testing.T, rig *privacyRig) { rig.list(t, access.PrincipalPerson, carol) }},
 		{"a new agent proves its person", absentAgent, func(t *testing.T, rig *privacyRig) {
 			apitest.SeedSession(t, rig.Database, absentAgent, "")
-			if err := access.TieSession(t.Context(), rig.Database.Pool, absentAgent, carol); err != nil {
+			if _, err := access.TieSession(t.Context(), rig.Database.Pool, absentAgent, carol, access.ProofHeld); err != nil {
 				t.Fatal(err)
 			}
 		}},

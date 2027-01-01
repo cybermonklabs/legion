@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
@@ -95,19 +97,17 @@ func fillCapabilityMatrixUploads(t *testing.T, fill capabilityMatrixFill) error 
 	apitest.RequireTaken(t, "upload "+matrixUploadedFile, apitest.MultipartRequest(t, fill.handler, "/api/v1/issues/"+matrixUpload(matrixUploadOverAFile)+"/artifacts",
 		map[string]string{"name": matrixUploadedFile}, matrixUploadedFile, "text/plain", []byte("A text file a markdown upload names.\n"), apitest.BrokerTestPerson), http.StatusCreated)
 	apitest.RequireTaken(t, "close "+matrixUpload(matrixUploadClosed), fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixUpload(matrixUploadClosed), map[string]any{"status": "done"}), http.StatusOK)
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixUploadsPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixUploadsPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	return tx.Commit(fill.ctx)
+	apitest.AccessWrite(t, fill.database, "make "+matrixUploadsPrivate+" private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixUploadsPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixUploadsPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
+	return nil
 }
 
 var matrixUploadsPrivateReaders = map[string]apitest.MatrixWant{

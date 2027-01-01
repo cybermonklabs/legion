@@ -385,6 +385,11 @@ interface Kept {
 }
 
 const kept: Readonly<Record<string, Kept>> = {
+  row_security_switch: {
+    class: "server",
+    reason:
+      "whether an operator has turned the row policies on (migration 20261229080402), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
+  },
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
@@ -694,11 +699,6 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
-  },
-  row_security_switch: {
-    class: "server",
-    reason:
-      "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   },
   github_repository_identity_cursor: {
     class: "server",
