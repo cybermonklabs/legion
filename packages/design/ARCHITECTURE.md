@@ -26,6 +26,12 @@ This package has no `AGENTS.md`.
 
 - `@legion/design/forms` renders typed values of an issue, including its kind, a person, its priority and urgency, its status, a timestamp, and a link to an issue or pull request.
   The person, priority and time displays use the shared tooltip from `@legion/design/ui`.
+  A `Person` with `tooltip={false}`, and a `Time` whose value has no `full` date, have no tooltip and take no Tab stop.
+  `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
+  A `Person` and a `Time` take the size and the colour of the line they stand in.
+  `src/forms/kind-signs.ts` holds the one set of signs for the kinds and the authors.
+  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards.
+  `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
@@ -33,7 +39,7 @@ This package has no `AGENTS.md`.
   `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
   The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
   `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
-  The Dispatch app renders the few it needs: `Status` from the forms, and `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone, from the compositions.
+  The Dispatch app renders the few it needs: `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.

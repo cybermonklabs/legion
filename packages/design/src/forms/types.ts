@@ -1,4 +1,5 @@
 import type { MouseEventHandler } from "react";
+import type { KindName } from "./kind-signs";
 
 export type StatusDomain = "issue" | "check" | "ask" | "pull-request" | "agent" | "approval";
 
@@ -21,6 +22,8 @@ export interface PriorityValue {
 export interface PersonValue {
   readonly kind: "person" | "agent" | "role" | "unknown";
   readonly name?: string;
+  readonly initials?: string;
+  readonly reader?: boolean;
   readonly href?: string;
   readonly avatarUrl?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
@@ -36,7 +39,7 @@ export interface PersonValue {
 }
 
 export interface KindValue {
-  readonly kind: string;
+  readonly kind: KindName;
   readonly word: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
@@ -44,7 +47,7 @@ export interface KindValue {
 export interface TimeValue {
   readonly relative: string;
   readonly compact?: string;
-  readonly full: string;
+  readonly full?: string;
   readonly dateTime?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
