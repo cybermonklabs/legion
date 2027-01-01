@@ -661,7 +661,7 @@ describe("boundary and payload checks against the same request recorder", () => 
         issue,
         "--components-json-file",
         JSON.stringify(components),
-        "POST /api/v1/issues",
+        "POST /api/v2/issues",
         { components },
       ],
     ] as const;

@@ -427,7 +427,7 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
         const control = JSON.parse(await next()) as StdinOutcome;
         expect(control.argv).toEqual(argv);
         expect(control.attempts).toBeGreaterThan(0);
-        expect(control.requests).toContain("POST /api/v1/issues");
+        expect(control.requests).toContain("POST /api/v2/issues");
         for (const { argv, file, flag, bound } of rows) {
           const outcome = JSON.parse(await next()) as StdinOutcome;
           const label = `${argv.join(" ")} from ${file === padded ? "padded JSON" : file}`;
