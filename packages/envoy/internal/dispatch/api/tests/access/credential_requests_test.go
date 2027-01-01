@@ -100,8 +100,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 
 			off := apitest.AgentRequest(t, unconfigured.handler, route.method, target, route.body, unconfigured.token)
 			if route.withoutBroker == "" {
-				want := core.ErrorBodyForTest{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
-				if off.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, off) != want {
+				want := apitest.RefusalAnswer{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, off) != want {
 					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
 				}
 			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
