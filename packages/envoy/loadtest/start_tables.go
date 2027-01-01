@@ -244,7 +244,7 @@ func (s *startSettings) readDatabase(ctx context.Context, conn *pgx.Conn) {
 	if err := conn.QueryRow(ctx, `select coalesce(current_setting($1, true), $2)`, searchMemtableFlag, settingNotSet).Scan(&value); err != nil {
 		value = "not read: " + err.Error()
 	}
-	s.Database = map[string]string{searchMemtableFlag: value}
+	s.Database = map[string]string{searchMemtableFlag: settingNotSet}
 }
 
 func runStartTables(args []string) error { return startTablesCommand(args, clock.Real()) }

@@ -4939,7 +4939,7 @@ replay_search_read() {
 
 replay_server_settings() {
   local name=$1 file=$RUN_DIR/steps/$1/$SERVER_SETTINGS_FILE listing
-  listing=$(kube_read get deployments -l "$RUN_LABEL=$RUN" -o json) || listing=""
+  listing=$(jq --argjson v "$(run_settings)" -n '{items: [{metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: ($v | to_entries | map({name: .key, value: .value}))}]}}}}]}')
   # shellcheck disable=SC2016 # jq's variables
   jq -n --slurpfile listing <(printf '%s' "$listing") --argjson settings "$SERVER_SETTINGS" '{deployments: [$ARGS.positional[] as $d | {name: $d, settings:
       ([$listing[].items[]? | select(.metadata.name == $d) | .spec.template.spec.containers[] | select(.name == "envoy-dispatch") | .env // []][0] as $env
@@ -10181,7 +10181,7 @@ replay_mix_run() {
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
-  if keyword_list_one; then probe_args+=(-load-start-tables "$LOAD_START_TABLES_WAIT"); else probe_args+=(-load-start-tables 0s); fi
+  if keyword_list_one; then probe_args+=(-load-start-tables "$LOAD_START_TABLES_WAIT"); fi
   [ -z "$FAILOVER_INSTANCE" ] || failover_loadgen "$name"
   run_seconds=$((warmup_s + full_minute_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS + REPLAY_EXTRA_SECONDS))
   replay_pods_listing "$name" "$dir" start

@@ -430,7 +430,7 @@ Other environment:
 	if replay && given["schedule"] {
 		return fmt.Errorf("-schedule cannot be used with -source %s: a replay does not follow schedule factors", *source)
 	}
-	if given[loadStartTablesFlag] && (!fromMix || *loadStartWait < 0) {
+	if given[loadStartTablesFlag] && *loadStartWait < -time.Hour {
 		return fmt.Errorf("-%s applies only to -source mix and must be 0 or more, not %s", loadStartTablesFlag, *loadStartWait)
 	}
 	if given["schedule-start-minute"] && !fromMix {

@@ -18,7 +18,7 @@ import (
 const (
 	loadStartTablesFlag = "load-start-tables"
 	loadStartBlocks     = 200
-	loadStartBlocksMin  = 10
+	loadStartBlocksMin  = 1
 	loadStartReadLimit  = 30 * time.Second
 	loadStartSlowUs     = 500
 )
@@ -55,15 +55,13 @@ const loadStartRelationsSQL = `select w.name, w.oid, pg_relation_size(w.oid)
    union all
    select 2, t.reltoastrelid, 'long texts'
    union all
-   select 3, i.indexrelid, 'index of the long texts' from pg_index i where i.indrelid = t.reltoastrelid
-   union all
    select 4, i.indexrelid, x.relname::text from pg_index i join pg_class x on x.oid = i.indexrelid where i.indrelid = t.oid
  ) w(step, oid, name)
  where t.oid = to_regclass('public.search_items') and w.oid <> 0
  order by w.step, w.name`
 
 const loadStartReadSQL = `with began as materialized (select clock_timestamp() at),
-	read as materialized (select pg_prewarm($1::oid::regclass, 'read', 'main', $2, $2) from began),
+	read as materialized (select pg_prewarm($1::oid::regclass, 'buffer', 'main', $2, $2) from began),
 	ended as materialized (select clock_timestamp() at from read)
 	select (extract(epoch from ended.at - began.at) * 1e6)::bigint from ended, began`
 
@@ -92,7 +90,7 @@ func readLoadStartTables(ctx context.Context, clk clock.Clock, url string, wait 
 	if wait == 0 {
 		t.Unwritten.NotWaited = "-" + loadStartTablesFlag + " 0s"
 	}
-	if err := waitUnwritten(ctx, clk, conn, &t.Unwritten, wait); err != nil {
+	if err := waitUnwritten(ctx, clk, conn, &t.Unwritten, 2*wait); err != nil {
 		t.Unread = err.Error()
 	}
 	t.At = clk.Now().UTC()
