@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/artifacts/{id}/blocks/{block_id}` answers `503 DOC_SERVICE_UNAVAILABLE` while the server cannot hold the document open, whatever stopped it. When the cause was a block that the document did not hold, it answered `404 BLOCK_NOT_FOUND` for each block of the document.
+time: 2026-12-31T17:45:00Z
+custom:
+  Issue: INFRA-10464

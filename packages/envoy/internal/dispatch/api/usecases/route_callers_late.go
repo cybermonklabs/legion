@@ -59,7 +59,6 @@ func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 			return
 		}
 		if route.Decoded() {
-			// Without a key nothing is replayed or kept, so the handler's own check of the actor is enough.
 			if _, present, _ := core.RequestKeyHeader(r); !present {
 				next(w, r)
 				return
@@ -76,7 +75,6 @@ func (s *Server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) htt
 			if route.Decoded() {
 				supplied, err := documents.RepeatedUploadActor(r.WithContext(r.Context()), media)
 				if err != nil {
-					// The route's own decoder refuses this body, in its own words.
 					return false, nil
 				}
 				_, _, err = s.ResolveBearerSession(r, caller, supplied)

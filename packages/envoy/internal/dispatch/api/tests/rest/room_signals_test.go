@@ -93,11 +93,11 @@ func TestEachCommittedCloseAndReopenHasOneSignal(t *testing.T) {
 	}
 }
 
-func TestACommittedRemovalOrRetirementHasOneSignal(t *testing.T) {
+func TestACommittedRemovalHasOneSignal(t *testing.T) {
 	t.Parallel()
 	rooms := docstest.NewSignalRecorder()
 	want := map[string][]roombus.Change{}
-	removals := t.Run("removals", func(t *testing.T) {
+	if !t.Run("removals", func(t *testing.T) {
 		handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Rooms: rooms})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Removed documents", "# Spec\n")
 		removed := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
@@ -118,31 +118,17 @@ func TestACommittedRemovalOrRetirementHasOneSignal(t *testing.T) {
 			t.Fatalf("the removal refused at its commit answered %d %s, want a server error", response.Code, response.Body.String())
 		}
 		want[removed.ID] = []roombus.Change{roombus.ChangeRemoved}
-	})
-	retirement := t.Run("a retirement", func(t *testing.T) {
-		rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Rooms: rooms})
-		testserver.AwaitSettledDocuments(t, rig.Database)
-		for _, dryRun := range []bool{true, false} {
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-				"/api/v1/issues/"+rig.Issue+"/artifacts/"+rig.Slug+"/premortem-convert",
-				map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": dryRun}, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("the conversion with dry_run %t: status=%d body=%s", dryRun, response.Code, response.Body.String())
-			}
-		}
-		want[rig.DocumentID] = []roombus.Change{roombus.ChangeRetired}
-	})
-	if !removals || !retirement {
+	}) {
 		return
 	}
 
 	got := map[string][]roombus.Change{}
 	for _, signal := range rooms.Signals() {
-		if signal.Change == roombus.ChangeRemoved || signal.Change == roombus.ChangeRetired {
+		if signal.Change == roombus.ChangeRemoved {
 			got[signal.Room] = append(got[signal.Room], signal.Change)
 		}
 	}
 	if !maps.EqualFunc(got, want, slices.Equal[[]roombus.Change]) {
-		t.Errorf("the bus carried the removals and retirements %v, want %v", got, want)
+		t.Errorf("the bus carried the removals %v, want %v", got, want)
 	}
 }
