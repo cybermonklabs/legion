@@ -4,10 +4,12 @@ go_library(
     name = "config",
     srcs = [
         "config.go",
+        "native_nats.go",
         "shellquote.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/config",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/natsurl"],
 )
 
 go_test(
