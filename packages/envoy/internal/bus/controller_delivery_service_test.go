@@ -135,6 +135,7 @@ func TestOnlyAdmissionOperationsWhoseRepeatAnswersAsTheFirstAreSentAgain(t *test
 	silent := startSilentAdmissionMember(t, url)
 	sentAgain := []string{
 		ControllerDeliveryStateOperation, ControllerDeliveryPendingClaimsOperation, ControllerHistoricalMailListOperation,
+		ControllerHistoricalMailTakenOperation,
 		ControllerDeliveryReserveOperation, ControllerDeliveryFinishOperation,
 		ControllerDeliveryBatchReserveOperation, ControllerDeliveryBatchFinishOperation,
 	}
