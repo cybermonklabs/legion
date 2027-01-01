@@ -824,8 +824,7 @@ func (m *Machine) access(ctx context.Context, project, person string) (projectac
 // caller goes away, and never with ctx alone. It starts nothing once ctx or the list's clock has
 // ended, before or while it waits for a slot. The list's own end is read apart from ctx's: a
 // list's clock cancels the contexts derived from it one after another, so a row's ctx can still
-// read as live just after the clock has ended, and the question it would start then would reach
-// Dispatch before onList's cancel, which runs on a goroutine of its own, ends it.
+// read as live just after the clock has ended.
 func (memo *accessMemo) start(ctx context.Context, log *slog.Logger, a projectaccess.Access, question accessMemoQuestion, entry *accessMemoEntry) bool {
 	if ctx.Err() != nil || memo.list.Err() != nil {
 		return false
@@ -841,27 +840,30 @@ func (memo *accessMemo) start(ctx context.Context, log *slog.Logger, a projectac
 		<-memo.slots
 		return false
 	}
-	asking, cancel := memo.onList(ctx)
+	asking := memo.onList(ctx)
 	go func() {
 		defer func() { <-memo.slots }()
-		defer cancel()
 		entry.settle(log, func() (projectaccess.Answer, error) { return a.Access(asking, question.project, question.person) }, func(err error) bool { return err != nil && asking.Err() != nil })
 	}()
 	return true
 }
 
-// onList is a context carrying ctx's values that ends when the list's clock does (memo.list): at
-// its deadline, or when the list's caller goes away. ctx's own end, or its cancel, ends it not.
-func (memo *accessMemo) onList(ctx context.Context) (context.Context, context.CancelFunc) {
-	asking, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(memo.list, cancel)
-	if end, ok := memo.list.Deadline(); ok {
-		var cancelAt context.CancelFunc
-		asking, cancelAt = context.WithDeadline(asking, end)
-		return asking, func() { stop(); cancelAt(); cancel() }
-	}
-	return asking, func() { stop(); cancel() }
+// onList is a context carrying ctx's values that ends when and as the list's clock does (memo.list): with
+// DeadlineExceeded at its deadline, and with Canceled when the list's caller goes away. ctx's own end, or
+// its cancel, ends it not.
+func (memo *accessMemo) onList(ctx context.Context) context.Context {
+	return listQuestion{Context: memo.list, row: context.WithoutCancel(ctx)}
 }
+
+// listQuestion is the context of the list's clock with the values of a row. A context of the row's own that
+// the clock's end cancels would not do: the question would end with Canceled, as one whose caller went away
+// does, and the client then reads no kept answer (projectaccess.Unanswered).
+type listQuestion struct {
+	context.Context
+	row context.Context
+}
+
+func (q listQuestion) Value(key any) any { return q.row.Value(key) }
 
 // ended is a context carrying ctx's values that has already ended, for a read that must ask
 // Dispatch nothing: the client answers it from its cache, or fails at once.
