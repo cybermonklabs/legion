@@ -1,0 +1,18 @@
+# nats-forms-row-takes-its-own-log: the number of a list of the log before counts in the present one, where the row itself has moved on.
+# package: ./internal/catchup/forms/
+# must fail: TestARowIsNamedByItsNumberAndItsID
+# package: ./internal/catchup/lists/
+# must fail: TestARowThatMovedOnInANewLogStillNamesItsListInTheOldOne
+# package: ./internal/catchup/calls/
+# must fail: TestARowOfAnEarlierLogLeavesTheListUnread
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -106,7 +106,7 @@
+ 	if row.List == nil {
+ 		return mailrules.LogPosition{}, ""
+ 	}
+-	return mailrules.LogPosition{LogID: row.List.LogID, LogSeq: row.List.LogSeq}, row.List.WriteID
++	return mailrules.LogPosition{LogID: row.LogID, LogSeq: row.List.LogSeq}, row.List.WriteID
+ }
+ 
+ // Place is fan-out's place in the log.

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
@@ -64,7 +65,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), ids, true)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -90,6 +91,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
+	httpanswer.DeclareReadBound(w, core.PodViewReadBound)
 	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
 		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",

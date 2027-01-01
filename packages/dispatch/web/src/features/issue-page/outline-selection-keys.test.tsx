@@ -284,6 +284,7 @@ function detailsModel(): MarginSheetModel {
       owner: { key: KEY, kind: "issue" },
       pendingActionIds: new Set<string>(),
       pinned: [],
+      pinnedLoading: false,
       pinnedConversations: [],
       pinnedIds: [],
       resolvedThreads: [],

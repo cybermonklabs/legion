@@ -67,7 +67,6 @@ type taskwayRuns struct {
 	unsaved     map[claim.Token]unsavedOfRun
 	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
 	refusals    *taskCustodyRefusals
-	diagnostics taskwayDiagnostics
 	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
@@ -105,7 +104,17 @@ func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, lau
 	if answer.Status != http.StatusForbidden && !r.lasts(launch.TaskLaunch) {
 		return nil
 	}
-	return r.tellArchitect(ctx, role, launch, answer)
+	slot, _ := role.Slot()
+	issue, _ := role.IssueKey()
+	refused, ending := refusedTaskLaunch(launch, refusal)
+	if ending {
+		return r.tellArchitect(ctx, role, refused.BindingID+"/end", fmt.Sprintf("Dispatch refuses to end launch %d of task %s (%s, attempt %s), so the %s of %s gets no later launch of that task and the task stands still. "+
+			"Legion goes on asking, and the agent gets its task once Dispatch ends that launch. If the reason does not pass, start the task again. The refusal: %d %s",
+			refused.Launch, refused.Task, refused.Issue, refused.Attempt, slot, issue, answer.Status, storetext.FarSideError(answer.Error())))
+	}
+	return r.tellArchitect(ctx, role, launch.BindingID, fmt.Sprintf("Dispatch refuses the %s of %s its task %s (%s, attempt %s, launch %d), so the task stands still. "+
+		"Legion goes on asking, and the agent gets its task when Dispatch takes the launch. If the reason does not pass, start the task again. The refusal: %d %s",
+		slot, issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, answer.Status, storetext.FarSideError(answer.Error())))
 }
 
 func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
@@ -130,18 +139,15 @@ func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
 	return at.Sub(span.since) >= refusalLastsAfter
 }
 
-func (r *taskCustodyRefusals) tellArchitect(ctx context.Context, role claim.Token, launch store.SavedTaskLaunch, refusal *dispatch.Error) error {
+func (r *taskCustodyRefusals) tellArchitect(ctx context.Context, role claim.Token, subject, reason string) error {
 	r.mu.Lock()
-	tell, told := r.tell, r.told[launch.BindingID]
+	tell, told := r.tell, r.told[subject]
 	r.mu.Unlock()
 	issue, held := role.IssueKey()
 	if tell == nil || told || !held {
 		return nil
 	}
-	slot, _ := role.Slot()
-	if err := tell(ctx, issue, "launch/"+launch.BindingID, fmt.Sprintf("Dispatch refuses the %s of %s its task %s (%s, attempt %s, launch %d), so the task stands still. "+
-		"Legion goes on asking, and the agent gets its task when Dispatch takes the launch. If the reason does not pass, start the task again. The refusal: %d %s",
-		slot, issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, refusal.Status, storetext.FarSideError(refusal.Error()))); err != nil {
+	if err := tell(ctx, issue, "launch/"+subject, reason); err != nil {
 		return fmt.Errorf("save the notice about a refused launch: %w", err)
 	}
 	r.mu.Lock()
@@ -149,7 +155,7 @@ func (r *taskCustodyRefusals) tellArchitect(ctx context.Context, role claim.Toke
 	if r.told == nil {
 		r.told = make(map[string]bool)
 	}
-	r.told[launch.BindingID] = true
+	r.told[subject] = true
 	return nil
 }
 
@@ -277,18 +283,13 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
 	t.mu.RLock()
-	claimOf, reread := t.claimOf, t.reread
+	reread := t.reread
 	t.mu.RUnlock()
 	if issue, ok := token.Issue(); ok && reread != nil {
 		reread(issue)
 	}
 	if child.Generation == 0 {
 		return
-	}
-	if claimOf != nil {
-		if c, found := claimOf(token); found {
-			t.registered(c)
-		}
 	}
 	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
 	t.telling.Lock()
@@ -303,14 +304,9 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		return
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered {
+	if !ordered || run.Generation != state.Generation || run.PodUID != podUID {
 		return
 	}
-	if run.Generation != state.Generation || run.PodUID != podUID {
-		t.diagnostics.droppedState(t.logger(), token, podUID, state.Generation)
-		return
-	}
-	t.diagnostics.agentState(t.logger(), token, podUID, state)
 	events := agents.Took(token, state)
 	t.forget(token)
 	for _, ev := range events {
@@ -537,7 +533,6 @@ func (t *taskwayRuns) Forgot(token claim.Token, goesOn bool) {
 	defer t.telling.Unlock()
 	t.forget(token)
 	t.forgetStarted(token)
-	t.diagnostics.forgot(token)
 	agents, runs, _ := t.held()
 	pod := ""
 	if goesOn && runs != nil && agents != nil {

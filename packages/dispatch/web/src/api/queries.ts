@@ -69,7 +69,7 @@ function signedInUser({ event_head: _eventHead, ...user }: AuthenticatedUser): S
 export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
-    queryFn: () => api.whoAmI(),
+    queryFn: ({ signal }) => api.whoAmI(signal),
     select: signedInUser,
   });
 
@@ -878,12 +878,6 @@ export async function listAllProjectDocuments(
   );
   return rows;
 }
-
-export const projectDocumentsQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project", project, "artifacts"],
-    queryFn: () => listAllProjectDocuments(project),
-  });
 
 export const legionDaemonQuery = (project: string) =>
   queryOptions({

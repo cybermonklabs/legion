@@ -3,7 +3,6 @@
 package search_test
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,11 +10,11 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
@@ -36,8 +35,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 		}
 	}
 	markdown := text.String()
-	var refused *pgconn.PgError
-	if _, err := database.Pool.Exec(t.Context(), "select to_tsvector('english', $1::text)", markdown); !errors.As(err, &refused) || refused.Code != pgerrcode.ProgramLimitExceeded {
+	if _, err := database.Pool.Exec(t.Context(), "select to_tsvector('english', $1::text)", markdown); !store.ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
 		t.Fatalf("the vector of the words answers %v, want the refusal %s: the text must pass the limit of a vector", err, pgerrcode.ProgramLimitExceeded)
 	}
 

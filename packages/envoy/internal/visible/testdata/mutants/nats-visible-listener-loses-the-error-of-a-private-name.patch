@@ -4,12 +4,14 @@
 # must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit_and_an_entry_that_cannot_be_read
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -15,7 +15,7 @@
+@@ -19,7 +19,9 @@
  	name, _ := copied.PrivateName()
- 	if name != nil && name.Err != nil {
- 		reason := frameUnread(name.Err).reason
--		return session.ExpiryAccessFacts{PrivateRecord: true, Unread: reason, EdgeRules: []session.ExpiryAccessRule{{Reason: reason}}}
-+		return session.ExpiryAccessFacts{PrivateRecord: true, EdgeRules: []session.ExpiryAccessRule{{Reason: reason}}}
- 	}
  	named, err := copied.ProjectFacts(reader)
- 	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Asks: &session.ExpiryAsks{}}
+ 	if name != nil && name.Err != nil {
+-		return factsForNobody(name.Err)
++		facts := factsForNobody(name.Err)
++		facts.Unread = ""
++		return facts
+ 	}
+ 	if errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
+ 		return factsForNobody(err)

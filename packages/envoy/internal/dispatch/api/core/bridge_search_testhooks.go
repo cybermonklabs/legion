@@ -33,14 +33,6 @@ type RelatedExclusionFieldsForTest struct {
 	IssueKey   string
 }
 
-type SearchKeywordListsForTest = SearchKeywordLists
-
-const (
-	SearchKindListsForTest          = SearchKindLists
-	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
-	SearchOneKeywordListForTest     = SearchOneKeywordList
-)
-
 type SearchKeywordListDepthsForTest struct {
 	Rows, Scan, KindRows, KindScan int
 	Again                          bool

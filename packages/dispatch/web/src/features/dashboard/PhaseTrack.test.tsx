@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import type { HandoffSummary, LegionIssueResponse } from "../../api/types";
@@ -226,5 +226,61 @@ test("P5: an issue Legion does not run, or one in done or unrecorded, draws no t
     } finally {
       view.unmount();
     }
+  }
+});
+
+function readAgainTrack() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const draw = (handoffs: readonly HandoffSummary[] | undefined) => (
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <NoTooltips>
+          <PhaseTrack handoffs={handoffs} issueKey={KEY} legion={PLANNING} />
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  const view = render(draw(HANDOFFS));
+  return {
+    heading: () =>
+      within(phaseRegion()).getByRole("heading", { name: DASHBOARD_WORDS.parts.phase }),
+    implementing: () =>
+      within(phaseRegion()).getByRole("link", {
+        name: `${PHASE_WORDS.steps.implementing} ${roundsOf(HANDOFFS, "implement").count}`,
+      }),
+    redraw: (handoffs: readonly HandoffSummary[] | undefined) => view.rerender(draw(handoffs)),
+    unmount: () => view.unmount(),
+  };
+}
+
+test("P6: while the handoffs are read again, a focused step hands the focus to the track's heading, draws no count, and takes the focus back once its count is read again", () => {
+  const track = readAgainTrack();
+  try {
+    act(() => track.implementing().focus());
+
+    track.redraw(undefined);
+    expect(within(phaseRegion()).queryAllByRole("link")).toEqual([]);
+    expect(document.activeElement).toBe(track.heading());
+
+    track.redraw(HANDOFFS);
+    expect(document.activeElement).toBe(track.implementing());
+  } finally {
+    track.unmount();
+  }
+});
+
+test("P7: while the handoffs are read again, a reader who leaves the track's heading and comes back to it keeps the focus there once the counts are read again", () => {
+  const track = readAgainTrack();
+  try {
+    act(() => track.implementing().focus());
+    track.redraw(undefined);
+    expect(document.activeElement).toBe(track.heading());
+
+    act(() => track.heading().blur());
+    act(() => track.heading().focus());
+    track.redraw(HANDOFFS);
+    expect(document.activeElement).toBe(track.heading());
+  } finally {
+    track.unmount();
   }
 });
