@@ -355,6 +355,11 @@ func serveGitHubSession(ctx, startup context.Context, endStartup context.CancelF
 		return 1
 	}
 	endStartup()
+	renewal.mu.Lock()
+	renewal.renewing = true
+	renewal.tries.Add(1)
+	go renewal.successor(renewal.grant)
+	renewal.mu.Unlock()
 	select {
 	case <-ctx.Done():
 		return 0
