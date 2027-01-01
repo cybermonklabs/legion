@@ -259,7 +259,7 @@ postgres_server(
         "-c",
         "pg_stat_statements.track_planning=on",
         "-c",
-        "pg_stat_statements.max=20000",
+        "pg_stat_statements.max=160000",
     ],
     medium_shm_mib = 2048,
     snapshot = ":dispatch_snapshot",
