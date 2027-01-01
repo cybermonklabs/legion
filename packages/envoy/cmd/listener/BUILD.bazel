@@ -1745,6 +1745,7 @@ go_test(
         "role_sides_successor_test.go",
         "role_sides_test.go",
         "role_sides_tries_test.go",
+        "role_sides_unnamed_test.go",
         "role_stale_episode_decisions_test.go",
         "role_takeover_constants_test.go",
         "role_takeover_copies_test.go",
