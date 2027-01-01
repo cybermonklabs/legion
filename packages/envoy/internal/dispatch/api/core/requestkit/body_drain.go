@@ -42,7 +42,7 @@ var drainKeptHeaders = [...]string{"Deprecation", "Link", "Vary", "X-Content-Typ
 // each write of the request. The answer takes the request as it came, whose own context goes on.
 func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	form := route.RefusalFormForAPI()
-	limit, tooLarge := s.BodyBoundOf(&route)
+	limit, tooLarge := s.bodyBoundOf(&route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Body == nil || r.Body == http.NoBody {
 			handler(w, r)
@@ -89,7 +89,7 @@ func (s *Server) DrainBeforeAnswer(route core.ApiRoute, handler http.HandlerFunc
 	}
 }
 
-func (s *Server) BodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apicode.Refused) {
+func (s *Server) bodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apicode.Refused) {
 	tooLarge = core.BodyLimitRefusal(route.BodyLimit)
 	if tooLarge == core.ErrUploadTooLarge {
 		tooLarge = core.UploadTooLarge(s.Deps.LargeFileStorage)
@@ -97,7 +97,7 @@ func (s *Server) BodyBoundOf(route *core.ApiRoute) (limit int64, tooLarge *apico
 	return route.BodyLimit.Bytes, tooLarge
 }
 
-func BodyBoundKeepsStatus(status int) bool {
+func bodyBoundKeepsStatus(status int) bool {
 	return status == http.StatusUnauthorized
 }
 
@@ -271,9 +271,6 @@ func withFixedText(err error) error {
 	if err == nil || err == io.EOF {
 		return err
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return io.ErrUnexpectedEOF
-	}
 	if tooLarge, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		return tooLarge
 	}
@@ -313,9 +310,9 @@ func (w *drainingWriter) begin(status int) {
 		w.replace(func() { w.refuse(body.refusal) }, body.failed)
 	case body.failed:
 		w.ResponseWriter.Header().Set("Connection", "close")
-	case unread && err == nil && !BodyBoundKeepsStatus(status) && !w.staleEpoch.Load():
+	case unread && err == nil && !bodyBoundKeepsStatus(status) && !w.staleEpoch.Load():
 		w.replace(func() {
-			apirefusal.WriteAt(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, 0, w.tooLarge.Message)
+			apirefusal.Write(w.ResponseWriter, w.req, w.form, w.tooLarge.Code, w.tooLarge.Message)
 		}, false)
 	}
 }

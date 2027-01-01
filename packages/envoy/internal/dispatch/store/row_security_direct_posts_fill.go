@@ -77,7 +77,7 @@ func (l RowSecurityList) directPostsStep() keyFill {
 // eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
 // for readers of every project.
 func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
-	owed, err := l.KeysOwedSQL("events")
+	keys, stale, err := l.staleKeys("events", false)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +91,7 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
 	), owed as materialized (
 		select t.id from named join public.events t on t.id = named.id
-		where ` + owed + ` and ` + plannedAsFewRows("t") + `
+		where exists (select from (` + keys + `) k where ` + stale + `) and ` + plannedAsFewRows("t") + `
 	), changed as (
 		update public.events event set subject_project = event.subject_project
 		from owed
@@ -121,33 +121,6 @@ func withErrorSteps(table string) []string {
 		return []string{table, errorAuthorStepOf(table), errorReceiptsStep(table)}
 	}
 	return []string{table}
-}
-
-// stepsThatBeginAgain are the steps that a finished key fill runs once more for the direct posts that are stored already.
-// The first keys of a comment pass on to the rows below it by themselves, but not to a row that copies them. The last step
-// of the direct posts finds the events, of which a walk would read every one. An attempt that was stored after the steps for
-// errors had ended has nobody's name and no mark yet, so those begin again too.
-func (l RowSecurityList) stepsThatBeginAgain() []string {
-	again := []string{"comments"}
-	for grown := true; grown; {
-		grown = false
-		for _, name := range slices.Sorted(maps.Keys(l)) {
-			if name == "events" || slices.Contains(again, name) || !l[name].installed() {
-				continue
-			}
-			if slices.ContainsFunc(l[name].Parents, func(edge RowSecurityParent) bool {
-				return edge.Copy && slices.Contains(again, edge.Table) && !l.changeStamps(edge.Table, name)
-			}) {
-				again, grown = append(again, name), true
-			}
-		}
-	}
-	var steps []string
-	for _, name := range again {
-		steps = append(steps, withErrorSteps(name)...)
-	}
-	slices.Sort(steps)
-	return steps
 }
 
 // directPostsWaitFor says what the last step of the direct posts waits for.

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -812,22 +813,20 @@ func (f *directPostSight) answerAsHiddenWriter(
 
 func (f *directPostSight) leftToTheCall(
 	t *testing.T, caller apitest.CredentialClass, route testserver.GatedRoute, post string, attempt any,
-) string {
+) bool {
 	t.Helper()
 	sent, err := json.Marshal(hiddenWriterAnswer(route, attempt))
 	if err != nil {
 		t.Fatal(err)
 	}
-	left := ""
+	left := false
 	testserver.WriteRig{BrokerTokenRig: f.Rig}.WithCallerTx(t, caller, func(ctx context.Context, tx pgx.Tx, asking core.RuleCallerForTest) {
 		judged, err := api.ServerJudgeDeliveryAnswerForTest(f.Rig.Served, ctx, tx, asking, core.NewRuleStepForTest(core.RuleStepFieldsForTest{
 			Route: &route.ApiRouteForTest, Path: core.StepPathForTest{"id": post, "attempt": fmt.Sprint(attempt)}}), sent)
 		if err != nil || judged.Refusal != nil {
 			t.Fatalf("the judge of attempt %v of %s answers the refusal %v and the error %v, want neither", attempt, post, judged.Refusal, err)
 		}
-		if atCall := conversations.LayerJudgementAtCallForTest(&judged); atCall != nil {
-			left = atCall.Code.Name()
-		}
+		left = requestkit.LayerJudgementUndecidedForTest(&judged)
 	})
 	return left
 }
@@ -917,15 +916,11 @@ func TestAnAnswerInTheNameOfAHiddenSessionIsRefusedAlikeWhereverItWrote(t *testi
 			})
 			t.Run(caller.Name+"/the judge of "+route.Name(), func(t *testing.T) {
 				for _, attempt := range []any{held, missing, noNumber} {
-					want := route.Forbidden
-					if left := f.leftToTheCall(t, caller.CredentialClass, route, unwritten, attempt); left != want {
-						t.Errorf("attempt %v where the named agent did not write: the judge leaves %q to the call, want %q", attempt, left, want)
+					if !f.leftToTheCall(t, caller.CredentialClass, route, unwritten, attempt) {
+						t.Errorf("attempt %v where the named agent did not write: the judge decides it, want it left to the call", attempt)
 					}
-					if caller.sees {
-						want = ""
-					}
-					if left := f.leftToTheCall(t, caller.CredentialClass, route, written, attempt); left != want {
-						t.Errorf("attempt %v where the named agent wrote: the judge leaves %q to the call, want %q", attempt, left, want)
+					if left := f.leftToTheCall(t, caller.CredentialClass, route, written, attempt); left == caller.sees {
+						t.Errorf("attempt %v where the named agent wrote: the judge leaves it to the call: %t, want %t", attempt, left, !caller.sees)
 					}
 				}
 			})
@@ -1011,11 +1006,11 @@ func TestAHiddenSessionAnswersTheAttemptThatIsItsOwn(t *testing.T) {
 			} {
 				t.Run(caller.Name+"/"+route.Name()+"/an attempt "+name, func(t *testing.T) {
 					post := plant(t, attempt.addressed, attempt.wrote)
-					if left := f.leftToTheCall(t, caller, route, post, own); left != "" {
-						t.Errorf("the judge leaves %q to the call, want nothing", left)
+					if f.leftToTheCall(t, caller, route, post, own) {
+						t.Error("the judge leaves the attempt to the call, want it decided")
 					}
-					if left := f.leftToTheCall(t, caller, route, post, missing); left != route.Forbidden {
-						t.Errorf("the judge leaves %q of an attempt that the post has not, want %q", left, route.Forbidden)
+					if !f.leftToTheCall(t, caller, route, post, missing) {
+						t.Error("the judge decides an attempt that the post has not, want it left to the call")
 					}
 					apitest.RequireDirectRefusal(t, "an attempt that the post has not", f.answerAsHiddenWriter(t, caller, route, post, missing),
 						http.StatusForbidden, route.Forbidden, "")

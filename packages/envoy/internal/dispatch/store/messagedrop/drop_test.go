@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const commit = "this-build"
-
-func drop(t *testing.T, database *store.Store) messagedrop.Comparison {
-	t.Helper()
-	compared, err := messagedrop.Drop(testwait.Context(t), database, commit)
-	if err != nil {
-		t.Fatalf("drop: %v", err)
-	}
-	return compared
-}
-
 func statementsOf(t *testing.T, database *store.Store, query string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), query)
@@ -44,8 +33,6 @@ func statementsOf(t *testing.T, database *store.Store, query string) []string {
 	}
 	return statements
 }
-
-const tablesStand = `select to_regclass('public.messages') is not null`
 
 const (
 	keepsNoText = `update comments set body = '' where id = '%s'`

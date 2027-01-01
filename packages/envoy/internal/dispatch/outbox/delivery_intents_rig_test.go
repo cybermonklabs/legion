@@ -263,6 +263,7 @@ func (rig *relayRig) baseMessageTo(t *testing.T, target string, message model.Me
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the base's message: %v", err)
 	}
+	rig.broker.Publish(created)
 	return id
 }
 

@@ -19,7 +19,7 @@ import (
 )
 
 // A writer that changes an ask.opened event's question keeps the keyword version of it to the
-// changed payload (RewriteAskOpenedVersion): where the fill stored the version before the change,
+// changed payload (rewriteAskOpenedVersion): where the fill stored the version before the change,
 // and where the fill's first batch, which creates the cursor row, read the cut question and has not
 // committed when the change runs.
 func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
@@ -77,7 +77,7 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 			t.Fatal(err)
 		}
 		tx := changeQuestion(t, database)
-		if err := RewriteAskOpenedVersion(t.Context(), tx, askID); err != nil {
+		if err := rewriteAskOpenedVersion(t.Context(), tx, askID); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {
@@ -112,8 +112,8 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 
 		tx := changeQuestion(t, database)
 		rewritten := make(chan error, 1)
-		go func() { rewritten <- RewriteAskOpenedVersion(t.Context(), tx, askID) }()
-		testwait.UntilBeforeAnswer(t, "the rewrite waits for the fill's batch", "RewriteAskOpenedVersion", rewritten, func() (int, bool) {
+		go func() { rewritten <- rewriteAskOpenedVersion(t.Context(), tx, askID) }()
+		testwait.UntilBeforeAnswer(t, "the rewrite waits for the fill's batch", "rewriteAskOpenedVersion", rewritten, func() (int, bool) {
 			waiting, err := storetest.CountLockWaits(t.Context(), database, lockFillTableQuery)
 			if err != nil {
 				t.Fatal(err)

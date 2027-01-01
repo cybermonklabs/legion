@@ -250,7 +250,7 @@ jobs:
           persist-credentials: false
       - run: echo hello
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, claude_code_dispatch_build, codex_dispatch_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     with:
@@ -334,6 +334,42 @@ jobs:
   claude_envoy_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_envoy_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  codex_envoy_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_envoy_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  pi_cipher_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  claude_code_cipher_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  codex_cipher_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  claude_code_dispatch_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_dispatch_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  codex_dispatch_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build
@@ -680,8 +716,14 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-legion-v --tag "pi-legion-v$PI_LEGION"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-dispatch-v --tag "pi-dispatch-v$PI_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-envoy-v --tag "claude-envoy-v$CLAUDE"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-envoy-v --tag "codex-envoy-v$CODEX"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-cipher-v --tag "pi-cipher-v$PI_CIPHER"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-code-cipher-v --tag "claude-code-cipher-v$CLAUDE_CODE_CIPHER"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-cipher-v --tag "codex-cipher-v$CODEX_CIPHER"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-code-dispatch-v --tag "claude-code-dispatch-v$CLAUDE_CODE_DISPATCH"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-dispatch-v --tag "codex-dispatch-v$CODEX_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
-          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\n' >> "$GITHUB_OUTPUT"
+          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\ncodex=true\npi_cipher=true\nclaude_code_cipher=true\ncodex_cipher=true\nclaude_code_dispatch=true\ncodex_dispatch=true\n' >> "$GITHUB_OUTPUT"
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
@@ -692,8 +734,23 @@ jobs:
         if: steps.source.outcome == 'success' && steps.source.outputs.claude == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-envoy "$CLAUDE" package.tgz'
       - name: Publish Codex Envoy
-        if: steps.source.outcome == 'success' && steps.source.outputs.claude == 'true'
-        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CLAUDE" package.tgz'
+        if: steps.source.outcome == 'success' && steps.source.outputs.codex == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CODEX" package.tgz'
+      - name: Publish Pi Cipher
+        if: steps.source.outcome == 'success' && steps.source.outputs.pi_cipher == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-cipher "$PI_CIPHER" package.tgz'
+      - name: Publish Claude Code Cipher
+        if: steps.source.outcome == 'success' && steps.source.outputs.claude_code_cipher == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-code-cipher "$CLAUDE_CODE_CIPHER" package.tgz'
+      - name: Publish Codex Cipher
+        if: steps.source.outcome == 'success' && steps.source.outputs.codex_cipher == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-cipher "$CODEX_CIPHER" package.tgz'
+      - name: Publish Claude Code Dispatch
+        if: steps.source.outcome == 'success' && steps.source.outputs.claude_code_dispatch == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-code-dispatch "$CLAUDE_CODE_DISPATCH" package.tgz'
+      - name: Publish Codex Dispatch
+        if: steps.source.outcome == 'success' && steps.source.outputs.codex_dispatch == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" package.tgz'
       - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
@@ -2675,12 +2732,19 @@ for workflow in "$WORKER" "$LISTENER" "$INFRA"; do
   done
 done
 
-echo "case: one Claude guard protects both npm packages"
+echo "case: one Claude guard protects Codex npm package"
 root=$(fixture codex-source-gate)
-mutate "$root/$WORKER" "steps.source.outputs.claude == 'true'" "steps.source.outputs.pi_envoy == 'true'" 2
+mutate "$root/$WORKER" "steps.source.outputs.codex == 'true'" "steps.source.outputs.pi_envoy == 'true'" 1
 run_check "$root"
 check "refuses a Codex write behind another family's guard" "$(is "$status" 1)"
 check "names the Codex publication" "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'publish' step 'Publish Codex Envoy'")"
+
+echo "case: one Cipher guard protects a Dispatch npm package"
+root=$(fixture dispatch-source-gate)
+mutate "$root/$WORKER" "steps.source.outputs.claude_code_dispatch == 'true'" "steps.source.outputs.pi_cipher == 'true'" 1
+run_check "$root"
+check "refuses a Dispatch write behind another family's guard" "$(is "$status" 1)"
+check "names the Dispatch publication" "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'publish' step 'Publish Claude Code Dispatch'")"
 
 echo "case: provider concurrency and credential boundary remain native"
 for mutation in concurrency secret scope; do
@@ -2778,7 +2842,7 @@ refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests
 refuses "$LISTENER" listener-unqueued-latest '"$IMAGE" amd64.oci.tar' '"$IMAGE:latest" amd64.oci.tar' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
 refuses "$WORKER" worker-unqueued-unguarded "steps.source.outcome == 'success' && " '' \
-  "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 6
+  "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 11
 refuses "$WORKER" worker-unqueued-family 'release-current-source.sh" legion-v --tag "legion-v$LEGION"' \
   'release-current-source.sh" pi-envoy-v --tag "pi-envoy-v$PI_ENVOY"' \
   "job 'publish_worker' step 'source' must run the checkout's read-only exact-tag guard" 2

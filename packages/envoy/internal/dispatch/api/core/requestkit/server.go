@@ -68,7 +68,7 @@ func refusedStatus(refused *apicode.Refused, r *http.Request) int {
 	return status
 }
 
-func LimitedGateActor(caller core.RuleCaller) model.Actor {
+func limitedGateActor(caller core.RuleCaller) model.Actor {
 	if caller.Broker || caller.Actor.Owner != nil {
 		return caller.Actor
 	}

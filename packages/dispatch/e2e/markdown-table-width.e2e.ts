@@ -175,7 +175,7 @@ async function openWideTable(page: Page, place: (typeof WIDE_PLACES)[number]): P
       await conversationTurn(page, "comment", comment.id)
         .getByRole("button", { name: "Expand thread" })
         .click();
-      scope = page.getByTestId("main-content");
+      scope = page.getByRole("dialog", { name: "Thread" });
     }
   }
   const table = scope.locator("table").filter({ hasText: "Heading12" }).first();

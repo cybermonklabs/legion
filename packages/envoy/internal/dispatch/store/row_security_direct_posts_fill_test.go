@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -32,13 +34,6 @@ func storeWithoutKeys(t *testing.T, database *Store, statement string, args ...a
 	}); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
-}
-
-// endStepsBeforeDirectPosts lets the last step of the direct posts run by itself.
-func endStepsBeforeDirectPosts(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `insert into key_fills (table_name, started_at, done_at) select unnest($1::text[]), now(), now()
-		on conflict (table_name) do update set started_at = coalesce(key_fills.started_at, now()), done_at = now()`, RowSecurityClasses.stepsBeforeDirectPosts())
 }
 
 func requireDirectPostsStep(t *testing.T, database *Store, when string, done bool) {

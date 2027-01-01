@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -59,7 +58,7 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 		return nil
 	}
 	if items.atTheCut != nil {
-		items.atTheCut.LeaveOut(ctx, results, items.asksRead, parameters.Trees)
+		items.atTheCut.leaveOut(ctx, results, items.asksRead, parameters.Trees)
 	}
 	step = trace.start(searchStepDisplay)
 	err = s.attachResolvedAnswers(ctx, items, trees)
@@ -75,7 +74,7 @@ type pageItems struct {
 	hits                   map[[2]string]*displaymodel.SearchResult
 	asks, comments         []string
 	asksRead, asksResolved []string
-	atTheCut               *AsksAtTheCut
+	atTheCut               *asksAtTheCut
 	reads                  searchReads
 }
 
@@ -115,7 +114,7 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 		if posts {
 			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			if display {
-				batch.Queue(core.SearchShownPostsQuery, items.comments, sees, credential).Query(items.attachShownPosts)
+				batch.Queue(searchShownPostsQuery, items.comments, sees, credential).Query(items.attachShownPosts)
 			} else {
 				batch.Queue(searchPostMarksQuery, items.comments, sees).Query(items.stampSearchPostMarks)
 			}
@@ -229,3 +228,7 @@ var searchPostMarksQuery = `
 		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
 		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
 		  and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
+
+var searchShownPostsQuery = `
+		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c
+		where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")

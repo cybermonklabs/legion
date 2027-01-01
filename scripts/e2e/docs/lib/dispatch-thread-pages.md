@@ -14,12 +14,15 @@ The probe names no issue of its own: every key comes from a flag, since this rep
 Every flag but `--session` is required, `--walk` and `--weigh` may each be given more than once, and every other flag is given once.
 It runs four steps in this order and stops at the first that fails.
 
-The walk reads, on each `--walk` issue, every page of `comments?order=activity&person=in` and `asks?order=activity&thread=1`, following each `before` until it is null.
+The walk reads, on each `--walk` issue, every page of `comments?order=activity&person=in`, `comments?order=activity&person=none` and `asks?order=activity&thread=1`, following each `before` until it is null.
 It requires the walk to hold the threads that R2 and R4 select from the issue's lists read with no `order` (the ask list with `thread=1`), in their order, each with the `last_activity_at` R2 gives it: the newest `created_at` of its entries, and for an ask also the `at` of the answer and of the resolution it holds now, in UTC and cut to microseconds.
 It requires each page's `remaining` to be the number of threads the walk reads after that page, and 0 exactly on the page whose `before` is null.
-On the comment page, a thread is held where a person (an author of the kind `user`) wrote in it, where its first comment has an anchor, or where a reply in it shows `reply_block.quote`.
+On the comment pages, a thread is on the page of `person=in` where a person (an author of the kind `user`) wrote in it, where one of its comments names a person, where its first comment has an anchor, or where a reply in it shows `reply_block.quote`, and every other thread is on the page of `person=none`.
 A reply to a block of a post since deleted shows no `quote`, since every answer leaves it out (R8) while the page reads the stored one.
-So where such a reply, whose `reply_block.deleted_at` is set, is all that could put a thread on the comment page, the probe cannot tell, accepts the thread on the page or off it, and counts such threads as `either_way`.
+The lists do not show whom a comment names: the server keeps that at the write, from the person links (`dispatch://person/`) of the text, and keeps no name of a person the writer may not name.
+So where such a reply, whose `reply_block.deleted_at` is set, or a comment whose text holds a person link, is all that could put a thread on the page of `person=in`, the probe cannot tell, accepts the thread on either page or off it, and counts such threads as `either_way`.
+A thread whose first comment was a message (`moved`) that a session wrote, or is an agent's note for the issue's people (`note`), is on the page of `person=in`, unless that message went to an agent.
+A thread whose root the issue's daemon wrote, `legion-daemon:` and the issue's project key, and whose first comment has no anchor is on neither page.
 
 The weigh reads, on each `--weigh` issue, All's first pages, `comments?order=activity&person=in` and `asks?order=activity&thread=1`, with `Dispatch-Trees: 1`.
 It requires each to hold `threads`, `before` and `remaining` and no other member, and each row to equal the row R2 builds for its thread from the lists read with the same header, but for `last_activity_at`.
@@ -30,6 +33,7 @@ The two agree for a walk where they select the same threads, and for a page wher
 A read whose lists differ is made again, up to three tries, the lists read after one try's reads being the lists read before the next try's, and a read with no try whose lists agree fails its step.
 
 The timing makes the four first-page reads of R7 that remain, each with `Dispatch-Trees: 1`: All's two, and Mine's two with `author=` a person's login.
+It times a fifth read beside them, Agents' `comments?order=activity&person=none`, against the same bound.
 The comment reads are of the `--time-comments` issue and the ask reads of the `--time-asks` issue.
 Mine's login is the person with the most entries on that issue's list of the route, or, where no person wrote on that one, on its other list, that a person wrote on, the smaller login at a tie;
 an issue no person wrote on fails the step.

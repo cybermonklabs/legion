@@ -13,6 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const commit = "this-build"
+
+func drop(t *testing.T, database *store.Store) messagedrop.Comparison {
+	t.Helper()
+	compared, err := messagedrop.Drop(testwait.Context(t), database, commit)
+	if err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	return compared
+}
+
+const tablesStand = `select to_regclass('public.messages') is not null`
+
 const stateOfThePause = `select concat_ws(' ', case when paused then 'paused' else 'goes on' end, coalesce(stopped_because, '-')) from key_fill_control`
 
 func stateAfterRun(t *testing.T, database *store.Store) string {

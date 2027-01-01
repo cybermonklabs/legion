@@ -15,9 +15,9 @@ import (
 	apiaccess2 "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apiconversations "github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
@@ -56,15 +56,11 @@ var ServerHiddenDocumentAnswerForTest = func(s *server, route apicore.ApiRoute, 
 	return usecases.Of(s.Server).HiddenDocumentAnswer(route, of, handler)
 }
 
-var ServerJudgeSignInForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apiconversations.LayerJudgement, error) {
-	return usecases.Of(s.Server).JudgeSignIn(arg0, arg1, caller, step, arg4)
-}
-
-var ServerJudgeV2AuthoritiesForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (apiconversations.LayerJudgement, error) {
+var ServerJudgeV2AuthoritiesForTest = func(s *server, ctx apicontext.Context, q apicore.Queryer, caller apicore.RuleCaller, step *apicore.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 	return usecases.Of(s.Server).JudgeV2Authorities(ctx, q, caller, step, arg4)
 }
 
-var ServerJudgeV2BodyForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, arg2 apicore.RuleCaller, step *apicore.RuleStep, body []byte) (apiconversations.LayerJudgement, error) {
+var ServerJudgeV2BodyForTest = func(s *server, arg0 apicontext.Context, arg1 apicore.Queryer, arg2 apicore.RuleCaller, step *apicore.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
 	return usecases.Of(s.Server).JudgeV2Body(arg0, arg1, arg2, step, body)
 }
 

@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-
-import type { Actor, Ask, Comment } from "../../api/types";
+import type { Actor, Ask, Comment } from "@legion/contracts";
 import { historyHoldsReply, historyIds } from "./agents-only";
 
 const PERSON: Actor = { id: "alice", kind: "user" };

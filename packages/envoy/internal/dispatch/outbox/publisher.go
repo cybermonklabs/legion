@@ -976,9 +976,7 @@ type outcome struct {
 	// unrecorded are those of reached that the record leaves out of published_destinations
 	// (unrecordedCopies).
 	unrecorded []unrecordedCopy
-	// batched are those of reached that a fast batch's answer covered; recordBatch decides which
-	// evidence needs the live take.
-	batched []string
+	batched    []string
 	// attempts and failure are the backed-off event's attempt count and why it failed.
 	attempts int
 	failure  string
@@ -1103,7 +1101,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		switch send.state {
 		case reached:
 			result.reached = append(result.reached, send.dest.subject)
-			if send.batched {
+			if send.batched || send.dest.forward.storedByRoleService() {
 				result.batched = append(result.batched, send.dest.subject)
 			}
 		case refused:
@@ -1947,13 +1945,13 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 }
 
 // eventDestinations lists item's destinations in the order they are recorded: its owner's
-// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// topic (item.item.Topic), then - for an event that
 // notifies and is not a targeted message - its owner's route, its claimant route, its primary
 // document's sessions and its author routes, then its follower routes, the agents and roles an
 // answer's text names, the previous claimant's notice and the sessions of a check-in change.
 // For a marked event those recipients are the rows recorded for it, in their places, with no
 // lookup of any of them (addRecipients), also when this build does not decode its payload.
-// An unmarked event that it does not decode goes to its owner's topics alone, and one that
+// An unmarked event that it does not decode goes to its owner's topic alone, and one that
 // notifies and is of a type it does not declare to its owner's route too. A session a mention
 // of the comment is on its way to, or reached, is listed all the same: its copy is decided
 // once its turn comes behind that mention (decidePostIntentCopy). A lookup that fails, or a
@@ -2572,9 +2570,6 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	}
 	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
-	}
-	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
 }

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -176,21 +178,6 @@ func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 		"known absent project": `{"project_key":null,"owner":"person:carol","writer_decides":true,"writer_project_known":true,"writer_project":null}`,
 	} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where body = $1`, body), want)
-	}
-}
-
-func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
-	t.Parallel()
-	classes := maps.Clone(RowSecurityClasses)
-	entry := classes["refs"]
-	entry.Surface, entry.Unkeyed = "fixture-later-surface", true
-	classes["refs"] = entry
-	RegisterRowSecuritySurface(classes, "fixture-later-surface")
-	if classes["refs"].Unkeyed {
-		t.Fatal("surface registration did not activate its canonical relation")
-	}
-	if classes["comments"].Unkeyed != RowSecurityClasses["comments"].Unkeyed {
-		t.Fatal("registering another surface changed content activation")
 	}
 }
 

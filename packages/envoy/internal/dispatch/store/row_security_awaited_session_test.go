@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -153,24 +155,6 @@ func (e sessionEntry) write(t *testing.T, database *Store, id, session string) {
 	}); err != nil {
 		t.Fatalf("store %s: %v", e.name, err)
 	}
-}
-
-func placeSession(t *testing.T, database *Store, session string, project any) {
-	t.Helper()
-	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys, used_without_list_by)
-		values ($1, $2, case when $2::text is not null then true end, '{}', '{}')
-		on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, session, project)
-}
-
-func beginKeyFills(t *testing.T, database *Store) {
-	t.Helper()
-	tables := []string{"comment_deliveries"}
-	for name, class := range RowSecurityClasses {
-		if class.Writer && !slices.Contains(messageTables, name) {
-			tables = append(tables, name)
-		}
-	}
-	changeRow(t, database, `insert into key_fills (table_name, started_at) select unnest($1::text[]), now()`, tables)
 }
 
 func fillEntries(t *testing.T, database *Store) {

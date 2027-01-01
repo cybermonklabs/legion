@@ -58,6 +58,3 @@ func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
 func FailedTxResultsForTest(err error) pgx.BatchResults {
 	return refusingResults(pgx.FailedBatchResults(&pgx.Batch{}, err))
 }
-
-// ErrorProjectsOfForTest is the text by which an attempt takes over the projects that its message's attempt names for an error.
-var ErrorProjectsOfForTest = errorProjectsOf

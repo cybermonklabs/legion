@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -12,6 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
+
+// ErrorProjectsOfForTest is the text by which an attempt takes over the projects that its message's attempt names for an error.
+var ErrorProjectsOfForTest = errorProjectsOf
 
 const (
 	directPublic, directPrivate = "DIRPUB", "DIRPRIV"

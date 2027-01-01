@@ -572,9 +572,9 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 		routed func(count int) int
 		burst  bool
 	}{
-		{"messages", seedThroughputBacklog, func(count int) int { return 2*count + count/2 }, func(count int) int { return count }, true},
-		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 3*count + count/4 }, func(count int) int { return count / 2 }, false},
-		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 3*count + count/2 }, func(int) int { return 0 }, false},
+		{"messages", seedThroughputBacklog, func(count int) int { return count + count/2 }, func(count int) int { return count }, true},
+		{"comment replies", seedCommentReplyBacklog, func(count int) int { return 2*count + count/4 }, func(count int) int { return count / 2 }, false},
+		{"unclaimed comments", seedUnclaimedCommentBacklog, func(count int) int { return 2*count + count/2 }, func(int) int { return 0 }, false},
 	} {
 		t.Run(load.name, func(t *testing.T) {
 			t.Parallel()
@@ -660,8 +660,8 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 							}
 						}
 					}
-					if ownerSubjects != 2*issues {
-						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, 2*issues)
+					if ownerSubjects != issues {
+						t.Fatalf("the stream holds %d issue subjects, want %d", ownerSubjects, issues)
 					}
 					rig.marks.await(t, rig.client, contracts.LegacyAgentSubject(throughputHolder))
 					routed := load.routed(count)

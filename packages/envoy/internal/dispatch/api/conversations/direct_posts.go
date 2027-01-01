@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -369,30 +370,29 @@ func (answer deliveryAnswer) mentionsRefusal(route core.ApiRoute) error {
 // JudgeDeliveryAnswer judges GateDeliveryAnswer. A session that does not own the conversation, and that
 // SeenToSpeakInDirectConversation does not pass, answers there only as the owner's successor, which the
 // listener alone knows.
-func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (LayerJudgement, error) {
+func (s *Server) JudgeDeliveryAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
 	id := step.Path.PathValue("id")
 	direct, owner, head, _, err := core.DirectPostOwner(ctx, q, id)
 	if err != nil || !direct {
-		return LayerJudgement{}, err
+		return requestkit.LayerJudgement{}, err
 	}
 	var answer deliveryAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return LayerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
+		return requestkit.LayerJudgement{}, fmt.Errorf("read the answer to a direct post: %w", err)
 	}
-	writer, err := conversationkit.IssueWriterOf(ctx, q, caller, answer.Actor)
+	writer, err := core.WriterOf(ctx, q, caller, answer.Actor, core.SessionActorOf)
 	if err != nil {
-		return LayerJudgement{Refusal: err}, nil
+		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
 	spoke, err := core.SeenToSpeakInDirectConversation(ctx, q, owner, head, writer.Actor.ID,
 		id, answer.namedAttempt(*step.Route, step.Path.PathValue("attempt")), caller.Viewer)
 	if err != nil {
-		return LayerJudgement{}, err
+		return requestkit.LayerJudgement{}, err
 	}
 	if !spoke {
-		return LayerJudgement{AtCall: core.RuleAtCallOf(step.Route.Caller.Refusal,
-			"the direct post is of another session's conversation, and only the Envoy listener says whether this session replaced that one")}, nil
+		return requestkit.LayerJudgement{Undecided: true}, nil
 	}
-	return LayerJudgement{Refusal: answer.mentionsRefusal(*step.Route)}, nil
+	return requestkit.LayerJudgement{Refusal: answer.mentionsRefusal(*step.Route)}, nil
 }
 
 func (s *Server) RefusedDirectPostWrite(w http.ResponseWriter, r *http.Request) bool {
