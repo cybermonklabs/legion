@@ -353,6 +353,7 @@ func takeBackLosingTheAgent(t *testing.T, answer error) {
 	var loses func()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: takenBack{agentstream.NewMemory(), func() { loses() }, answer}})
 	apitest.CreateArtifactIssue(t, handler)
+	apitest.SeedSession(t, database, apitest.InterruptTestSession, "TEST")
 	loses = func() {
 		testserver.MakeProjectPrivate(t, database, deps, "TEST")
 		apitest.SeedExec(t, database, "give the project to a stranger", `update projects set owner = 'stranger@example.com' where key = 'TEST'`)
