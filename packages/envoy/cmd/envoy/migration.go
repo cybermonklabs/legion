@@ -357,7 +357,9 @@ func (c *oldCall) refusal(command string) error {
 	if len(forms) > 1 {
 		header = fmt.Sprintf("The old command envoy %s is split. Use the new form for your target, named first:", command)
 	}
-	return clikit.Usage(slices.Concat([]string{header}, forms, notes)...)
+	refusal := clikit.Usage(header)
+	refusal.Problem.Hint = strings.Join(slices.Concat(forms, notes), "\n")
+	return refusal
 }
 
 // splitForm splits a new form into its command path and the words after it: the path ends at the
