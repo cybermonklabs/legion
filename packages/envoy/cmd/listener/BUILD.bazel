@@ -17,6 +17,9 @@ _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 _CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
 
 # keep
+_EVENT_WAIT_CLI = "TestEventWaitThroughLegionSendsNoGitHubRequest"
+
+# keep
 _CI_WAIT = [
     "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
     "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
@@ -233,6 +236,7 @@ go_library(
         "edge_nats.go",
         "edge_repositories.go",
         "event_log_hooks_control.go",
+        "event_wait.go",
         "expiry_access.go",
         "expiry_memory.go",
         "expiry_notice.go",
@@ -1108,6 +1112,7 @@ go_test(
         "event_lines_live_run_test.go",
         "event_lines_live_test.go",
         "event_queue_gaps_test.go",
+        "event_wait_test.go",
         "expiry_clock_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
@@ -1779,7 +1784,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + [_CI_WAIT_CLI]),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + [_CI_WAIT_CLI, _EVENT_WAIT_CLI]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2258,6 +2263,28 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_CI_WAIT_CLI]),
+    ],
+    data = ["//packages/daemon/cmd/legion"],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "legion",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/daemon/cmd/legion)",
+        }],
+    })},
+    services = [],
+)
+
+# keep
+go_test_part(
+    name = "listener_event_wait_cli_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored([_EVENT_WAIT_CLI]),
     ],
     data = ["//packages/daemon/cmd/legion"],
     deadline = 60,

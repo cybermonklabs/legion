@@ -1730,6 +1730,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener uses `AckNone` for this consumer, sends no acknowledgments and saves no resume position.
   It attempts to delete the named consumer under a separate, one-second cleanup deadline even if cancellation interrupts creation.
   A consumer that appears after the delete, or that the listener cannot reach to delete, expires after a minute of inactivity.
+- To answer an event wait, the listener reads `ENVOY_NOTIFICATIONS` from the wait's start time through a temporary pull consumer of the same kind (`DeliverByStartTime`, `AckNone`, the same cleanup and expiry) and returns the first envelope on the subject whose payload matches the wait.
+  The start time is compared with the time the stream stored each message, so a message stored between the caller's write and its wait is read.
 
 - The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and keeps atomic batches off.
   An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.

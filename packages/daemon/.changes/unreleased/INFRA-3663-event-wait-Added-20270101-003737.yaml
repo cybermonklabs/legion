@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    `legion events wait --subject PATTERN --since TIME [--match FIELD=VALUE]... [--contains FIELD=TEXT]... [--deadline DURATION]` prints the first Envoy event of GitHub's lane on the subject that the stream stored since TIME and that matches every named field, with zero GitHub requests.
+    It exits 3 and prints `deadline` when no event matched in time.
+time: 2027-01-01T00:37:37Z
+custom:
+    Issue: INFRA-3663
