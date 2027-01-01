@@ -61,6 +61,7 @@
 20261230112931_search_upkeep_function_owners.up.sql
 20261230123000_ci_repair_gap_reads.up.sql
 20261230123814_commit_pull_stored_answers.up.sql
+20261230191500_search_text_versions_ended_at.up.sql
 20261230193000_command_bar_follows_graph.up.sql
 20261230193001_command_bar_compared.up.sql
 20261230194435_merge_window_base_rewritten_at.up.sql
