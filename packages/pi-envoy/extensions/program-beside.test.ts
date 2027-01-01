@@ -72,11 +72,7 @@ function programAt(name: string, answers: readonly Response[] = []) {
   return { asked, serve };
 }
 
-async function startAgent(
-  label: string,
-  requests: readonly string[],
-  manager: Partial<SessionContext["sessionManager"]> = {}
-) {
+async function startAgent(label: string, manager: Partial<SessionContext["sessionManager"]> = {}) {
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?beside-${label}`);
   const fixture = createPi();
   await envoyExtension(fixture.pi);
@@ -118,7 +114,7 @@ describe("beside Envoy's own program", () => {
       process.env.ENVOY_INBOUND = "off";
       process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [ROLE]: ["notifications.team.infra.all"] });
       const requests = listenerOfProgram();
-      const agent = await startAgent("claim", requests);
+      const agent = await startAgent("claim");
 
       await claimEnvoyRole(SESSION, ROLE, agent.context);
       agent.tick();
@@ -147,7 +143,7 @@ describe("beside Envoy's own program", () => {
         Response.json({ code: "role_fixed", error: "Legion gave the role" }, { status: 409 }),
       ]);
       program.serve();
-      const agent = await startAgent("role-set", requests);
+      const agent = await startAgent("role-set");
 
       const taken = await agent.run("envoy_role_set", { role: ROLE });
       expect(taken.isError).toBeUndefined();
@@ -170,7 +166,7 @@ describe("beside Envoy's own program", () => {
     inRow(async () => {
       process.env.ENVOY_INBOUND = "of";
       const requests = listenerOfProgram();
-      const agent = await startAgent("fault", requests);
+      const agent = await startAgent("fault");
 
       await expect(claimEnvoyRole(SESSION, ROLE, agent.context)).rejects.toThrow(
         "inbound messages are off for this session: ENVOY_INBOUND is neither nats, listener nor off"
@@ -214,7 +210,7 @@ describe("beside Envoy's own program", () => {
         Response.json({ messages: [message] }),
       ]);
       program.serve();
-      const agent = await startAgent("tools", requests);
+      const agent = await startAgent("tools");
 
       const subscribed = await agent.run("envoy_subscribe", {
         topics: ["team.infra.all", "team.legion.all", "notifications.github.example.private.pr.7"],
@@ -261,12 +257,12 @@ describe("beside Envoy's own program", () => {
   test(
     "the program's refusal is the tool's answer",
     inRow(async () => {
-      const requests = listenerOfProgram();
+      listenerOfProgram();
       const program = programAt("refusal", [
         Response.json({ code: "invalid", error: '"a..b" is not a topic' }, { status: 400 }),
       ]);
       program.serve();
-      const agent = await startAgent("refusal", requests);
+      const agent = await startAgent("refusal");
       const refused = await agent.run("envoy_subscribe", { topics: ["team.infra.all"] });
       expect(refused.isError).toBe(true);
       expect(refused.content[0]?.text).toBe('"a..b" is not a topic');
@@ -276,9 +272,9 @@ describe("beside Envoy's own program", () => {
   test(
     "a program that starts again is asked again, and one that stays away is named",
     inRow(async () => {
-      const requests = listenerOfProgram();
+      listenerOfProgram();
       const program = programAt("away", [Response.json({ messages: [] })]);
-      const agent = await startAgent("away", requests);
+      const agent = await startAgent("away");
       let tries = 0;
       const listener = rowFetch();
       globalThis.fetch = standInFetch((input, init) => {
@@ -311,8 +307,8 @@ describe("beside Envoy's own program", () => {
     "without the program's socket the topics, the role and the inbox are refused",
     inRow(async () => {
       process.env.ENVOY_INBOUND = "off";
-      const requests = listenerOfProgram();
-      const agent = await startAgent("no-socket", requests);
+      listenerOfProgram();
+      const agent = await startAgent("no-socket");
       for (const [tool, parameters] of [
         ["envoy_subscribe", { topics: ["team.infra.all"] }],
         ["envoy_unsubscribe", {}],
@@ -333,14 +329,14 @@ describe("beside Envoy's own program", () => {
   test(
     "a task subagent subscribes to nothing and takes no role, since both are the main conversation's",
     inRow(async () => {
-      const requests = listenerOfProgram();
+      listenerOfProgram();
       const program = programAt("subagent");
       program.serve();
       const parentFile = path.join(directory, "parent.jsonl");
       const file = path.join(directory, "parent", "Scout.jsonl");
       mkdirSync(path.dirname(file), { recursive: true });
       for (const each of [parentFile, file]) writeFileSync(each, "");
-      const agent = await startAgent("subagent", requests, { getSessionFile: () => file });
+      const agent = await startAgent("subagent", { getSessionFile: () => file });
       for (const [tool, parameters] of [
         ["envoy_subscribe", { topics: ["team.infra.all"] }],
         ["envoy_role_set", { role: ROLE }],
@@ -372,7 +368,7 @@ describe("beside Envoy's own program", () => {
         Response.json({ removed: [notice], kept: [] }),
       ]);
       program.serve();
-      const agent = await startAgent("notice", requests);
+      const agent = await startAgent("notice");
       await claimEnvoyRole(SESSION, ROLE, agent.context);
 
       await subscribeLegionNotice(SESSION, notice, agent.context, ROLE);
@@ -396,12 +392,12 @@ describe("beside Envoy's own program", () => {
     "a notice that Envoy refuses is refused to Legion, with Envoy's reason",
     inRow(async () => {
       const notice = "notifications.dispatch.ACME";
-      const requests = listenerOfProgram();
+      listenerOfProgram();
       const refused = [{ topic: notice, reason: "topic_not_in_project" }];
       programAt("notice-refused", [
         Response.json({ added: [], already: [], refused, warnings: [] }),
       ]).serve();
-      const agent = await startAgent("notice-refused", requests);
+      const agent = await startAgent("notice-refused");
       await claimEnvoyRole(SESSION, ROLE, agent.context);
       await expect(subscribeLegionNotice(SESSION, notice, agent.context, ROLE)).rejects.toThrow(
         "topic_not_in_project"
