@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -45,6 +47,18 @@ func ActorToldTo(viewer model.Viewer, kind, id string) (string, string) {
 func NamesHiddenDaemon(viewer model.Viewer, id string) bool {
 	project, daemon := strings.CutPrefix(id, LegionDaemonSessionPrefix)
 	return daemon && !NamesDaemonTo(viewer)(project)
+}
+
+// NobodysID is an id that no entry has: a writer's id past graphstore.MaxAddressBytes is refused.
+var NobodysID = strings.Repeat("-", graphstore.MaxAddressBytes+1)
+
+// AuthorAsked is the id that a list for viewer filters by where the request names author: NobodysID where the answer would
+// not name that author to viewer.
+func AuthorAsked(viewer model.Viewer, author string) string {
+	if !access.SeesEveryRow(viewer) && NamesHiddenDaemon(viewer, author) {
+		return NobodysID
+	}
+	return author
 }
 
 func isCaller(viewer model.Viewer, agent contracts.DispatchWorkflowActor) bool {

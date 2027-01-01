@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -93,6 +94,8 @@ func (p SearchParameters) projectArgument() any {
 	}
 	return p.Project
 }
+
+func (p SearchParameters) authorArgument() string { return core.AuthorAsked(p.Viewer, p.Author) }
 
 func (p SearchParameters) readableProjects() []string {
 	named := p.Projects
@@ -298,7 +301,7 @@ func searchQOpenerArguments(parameters SearchParameters) []any {
 	if keys == nil {
 		keys = []string{}
 	}
-	arguments := []any{keys, parameters.Status, parameters.Author, parameters.Since}
+	arguments := []any{keys, parameters.Status, parameters.authorArgument(), parameters.Since}
 	if parameters.Until != nil {
 		arguments = append(arguments, parameters.Until)
 	}

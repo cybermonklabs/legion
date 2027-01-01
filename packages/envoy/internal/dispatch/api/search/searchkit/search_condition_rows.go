@@ -79,7 +79,7 @@ func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kin
 }
 
 func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, most int) (statement string, arguments []any) {
-	arguments = []any{engine.ranked, p.projectArgument(), engine.conditions, p.Author, p.Since}
+	arguments = []any{engine.ranked, p.projectArgument(), engine.conditions, p.authorArgument(), p.Since}
 	if p.Until != nil {
 		arguments = append(arguments, p.Until)
 	}

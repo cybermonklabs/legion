@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  In Dispatch a list that is filtered by an author goes by the author that its entries show. This
+  holds for `author_session` of the lists of asks, and for `author` of an issue's asks, comments and
+  messages and of a search, now and at a past time.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-10469

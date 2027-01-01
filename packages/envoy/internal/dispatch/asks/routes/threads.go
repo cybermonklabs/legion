@@ -36,6 +36,11 @@ func (h *Routes) ListThreadsV2(w http.ResponseWriter, r *http.Request, key strin
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	page.Author, err = h.Kit.AuthorAsked(r.Context(), caller.Actor, page.Author)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	include := including{threads: slices.Contains(query.Include, "thread")}
 	listed, err := h.Asks.ListByActivity(r.Context(), include.reader(caller.Actor), asking.ActivityList{
 		Issue: key, Seen: seen, State: query.State, Page: page, Threads: include.threads,

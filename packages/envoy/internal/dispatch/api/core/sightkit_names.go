@@ -208,6 +208,10 @@ func ArtifactDeletedError(artifact model.Artifact) error {
 	return sightkit.ArtifactDeletedError(artifact)
 }
 
+func AuthorAsked(viewer model.Viewer, author string) string {
+	return sightkit.AuthorAsked(viewer, author)
+}
+
 func AuthTimeOf(ctx context.Context) *sightkit.AuthTime {
 	return sightkit.AuthTimeOf(ctx)
 }

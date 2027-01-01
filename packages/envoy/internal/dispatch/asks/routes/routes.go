@@ -64,6 +64,7 @@ type Kit interface {
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.
 	ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error)
+	AuthorAsked(ctx context.Context, caller model.Actor, author string) (string, error)
 
 	// RequireRead says whether the caller may read the ask that the path names. Where they may not, it
 	// has refused the request, as it refuses with missing an ask that is not there.

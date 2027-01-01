@@ -27,7 +27,8 @@ type OpenList struct {
 
 func inOpenScope(viewer, session, project string) string {
 	return access.OwnedRowClause(`coalesce(i.project_key, ar.project_key)`, `ar.session_id`, viewer) + `
-				and ((` + session + ` <> '' and a.author->>'kind' = 'session' and a.author->>'id' = ` + session + `)
+				and ((` + session + ` <> '' and a.author->>'kind' = 'session' and a.author->>'id' = ` + session + `
+					and ` + access.NamedAuthorClause(session, viewer) + `)
 				or (` + project + ` <> '' and coalesce(i.project_key, ar.project_key) = ` + project + `))`
 }
 

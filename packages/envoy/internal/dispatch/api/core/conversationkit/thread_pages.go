@@ -73,9 +73,23 @@ func (s *Server) ReadCommentThreadPage(ctx context.Context, who model.Actor, key
 	return result, nil
 }
 
+// PageFor is page with the author that the viewer of ctx asks for by it (core.AuthorAsked).
+func (s *Server) PageFor(ctx context.Context, page threadpage.Page) (threadpage.Page, error) {
+	if page.Author == "" {
+		return page, nil
+	}
+	viewer, err := s.RequestViewer(ctx)
+	page.Author = core.AuthorAsked(viewer, page.Author)
+	return page, err
+}
+
 // SelectCommentThreads selects a page of the comment threads of an issue, or of those whose first
 // comment is anchored in artifact where it names one.
 func (s *Server) SelectCommentThreads(ctx context.Context, q core.Queryer, key, artifact string, page threadpage.Page) (threadpage.Selected, error) {
+	page, err := s.PageFor(ctx, page)
+	if err != nil {
+		return threadpage.Selected{}, err
+	}
 	return threadpage.Read(ctx, q, commentThreadPageQuery, append(page.CommentArgs(key, artifact), core.LegionDaemonSessionOf(key))...)
 }
 

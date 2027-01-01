@@ -64,6 +64,10 @@ func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key
 }
 
 func (s *Server) selectMessageThreads(ctx context.Context, q core.Queryer, key string, page threadpage.Page) (threadpage.Selected, error) {
+	page, err := conversationkit.Of(s.Server).PageFor(ctx, page)
+	if err != nil {
+		return threadpage.Selected{}, err
+	}
 	return threadpage.Read(ctx, q, messageThreadPageQuery, append(page.Args(key), page.Person, core.LegionDaemonSessionOf(key))...)
 }
 

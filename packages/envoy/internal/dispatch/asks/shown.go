@@ -401,7 +401,9 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 			s.where(rows.WaitsOn(s.arg(*filter.WaitsOn)), rows.AskedOf, rows.Person)
 		}
 		if filter.Session != "" {
-			s.where(`a.author->>'kind' = 'session' and a.author->>'id' = `+s.arg(filter.Session), rows.Author)
+			session := s.arg(filter.Session)
+			s.where(`a.author->>'kind' = 'session' and a.author->>'id' = `+session, rows.Author)
+			s.where(access.NamedAuthorClause(session, s.viewer))
 		}
 		if filter.From != nil {
 			s.where(`a.created_at >= `+s.arg(*filter.From), rows.CreatedAt)

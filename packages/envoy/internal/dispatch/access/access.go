@@ -34,6 +34,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -316,6 +317,16 @@ func SeesEveryRowClause(viewerParam string) string {
 func WorkflowWriterClause(actorExpr, viewerParam string) string {
 	return clause("WorkflowWriterClause", `(`+SeesEveryRowClause(viewerParam)+`
 		or to_jsonb(public.workflow_step_writer_projects(`+actorExpr+`)) <@ (`+viewerParam+`::jsonb->'sees'))`)
+}
+
+// NamedAuthorClause passes the session sessionExpr when an answer names it to the viewer as the author of a row that the
+// viewer sees, as sightkit.AuthorAsked decides in Go: each but the Legion daemon of a project that the viewer does not see.
+func NamedAuthorClause(sessionExpr, viewerParam string) string {
+	prefix := contracts.LegionDaemonSessionPrefix
+	return clause("NamedAuthorClause", fmt.Sprintf(`(not starts_with((%[1]s), '%[2]s') or %[3]s
+		or %[4]s or (%[1]s) = %[5]s::jsonb->>'session')`,
+		sessionExpr, prefix, EveryRowSeen(viewerParam),
+		ProjectClause(fmt.Sprintf(`substr((%s), %d)`, sessionExpr, len(prefix)+1), viewerParam), viewerParam))
 }
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the

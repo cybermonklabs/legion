@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -266,4 +267,89 @@ func TestAnAuthorWhoWroteOnlyInAPrivateProjectIsNobodyToAnOutsiderWithoutTheAuth
 	}
 	requireAuthorOfOnlyVaultIsNobody(t, f, carols, reads)
 	requireAuthorIndexMissing("after the searches")
+}
+
+// TestAnAuthorFilterOfASearchFollowsTheAuthorShown reads by keywords and by meaning, with one keyword list and with one of each
+// kind, with an index of authors and without one, since each of these reads takes the author by a path of its own.
+func TestAnAuthorFilterOfASearchFollowsTheAuthorShown(t *testing.T) {
+	t.Parallel()
+	for name, searching := range map[string]apitest.SearchTestOptions{
+		"a keyword list of each kind": {}, "one keyword list": {SearchOneKeywordList: true, SearchOneListRestricted: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			anAuthorFilterOfASearchFollowsTheAuthorShown(t, searching)
+		})
+	}
+}
+
+func anAuthorFilterOfASearchFollowsTheAuthorShown(t *testing.T, searching apitest.SearchTestOptions) {
+	t.Helper()
+	f := testserver.SeedProjectAccessOn(t, true, searching)
+	daemon, noSuchDaemon := contracts.LegionDaemonSessionPrefix+"VAULT", contracts.LegionDaemonSessionPrefix+"NOPE"
+	var entries []string
+	for at, entry := range []struct{ kind, list, member, window string }{
+		{"comment", "comments", "body", "comment_block"}, {"message", "messages", "body", "message_block"}, {"ask", "asks", "question", "ask_part"},
+	} {
+		written := apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/OPEN-1/"+entry.list, map[string]any{
+			entry.member: "The daemon's " + entry.kind + " on the " + apitest.ProjectAccessWord + ".", "actor": map[string]any{"kind": "session", "id": daemon},
+		})
+		if written.Code != http.StatusCreated {
+			t.Fatalf("the daemon writes a %s in OPEN: status=%d body=%s", entry.kind, written.Code, written.Body.String())
+		}
+		id, _ := apitest.DecodeBody[map[string]any](t, written)["id"].(string)
+		entries = append(entries, entry.kind+" "+id)
+		testserver.WindowOwedOwners(t, *api.ServerDepsForTest(f.Served))
+		apitest.EmbedWindowsAs(t, f.Database, f.Embedder, entry.window, entry.kind+"/"+id, apitest.AngledVector(0.9, 50+at))
+	}
+	apitest.ProcessAllPending(t, f.Database, f.Embedder)
+	apitest.DrainSearchItems(t, t.Context(), f.Database)
+	testserver.AwaitBackgroundWrites(t, f.Served)
+	testserver.SafeHorizon(t, f.Served)
+	hold := func(index string) {
+		for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+			conditioned := authorRead{route + " the word and a phrase", route + "?q=" + url.QueryEscape(apitest.ProjectAccessWord+` "the `+apitest.ProjectAccessWord+`"`)}
+			for _, read := range append(authorReads(route).all(), conditioned) {
+				t.Run(read.name+index, func(t *testing.T) {
+					var asks []authorAsk
+					for _, reader := range []string{"bob", "agent", "alice", "agent-wide"} {
+						asks = append(asks, authorAsk{read.target, reader, daemon}, authorAsk{read.target, reader, noSuchDaemon}, authorAsk{read.target, reader, noSuchAuthor})
+					}
+					readings, echoes := map[authorAsk]authorReading{}, map[authorAsk]any{}
+					for at, response := range serveAuthorAsks(t, f, asks) {
+						reading := readAuthorAnswer(t, asks[at], response)
+						if reading.status != http.StatusOK || reading.answer.Degraded != "" {
+							t.Fatalf("%s's search by %s answers %d %v, want a full read", asks[at].reader, asks[at].author, reading.status, reading.body)
+						}
+						filters, _ := reading.body["filters"].(map[string]any)
+						echoes[asks[at]] = filters["author"]
+						delete(filters, "author")
+						readings[asks[at]] = reading
+					}
+					for _, reader := range []string{"bob", "agent"} {
+						asked, unplaced := authorAsk{read.target, reader, daemon}, authorAsk{read.target, reader, noSuchDaemon}
+						if by, nobody := readings[asked], readings[authorAsk{read.target, reader, noSuchAuthor}]; !reflect.DeepEqual(by, nobody) {
+							t.Errorf("%s's search by the daemon answers\n%v\nand by a login that wrote nothing\n%v", reader, by, nobody)
+						}
+						if !reflect.DeepEqual(readings[asked], readings[unplaced]) || echoes[asked] != echoes[unplaced] {
+							t.Errorf("%s's search by the daemon of another project answers\n%v %v\nand by one that does not exist\n%v %v", reader, echoes[asked], readings[asked], echoes[unplaced], readings[unplaced])
+						}
+					}
+					for _, reader := range []string{"alice", "agent-wide"} {
+						hits := readings[authorAsk{read.target, reader, daemon}].answer.Hits
+						for _, entry := range entries {
+							if !slices.Contains(hits, entry) {
+								t.Errorf("%s's search by the daemon reads %v, want %s among them", reader, hits, entry)
+							}
+						}
+					}
+				})
+			}
+		}
+	}
+	hold("")
+	dropSearchIndex(t, f.Database, store.SearchAuthorIndex)
+	apitest.SeedExec(t, f.Database, "drop the index of authors by project and kind", "drop index if exists search_items_project_kind_author")
+	f.Served.SearchReadSettled.Store(nil)
+	hold(", without the index of authors")
 }

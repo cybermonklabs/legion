@@ -136,6 +136,11 @@ func (h *Routes) ListOfIssue(w http.ResponseWriter, r *http.Request, held asking
 	key := r.PathValue("key")
 	shape := rowShape{who: caller.Actor, held: held, threads: threads == "1", trees: texttrees.Wanted(r)}
 	if page != nil {
+		page.Author, err = h.Kit.AuthorAsked(r.Context(), caller.Actor, page.Author)
+		if err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
 		answer, err := h.threadPage(r.Context(), key, state, *page, shape)
 		if err != nil {
 			h.Kit.Refuse(w, r, err)

@@ -106,6 +106,14 @@ func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 	return k.ViewerAt(ctx, caller)
 }
 
+func (k AskKit) AuthorAsked(ctx context.Context, caller model.Actor, author string) (string, error) {
+	if author == "" {
+		return "", nil
+	}
+	viewer, err := k.Viewer(ctx, caller)
+	return core.AuthorAsked(viewer, author), err
+}
+
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
 	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
 }

@@ -69,6 +69,8 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"SeesEveryRowClause":                                      SeesEveryRowClause("$1"),
 		"WorkflowWriterClause over no writer":                     WorkflowWriterClause("null::jsonb", "$1"),
 		"WorkflowWriterClause over a hidden project's daemon":     WorkflowWriterClause(`'{"kind":"session","id":"legion-daemon:OTHER"}'::jsonb`, "$1"),
+		"NamedAuthorClause over a missing session":                NamedAuthorClause("null::text", "$1"),
+		"NamedAuthorClause over a hidden project's daemon":        NamedAuthorClause("'legion-daemon:OTHER'", "$1"),
 		"IssueProjectClause over a missing key":                   IssueProjectClause("null::text", "$1"),
 		"IssueProjectClause over no issue":                        IssueProjectClause("'NOPE-1'", "$1"),
 		"IssueKeyHiddenClause over a missing key":                 IssueKeyHiddenClause("null::text", "$1"),

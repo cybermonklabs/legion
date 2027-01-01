@@ -30,7 +30,7 @@ func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) 
 }
 
 func searchBM25FilterArguments(parameters SearchParameters, engine searchEngine) []any {
-	arguments := []any{engine.ranked, parameters.projectArgument(), engine.conditions, parameters.Status, parameters.Author, parameters.Since}
+	arguments := []any{engine.ranked, parameters.projectArgument(), engine.conditions, parameters.Status, parameters.authorArgument(), parameters.Since}
 	if parameters.Until != nil {
 		arguments = append(arguments, parameters.Until)
 	}
