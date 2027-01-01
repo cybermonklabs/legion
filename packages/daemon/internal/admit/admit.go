@@ -122,7 +122,7 @@ var _ intake.Reader = (*Admission)(nil)
 // ReadFact reads Dispatch's order before the transaction of a fact that can free a slot or move the
 // line. The fact is committed at Dispatch by then, so the order the next pass goes by holds it.
 func (a *Admission) ReadFact(ctx context.Context, _ store.TxPool, fact intake.Fact) context.Context {
-	if issue, moves := movesOrder(fact); moves && a.orderRead != nil {
+	if issue, moves := movesOrder(fact); moves && len(issue) == 0 && a.orderRead != nil {
 		a.orderRead(ctx, issue)
 	}
 	return ctx
