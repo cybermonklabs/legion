@@ -68,7 +68,6 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	if err != nil || !slices.Equal(built, want) {
 		t.Fatalf("the next pass built %v and answered %v, want %s and %s", built, err, inTheWay.Index.Index, waiting.Index.Index)
 	}
-	// Each launch records its first try synchronously, before scheduling its worker.
 	statements, _ := trace.take()
 	var started []string
 	for _, statement := range statements {

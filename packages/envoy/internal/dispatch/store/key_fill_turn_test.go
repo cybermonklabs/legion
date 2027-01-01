@@ -221,7 +221,6 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 			if !slices.ContainsFunc(failures, refused) {
 				t.Fatalf("the fill answers %v without executing the row's refusal trigger", err)
 			}
-			// The final retry can use up its transaction deadline after an earlier refusal.
 			var timeout *pgconn.PgError
 			if !refused(err) && !(errors.As(err, &timeout) && timeout.Code == TransactionTimeout && timeout.Severity == "FATAL") {
 				t.Fatalf("the fill answers %v, want the row's refusal or a transaction timeout after refusal", err)
