@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
 
@@ -229,7 +230,7 @@ func New(options Options) (*Verifier, error) {
 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
 		account:   options.Account,
 		origins:   origins,
-		http:      client,
+		http:      redirects.Refused(client),
 		arm:       options.WaitArm,
 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
 		address:   options.Address,
