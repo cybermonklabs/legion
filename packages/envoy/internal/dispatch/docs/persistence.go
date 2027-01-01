@@ -710,7 +710,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 	}
 	ledgerFrom(ctx).tookOwnership(tx, held)
 	if errors.Is(err, roomowner.ErrFenced) {
-		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row", readAgainFirst)
+		return RebuildReport{}, liveRebuildRefusal(ctx, tx, room, "could not be taken for rebuild because its ownership changed or another transaction locked its ownership row, or because this process was still giving it up", readAgainFirst)
 	} else if err != nil {
 		return RebuildReport{}, err
 	}
