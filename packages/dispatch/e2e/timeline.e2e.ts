@@ -1,5 +1,7 @@
 /** @stack real the timeline reads the runs, plans, pull requests and documents the server stored,
  *  and hides from a reader the pull requests of issues that reader does not see */
+
+import AxeBuilder from "@axe-core/playwright";
 import type { PlanRecordInput } from "@legion/contracts";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
@@ -27,10 +29,12 @@ import {
   putStep,
 } from "./api";
 import { whileStagedElementsAreCreated } from "./block-schema";
-import { nextFrames } from "./frames";
+import { expectRootFont, setDefaultFont } from "./default-font";
+import { nextFrames, settledScrollTop } from "./frames";
 import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
+import { planView } from "./issue-page-k";
 import { composerField } from "./issue-page-l";
 import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -42,6 +46,18 @@ import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
 const HOUR = 3_600_000;
+const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
+const TIMELINE_ROW = '[role="treeitem"]';
+
+function spacedWords(words: string): RegExp {
+  return new RegExp(
+    words
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s*")
+  );
+}
 const RUN_DAY = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
 const NOW = Date.parse(`${RUN_DAY}T12:00:00Z`);
 const REPO = "acme/widgets";
@@ -216,9 +232,10 @@ async function readerOn(
   browser: Browser,
   login: string,
   size: { height: number; width: number } = DESKTOP,
-  clock: "fixed" | "running" = "fixed"
+  clock: "fixed" | "running" = "fixed",
+  { locale = "en-GB", timezoneId = "UTC" }: { locale?: string; timezoneId?: string } = {}
 ): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await asUser(browser, login, { locale: "en-GB", timezoneId: "UTC" });
+  const context = await asUser(browser, login, { locale, timezoneId });
   await withIssuePage(context, login);
   await context.route(
     (url) => isTimelineRead(url),
@@ -1476,5 +1493,450 @@ test("a fold opens its rows below its own row and closes again by a press, Enter
     } finally {
       await context.close();
     }
+  }
+});
+
+// SLOW(>=2s): seeds runs, a child issue and a due date, and scans the timeline at two sizes in light and dark.
+test("the timeline has no axe violation on desktop and phone, light and dark, with a row open", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLX", name: "Timeline axe" });
+  const parent = await createIssue({ project: "TLX", title: "Scan the timeline" });
+  const child = await createIssue({ parent: parent.key, project: "TLX", title: "A part" });
+  await seedPlan(parent.key, "plan-tasks-a-sized-chain-of-three-then-one-unsized");
+  await run(parent.key, "t1", "implement", -30, -27, { session: "x-first" });
+  await run(parent.key, "t1", "test", -27, -26, { result: "failed", session: "x-tester" });
+  await run(parent.key, "t1", "implement", -26, -24, { session: "x-second" });
+  await run(parent.key, "t2", "implement", -3, null, { session: "x-third" });
+  await changeIssueStatus(
+    child.key,
+    { status: "in_progress" },
+    { idempotencyKey: `tlx-moves-${child.key}` }
+  );
+  await patchIssue(parent.key, { due_date: RUN_DAY });
+  const found: string[] = [];
+  for (const size of [DESKTOP, PHONE]) {
+    const { context, page } = await readerOn(browser, "alice", size);
+    try {
+      await openTimeline(page, parent.key);
+      await row(page, "t2").focus();
+      await page.keyboard.press("Enter");
+      await expect(row(page, "t2").locator("[data-timeline-detail]")).not.toHaveClass(
+        /\bsr-only\b/
+      );
+      await expect(row(page, `#${child.key}`)).toBeVisible();
+      const rows = timeline(page).locator(TIMELINE_ROW);
+      expect(await rows.count(), `no timeline row at ${size.width} px`).toBeGreaterThan(1);
+      for (const one of await rows.all()) {
+        for (const part of ["[data-node-words]", "[data-plan-facts]"]) {
+          const words = await one.locator(part).first().innerText();
+          if (words.trim() === "") continue;
+          await expect(
+            one,
+            "label-content-name-mismatch is off for timeline rows because a row's name holds its visible title, state, hours and date, and the rule also counts the details and marks inside the row"
+          ).toHaveAccessibleName(spacedWords(words));
+        }
+      }
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        const { passes, violations } = await new AxeBuilder({ page })
+          .withTags(AXE_TAGS)
+          .include("section[data-timeline]")
+          .analyze();
+        expect(
+          passes.length,
+          `axe checked nothing at ${size.width} px, ${colorScheme}`
+        ).toBeGreaterThan(0);
+        for (const violation of violations) {
+          for (const node of violation.nodes) {
+            const target = node.target.join(" ");
+            const excused =
+              violation.id === "label-content-name-mismatch" &&
+              (await page.evaluate(
+                ([selector, row]) => document.querySelector(selector)?.matches(row) === true,
+                [target, TIMELINE_ROW] as const
+              ));
+            if (!excused) found.push(`${size.width} ${colorScheme} ${violation.id} ${target}`);
+          }
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  }
+  expect(found).toEqual([]);
+});
+
+interface HeadWords {
+  readonly at: string;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly words: string;
+}
+
+interface HeadRow {
+  readonly due: HeadWords | null;
+  readonly now: HeadWords | null;
+  readonly ticks: readonly HeadWords[];
+}
+
+async function seedHeadRow(project: string): Promise<string> {
+  await createProject({ key: project, name: "Timeline head row" });
+  const { key } = await createIssue({ project, title: "Read the head row" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  await run(key, "t1", "implement", -10, -7, { session: `${project.toLowerCase()}-first` });
+  await patchIssue(key, { due_date: RUN_DAY });
+  return key;
+}
+
+function headRow(page: Page): Promise<HeadRow> {
+  return timeline(page)
+    .locator("[data-plan-head]")
+    .evaluate((head) => {
+      const wordsOf = (element: Element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const { bottom, left, right, top } = range.getBoundingClientRect();
+        return {
+          at: element.getAttribute("data-at") ?? "",
+          bottom,
+          left,
+          right,
+          top,
+          words: element.textContent ?? "",
+        };
+      };
+      const mark = (name: string) => {
+        const element = head.querySelector(`span[${name}]`);
+        return element === null || !element.checkVisibility() ? null : wordsOf(element);
+      };
+      return {
+        due: mark("data-plan-due"),
+        now: mark("data-plan-now"),
+        ticks: [...head.querySelectorAll("[data-plan-tick]")]
+          .filter((tick) => tick.checkVisibility() && tick.getBoundingClientRect().width > 0)
+          .map(wordsOf)
+          .sort((one, other) => one.left - other.left),
+      };
+    });
+}
+
+function covers(one: HeadWords, other: HeadWords): boolean {
+  return (
+    Math.min(one.right, other.right) - Math.max(one.left, other.left) > 0 &&
+    Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top) > 0
+  );
+}
+
+function headFaults({ due, now, ticks }: HeadRow): string[] {
+  return [
+    ...(ticks.length >= 2 ? [] : [`the head row shows ${ticks.length} dates`]),
+    ...(due === null ? ["the head row draws no Due"] : []),
+    ...(now === null ? ["the head row draws no Now"] : []),
+    ...ticks.flatMap((tick, index) => [
+      ...ticks
+        .slice(index + 1)
+        .filter((other) => covers(tick, other))
+        .map((other) => `"${other.words}" covers "${tick.words}"`),
+      ...[due, now].flatMap((mark) =>
+        mark !== null && covers(tick, mark) ? [`"${tick.words}" covers "${mark.words}"`] : []
+      ),
+    ]),
+  ];
+}
+
+function touchingTicks(ticks: readonly HeadWords[]): string[] {
+  return ticks.slice(1).flatMap((tick, index) => {
+    const before = ticks[index];
+    return before === undefined || tick.left > before.right
+      ? []
+      : [`"${tick.words}" touches "${before.words}"`];
+  });
+}
+
+function lineFaults({ due, now, ticks }: HeadRow): string[] {
+  if (due === null || now === null || ticks.length < 2) return headFaults({ due, now, ticks });
+  const dates = Math.min(...ticks.map((tick) => tick.top));
+  return [
+    ...(due.bottom <= now.top ? [] : ["Due runs into Now"]),
+    ...(now.bottom <= dates ? [] : ["Now runs into the dates"]),
+    ...touchingTicks(ticks),
+  ];
+}
+
+// SLOW(>=2s): seeds three tasks, a run and a due date, and reads the head row at two widths in two zones.
+test("at 1440 and 1024 px the head row shows two dates or more, none on another or on the Due and Now words, and the page fits, in UTC and in Los Angeles, where each date names its time on the reader's clock", async ({
+  browser,
+}) => {
+  const key = await seedHeadRow("TLN");
+  for (const timezoneId of ["UTC", "America/Los_Angeles"]) {
+    const { context, page } = await readerOn(browser, "alice", DESKTOP, "fixed", { timezoneId });
+    try {
+      await openTimeline(page, key);
+      expect(
+        await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
+        "the page does not read its clock in the reader's zone"
+      ).toBe(timezoneId);
+      for (const width of [1440, 1024]) {
+        await page.setViewportSize({ height: DESKTOP.height, width });
+        await expect
+          .poll(async () => headFaults(await headRow(page)), {
+            message: `the head row at ${width} px in ${timezoneId}`,
+          })
+          .toEqual([]);
+        await assertPageFits(page);
+      }
+      const date = new Intl.DateTimeFormat("en-GB", {
+        day: "numeric",
+        month: "short",
+        timeZone: timezoneId,
+      });
+      const clock = new Intl.DateTimeFormat("en-GB", {
+        hour: "2-digit",
+        hourCycle: "h23",
+        minute: "2-digit",
+        timeZone: timezoneId,
+      });
+      const read = (await headRow(page)).ticks.map(({ at }) => {
+        const hour = clock.format(Date.parse(at));
+        return { at, words: hour === "00:00" ? date.format(Date.parse(at)) : hour };
+      });
+      expect(
+        (await headRow(page)).ticks.map(({ at, words }) => ({ at, words })),
+        `a date of the head row does not name its time in ${timezoneId}`
+      ).toEqual(read);
+      expect(
+        read.filter(({ at }) => clock.format(Date.parse(at)) === "00:00"),
+        `no date of the head row stands at a midnight in ${timezoneId}`
+      ).not.toEqual([]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+// SLOW(>=2s): seeds three tasks, a run and a due date, and reads the head row in three fonts at two widths.
+test("in a browser font of 16, 20 and 32 px the head row draws Due, Now and the dates each on a line of its own, and no date touches the next", async ({
+  browser,
+}) => {
+  const key = await seedHeadRow("TLQ");
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    for (const font of [16, 20, 32]) {
+      await setDefaultFont(page, font);
+      await page.setViewportSize(DESKTOP);
+      await openTimeline(page, key);
+      await expectRootFont(page, font);
+      for (const width of [DESKTOP.width, 900]) {
+        await page.setViewportSize({ height: DESKTOP.height, width });
+        await expect
+          .poll(async () => lineFaults(await headRow(page)), {
+            message: `the head row in a font of ${font} px at ${width} px`,
+          })
+          .toEqual([]);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds three tasks, a run and a due date, and reads the head row in two languages at nine widths.
+test("in Portuguese and German, which write long dates, no date of the head row covers another or the hour before it at 780 to 940 px", async ({
+  browser,
+}) => {
+  const key = await seedHeadRow("TLS");
+  for (const locale of ["pt-BR", "de-DE"]) {
+    const { context, page } = await readerOn(browser, "alice", DESKTOP, "fixed", { locale });
+    try {
+      await openTimeline(page, key);
+      const date = new Intl.DateTimeFormat(locale, {
+        day: "numeric",
+        month: "short",
+        timeZone: "UTC",
+      });
+      for (let width = 940; width >= 780; width -= 20) {
+        await page.setViewportSize({ height: DESKTOP.height, width });
+        await expect
+          .poll(
+            async () => {
+              const { ticks } = await headRow(page);
+              return [
+                ...(ticks.some(({ at, words }) => words === date.format(Date.parse(at)))
+                  ? []
+                  : [
+                      `no date written in ${locale}: ${ticks.map(({ words }) => words).join(", ")}`,
+                    ]),
+                ...(ticks.length >= 2 ? [] : [`the head row shows ${ticks.length} dates`]),
+                ...touchingTicks(ticks),
+              ];
+            },
+            { message: `the head row in ${locale} at ${width} px` }
+          )
+          .toEqual([]);
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+function cardFaults(page: Page): Promise<string[]> {
+  return timeline(page).evaluate((section) => {
+    const probe = document.createElement("span");
+    probe.className = "text-page-step";
+    section.append(probe);
+    const step = getComputedStyle(probe).color;
+    probe.remove();
+    const inside = (box: DOMRect, held: DOMRect) =>
+      box.height > 0 &&
+      box.left >= held.left - 0.5 &&
+      box.right <= held.right + 0.5 &&
+      box.top >= held.top - 0.5 &&
+      box.bottom <= held.bottom + 0.5;
+    return [...section.querySelectorAll("[data-plan-bar-row]")].flatMap((card) => {
+      const key = card.getAttribute("data-timeline-task");
+      const track = card.querySelector("[data-plan-track]");
+      const facts = card.querySelector("[data-plan-facts]");
+      if (track === null || facts === null) return [`${key} draws no track or no facts`];
+      const { borderLeftColor, borderLeftWidth } = getComputedStyle(card);
+      const held = track.getBoundingClientRect();
+      const shapes = card.hasAttribute("data-timeline-outputs")
+        ? ["data-plan-now", "data-plan-due"]
+        : ["data-plan-bar", "data-plan-now", "data-plan-due"];
+      return [
+        ...(borderLeftWidth === "4px" ? [] : [`${key}'s left edge is ${borderLeftWidth}`]),
+        ...(borderLeftColor === step
+          ? []
+          : [`${key}'s left edge is ${borderLeftColor}, not the step's ${step}`]),
+        ...(held.height >= 28 ? [] : [`${key}'s track is ${held.height} px high`]),
+        ...shapes.flatMap((mark) => {
+          const shape = track.querySelector(`[${mark}]`);
+          return shape !== null && inside(shape.getBoundingClientRect(), held)
+            ? []
+            : [`${key}'s track does not hold its ${mark}`];
+        }),
+        ...(facts.getBoundingClientRect().top >= held.bottom
+          ? []
+          : [`${key}'s facts stand above the foot of its track`]),
+      ];
+    });
+  });
+}
+
+// SLOW(>=2s): seeds three sized tasks and a due date, and reads the cards at 390 and 320 px.
+test("on a phone at 390 and 320 px each row is a card with a 4 px left edge in the step's colour and a track of 28 px or more that holds its forecast bar, the now line and the due mark, with its facts below the track, and the page fits @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLT", name: "Timeline cards" });
+  const { key } = await createIssue({ project: "TLT", title: "Stack the cards" });
+  await seedPlan(key, "plan-tasks-a-sized-chain-of-three");
+  await patchIssue(key, { due_date: RUN_DAY });
+  const { context, page } = await readerOn(browser, "alice", PHONE);
+  try {
+    await openTimeline(page, key);
+    await expect(taskRows(page), "the timeline does not draw the three tasks").toHaveCount(3);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ height: PHONE.height, width });
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+      await nextFrames(page);
+      await expect
+        .poll(() => cardFaults(page), { message: `the cards at ${width} px` })
+        .toEqual([]);
+      await assertPageFits(page);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds eight sized tasks, scrolls their cards away at 390 px, and brings them back by the keyboard.
+test("on a phone End on the focused last card and ArrowUp on the focused first card bring that card back on screen after the page was scrolled away, and Tab from the Chart and Tasks switch passes the timeline's own controls to the rows' one tab stop @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLU", name: "Timeline phone keys" });
+  const { key } = await createIssue({ project: "TLU", title: "Walk the cards" });
+  await createIssueArtifact(key, {
+    content: Array.from(
+      { length: 8 },
+      (_, index) => `:::plan_task{#t${index + 1} size="60"}\nStep ${index + 1}\n:::\n`
+    ).join("\n"),
+    name: "plan.md",
+  });
+  const { context, page } = await readerOn(browser, "alice", PHONE);
+  try {
+    await openTimeline(page, key);
+    const cards = timeline(page).locator("[data-plan-bar-row]");
+    const [first, last] = [row(page, "t1"), cards.last()];
+    await expect(first, "the landing puts the focus on the first card").toBeFocused();
+    const backOnScreen = async (press: string, card: Locator, end: "bottom" | "top") => {
+      await expect(card, `${press} is not pressed on its card`).toBeFocused();
+      await settledScrollTop(page);
+      await page.evaluate(
+        (bottom) =>
+          window.scrollTo({
+            behavior: "instant",
+            top: bottom ? document.documentElement.scrollHeight : 0,
+          }),
+        end === "bottom"
+      );
+      await settledScrollTop(page);
+      expect(await onScreen(card), `the card is on screen before ${press}`).toBe(false);
+      await page.keyboard.press(press);
+      await expect(card, `${press} moves the focus off its card`).toBeFocused();
+      await expect
+        .poll(() => onScreen(card), { message: `${press} leaves its focused card off screen` })
+        .toBe(true);
+    };
+    await page.keyboard.press("End");
+    await backOnScreen("End", last, "top");
+    await page.keyboard.press("Home");
+    await backOnScreen("ArrowUp", first, "bottom");
+    const stop = timeline(page).locator('[data-plan-bar-row][tabindex="0"]');
+    await expect(stop, "the timeline does not hold one tab stop").toHaveCount(1);
+    await planView(page, "chart").focus();
+    await page.keyboard.press("Tab");
+    await expect(planView(page, "steps"), "Tab from Chart does not reach Tasks").toBeFocused();
+    const tabbed: string[] = [];
+    for (let press = 0; press < 15 && tabbed.at(-1) !== "the rows' tab stop"; press += 1) {
+      await page.keyboard.press("Tab");
+      tabbed.push(
+        await page.evaluate(() => {
+          const active = document.activeElement;
+          const card = active?.closest("[data-plan-bar-row]");
+          if (card !== null && card !== undefined)
+            return card === active && card.getAttribute("tabindex") === "0"
+              ? "the rows' tab stop"
+              : `inside ${card.getAttribute("data-timeline-task")}`;
+          if (active?.closest("section[data-timeline]") === null) return "outside the timeline";
+          return (
+            active?.closest("fieldset")?.getAttribute("aria-label") ??
+            active?.getAttributeNames().find((name) => name.startsWith("data-timeline-")) ??
+            `an unmarked ${active?.tagName}`
+          );
+        })
+      );
+    }
+    expect(
+      tabbed.filter((place, index) => place !== tabbed[index - 1]),
+      "Tab from Tasks does not pass the timeline's own controls to the rows' one tab stop"
+    ).toEqual([
+      "Time shown",
+      "Only what changed in the last",
+      "data-timeline-finish-button",
+      "data-timeline-key-button",
+      "the rows' tab stop",
+    ]);
+    await expect(stop).toBeFocused();
+    await expect(stop).toHaveAttribute("data-timeline-task", "t1");
+    await page.keyboard.press("Tab");
+    await expect(
+      timeline(page).locator("[data-plan-bar-row]:focus-within"),
+      "a second Tab stops on another row"
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
   }
 });
