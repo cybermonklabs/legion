@@ -38,7 +38,7 @@ function realServersFor(directory: string, services: string, session: string, is
       AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
       AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
       PERSON_SIGNIN_TRADE: "off",
-      ...(isNative ? { ENVOY_NATIVE_NATS_URL: servers } : {}),
+      ...(isNative ? { NATS_AUTH: "broker", ENVOY_NATIVE_NATS_URL: servers } : {}),
     },
     file: { natsAuth: "broker", natsUrls: servers.split(",") },
   };
