@@ -1471,10 +1471,11 @@ test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
 
 for (const surface of [
   "Spec",
-  "Plan",
   "project document",
   "saved Spec",
-  "saved Spec in outline",
+  "Spec on the new page",
+  "Plan on the new page",
+  "saved Spec on the new page",
 ] as const) {
   // SLOW(>=2s): open the reader, select text, submit the quote and follow its source.
   test(`document Quote reply opens the composer from ${surface} @phone`, async ({
@@ -1482,10 +1483,9 @@ for (const surface of [
     page,
   }, testInfo) => {
     await seedProject();
-    const writesPlan = surface === "Plan";
-    const outline = writesPlan || surface === "saved Spec in outline";
+    const writesPlan = surface === "Plan on the new page";
     const saved = surface.startsWith("saved Spec");
-    if (outline) await withIssuePage(context, "alice");
+    if (surface.endsWith("on the new page")) await withIssuePage(context, "alice");
     const content = "The **ledger** moves first.";
     const issue = await createIssue({
       project: PROJECT,
@@ -1508,14 +1508,11 @@ for (const surface of [
       projectDocument !== undefined
         ? `/projects/${PROJECT}/documents/${projectDocument.slug}`
         : plan !== undefined
-          ? `/issues/${issue.key}/artifacts/${plan.slug}#b-quote-task`
+          ? `/issues/${issue.key}/plan#b-quote-task`
           : saved
             ? `/issues/${issue.key}/artifacts/spec?v=1`
             : `/issues/${issue.key}/spec`;
     await page.goto(path);
-    if (plan !== undefined) {
-      await page.locator('[data-node-row][data-node-type="plan_task"]:visible').press("Enter");
-    }
     const editor = page.locator(".ProseMirror:visible");
     const paragraph = editor.locator("p", { hasText: "The ledger moves first." });
     await expect(paragraph).toBeVisible();
@@ -1552,9 +1549,7 @@ for (const surface of [
     const form =
       projectDocument !== undefined
         ? page.locator("[data-margin-composer]")
-        : outline
-          ? page.locator("[data-composer-write]")
-          : page.getByRole("form", { name: "Comment composer" });
+        : page.getByRole("form", { name: "Comment composer" });
     const field = form.getByRole("textbox", { name: "Comment", exact: true });
     if (projectDocument === undefined) {
       expect(block).not.toBeNull();
@@ -1609,6 +1604,46 @@ for (const surface of [
     }
   });
 }
+
+test.describe("where the conversation is a tree", () => {
+  test.use({ conversation: "rule" });
+
+  // SLOW(>=2s): two loads of the new page, and a quote of its plan.
+  test("Quote reply on the plan of the new page opens the comment box with the words", async ({
+    context,
+    page,
+  }) => {
+    await seedProject();
+    await withIssuePage(context, "alice");
+    const issue = await createIssue({
+      project: PROJECT,
+      spec: ":::requirement{#target}\nTrack the move.\n:::\n",
+      title: "Move order",
+    });
+    await createIssueArtifact(issue.key, {
+      content: `:::plan_task{#quote-task serves="dispatch://${issue.key}/spec#b-target"}\nThe ledger moves first.\n:::\n`,
+      name: "plan.md",
+    });
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await expect(page.locator("[data-conversation-tree]")).toBeVisible();
+    await page.goto(`/issues/${issue.key}/plan`);
+    const paragraph = page.locator(".ProseMirror:visible p", {
+      hasText: "The ledger moves first.",
+    });
+    await expect(paragraph).toBeVisible();
+    await selectWords(paragraph, "ledger");
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: /Quote reply/ })
+      .click();
+    await expectQuoted(
+      page
+        .getByRole("form", { name: "Comment composer" })
+        .getByRole("textbox", { exact: true, name: "Comment" }),
+      `> ledger\n>\n> [Source document](dispatch://${issue.key}/artifact/plan-md#b-quote-task)\n\n`
+    );
+  });
+});
 
 // SLOW(>=2s): span two live paragraphs, send the quote and follow its first block.
 test("a live project quote keeps selected words across paragraphs and links to the first block @phone", async ({
