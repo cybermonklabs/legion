@@ -25,14 +25,15 @@ import (
 )
 
 const (
-	GoingPlanSummaryWords  = "Changes to issues"
-	goingRowRefusedWords   = "Dispatch refused this change."
-	goingRowWordsLost      = "This change was not made: its words came from something you could no longer see."
-	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
-	goingRowUntriedWords   = "This change was not tried: the run's last try ran out of time before it reached this change."
-	goingRowMovedWords     = "It changed after you approved this change, so Dispatch did not make it."
-	GoingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
-	GoingUncheckedWords    = "not undone; Dispatch could not read it to check it, so Undo can try it again"
+	GoingPlanSummaryWords   = "Changes to issues"
+	goingRowRefusedWords    = "Dispatch refused this change."
+	goingRowWordsLost       = "This change was not made: its words came from something you could no longer see."
+	goingRowUnwrittenWords  = "Dispatch failed while it wrote this change, and did not make it."
+	goingRowUntriedWords    = "This change was not tried: the run's last try ran out of time before it reached this change."
+	goingRowMovedWords      = "It changed after you approved this change, so Dispatch did not make it."
+	goingDocumentMovedWords = "The document changed after this plan was made, so nothing was changed in it. Ask again to plan it on the new text."
+	GoingKeptRefusedWords   = "kept; Dispatch refused to reverse it"
+	GoingUncheckedWords     = "not undone; Dispatch could not read it to check it, so Undo can try it again"
 )
 
 var (
@@ -571,7 +572,7 @@ func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
 				return nil, err
 			}
 		}
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, source, called} {
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, row.Was, source, called} {
 			if len(written) == 0 {
 				continue
 			}

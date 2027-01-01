@@ -128,9 +128,17 @@ type Found struct {
 	Incomplete bool
 }
 
+// Look is what a typed decision reads in a question's words alone, before anything is read: whether
+// general knowledge answers it, and whether Dispatch's or GitHub's records do.
+type Look struct {
+	General bool
+	Records bool
+}
+
 type Request struct {
 	Words     string
 	Page      string
+	Look      func(ctx context.Context) (Look, error)
 	Search    func(ctx context.Context, q string) (Found, error)
 	Bodies    func(ctx context.Context, hits []Hit) (map[string]Body, error)
 	Named     func(ctx context.Context, keys []string) ([]Hit, error)
@@ -161,10 +169,18 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		run.steps.log(run.ending, a.pacer)
 		run.tellUsage()
 	}()
+	looked := run.lookBeside(ctx)
 	items, incomplete, err := run.search(ctx, request.Words)
 	run.steps.seedingSearch(started, time.Now())
 	if err != nil {
 		return run.send(Fault(run.readFault(ctx, err)))
+	}
+	look := looked()
+	if request.Look != nil {
+		run.steps.looked(time.Now())
+	}
+	if look.General && !look.Records {
+		return run.handOn()
 	}
 
 	filter := newAnswerFilter(run.citations, run.send)
@@ -172,6 +188,9 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	defer stopCalls()
 	run.stop = stopCalls
 	run.input = run.ask(items, incomplete)
+	if look.General {
+		run.input += "\n\n" + generalAlso
+	}
 	call := agentloop.Request{
 		Model:       a.paced(run),
 		System:      answerRules,
@@ -560,4 +579,35 @@ func readFaultCode(ctx context.Context, err error) string {
 
 func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// lookBeside starts the request's typed look at the words beside the search, and gives a function
+// that waits for it. With no look, or one that fails, the card reads the question as one about
+// Dispatch alone, and the full answer still answers what general knowledge does.
+func (r *answerRun) lookBeside(ctx context.Context) func() Look {
+	if r.request.Look == nil {
+		return func() Look { return Look{Records: true} }
+	}
+	done := make(chan Look, 1)
+	go func() {
+		look, err := r.request.Look(ctx)
+		if err != nil {
+			slog.Warn("going: the card's look at the words failed, so it reads them as a question about Dispatch", "error", err)
+			look = Look{Records: true}
+		}
+		done <- look
+	}()
+	return func() Look { return <-done }
+}
+
+// handOn ends the card of a question that general knowledge alone answers with the words that hand
+// it on to the full answer, and calls no model.
+func (r *answerRun) handOn() error {
+	r.ended(endedAnswered, "")
+	return r.end(Outcome{}, func() error {
+		if err := r.send(Text(GeneralHandOn)); err != nil {
+			return err
+		}
+		return r.send(End(len(strings.Fields(GeneralHandOn)), 0))
+	})
 }

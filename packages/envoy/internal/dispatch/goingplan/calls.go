@@ -154,6 +154,9 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	}
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
 	nameValues(&shown, lookups, operation, pattern, record)
+	if err == nil && lookups.Was != nil {
+		shown.Was = lookups.Was(ctx, call)
+	}
 	return shown, err
 }
 
@@ -165,6 +168,9 @@ func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operatio
 	segment := pattern[strings.LastIndex(pattern, "/")+1:]
 	name, placeholder := strings.CutPrefix(segment, "{")
 	called := lookups.Catalogue.CalledAt(pattern, item)
+	if operation.Own == goingapi.OwnAnswer {
+		called = lookups.Catalogue.QuotedAt(pattern, item)
+	}
 	if !placeholder || called == "" {
 		return
 	}
@@ -700,10 +706,10 @@ type Sight struct {
 // call row from them and read nothing.
 type Sights map[string]Sight
 
-// See reads, as the person, the record of each call row given, through lookups that hold no
-// sights.
+// See reads, as the person, the record of each call row given, and not its Was, through lookups
+// that hold no sights.
 func (s Sights) See(ctx context.Context, lookups Lookups, rows ...Row) {
-	lookups.Sights = nil
+	lookups.Sights, lookups.Was = nil, nil
 	for _, row := range rows {
 		if _, _, _, kept := keptCall(lookups, row); kept || !IsCall(row.Tool) {
 			continue

@@ -168,6 +168,7 @@ func goingAPIOperations(
 		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,
 		Evented:       route.Going.Evented,
+		Copied:        goingAPICopied(route.Going.Copied),
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {
@@ -270,6 +271,11 @@ func goingAPISince(since goingapi.Since) goingapi.Since {
 		since.Read = method + " " + goingAPIServed(pattern)
 	}
 	return since
+}
+
+func goingAPICopied(copied goingapi.Copied) goingapi.Copied {
+	copied.Read = goingAPIName(copied.Read)
+	return copied
 }
 
 func goingAPIName(declared string) string {

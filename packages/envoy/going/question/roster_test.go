@@ -222,7 +222,7 @@ func TestASessionsItemSaysItsStateWhatItHoldsWhatRoutesToItAndItsNewestWords(t *
 	ask(t, run, "what is on-call doing right now")
 	lines := strings.Split(run.inputs[0], "\n")
 	at := slices.IndexFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, "[") && strings.Contains(line, `agent session "On-call agent of FERRY" (s-oncall)`)
+		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session "On-call agent of FERRY" (s-oncall)`)
 	})
 	if at < 0 {
 		t.Fatalf("no item gives the session:\n%.3000s", run.inputs[0])
@@ -263,6 +263,20 @@ func TestASessionTheRosterDoesNotListIsNamedByItsIDOnItsItem(t *testing.T) {
 		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session s-x, titled "Implementer of FERRY-7" · gone, so it no longer runs · holds the claim of FERRY-7`)
 	}) {
 		t.Errorf("the session that no longer runs is not named by its id on its item:\n%.3000s", run.inputs[0])
+	}
+}
+
+func TestADraftThatNamesAGoneSessionOnlyByItsTitleIsWrittenAgainOnceWithItsID(t *testing.T) {
+	const first, second = "The Implementer of FERRY-7 no longer runs and still holds the claim of [FERRY-7](1).",
+		"The session s-x, the Implementer of FERRY-7, no longer runs and still holds the claim of [FERRY-7](1)."
+	run := rosterRun([]string{"s-001"})
+	run.written = []string{first, second}
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(heldIssue, `"id":"s-x"}`, `"id":"s-x","origin":{"session_title":"Implementer of FERRY-7"}}`, 1)
+	run.reads[claimantStates] = `{"items":[],"total":0,"limit":100,"offset":0}`
+	run.reads[claimantReach] = reachedIssue("s-x", "gone")
+	outcome := ask(t, run, "what happened to the agent on FERRY-7")
+	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "s-x") || !strings.Contains(outcome.Answer, "The session s-x, the [Implementer of FERRY-7](") {
+		t.Errorf("the draft that names the gone session s-x only by its title is answered after %d drafts as %q", len(run.inputs), outcome.Answer)
 	}
 }
 

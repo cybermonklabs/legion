@@ -241,6 +241,17 @@ func TestARouteGivesTheTitleOfTheSessionItsUpdatesGoTo(t *testing.T) {
 	}
 }
 
+func TestTheWordsOfASessionAreGivenWithTheTitleOfTheSessionThatWroteThem(t *testing.T) {
+	run := ferryRun("The [Planner of FERRY-7](2) says p95 held.")
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(ferryIssue, `"key":"FERRY-7"`, `"key":"FERRY-7","route":"session:s-1"`, 1)
+	run.reads["/api/v2/agents?limit=200&sort=session_id"] = `{"items":[{"session_id":"s-1","title":"Planner of FERRY-7","state":"live","last_seen":1763467140000}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"session","id":"s-1"},"body":"p95 has stayed under 400 ms since 10:05Z.","created_at":"2026-11-18T11:50:00Z"}],"total":1}`
+	ask(t, run, "where are we on FERRY-7")
+	if !strings.Contains(run.inputs[0], `comment on FERRY-7 by the agent session "Planner of FERRY-7" (s-1) at `) {
+		t.Errorf("the comment of the session s-1 does not give the session's title:\n%.1500s", run.inputs[0])
+	}
+}
+
 func TestACountWhoseFewOthersTheDraftLeavesOutIsWrittenAgainOnce(t *testing.T) {
 	const first, second = "ben@example.com has 2 of all 3 issues.", "ben@example.com has 2 of all 3 issues; the other is OPS-1."
 	run := assignedRun(3)

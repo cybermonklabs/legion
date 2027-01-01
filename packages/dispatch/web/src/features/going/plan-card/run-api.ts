@@ -143,13 +143,18 @@ export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeR
   );
 }
 
+export type StopReason = "superseded";
+
 export async function stopChangeRun(
   id: string,
-  login: string | undefined
+  login: string | undefined,
+  reason?: StopReason
 ): Promise<ChangeRun | undefined> {
+  const body =
+    reason === undefined ? { state: "stopped" as const } : { reason, state: "stopped" as const };
   const stop = (): Promise<ChangeRun> =>
     api.send(
-      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
+      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, body),
       goingBounds(login)
     );
   let ended: ChangeRun;
@@ -312,12 +317,19 @@ export async function followChangeRun(
   id: string,
   onEvent: (event: RunEvent) => void,
   signal: AbortSignal,
-  ended: () => Promise<boolean>
+  ended: () => Promise<boolean>,
+  onAway: (away: boolean) => void = () => undefined
 ): Promise<void> {
   const path = `/api/v2/going-runs/${encodeURIComponent(id)}/events`;
   let after: string | undefined;
   let fruitless = 0;
   let last = false;
+  let away = false;
+  const back = () => {
+    if (!away || signal.aborted) return;
+    away = false;
+    onAway(false);
+  };
   while (!signal.aborted) {
     const before = after;
     let finished = false;
@@ -325,6 +337,7 @@ export async function followChangeRun(
       path,
       (event) => {
         if (event.id !== undefined) after = event.id;
+        back();
         const read = runEvent(event);
         if (read === undefined) return;
         finished ||= read.kind === "end";
@@ -333,7 +346,14 @@ export async function followChangeRun(
       signal,
       after
     );
-    if (finished || signal.aborted || last) return;
+    if (finished || signal.aborted || last) {
+      back();
+      return;
+    }
+    if (!away) {
+      away = true;
+      onAway(true);
+    }
     if (await ended()) {
       last = true;
       continue;

@@ -119,8 +119,15 @@ func servedOpenPages(t *testing.T, w testserver.CommandWitness) {
 			routes.ServeHTTP(out, in)
 			return
 		}
-		offset, _ := strconv.Atoi(in.URL.Query().Get("offset"))
-		limit, err := strconv.Atoi(in.URL.Query().Get("limit"))
+		query := in.URL.Query()
+		if query.Get("sort") == "session_id" {
+			rows = bySession(rows)
+		}
+		offset, _ := strconv.Atoi(query.Get("offset"))
+		if after := query.Get("after"); after != "" {
+			offset = sessionAfter(rows, after)
+		}
+		limit, err := strconv.Atoi(query.Get("limit"))
 		if err != nil || limit <= 0 {
 			limit = 50
 		}
@@ -128,6 +135,18 @@ func servedOpenPages(t *testing.T, w testserver.CommandWitness) {
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]any{"items": rows[from:min(from+limit, len(rows))], "total": len(rows), "limit": limit, "offset": offset})
 	})
+}
+
+func bySession(rows []map[string]any) []map[string]any {
+	sorted := slices.Clone(rows)
+	slices.SortStableFunc(sorted, func(x, y map[string]any) int {
+		return strings.Compare(fmt.Sprint(x["session_id"]), fmt.Sprint(y["session_id"]))
+	})
+	return sorted
+}
+
+func sessionAfter(rows []map[string]any, after string) int {
+	return slices.IndexFunc(rows, func(row map[string]any) bool { return row["session_id"] == after }) + 1
 }
 
 func openPagesOffsets(paths []string) map[string][]int {
@@ -139,8 +158,12 @@ func openPagesOffsets(paths []string) map[string][]int {
 		}
 		values := asked.Query()
 		offset, _ := strconv.Atoi(values.Get("offset"))
+		if after := values.Get("after"); after != "" {
+			offset = sessionAfter(bySession(openPageList(asked.Path)), after)
+		}
 		values.Del("offset")
 		values.Del("limit")
+		values.Del("after")
 		list := asked.Path + "?" + values.Encode()
 		read[list] = append(read[list], offset)
 	}
@@ -192,8 +215,12 @@ func TestAnOpenListOfTwoPagesWithoutATotalIsReadOnceThroughBothPages(t *testing.
 							continue
 						}
 						lists++
-						if !slices.Equal(read, []int{0, 199}) {
-							t.Errorf("%s read the %d rows of %s at the offsets %v, want each of its two pages once, at 0 and at 199", asker.name, openPageRows, list, read)
+						want := []int{0, 199}
+						if strings.Contains(list, "sort=session_id") {
+							want = []int{0, 200}
+						}
+						if !slices.Equal(read, want) {
+							t.Errorf("%s read the %d rows of %s from the rows %v, want each of its two pages once, from the rows %v", asker.name, openPageRows, list, read, want)
 						}
 					}
 					if lists == 0 {

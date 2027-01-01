@@ -206,12 +206,12 @@ test("History lists only the person's own conversations, each with its state, pa
     expect(screen.getByRole("heading", { name: "Command bar" })).toBeTruthy();
     expect(screen.getByTestId("command-bar-history").textContent).toContain(HISTORY_LEAD);
     expect([stateOf("run-1"), stateOf("run-2"), stateOf("run-3")]).toEqual([
-      "Running",
-      "Waits for you",
+      "Working",
+      "Needs you",
       "Done",
     ]);
     expect([stateOf("run-4"), stateOf("run-5"), stateOf("run-6")]).toEqual([
-      "Stopped at its budget",
+      "Stopped",
       "Stopped",
       "Failed",
     ]);
@@ -225,6 +225,88 @@ test("History lists only the person's own conversations, each with its state, pa
         .getByRole("link", { name: /Summarise this week/u })
         .getAttribute("href")
     ).toBe("/command-bar/run-1");
+  } finally {
+    page.restore();
+  }
+});
+
+function groupsShown(): { readonly name: string; readonly titles: string[] }[] {
+  return screen
+    .getAllByRole("region", { name: /^(Today|Yesterday|This week|Earlier)$/u })
+    .map((group) => ({
+      name: group.getAttribute("aria-label") ?? "",
+      titles: within(group)
+        .getAllByRole("link")
+        .map((link) => link.querySelector("[data-conversation-title]")?.textContent ?? ""),
+    }));
+}
+
+const WEEK = [
+  conversation({ at: "2026-12-29T09:00:00Z", id: "run-1", title: "Summarise the reviews" }),
+  conversation({ at: "2026-12-28T15:00:00Z", id: "run-2", title: "Who owns the parser" }),
+  conversation({ at: "2026-12-25T10:00:00Z", id: "run-3", title: "Relabel the intake reviews" }),
+  conversation({ at: "2026-12-10T10:00:00Z", id: "run-4", title: "An older question" }),
+];
+
+test("History groups the conversations into Today, Yesterday, This week and Earlier", async () => {
+  jest.setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  const page = open({ listed: WEEK });
+  try {
+    await flush();
+    expect(groupsShown()).toEqual([
+      { name: "Today", titles: ["Summarise the reviews"] },
+      { name: "Yesterday", titles: ["Who owns the parser"] },
+      { name: "This week", titles: ["Relabel the intake reviews"] },
+      { name: "Earlier", titles: ["An older question"] },
+    ]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("typing in History's filter keeps the conversations whose title holds the words", async () => {
+  jest.setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  const user = userOnFakeClock();
+  const page = open({ listed: WEEK });
+  try {
+    await flush();
+    await user.type(screen.getByRole("searchbox", { name: "Filter conversations" }), "REVIEWS");
+    await flush();
+    expect(groupsShown()).toEqual([
+      { name: "Today", titles: ["Summarise the reviews"] },
+      { name: "This week", titles: ["Relabel the intake reviews"] },
+    ]);
+    await user.clear(screen.getByRole("searchbox", { name: "Filter conversations" }));
+    await user.type(screen.getByRole("searchbox", { name: "Filter conversations" }), "astrolabe");
+    await flush();
+    expect(screen.getByTestId("command-bar-history").textContent).toContain(
+      "No conversation matches “astrolabe”."
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("Down and Up walk History's rows from the filter, and Enter opens the one with the focus", async () => {
+  jest.setSystemTime(new Date("2026-12-29T12:00:00Z"));
+  const user = userOnFakeClock();
+  const page = open({ listed: WEEK });
+  const link = (id: string) => within(row(id)).getByRole("link");
+  try {
+    await flush();
+    const filter = screen.getByRole("searchbox", { name: "Filter conversations" });
+    await user.click(filter);
+    await user.keyboard("{ArrowDown}");
+    expect(link("run-1")).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(link("run-3")).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(link("run-2")).toHaveFocus();
+    await user.keyboard("{ArrowUp}{ArrowUp}");
+    expect(filter).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await flush();
+    expect(screen.queryByRole("searchbox", { name: "Filter conversations" })).toBeNull();
   } finally {
     page.restore();
   }
@@ -316,6 +398,65 @@ test("a conversation reopens with its earlier turns, and Undo reverses the earli
     await user.click(within(earlier).getByRole("button", { name: /^Undo/u }));
     await flush();
     expect(page.sent).toEqual([{ method: "PUT", path: "/api/v2/going-runs/run-1/reversal" }]);
+  } finally {
+    page.restore();
+  }
+});
+
+function replacedAt(undoable: boolean): {
+  readonly read: GoingConversationRead;
+  readonly runs: Map<string, ChangeRun>;
+} {
+  const replacedRun = changeRun({
+    id: "run-1",
+    plan: changePlan([planRow(0, { state: undoable ? "done" : "waiting" })], { run: "run-1" }),
+    state: "stopped",
+    stop_reason: "SUPERSEDED: its person's next message replaced it",
+    undoable,
+    words: "Set DEMO-15 to P1",
+  });
+  const read = readOf();
+  const turns = read.turns ?? [];
+  const replacing = { ...read, turns: [{ ...turns[0], ...replacedRun }, turns[1]] };
+  const runs = new Map<string, ChangeRun>([
+    ["run-1", replacedRun],
+    [
+      "run-2",
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0)], { run: "run-2" }),
+        state: "waiting",
+        words: "Now assign it to me",
+      }),
+    ],
+  ]);
+  return { read: replacing as GoingConversationRead, runs };
+}
+
+function earlierTurn(): HTMLElement {
+  const earlier = document.querySelector('[data-plan-earlier="run-1"]');
+  if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
+  return earlier;
+}
+
+test("a turn that the person's next words replaced reopens greyed as Replaced, with no words of a stop", async () => {
+  const page = open(replacedAt(false), "/command-bar/run-1");
+  try {
+    await flush();
+    expect(earlierTurn().hasAttribute("data-plan-replaced")).toBe(true);
+    expect(within(earlierTurn()).getByText("Replaced")).toBeDefined();
+    expect(earlierTurn().textContent).not.toContain("Stopped");
+  } finally {
+    page.restore();
+  }
+});
+
+test("a replaced turn that made a change keeps its Undo and is not greyed", async () => {
+  const page = open(replacedAt(true), "/command-bar/run-1");
+  try {
+    await flush();
+    expect(earlierTurn().hasAttribute("data-plan-replaced")).toBe(false);
+    expect(within(earlierTurn()).getByRole("button", { name: /^Undo/u })).toBeDefined();
   } finally {
     page.restore();
   }
@@ -425,6 +566,33 @@ test("a conversation Dispatch no longer holds says it is kept for seven days", a
   try {
     await flush();
     expect(screen.getByText(/no longer has this conversation/u)).toBeTruthy();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a conversation whose approver signed out after the approval says so at its end, with what it made", async () => {
+  const rows = [0, 1, 2].map((row) => planRow(row, { state: "approved" }));
+  const plan = changePlan(rows, { run: "run-1", state: "approved" });
+  const stopped = changeRun({
+    id: "run-1",
+    plan,
+    state: "stopped",
+    stop_reason: "SESSION_ENDED: the person this run acts for signed out",
+    words: "Set DEMO-15 to P1",
+  });
+  const read = {
+    ...conversation({ state: "stopped", stop_reason: stopped.stop_reason }),
+    turns: [{ ...stopped, context: null, frames: [], plan, steps: [], undoable: false }],
+  } as GoingConversationRead;
+  const page = open({ read, runs: new Map([["run-1", stopped]]) }, "/command-bar/run-1");
+  try {
+    await flush();
+    await tick(PLAN_READ_MS + 100, 100);
+    const view = screen.getByTestId("command-bar-conversation");
+    expect(view.querySelector("[data-plan-end]")?.textContent).toBe(
+      "Stopped because your sign-in ended. Made 0 of 3 changes."
+    );
   } finally {
     page.restore();
   }

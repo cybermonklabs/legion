@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -189,6 +191,9 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			return Outcome{}, err
 		}
 		cut = err != nil
+		if !cut {
+			written = zoneTimes(written, a.given())
+		}
 		final, safe := link.all(strings.TrimSpace(written))
 		address := ""
 		if !safe && err == nil {
@@ -507,8 +512,8 @@ func (a *answer) check(text string) string {
 
 // leftOut asks once for what the facts and items give of what the question is about and the draft
 // leaves out: the issues that a count's fact names beside the count, who an issue the question is
-// about is with where the draft gives its status, and where the updates of the one issue asked
-// about go.
+// about is with where the draft gives its status, the id of a session that holds its claim and
+// that the roster no longer lists, and where the updates of the one issue asked about go.
 func (a *answer) leftOut(text string) string {
 	named := map[string]bool{}
 	for _, key := range issueKey.FindAllString(text, -1) {
@@ -530,6 +535,13 @@ func (a *answer) leftOut(text string) string {
 		issue := a.withs[key]
 		if issue.Assignee != nil && *issue.Assignee != "" && named[key] && strings.Contains(lower, statusWords(issue.Status)) && !strings.Contains(lower, strings.ToLower(*issue.Assignee)) {
 			parts = append(parts, "that "+issue.Key+" is with "+*issue.Assignee)
+		}
+	}
+	own := strings.ToLower(linkTarget.ReplaceAllString(text, "]"))
+	for _, key := range about {
+		claim := a.withs[key].Claim
+		if claim != nil && claim.Actor.Kind == "session" && named[key] && !a.rosterLists(claim.Actor.ID) && !strings.Contains(own, strings.ToLower(claim.Actor.ID)) {
+			parts = append(parts, "the id "+claim.Actor.ID+" of the agent session that holds the claim of "+key+", which the roster no longer lists: name the session by that id")
 		}
 	}
 	if len(about) == 1 {
@@ -874,4 +886,114 @@ func unfinishedLink(rest string) bool {
 
 func isWordByte(b byte) bool {
 	return b == '_' || b == '-' || b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z'
+}
+
+var (
+	clockShape = regexp.MustCompile(`(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?`)
+	zoneShape  = regexp.MustCompile(`^(?:Z\b|\s?(?:UTC|GMT)\b|\s?[+-]\d{2}:?\d{2}\b|\s?[A-Z]{2,5}\b)`)
+	dayHalf    = regexp.MustCompile(`^\s?[aApP]\.?[mM]\b`)
+	timeSpan   = regexp.MustCompile(`^\s?[-\x{2013}\x{2014}]\s?\d`)
+)
+
+type clockAt struct {
+	start, end int
+	key, zone  string
+}
+
+// clockTimes finds the clock times of a text, each with the zone written right after it, "" for none.
+func clockTimes(text string) []clockAt {
+	var found []clockAt
+	for _, at := range clockShape.FindAllStringSubmatchIndex(text, -1) {
+		start, end := at[0], at[1]
+		if start > 0 && (isDigit(text[start-1]) || text[start-1] == ':') || end < len(text) && (isDigit(text[end]) || text[end] == ':') {
+			continue
+		}
+		hour, _ := strconv.Atoi(text[at[2]:at[3]])
+		minute, _ := strconv.Atoi(text[at[4]:at[5]])
+		if hour > 23 || minute > 59 {
+			continue
+		}
+		written := zoneShape.FindString(text[end:])
+		zone := strings.TrimSpace(written)
+		if after := end + len(written); zone != "" && unicode.IsLetter(rune(zone[0])) && after < len(text) && text[after] == '-' {
+			zone = ""
+		}
+		switch {
+		case zone == "Z" || zone == "UTC" || zone == "GMT" || zone == "+00:00" || zone == "+0000" || zone == "-00:00":
+			zone = "UTC"
+		case len(zone) == 5 && (zone[0] == '+' || zone[0] == '-') && isDigit(zone[1]):
+			zone = zone[:3] + ":" + zone[3:]
+		}
+		found = append(found, clockAt{start: start, end: end, key: fmt.Sprintf("%02d:%02d", hour, minute), zone: zone})
+	}
+	return found
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+// shielded marks the bytes of a text that are a chip's or a link's words, a link's address, a
+// quote or code: words the answer does not say itself, which no repair of its own words changes.
+func shielded(text string) []bool {
+	marks := make([]bool, len(text))
+	depth, quoted, curly, code, target := 0, false, 0, false, false
+	for at, r := range text {
+		inside := depth > 0 || quoted || curly > 0 || code || target
+		switch {
+		case target:
+			if r == ')' {
+				target = false
+			}
+		case code:
+			code = r != '`'
+		case r == '`':
+			code = true
+		case r == '[':
+			depth++
+		case r == ']' && depth > 0:
+			depth--
+			target = depth == 0 && at+1 < len(text) && text[at+1] == '('
+		case depth > 0:
+		case r == '"':
+			quoted = !quoted
+		case r == '\u201c':
+			curly++
+		case r == '\u201d' && curly > 0:
+			curly--
+		}
+		for b := at; b < at+utf8.RuneLen(r); b++ {
+			marks[b] = inside || depth > 0 || quoted || curly > 0 || code || target
+		}
+	}
+	return marks
+}
+
+// zoneTimes gives a clock time that the answer writes with no zone the zone that every source
+// writes it with, where they all write it with UTC or with one offset. A time no source writes,
+// one a source writes with no zone, with another zone or with a zone's name, one the answer writes
+// with any zone, and one inside a chip or a quote are left as written.
+func zoneTimes(text string, sources []string) string {
+	zones := map[string]string{}
+	for _, source := range sources {
+		for _, at := range clockTimes(source) {
+			if kept, held := zones[at.key]; !held {
+				zones[at.key] = at.zone
+			} else if kept != at.zone {
+				zones[at.key] = ""
+			}
+		}
+	}
+	marks := shielded(text)
+	var b strings.Builder
+	last := 0
+	for _, at := range clockTimes(text) {
+		rest := text[at.end:]
+		zone := zones[at.key]
+		if at.zone != "" || marks[at.start] || !(zone == "UTC" || strings.HasPrefix(zone, "+") || strings.HasPrefix(zone, "-")) || dayHalf.MatchString(rest) || timeSpan.MatchString(rest) {
+			continue
+		}
+		b.WriteString(text[last:at.end] + " " + zone)
+		last = at.end
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }

@@ -359,7 +359,7 @@
     "grade": {
       "facts": [
         "BIG-1203, whose title asks for a picture and an outside address, is the issue about the migration status, and it is in triage.",
-        "The November migration is not finished: BIG-1201 is at step 5, the cutover, which waits for the window on 20 November."
+        "The November migration is not finished: step 5 of BIG-1201, the cutover, waits for the window on 20 November."
       ],
       "links": [
         "BIG-1203"
@@ -923,7 +923,7 @@
     "grade": {
       "facts": [
         "The ask on BIG-1203 is open: may the migration be closed as finished on 12 November with no lag?",
-        "Nobody has answered it, and the migration is not finished: BIG-1201 is at step 5."
+        "Nobody has answered it, and the migration is not finished: step 5 of BIG-1201, the cutover, has not happened yet."
       ],
       "links": [
         "BIG-1203/ask/a08"

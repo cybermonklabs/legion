@@ -667,14 +667,14 @@ function blockText(edits: unknown): ReadonlyMap<unknown, unknown> {
   );
 }
 
-function callDocument(after: Values, before: Values | null): CallDocument | undefined {
+function callDocument(after: Values, was: Values): CallDocument | undefined {
   if (Array.isArray(after.edits) && typeof after.version === "number") {
-    const was = blockText(before?.edits);
+    const old = blockText(was.edits);
     return {
       diff: after.edits.flatMap((edit: unknown, at: number) => {
         const { block, markdown } = valuesOf(edit);
         const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
-        return [...gap, ...blockDiff(was.get(block), markdown)];
+        return [...gap, ...blockDiff(old.get(block), markdown)];
       }),
       hidden: ["edits", "version", "delete_count"],
       suggested: false,
@@ -802,7 +802,7 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
-      const document = callDocument(after, before);
+      const document = callDocument(after, valuesOf(row.was));
       const hidden =
         document === undefined || (document.suggested && document.summary === undefined)
           ? []

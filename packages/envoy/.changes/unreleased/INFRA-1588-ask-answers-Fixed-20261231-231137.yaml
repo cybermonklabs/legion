@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar answer to an ask reads the ask first and copies its revision into the answer, so the server takes the answer instead of refusing it as stale. The ask's options are a typed choice, in the order the ask lists them, so words that name an option loosely ("the second one", "yes") choose it, and the answer's own words go into its text only when they say more than the option. An ask with no options takes the words as the answer's text. The change waits for the person's approval, and its row shows the ask's question and the chosen answer word for word.
+time: 2026-12-31T23:11:37.000000000Z
+custom:
+  Issue: INFRA-1588

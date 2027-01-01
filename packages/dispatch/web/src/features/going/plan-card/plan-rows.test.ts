@@ -772,7 +772,7 @@ test("a block edit call row shows each block's old text beside its new text and 
       { editable: false, in: "body", name: "version", type: "integer", value: 3 },
     ],
     {
-      before: {
+      was: {
         edits: [
           { block: "b-2", markdown: "The board shows columns." },
           { block: "b-4", markdown: "Fast to read." },

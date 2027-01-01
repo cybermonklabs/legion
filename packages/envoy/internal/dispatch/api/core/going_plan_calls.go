@@ -289,8 +289,11 @@ func (a *AgentListener) carryOutCall(
 		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
 	told := GoingAnswerMessage(answer)
-	if call.IfMatch != "" && code == apicode.PreconditionFailed {
+	switch {
+	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		told = goingRowMovedWords
+	case code == apicode.DocumentVersionMoved:
+		told = goingDocumentMovedWords
 	}
 	if !named && answer.Status >= 500 {
 		code, told = try.refusal()

@@ -199,6 +199,20 @@ func AnswerLimit(call string) int {
 	return helloAnswerLimit
 }
 
+// RequestFits is whether request, sent as call, makes a frame within the call's RequestLimit: the
+// frame Client sends for it, under this build's Version and a secret of SecretSize bytes.
+func RequestFits(call string, request any) (bool, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return false, err
+	}
+	frame, err := json.Marshal(Request{Version: Version, Secret: make([]byte, SecretSize), Call: call, Body: body})
+	if err != nil {
+		return false, err
+	}
+	return len(frame) <= RequestLimit(call), nil
+}
+
 type Request struct {
 	Version string          `json:"version"`
 	Secret  []byte          `json:"secret"`

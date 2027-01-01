@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the words ask for a record of an issue, such as the ask that a comment replies to, and the issue holds only one such record, or only one that is open, the command bar takes it instead of leaving it out.
+time: 2027-01-01T00:00:27.000000000Z
+custom:
+  Issue: INFRA-1588

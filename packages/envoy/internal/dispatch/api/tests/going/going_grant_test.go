@@ -74,13 +74,13 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
-		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
+	if err := api.ServerConfirmGoingSignInOnForTest(w.Server, ctx, pool, grant); !errors.As(err, &refusal) || refusal.Code != apicode.SigninUnavailable {
+		t.Fatalf("lapsed membership: %v, want SIGNIN_UNAVAILABLE", err)
 	}
 	refusal = nil
 	if _, err := api.ServerKeepGoingReviewForTest(w.Server, ctx, core.GoingCallTimeForTest, plan.Run, model.Actor{Kind: "user", ID: session.Login}, grant,
-		going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || refusal.Code != apicode.GoingPlanChanged {
-		t.Fatalf("review of a run whose person's membership lapsed: %v, want GOING_PLAN_CHANGED", err)
+		going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version}, false); !errors.As(err, &refusal) || refusal.Code != apicode.SigninUnavailable {
+		t.Fatalf("review of a run whose person's membership lapsed: %v, want SIGNIN_UNAVAILABLE", err)
 	}
 	generation, found, err := cookieIdentity.Sessions.CurrentSessionGeneration(ctx, session.Login)
 	if err != nil || !found || generation != session.Generation {

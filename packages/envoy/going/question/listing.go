@@ -943,6 +943,15 @@ func (a *answer) sessionTitle(session string) string {
 	return "the agent session " + session
 }
 
+// authorNamed names the author of a comment, a message or an ask; a session by its title too where
+// the answer knows it, so that its words are said to be the words of the session the answer names.
+func (a *answer) authorNamed(author actorRead) string {
+	if author.Kind == "session" && (author.Origin == nil || author.Origin.SessionTitle == "") {
+		return a.sessionNamed(author.ID)
+	}
+	return author.named()
+}
+
 func (a *answer) sessionNamed(session string) string {
 	if title := a.sessionTitle(session); title != "the agent session "+session {
 		return fmt.Sprintf("the agent session %q (%s)", title, session)
@@ -983,7 +992,7 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 			var ask askRead
 			if remarshal(row, &ask) == nil && ask.IssueKey != nil {
 				a.cite(Item{Kind: "ask", ID: ask.ID, Title: "an ask on " + *ask.IssueKey, Href: "dispatch://" + *ask.IssueKey + "/ask/" + ask.ID},
-					cut(ask.whole(*ask.IssueKey, a.request.Now), itemChars))
+					cut(ask.whole(*ask.IssueKey, a.authorNamed(ask.Author), a.request.Now), itemChars))
 			}
 			continue
 		}

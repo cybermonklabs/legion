@@ -113,6 +113,29 @@ func (l firstLook) listsAsks() bool {
 // generalOnly says that general knowledge alone answers the question, so Dispatch reads nothing.
 func (l firstLook) generalOnly() bool { return l.general && !l.records }
 
+// LookAtWords asks the decision model the questions that an answer asks first, of a question's words
+// alone: whether general knowledge answers it, and whether Dispatch's or GitHub's records do. Issue
+// and project are those of the page the words were typed on, if any.
+func LookAtWords(ctx context.Context, decide func(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error),
+	words, issue, project string) (going.Look, error) {
+	questions := make(map[string]agentloop.Question, len(knowledgeAspects))
+	for id, aspect := range knowledgeAspects {
+		questions[id] = noul("%s", aspect)
+	}
+	state, err := json.Marshal(judgeState{Request: words, ThisIssue: issue, ThisProject: project})
+	if err != nil {
+		return going.Look{}, err
+	}
+	found, err := decide(ctx, state, questions)
+	if err != nil {
+		return going.Look{}, err
+	}
+	if missed := misanswered(questions, found); missed != "" {
+		return going.Look{}, fmt.Errorf("question: the decision model answered no %s", missed)
+	}
+	return going.Look{General: decisions(found).yes(aspectGeneral), Records: decisions(found).yes(aspectRecords)}, nil
+}
+
 // lookAtSubject starts the answer's first typed decision, which reads the words alone and so runs
 // beside the first reads: whether the question asks what general knowledge answers, what Dispatch
 // or GitHub holds, or both, and in the same decision the questions of the request's Settle. The

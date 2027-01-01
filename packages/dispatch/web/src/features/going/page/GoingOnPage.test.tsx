@@ -48,21 +48,24 @@ function showPage({
   barOpen = false,
   corner,
   draws,
+  earlier = [],
   run,
 }: {
   readonly barOpen?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
+  readonly earlier?: readonly ChangeRun[];
   readonly run: ChangeRun;
 }): Page {
   const sent: { method: string; path: string; body: unknown }[] = [];
   const reads: string[] = [];
   let current = run;
   const spies = [
-    spyOn(api, "get").mockImplementation(((pattern: string) => {
+    spyOn(api, "get").mockImplementation(((pattern: string, params?: { readonly id?: string }) => {
       if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
       reads.push(pattern);
-      return Promise.resolve(structuredClone(current));
+      const other = earlier.find((one) => one.id === params?.id);
+      return Promise.resolve(structuredClone(other ?? current));
     }) as unknown as typeof api.get),
     spyOn(api, "send").mockImplementation(((request: {
       readonly body: unknown;
@@ -81,6 +84,7 @@ function showPage({
     kind: "user",
     login: LOGIN,
   });
+  for (const one of [...earlier].reverse()) keepRun({ id: one.id, login: LOGIN, typed: one.words });
   keepRun({ id: run.id, login: LOGIN, typed: run.words });
   const onOpen = jest.fn(() => {});
   let setBar: ((shown: boolean) => void) | undefined;
@@ -205,6 +209,55 @@ test("a run that is done, failed or stopped says which", async () => {
       resetKeptRun();
     });
   }
+});
+
+test("with more than one conversation, the chip names the most urgent and counts the others", async () => {
+  open = showPage({
+    earlier: [
+      changeRun({ id: "run-2", plan: waitingPlan(), words: "set DEMO-10 to P1" }),
+      changeRun({ id: "run-3", state: "done", words: "who owns DEMO-12" }),
+    ],
+    run: changeRun({ words: "set DEMO-15 to P1" }),
+  });
+  await waitFor(() => {
+    expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
+  });
+  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · set DEMO-10 to P1");
+  expect(screen.getByTestId("going-chip-open")).toHaveTextContent("+2");
+  expect(screen.getByTestId("going-chip-open")).toHaveAccessibleName(
+    "Needs you · set DEMO-10 to P1 and 2 more"
+  );
+  await userEvent.setup().click(screen.getByTestId("going-chip-open"));
+  expect(openRunAsked("bar")).toBe("run-2");
+});
+
+test("the chip ranks Failed over Working, Working over Done, and Done over Stopped", async () => {
+  for (const [states, word] of [
+    [["working", "failed"], "Failed"],
+    [["done", "working"], "Working"],
+    [["stopped", "done"], "Done"],
+  ] as const) {
+    const [newer, older] = states;
+    open = showPage({
+      earlier: [changeRun({ id: "run-2", state: older, words: "older" })],
+      run: changeRun({ state: newer, words: "newer" }),
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId("going-chip-text")).toHaveTextContent(`${word} · `);
+    });
+    expect(screen.getByTestId("going-chip-open")).toHaveTextContent("+1");
+    open.stop();
+    open = undefined;
+    act(() => {
+      resetKeptRun();
+    });
+  }
+});
+
+test("a single conversation's chip counts no others", async () => {
+  open = showPage({ run: changeRun({ words: "set DEMO-15 to P1" }) });
+  await chip();
+  expect(screen.getByTestId("going-chip-open")).not.toHaveTextContent("+");
 });
 
 async function runRead(page: Page): Promise<void> {

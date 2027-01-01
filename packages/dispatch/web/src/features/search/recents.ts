@@ -15,7 +15,7 @@ import {
 } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 
-export const RECENT_LIMIT = 8;
+export const RECENT_LIMIT = 5;
 
 export interface RecentItem {
   label: string;

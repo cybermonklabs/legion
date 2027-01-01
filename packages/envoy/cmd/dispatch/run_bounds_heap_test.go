@@ -5,8 +5,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -43,11 +41,6 @@ const (
 	// before the barrier: without it the round ends within one pass of the edits.
 	heapDecisionDelay = 250 * time.Millisecond
 )
-
-// heapControlEnv, set to a number of rows, runs c26's negative control: the roster holds that
-// many people, and each run's read of it (GET /api/v1/people, which loads every row) is to take
-// the server's heap past the bound.
-const heapControlEnv = "RUN_BOUNDS_TEST_ROSTER_ROWS"
 
 // heapPeak is the most the server's live heap outside the rooms reached while the runs worked,
 // read two ways: each collection the load asked for, whose heap profile parts the rooms from the
@@ -164,25 +157,24 @@ func (s *runServer) fillReadCache(t *testing.T) docs.ReadCacheFigures {
 // server's live heap outside the document rooms (ygo's code and the docs package's room code,
 // which dispatch://INFRA-179 bounds) stays under 1 GiB above its level at rest before the runs,
 // and at rest once the rooms have closed comes back to within 5% of that level.
+//
+// Its negative control on 2026-12-29 was a mutant that raised the limit of one read
+// (agentwire.CallBodyLimit) from 1 MiB to 256 MiB, with a roster of 1,000,000 people that every
+// run place read at once; the heap rose 1,843 MiB. Since the planner reads the roster in pages of
+// 200 (goingagent's Work.People), no read carries the whole roster, and each page loads every row
+// of the roster, so that mutant's runs no longer end. With the page raised to 1,000,000 as well,
+// the runs of the first round failed with CALL_FAILED and the measured round did not end within
+// its bound. The control is now a mutant of the server in which each call of a run holds a buffer
+// of 256 MiB, every page of it written, until its answer is written, with CallBodyLimit and the
+// roster as they are: the runs end, and with every run place at work the heap rises past the
+// bound.
 func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:paralleltest // it measures one server's heap, so it runs with no other test beside it
-	roster := heapRoster
-	if rows := os.Getenv(heapControlEnv); rows != "" {
-		parsed, err := strconv.Atoi(rows)
-		if err != nil {
-			t.Fatalf("%s=%q: %v", heapControlEnv, rows, err)
-		}
-		roster = parsed
-		t.Logf("c26 negative control: the roster holds %d people", roster)
-	}
-	s := startRunServer(t, runSeed{issues: heapIssues, targets: runBoundsPlaces, spec: heapSpec, comments: heapComments, roster: roster,
+	s := startRunServer(t, runSeed{issues: heapIssues, targets: runBoundsPlaces, spec: heapSpec, comments: heapComments, roster: heapRoster,
 		events: heapEvents}, "GODEBUG=gctrace=1")
 	cache := s.fillReadCache(t)
 	s.model.set(0, runBoundsPlaces)
 	if err := s.round(t, nil); err != nil {
-		if roster == heapRoster {
-			t.Fatalf("the round that fills the caches: %v\n%s", err, s.outputTail())
-		}
-		t.Logf("c26 negative control: the round that fills the caches: %v", err)
+		t.Fatalf("the round that fills the caches: %v\n%s", err, s.outputTail())
 	}
 	before := s.rest(t)
 
@@ -243,7 +235,7 @@ func TestTheServerHeapWithEveryRunPlaceInUse(t *testing.T) { //nolint:parallelte
 		edits += n
 	}
 	t.Logf("c26: roster %d people, %d issues, read cache %d entries of %d MiB (budget %d MiB)",
-		roster, heapIssues, cache.Entries, cache.Bytes>>20, cache.Budget>>20)
+		heapRoster, heapIssues, cache.Entries, cache.Bytes>>20, cache.Budget>>20)
 	t.Logf("c26: at rest before: %d MiB live outside the rooms (%d MiB live, rooms %d MiB)", before.outside>>20, before.live>>20, before.rooms>>20)
 	t.Logf("c26: while the runs worked: %d MiB live outside the rooms at the most, %d MiB above before, read from %s; rooms at most %d MiB (%s); %d profiles, %d traced collections; %d edits; %d reads of a page of events; the fake model held decision rounds of %v",
 		peak.outside>>20, (peak.outside-before.outside)>>20, peak.how, peak.rooms>>20, peak.roomsTop, peak.profiles, peak.traces, edits, eventReads, rounds)

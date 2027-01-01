@@ -81,3 +81,25 @@ func TestMembersOnlyOneWriteCarriesStandBesideTheWriteThatMakesItsOtherChanges(t
 		t.Errorf("a write that names members only it carries beside the write that makes its other changes: %v", err)
 	}
 }
+
+func TestALongNameIsCutAfterItsLastWholeWord(t *testing.T) {
+	t.Parallel()
+	const question = "May the nightly backup job start one hour later, at 03:00, so it runs after the attachments sync?"
+	for _, tc := range []struct {
+		words string
+		most  int
+		want  string
+	}{
+		{question, 60, "May the nightly backup job start one hour later, at 03:00…"},
+		{question, 59, "May the nightly backup job start one hour later, at 03:00…"},
+		{question, 0, question},
+		{"Short  and\nwhole", 60, "Short and whole"},
+		{"Ten words", 9, "Ten words"},
+		{"Supercalifragilistic expialidocious", 10, "Supercalif…"},
+		{"one two three", 7, "one two…"},
+	} {
+		if got := Cut(tc.words, tc.most); got != tc.want {
+			t.Errorf("Cut(%q, %d) = %q, want %q", tc.words, tc.most, got, tc.want)
+		}
+	}
+}

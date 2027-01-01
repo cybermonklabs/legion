@@ -5,7 +5,9 @@ go_library(
     srcs = [
         "asking.go",
         "blockers.go",
+        "cannot.go",
         "chosen.go",
+        "copied.go",
         "creates.go",
         "drafts.go",
         "edits.go",
@@ -44,8 +46,10 @@ go_test(
     name = "changeplan_test",
     size = "small",
     srcs = [
+        "cannot_test.go",
         "chosen_test.go",
         "context_test.go",
+        "copied_test.go",
         "edits_test.go",
         "empty_test.go",
         "export_test.go",
@@ -59,6 +63,7 @@ go_test(
         "records_walk_test.go",
         "references_test.go",
         "requests_test.go",
+        "route_order_test.go",
         "session_test.go",
         "turns_test.go",
         "walk_test.go",

@@ -29,7 +29,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 			name:       "generation_revoked",
 			change:     `update user_sessions set generation = generation + 1 where login = $1`,
 			args:       []any{apitest.CommandWitnessAlice},
-			wantStatus: http.StatusConflict,
+			wantStatus: http.StatusUnauthorized,
 		},
 		{
 			name:       "issue_hidden",
@@ -92,7 +92,7 @@ func TestSignedCookieCommandUndoRechecksAfterTheIssueLock(t *testing.T) {
 				if undo.Run != plan.Run || len(undo.Lines) != 0 {
 					t.Fatalf("Undo exposed a now-hidden issue's row: %s", res.Body)
 				}
-			} else if refusal := apitest.DecodeBody[struct{ Code string }](t, res); refusal.Code != apicode.GoingPlanChanged.Name() {
+			} else if refusal := apitest.DecodeBody[struct{ Code string }](t, res); refusal.Code != apicode.NoIdentity.Name() {
 				t.Fatalf("Undo after revocation returned the wrong refusal: %s", res.Body)
 			}
 		})
