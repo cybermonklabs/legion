@@ -171,6 +171,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_VERDICT_APP_ID", "5341240")
 		},
+		"DISPATCH_DEPLOY_RECORDER_ORIGIN": func(t *testing.T) {
+			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_DEPLOY_RECORDER_ORIGIN", "917360522")
+		},
 		"DISPATCH_OUTBOX_LANE_WINDOW": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_OUTBOX_LANE_WINDOW", "200")
 		},
