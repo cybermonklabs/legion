@@ -18,7 +18,7 @@ import {
   typeWords,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, planRow } from "./plan-fixture";
+import { changePlan, newIssueCall, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -36,15 +36,7 @@ afterEach(() => {
 });
 
 function filing(row: number, title: string): PlanRow {
-  return planRow(row, {
-    after: { title },
-    before: null,
-    class: "create_plain",
-    fields: ["issue"],
-    issue: undefined,
-    item: "DEMO",
-    tool: "dispatch_create_issue",
-  });
+  return newIssueCall(row, { title }, { editable: [] });
 }
 
 function ticked(): readonly (string | null)[] {

@@ -1,4 +1,4 @@
-import { partsText, rowView } from "./plan-rows";
+import { isMessage, partsText, rowView } from "./plan-rows";
 import type { ChangePlan, PlanRow, UndoAnswer, UndoLine } from "./run-api";
 
 export const READING_AGAIN = "Dispatch is reading the plan again.";
@@ -22,7 +22,7 @@ export function madeChange(row: PlanRow): boolean {
 
 export function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
   if (undo === undefined || !madeChange(row)) return undefined;
-  if (row.class === "send") return "kept";
+  if (isMessage(row)) return "kept";
   const fields = ownFields(
     (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row)
   );

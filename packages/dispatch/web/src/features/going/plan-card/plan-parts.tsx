@@ -7,9 +7,15 @@ import {
   diffRemovedBg,
   diffRemovedText,
 } from "../../../theme/classes";
-import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../../theme/shell-classes";
+import {
+  borderDefault,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../../theme/shell-classes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
-import type { Part, PartMark, ValueChange } from "./plan-rows";
+import type { DiffLine, Part, PartMark, RowView, ValueChange } from "./plan-rows";
 
 export const CHIP = "inline-flex max-w-full items-center gap-1 rounded-full px-2 text-xs";
 
@@ -208,5 +214,52 @@ export function Chip({ change }: { readonly change: ValueChange }): ReactNode {
       <span className={bare ? "sr-only" : undefined}>{`${change.label}: `}</span>
       <Parts parts={change.after} />
     </span>
+  );
+}
+
+function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
+  const words = line.text === "" ? " " : line.text;
+  switch (line.kind) {
+    case "added":
+      return (
+        <ins className={`block px-2 py-1 no-underline ${diffAddedBg} ${diffAddedText}`}>
+          {words}
+        </ins>
+      );
+    case "removed":
+      return <del className={`block px-2 py-1 ${diffRemovedBg} ${diffRemovedText}`}>{words}</del>;
+    case "same":
+      return <span className={`block px-2 py-1 ${textMutedOnSurface}`}>{words}</span>;
+  }
+}
+
+export function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
+  const added = view.diff.filter((line) => line.kind === "added").length;
+  const removed = view.diff.filter((line) => line.kind === "removed").length;
+  return (
+    <>
+      {view.summary === undefined ? null : (
+        <p className={`break-words text-sm leading-prose ${textSecondaryOnSurface}`}>
+          {view.summary}
+        </p>
+      )}
+      {view.diff.length === 0 ? null : (
+        <details className="min-w-0 text-sm">
+          <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>
+            Show the change: {removed} {removed === 1 ? "line" : "lines"} out, {added}{" "}
+            {added === 1 ? "line" : "lines"} in
+          </summary>
+          <div
+            className={`mt-1 flex min-w-0 flex-col overflow-hidden whitespace-pre-wrap break-words rounded-md border leading-prose ${borderDefault}`}
+            data-plan-diff=""
+          >
+            {view.diff.map((line, at) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a diff is fixed text in order, and one line can come twice.
+              <DiffRow key={at} line={line} />
+            ))}
+          </div>
+        </details>
+      )}
+    </>
   );
 }

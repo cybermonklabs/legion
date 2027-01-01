@@ -18,7 +18,6 @@ export type RowEdits = Readonly<Record<number, FieldEdits>>;
 
 export type EditorKind =
   | "assignee"
-  | "check"
   | "choice"
   | "date"
   | "labels"
@@ -40,14 +39,12 @@ export interface Editor {
 
 type Values = Readonly<Record<string, unknown>>;
 
-const CALL_TOOL = "dispatch";
-
 type Parsed = { readonly value: unknown } | { readonly refusal: string };
 
 interface Shape {
   readonly kind: EditorKind;
   readonly label: string;
-  readonly check?: (words: string, row: PlanRow) => string | undefined;
+  readonly check?: (words: string) => string | undefined;
 }
 
 const KEY = new RegExp(`^${issueKeyPattern}$`, "u");
@@ -58,14 +55,10 @@ const ISSUE_KEY_WORDS = "Write each issue as a key, such as DEMO-12.";
 const COMPONENT_MODES: readonly string[] = ["inherit", "explicit", "none"];
 const COMPONENT_FIELDS = ["components", "components_mode", "components_reason"] as const;
 
-function blockerKeys(words: string, row: PlanRow): string | undefined {
+function blockerKeys(words: string): string | undefined {
   const keys = listOf(words);
   if (!keys.every((key) => KEY.test(key))) return ISSUE_KEY_WORDS;
-  const held =
-    row.tool === "dispatch_issue_blocker_add"
-      ? union(strings(valuesOf(row.before).blocked_by) ?? [], keys)
-      : keys;
-  return held.length > MAX_ISSUE_BLOCKERS
+  return keys.length > MAX_ISSUE_BLOCKERS
     ? `An issue has at most ${MAX_ISSUE_BLOCKERS} blockers.`
     : undefined;
 }
@@ -91,7 +84,6 @@ const SHAPES: ReadonlyArray<readonly [string, Shape]> = [
     },
   ],
   ["status", { kind: "status", label: PROPERTY_LABELS.status }],
-  ["reason", { kind: "text", label: "Reason" }],
   ["priority", { kind: "priority", label: PROPERTY_LABELS.priority }],
   ["assignee", { kind: "assignee", label: PROPERTY_LABELS.assignee }],
   ["labels", { check: labelWords, kind: "labels", label: PROPERTY_LABELS.labels }],
@@ -147,48 +139,21 @@ const SHAPES: ReadonlyArray<readonly [string, Shape]> = [
     },
   ],
   ["external_links", { kind: "list", label: PROPERTY_LABELS.external_links }],
-  ["remove_external_link", { kind: "text", label: "Link to remove" }],
-  [
-    "before",
-    {
-      check: (words) => (KEY.test(words) ? undefined : ISSUE_KEY_WORDS),
-      kind: "text",
-      label: "Above",
-    },
-  ],
-  [
-    "after",
-    {
-      check: (words) => (KEY.test(words) ? undefined : ISSUE_KEY_WORDS),
-      kind: "text",
-      label: "Below",
-    },
-  ],
-  ["include_children", { kind: "check", label: "Include children" }],
-  ["unlink_children", { kind: "check", label: "Unlink children" }],
   ["spec", { kind: "words", label: "Spec" }],
-  ["external", { kind: "text", label: "GitHub issue" }],
-  ["body", { kind: "words", label: "Words" }],
 ];
 
 const EMPTY_WORDS: Readonly<Record<string, string>> = {
   assignee: "Pick an assignee.",
-  blocked_by: "A blocker row needs an issue.",
   components: "Name a component, or pick Inherited or None.",
   labels_add: "Name a label to add.",
   parent: "Write the parent as a key, such as DEMO-12.",
   priority: "Pick a priority.",
-  reason: "A close needs a reason.",
   repo: "Write the repository as owner/name.",
   status: "Pick a status.",
   title: "A title needs words.",
 };
 
-const NEEDS_WORDS: Readonly<Record<string, string>> = {
-  create_plain: "A new issue needs a title.",
-  send: "A message needs words.",
-  text: "A post needs words.",
-};
+const NEW_ISSUE_NEEDS = "A new issue needs a title.";
 
 const CLEARED_ON_ANY_ROW: Readonly<Record<string, unknown>> = {
   advances: [],
@@ -206,12 +171,7 @@ const CLEARED_ON_AN_UPDATE: Readonly<Record<string, unknown>> = {
   route: "",
 };
 
-const BLOCKER_LABELS: Readonly<Record<string, string>> = {
-  dispatch_issue_blocker_add: "Blockers to add",
-  dispatch_issue_blocker_remove: "Blockers to remove",
-};
-
-function valuesOf(value: unknown): Values {
+export function valuesOf(value: unknown): Values {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Values)
     : {};
@@ -244,9 +204,7 @@ function wordsOf(value: unknown): string | undefined {
 }
 
 function argumentsOf(row: PlanRow): Values {
-  const args = valuesOf(row.arguments);
-  if (row.tool !== CALL_TOOL) return args;
-  const body = valuesOf(args.body);
+  const body = valuesOf(valuesOf(row.arguments).body);
   return Object.fromEntries(
     Object.keys(body)
       .filter((field) => row.editable?.includes(field) === true)
@@ -260,31 +218,15 @@ function proposed(row: PlanRow, field: string): unknown {
 }
 
 function fieldsOf(row: PlanRow): ReadonlySet<string> {
-  if (
-    row.class === "document" ||
-    row.class === "claim" ||
-    row.class === "link" ||
-    row.class === "call" ||
-    (row.tool === CALL_TOOL && row.class !== "field" && row.class !== "create_plain")
-  ) {
-    return new Set();
-  }
-  if (row.class === "send" || row.class === "text") {
-    return typeof valuesOf(row.after).body === "string" ? new Set(["body"]) : new Set();
-  }
+  if (row.class !== "field" && row.class !== "create_plain") return new Set();
   const fields = new Set(Object.keys(argumentsOf(row)));
   if (row.class === "create_plain") fields.add("title");
-  if (fields.has("reason")) fields.delete("status");
   return fields;
-}
-
-function labelOf(row: PlanRow, field: string, shape: Shape): string {
-  return field === "blocked_by" ? (BLOCKER_LABELS[row.tool] ?? shape.label) : shape.label;
 }
 
 function cleared(row: PlanRow, field: string): { readonly value: unknown } | undefined {
   if (field in CLEARED_ON_ANY_ROW) return { value: CLEARED_ON_ANY_ROW[field] };
-  if (field === "blocked_by" && !(row.tool in BLOCKER_LABELS)) return { value: [] };
+  if (field === "blocked_by") return { value: [] };
   if (row.class === "field" && field in CLEARED_ON_AN_UPDATE) {
     return { value: CLEARED_ON_AN_UPDATE[field] };
   }
@@ -297,10 +239,10 @@ function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed
   if (trimmed === "" || (listed && listOf(trimmed).length === 0)) {
     const empty = cleared(row, field);
     if (empty !== undefined) return empty;
-    const needs = field === "title" || field === "body" ? NEEDS_WORDS[row.class] : undefined;
+    const needs = field === "title" && row.class === "create_plain" ? NEW_ISSUE_NEEDS : undefined;
     return { refusal: needs ?? EMPTY_WORDS[field] ?? `${shape.label} needs a value.` };
   }
-  const refusal = shape.check?.(trimmed, row);
+  const refusal = shape.check?.(trimmed);
   if (refusal !== undefined) return { refusal };
   switch (shape.kind) {
     case "status":
@@ -311,8 +253,6 @@ function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed
       return /^[0-3]$/u.test(trimmed)
         ? { value: Number(trimmed) }
         : { refusal: EMPTY_WORDS.priority ?? "" };
-    case "check":
-      return { value: trimmed === "true" };
     case "labels":
     case "list":
       return { value: listOf(trimmed) };
@@ -463,7 +403,7 @@ export function rowEditors(row: PlanRow, edits: FieldEdits | undefined): readonl
       clearable: cleared(row, field) !== undefined,
       field,
       kind: shape.kind,
-      label: labelOf(row, field, shape),
+      label: shape.label,
       refusal: parsed !== undefined && "refusal" in parsed ? parsed.refusal : undefined,
       value,
     };
@@ -516,22 +456,15 @@ function withLinks(was: unknown, added: readonly string[]): readonly unknown[] {
   return [...held, ...added.filter((url) => !urls.includes(url)).map((url) => ({ url }))];
 }
 
-function placeOf(row: PlanRow, edited: Values): Values | undefined {
-  const args = argumentsOf(row);
-  if (!("before" in args) && !("after" in args)) return undefined;
-  const held = valuesOf(valuesOf(row.after).rank);
-  const place: Record<string, unknown> = {};
-  for (const side of ["before", "after"]) {
-    const value = edited[side] ?? held[side] ?? args[side];
-    if (typeof value === "string") place[side] = value;
-  }
-  return place;
+function proposedPlace(row: PlanRow): Values | undefined {
+  const place = valuesOf(valuesOf(row.arguments).body).rank;
+  return typeof place === "object" && place !== null ? valuesOf(place) : undefined;
 }
 
 export function shownAfter(row: PlanRow, edits: FieldEdits | undefined): Values {
   const after = valuesOf(row.after);
   const values = editedArguments(row, edits) ?? {};
-  const place = placeOf(row, values);
+  const place = proposedPlace(row);
   const shown: Record<string, unknown> =
     place === undefined ? { ...after } : { ...after, rank: place };
   const before = valuesOf(row.before);
@@ -539,19 +472,11 @@ export function shownAfter(row: PlanRow, edits: FieldEdits | undefined): Values 
     const items = strings(value) ?? [];
     if (field === "labels_add") {
       shown.labels = union(strings(before.labels) ?? [], items);
-    } else if (field === "blocked_by" && row.tool === "dispatch_issue_blocker_add") {
-      shown.blocked_by = union(strings(before.blocked_by) ?? [], items);
-    } else if (field === "blocked_by" && row.tool === "dispatch_issue_blocker_remove") {
-      shown.blocked_by = (strings(before.blocked_by) ?? []).filter((key) => !items.includes(key));
     } else if (field === "advances") {
       shown.advances = { ...valuesOf(after.advances), ids: items };
     } else if (field === "external_links") {
       shown.external_links = withLinks(before.external_links, items);
-    } else if (
-      field !== "before" &&
-      field !== "after" &&
-      (field in after || row.fields?.includes(field) === true)
-    ) {
+    } else if (field in after || row.fields?.includes(field) === true) {
       shown[field] = value;
     }
   }

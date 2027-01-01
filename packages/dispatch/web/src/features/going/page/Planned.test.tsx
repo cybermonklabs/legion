@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { changePlan, planRow } from "../plan-card/plan-fixture";
+import { callRow, changePlan, planRow } from "../plan-card/plan-fixture";
 import type { Ticks } from "../plan-card/plan-review";
 import type { ChangePlan } from "../plan-card/run-api";
 import { PlanDrawingPage, PlannedChanges, PlannedDocument, PlannedNewIssues } from "./Planned";
@@ -130,22 +130,28 @@ test("another project's list draws no planned new issue of this one", () => {
 test("a document page draws what the change says, and keeps its diff closed", () => {
   showPlan(
     changePlan([
-      planRow(0, {
-        after: {
-          diff: "@@ -1 +1 @@\n-old line\n+new line\n",
-          summary: "It renames the two fields.",
-          title: "spec.md",
+      callRow(0, "POST", "/api/v2/artifacts/artifact-7/edits", [
+        { editable: false, in: "path", name: "id", type: "string", value: "artifact-7" },
+        {
+          editable: false,
+          in: "body",
+          name: "ops",
+          value: [{ find: "old line", op: "replace", with: "new line" }],
         },
-        class: "document",
-        fields: ["document_edit"],
-        issue: "DEMO-15",
-        item: "artifact-7",
-      }),
+        {
+          editable: true,
+          in: "body",
+          name: "summary",
+          type: "string",
+          value: "It renames the two fields.",
+        },
+      ]),
     ])
   );
   drawn(<PlannedDocument artifact="artifact-7" />);
   const here = screen.getByTestId("going-planned-document");
   expect(here).toHaveTextContent("It renames the two fields.");
+  expect(here).toHaveTextContent("Show the change: 1 line out, 1 line in");
   expect(here.querySelector("details")?.open).toBe(false);
 });
 
@@ -162,7 +168,17 @@ test("a change the person unticked is drawn no longer", () => {
 });
 
 test("a message to an agent is drawn on no page", () => {
-  showPlan(changePlan([planRow(0, { class: "send" })]));
+  showPlan(
+    changePlan([
+      callRow(
+        0,
+        "POST",
+        "/api/v2/issues/DEMO-15/messages",
+        [{ editable: true, in: "body", name: "body", type: "string", value: "Look at the board." }],
+        { issue: "DEMO-15", undoable: false }
+      ),
+    ])
+  );
   drawn(<PlannedChanges item="DEMO-15" />);
   expect(screen.queryByTestId("going-planned")).toBeNull();
 });
