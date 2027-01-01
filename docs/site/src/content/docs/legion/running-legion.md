@@ -1025,8 +1025,9 @@ What each part is for:
   role can change. A pod made before the key existed reads no list and trusts no repository until
   its next pod. The loader refuses an entry that is no repository URL, naming the key and the
   entry's place.
-- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** entry and the
-  worker-stream host (**`advertise_host`** when set, **`bind`** otherwise) are handed to pods, so
+- **`daemon_url`**, **`envoy_url`**, **`dispatch_url`**, every **`nats_urls`** and
+  **`native_nats_urls`** entry and the worker-stream host (**`advertise_host`** when set,
+  **`bind`** otherwise) are handed to pods, so
   none of them may be a loopback or unspecified address. `advertise_host` (optional, Kubernetes
   only) is an IP address or an ASCII DNS name, such as the Service that fronts a daemon whose own pod
   restarts onto a new IP. Beside it, `bind` is only where the daemon listens: it may be `0.0.0.0`,
