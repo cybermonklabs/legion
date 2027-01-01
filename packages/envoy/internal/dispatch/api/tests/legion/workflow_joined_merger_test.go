@@ -125,7 +125,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		mergedInTheRetractionSecond bool
 		attestingInputs             bool
 		runnerByAttestsAlone        bool
-		runnerReviewUnderApproval   string
+		taskAddedUnderApproval      map[string]any
 	}{
 		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
@@ -147,7 +147,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_waiting_with_every_stored_input_attesting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, attestingInputs: true, wantCarries: 5},
 		{name: "land_after_switch_off_while_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after switch off", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_after_approvals_at_two_bases_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, reviewAddedBeforeMerge: "review-after-the-retraction", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
-		{name: "land_after_reuse_and_a_review_of_an_input_the_join_attests_alone", joinRunner: true, runnerByAttestsAlone: true, group: planChangesAcrossMergesOfMain, headChange: "plain", reuse: true, land: "after reuse", runnerReviewUnderApproval: "runner-review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the runner that never ran", wantCarries: 5},
+		{name: "land_after_reuse_and_a_review_of_an_input_the_join_attests_alone", joinRunner: true, runnerByAttestsAlone: true, group: planChangesAcrossMergesOfMain, headChange: "plain", reuse: true, land: "after reuse", taskAddedUnderApproval: map[string]any{"id": "runner-review-late", "role": "reviewer", "attests": []string{"runner"}}, mergeKeepsHead: true, landHeld: "a plan added a review of the runner that never ran", wantCarries: 5},
+		{name: "land_after_reuse_and_an_acceptance_that_needs_the_review_of_an_input_the_join_attests_alone", joinRunner: true, runnerByAttestsAlone: true, group: planChangesAcrossMergesOfMain, headChange: "plain", reuse: true, land: "after reuse", taskAddedUnderApproval: map[string]any{"id": "runner-accept", "role": "acceptance", "needs": []string{"runner-review"}}, mergeKeepsHead: true, landHeld: "a plan added an acceptance of the runner's review that never ran", wantCarries: 5},
 		{name: "missing_runner", group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -181,7 +182,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "review_commit_overlaps_write", joinRunner: true, editVerification: "check", concurrentReview: "append before", wantCarries: 5},
 	}
 	contract := testserver.NewTourContract(t)
-	// land picks a path by its phrase; a phrase outside this list would run another path unseen.
 	lands := []string{"", "after reuse", "waiting", "after carry", "after switch on", "after switch off", "after carry retracted", "after base moved and carry retracted"}
 	for _, tc := range cases {
 		if !slices.Contains(lands, tc.land) {
@@ -453,8 +453,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
 				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
-			// The served routes read the setting too (core.Deps.WorkflowContext), so the merger's
-			// readiness they answer agrees with the gate's and the settler's.
 			deps.ForwardMergeManualResults = !tc.reuse
 			api.ServerDepsForTest(f.Served).ForwardMergeManualResults = !tc.reuse
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
@@ -1527,8 +1525,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						}
 						tree := git("rev-parse", next+"^{tree}")
 						if tc.mainMovesBeforeMerge {
-							// Main moves once more while the check waits, and the gate reads the head no
-							// more: the merge bot leaves the pull request out, so only a person merges it.
 							advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main while the check waits",
 								map[string]string{"main-while-the-check-waits.txt": "main moved while the check waited\n"}))
 							tree = git("merge-tree", "--write-tree", currentBase, next)
@@ -1611,14 +1607,14 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						if tc.reviewAddedBeforeMerge != "" {
 							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin(tc.reviewAddedBeforeMerge))...)
 						}
-						if tc.runnerReviewUnderApproval != "" {
+						if tc.taskAddedUnderApproval != nil {
 							if n := liveApprovals(next); n != 1 {
 								t.Fatalf("with the setting off, %d joined approvals are live at %s before the plan change, want 1, so the row measures nothing", n, next)
 							}
-							f.SetPlan(t, append(slices.Clone(tasks), map[string]any{"id": tc.runnerReviewUnderApproval, "role": "reviewer", "attests": []string{"runner"}})...)
+							f.SetPlan(t, append(slices.Clone(tasks), tc.taskAddedUnderApproval)...)
 							if n := liveApprovals(next); n != 0 {
-								t.Errorf("with the setting off, a plan version that adds %s, a review of the runner that the join reaches by attests alone, left %d joined approvals live at %s before any read of the gate, want none",
-									tc.runnerReviewUnderApproval, n, next)
+								t.Errorf("with the setting off, a plan version that adds %v, a step that checks the runner, which the join reaches by attests alone, left %d joined approvals live at %s before any read of the gate, want none",
+									tc.taskAddedUnderApproval, n, next)
 							}
 						}
 						land(gate)
@@ -1857,9 +1853,6 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							}
 						}
 						if tc.reviewAddedBeforeMerge != "" {
-							// The gate reads the head once more: the Verification check holds no result there
-							// now, so it ends the joined approval at each base and keeps the carry at the
-							// current one. Then a plan version adds a review of the join.
 							if _, err := gate.ResultsAt(ctx, f.Issue.Key, next, repo, currentBase, joinPull); err != nil {
 								t.Fatal(err)
 							}

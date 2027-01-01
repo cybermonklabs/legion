@@ -379,11 +379,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
-	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	checkAttestations := taskForm && holder.Current
 	var priorWorkflow *workflowstore.TaskWorkflow
 	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
@@ -392,6 +387,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous, priorWorkflow)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,

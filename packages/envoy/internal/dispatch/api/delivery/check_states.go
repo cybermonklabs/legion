@@ -69,10 +69,8 @@ type checkStatesSettler struct {
 	backlog           *checkStatesBacklog
 	buildCommit       string
 	refused           refusedIssues
-	// forwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS, which each round applies to
-	// its reads of the issue's task workflow (core.Deps.WorkflowContext), as the routes do.
-	forwardMergeManualResults bool
-	offCI                     map[string]checksVersion
+	workflowContext   func(context.Context) context.Context
+	offCI             map[string]checksVersion
 }
 
 type refusedIssues struct {
@@ -117,7 +115,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
 		schedule:          schedule, hooks: hooks, buildCommit: deps.BuildCommit, offCI: map[string]checksVersion{},
-		forwardMergeManualResults: deps.ForwardMergeManualResults,
+		workflowContext:   deps.WorkflowContext,
 	}
 	if deps.GitHub != nil {
 		settler.taskGate = NewGateReader(deps, deps.ConflictWorker)
@@ -406,7 +404,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string, giveWay time.Duration) (more bool, err error) {
-	ctx = workflowstore.WithForwardMergeManualResults(githubrate.WithCaller(ctx, CheckStatesGitHubCaller), c.forwardMergeManualResults)
+	ctx = c.workflowContext(githubrate.WithCaller(ctx, CheckStatesGitHubCaller))
 	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
 		first := giveWay
 		giveWay = -1
