@@ -156,6 +156,7 @@ document_block_versions duty | which version of a document its blocks were last 
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
 document_indexed_versions duty | every version of a document whose blocks the block index has recorded
+document_scope_questions duty | the questions of a document that its comments and asks were last linked against | nearest document_block_versions: a save locks that row first, so it would wait for the worker
 document_search view | the words of a document's newest version, in the form of the first word search | from artifact_versions
 dpop_proofs event | the signed proofs that were used once and may not be used again
 duty_holds duty | which process does a piece of work that only one may do, and until when

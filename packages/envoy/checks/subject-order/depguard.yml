@@ -105,8 +105,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "platform stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "platform stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "platform stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "platform stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "platform stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "platform stands below search"}
@@ -276,8 +276,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "access stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "access stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "access stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "access stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "access stands below search"}
@@ -417,6 +417,7 @@ linters:
         github:
           list-mode: lax
           files:
+            - "**/internal/dispatch/github/**"
             - "**/internal/dispatch/githubapi/**"
             - "**/internal/dispatch/githubapp/**"
             - "**/internal/dispatch/githuboauth/**"
@@ -1151,8 +1152,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "asks/rows stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "asks/rows stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "asks/rows stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "asks/rows stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "asks/rows stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue/", desc: "asks/rows stands below search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/textversions$", desc: "asks/rows stands below search"}
@@ -2283,6 +2284,7 @@ linters:
             - "!**/internal/dispatch/identity/**"
             - "!**/internal/dispatch/auth/**"
             - "!**/internal/dispatch/store/peoplestore/**"
+            - "!**/internal/dispatch/github/**"
             - "!**/internal/dispatch/githubapi/**"
             - "!**/internal/dispatch/githubapp/**"
             - "!**/internal/dispatch/githuboauth/**"
@@ -2449,8 +2451,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubapi/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githuboauth/", desc: "a package of no subject stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority$", desc: "a package of no subject stands below github"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/githubauthority/", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github$", desc: "a package of no subject stands below github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/github/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals$", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/joblogrefusals/", desc: "a package of no subject stands below github"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/embedqueue$", desc: "a package of no subject stands below search"}
@@ -2619,7 +2621,6 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
-            - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2680,7 +2681,6 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
-            - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
             - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
@@ -2714,7 +2714,6 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
-            - "**/internal/dispatch/githubauthority/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2762,7 +2761,6 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
-            - "github.com/sjawhar/envoy/internal/dispatch/githubauthority$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
             - "github.com/sjawhar/envoy/internal/dispatch/memorybudget$"
@@ -2964,7 +2962,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/pgchannels/outsider_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
       - {linters: [depguard], path: "internal/dispatch/processes/processes_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
-      - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/push/claim_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
@@ -2988,22 +2985,10 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/store/file_storage_writer_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files' is"}
       - {linters: [depguard], path: "internal/dispatch/store/file_text_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/files/filestest' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_authority_events_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_connection_refresh_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_connection_refresh_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_link_flow_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_link_flow_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_owner_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubauthority' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_snippets_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githuboauth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/github_token_seal_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/access' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/integration/check_constraints_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/githubreads' is"}
       - {linters: [depguard], path: "internal/dispatch/store/listener_triggers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/lock_waits_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
-      - {linters: [depguard], path: "internal/dispatch/store/moved_helpers_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/store/pool_one_trip_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
       - {linters: [depguard], path: "internal/dispatch/store/qualified_need_reader_floor_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/workflowstore' is"}
       - {linters: [depguard], path: "internal/dispatch/store/question_map_revisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphstore' is"}
