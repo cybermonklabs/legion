@@ -267,10 +267,10 @@ var ruleProbedTables = []string{
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "post_node", "hidden_node",
 }
 
-var ownRowRuleAliases = []string{"source_node", "message_node"}
+var ownRowRuleAliases = []string{"source_node", "post_node"}
 
 var (
 	planAliasCopy = regexp.MustCompile(`_\d+$`)

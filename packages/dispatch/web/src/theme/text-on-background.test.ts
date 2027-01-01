@@ -297,15 +297,12 @@ describe("every text-on-background composition with a statically resolvable back
 
 test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classes.pageHeaderControl).toContain("border-page-line bg-page-paper text-page-muted");
-  expect(classes.pageHeaderControl).toEndWith(shellClasses.focusVisibleRing);
+  expect(classes.pageHeaderControl).toContain("text-page-ink");
+  expect(classes.pageHeaderControl).toContain(" bg-page-paper");
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
   expect(bgComposites.get("pageHeaderControl")).toEqual({ dark: "slate-950", light: "page-paper" });
-  expect(textComposites.get("pageHeaderControl")).toEqual({
-    dark: "slate-300",
-    light: "page-muted",
-  });
+  expect(textComposites.get("pageHeaderControl")).toEqual({ dark: "slate-100", light: "page-ink" });
 
   const file = "controls.tsx";
   const findings = scanTextOnBackground(

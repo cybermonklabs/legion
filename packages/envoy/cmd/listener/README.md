@@ -238,7 +238,9 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   A pod that merely waited for an old build never invents that evidence after a lapse, receive loss or bucket loss.
   A holder that finds the durable not push-bound clears `stale_binding`.
   The first graceful release keeps the flags and stays before the drain, so the successor may subscribe beside the draining holder without a delivery gap.
-  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if one durable read proves it unbound.
+  After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
+  The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
+  Elsewhere the answer clears nothing, and the stop reads once.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
@@ -306,7 +308,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A no-record delivery still decides whether to return the message or store its wake report, at any delivery count.
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait up to 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most), and the subscription drains (2 s at most):
-   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable read (250 ms at most) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   the stop budget bounds the pre-release relay write wait, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
    The budget also bounds how long the shutdown waits for the receive stop.
    Past it the shutdown goes on to the relays, the HTTP stop and the kept reports with no time left, then to the NATS drains and the exit, while the hand-back may still be running.
    The listener's own shutdown, not the runtime's kill, cuts that hand-back off:
