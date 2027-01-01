@@ -2029,6 +2029,11 @@ func (w *TaskWorkflow) TaskSourceRepository(task PlanTask) string {
 		}
 		task = *source
 	}
+	if task.Check != nil {
+		if delivery := report.CheckDelivery(w.dependencies[task.TaskKey()].inputs); delivery != nil {
+			return delivery.Repository
+		}
+	}
 	if task.Repository != "" {
 		return task.Repository
 	}
@@ -2297,11 +2302,11 @@ func canonicalTaskAgent(agent string) string {
 
 func (task PlanTask) Testing() bool {
 	duty, generated := generatedTaskOf(task.TaskKey())
-	return !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
+	return task.Check == nil && !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
 }
 
 func (task PlanTask) Checking() bool {
-	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
+	return task.Check != nil || task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
 }
 
 func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type == "joining" }

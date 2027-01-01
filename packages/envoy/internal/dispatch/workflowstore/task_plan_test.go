@@ -165,6 +165,45 @@ func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
 	}
 }
 
+func TestAssignedCheckingDoesNotWaiveDesignApprovalForAnImplementationRole(t *testing.T) {
+	t.Parallel()
+	workflow := &TaskWorkflow{Plan: &Plan{}}
+	for _, row := range []struct {
+		name                  string
+		task                  PlanTask
+		approval, independent bool
+	}{
+		{
+			name: "named approved check with reviewer role",
+			task: PlanTask{Role: "reviewer", Check: &report.PlanCheck{Block: "protected"}},
+		},
+		{
+			name:     "named approved check with implementation role",
+			task:     PlanTask{Role: "implementer", Check: &report.PlanCheck{Block: "protected"}},
+			approval: true, independent: true,
+		},
+		{
+			name:     "attestation with implementation role",
+			task:     PlanTask{Role: "implementer", Attests: []string{"work"}},
+			approval: true, independent: true,
+		},
+		{
+			name:     "unassigned implementation",
+			task:     PlanTask{Role: "implementer"},
+			approval: true, independent: true,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := row.task.RequiresSourceApproval(); got != row.approval {
+				t.Errorf("source approval required = %t, want %t", got, row.approval)
+			}
+			if got := workflow.NeedsIndependentPass(row.task); got != row.independent {
+				t.Errorf("independent pass required for a merge contribution = %t, want %t", got, row.independent)
+			}
+		})
+	}
+}
+
 func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 	t.Parallel()
 	work := PlanTask{ID: "work", Role: "implementer", Merges: new(false)}
@@ -179,6 +218,7 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 	}{
 		{name: "lone implementer", producer: work, wantRefusal: true},
 		{name: "only a self check", producer: PlanTask{ID: "work", Role: "implementer", Attests: []string{"work"}}, wantRefusal: true},
+		{name: "producer that also checks another task", producer: PlanTask{ID: "work", Role: "implementer", Merges: new(true), Attests: []string{"check"}}, check: PlanTask{ID: "check", Role: "reviewer"}, wantRefusal: true},
 		{name: "lone joiner", producer: join, wantRefusal: true},
 		{name: "testing attests", producer: work, check: PlanTask{ID: "check", Role: "tester", Attests: []string{"work"}}},
 		{name: "review attests", producer: join, check: PlanTask{ID: "check", Role: "reviewer", Attests: []string{"work"}}},
@@ -204,9 +244,6 @@ func TestArchitectPlanAttestsEachUnfinishedLocalProducer(t *testing.T) {
 			selected := &Plan{Group: tc.group, Tasks: []PlanTask{tc.producer}}
 			if tc.check.ID != "" {
 				selected.Tasks = append(selected.Tasks, tc.check)
-				if tc.check.ProducesWork() {
-					selected.Tasks = append(selected.Tasks, PlanTask{ID: "check-the-checker", Role: "reviewer", Attests: []string{"check"}})
-				}
 			}
 			err := ValidateArchitectPlanAttestations(nil, selected, nil, nil)
 			if tc.wantRefusal {

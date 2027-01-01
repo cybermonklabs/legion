@@ -217,6 +217,7 @@ func PlanRecord(plan workflowstore.Plan) model.PlanRecord {
 			ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs, Attesters: task.Attesters,
 			Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model, Attests: task.Attests,
 			Workspace: task.Workspace, Merges: task.Merges, MergeOf: task.MergeOf,
+			Check:      task.Check,
 			Repository: task.Repository, PullRequest: task.PullRequest,
 			ChildIssue: task.ChildIssue, QualifiedNeeds: task.QualifiedNeeds, DependencyInputs: task.DependencyInputs,
 			FixesDefect: task.FixesDefect, Text: task.Text, Guidance: task.Guidance, RolePrompt: task.RolePrompt,

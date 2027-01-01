@@ -35,6 +35,7 @@
             "model": null,
             "fixes_defect": null,
             "merge_of": null,
+            "check": null,
             "blockId": "imported"
           },
           "content": [

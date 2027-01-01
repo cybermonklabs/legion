@@ -158,6 +158,7 @@ type AuthoredTask struct {
 	Workspace   *string
 	Merge       *bool
 	MergeOf     string
+	Check       string
 	PullRequest string
 }
 

@@ -67,3 +67,32 @@ func TestRegisterPlanRelaysAnExplicitMergeAndItsConsumer(t *testing.T) {
 		t.Fatalf("registration did not return the selected merge relation: %+v", registered)
 	}
 }
+
+func TestRegisterPlanDefaultsOnlyTheOmittedAuthoredCheckRole(t *testing.T) {
+	t.Parallel()
+	h, _, d := authoredPlanHarness(t)
+	architect := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	work := authoredPlanBlock("work", "implementer")
+	review := authoredPlanBlock("review", "reviewer")
+	base := "dispatch://" + typedPlanIssue + "/artifact/"
+	review.Attributes["attests"] = base + "plan-md#b-work"
+	merge := authoredPlanBlock("deliver", "merger")
+	merge.Attributes["merge_of"] = work.ID
+	merge.Attributes["needs"] = base + "plan-md#b-review"
+	check := func(id, role string) dispatch.DocumentBlock {
+		block := authoredPlanBlock(id, role)
+		if role == "" {
+			delete(block.Attributes, "role")
+		}
+		block.Attributes["check"] = base + "verification-md#b-" + id
+		block.Attributes["needs"] = base + "plan-md#b-deliver"
+		return block
+	}
+	d.giveAuthoredPlan(planDoc, 1, work, review, merge, check("defaulted", ""), check("explicit", "implementer"))
+	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 1), 1, "work", "review", "deliver", "defaulted", "explicit")
+	held := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	if len(held.Tasks) != 5 || held.Tasks[3].ID != "defaulted" || held.Tasks[3].Role != "reviewer" ||
+		held.Tasks[4].ID != "explicit" || held.Tasks[4].Role != "implementer" {
+		t.Fatalf("role defaults can only fill the omitted check role, got %+v", held.Tasks)
+	}
+}

@@ -80,7 +80,7 @@ test("the compiled manifest enables named merges and linked images", () => {
     "conclusion",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(27);
+  expect(version).toBe(28);
   const image = compiledBlockSchema.nodes?.find(({ name }) => name === "image");
   if (image === undefined) {
     throw new Error("the compiled manifest declares the image node");
@@ -154,7 +154,7 @@ test("the compiled manifest enables named merges and linked images", () => {
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 26 }, () => 28)
+    Array.from({ length: 27 }, () => 29)
   );
   const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
@@ -263,7 +263,7 @@ test("the compiled manifest enables named merges and linked images", () => {
   ).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(beforeDefectWriting)))).toBe(12);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(18);
-  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(27);
+  expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(28);
 });
 
 test("the image link and title leave the creatable version unchanged", () => {
@@ -306,7 +306,7 @@ test("the writer release enables task-form fields and keeps the defect reference
   expect(task?.attributes.fixes_defect).toEqual({
     kind: "string",
     since: 24,
-    creatable_since: 28,
+    creatable_since: 29,
   });
   for (const field of ["role", "agent", "model"]) {
     expect(task?.attributes[field]).toEqual({ kind: "string", since: 25, creatable_since: 27 });
@@ -315,6 +315,7 @@ test("the writer release enables task-form fields and keeps the defect reference
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(18);
   expect(task?.attributes.merge_of).toEqual({ kind: "string", since: 27, creatable_since: 27 });
+  expect(task?.attributes.check).toMatchObject({ since: 28, creatable_since: 29 });
   expect(schemaCreatable(compiledBlockSchema)).toBe(27);
 });
 
@@ -328,10 +329,10 @@ test("the writer release keeps the change request types and attributes staged", 
   for (const [name, attributes] of Object.entries(changeRequest)) {
     const type = compiledBlockSchema.types.find(({ name: candidate }) => candidate === name);
     if (name === "component" || name === "conclusion") {
-      expect(type).toMatchObject({ since: 23, creatable_since: 28 });
+      expect(type).toMatchObject({ since: 23, creatable_since: 29 });
     }
     for (const attribute of attributes) {
-      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 28 });
+      expect(type?.attributes[attribute]).toMatchObject({ since: 23, creatable_since: 29 });
     }
   }
 });

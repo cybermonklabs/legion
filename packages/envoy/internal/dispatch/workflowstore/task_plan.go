@@ -347,7 +347,11 @@ func ValidateArchitectPlanAttestations(previous, selected *Plan, prior *TaskWork
 	var reasons []string
 	var omitted int
 	for _, task := range selected.Tasks {
-		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] {
+		if task.ChildIssue != "" || !w.NeedsIndependentPass(task) || attested[task.ID] || task.Check != nil {
+			continue
+		}
+		if selected.mergeOf(task) == nil && (task.Merges == nil || !*task.Merges) &&
+			slices.ContainsFunc(task.Attests, func(id string) bool { return id != task.ID }) {
 			continue
 		}
 		if prior != nil {

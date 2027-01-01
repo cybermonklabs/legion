@@ -691,6 +691,25 @@ func (v PlanTaskView) ClearAttests() bool {
 	return present
 }
 
+func (v PlanTaskView) Check() ([]string, bool) {
+	value, ok := (*v.values)["check"].([]string)
+	return value, ok
+}
+
+func (v PlanTaskView) SetCheck(value []string) {
+	if *v.values == nil {
+		*v.values = make(BlockValues)
+	}
+	(*v.values)["check"] = value
+}
+
+// ClearCheck removes the attribute and reports whether it was present.
+func (v PlanTaskView) ClearCheck() bool {
+	_, present := (*v.values)["check"]
+	delete(*v.values, "check")
+	return present
+}
+
 func (v PlanTaskView) Docs() ([]string, bool) {
 	value, ok := (*v.values)["docs"].([]string)
 	return value, ok

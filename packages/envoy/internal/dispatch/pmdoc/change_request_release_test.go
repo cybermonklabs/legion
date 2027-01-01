@@ -12,8 +12,8 @@ const (
 
 func TestTheNamedMergeReleaseKeepsDefectReferencesStaged(t *testing.T) {
 	t.Parallel()
-	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 27 || creatable != 27 {
-		t.Errorf("this build serves schema version %d, creatable %d, want 27, 27", version, creatable)
+	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 28 || creatable != 27 {
+		t.Errorf("this build serves schema version %d, creatable %d, want 28, 27", version, creatable)
 	}
 	for _, field := range []struct {
 		name, markdown string
@@ -34,7 +34,7 @@ func TestTheNamedMergeReleaseKeepsDefectReferencesStaged(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]BlockElementVersions{
-		"fixes_defect": {Since: 24, CreatableSince: 28},
+		"fixes_defect": {Since: 24, CreatableSince: 29},
 		"role":         {Since: 25, CreatableSince: 27},
 		"agent":        {Since: 25, CreatableSince: 27},
 		"model":        {Since: 25, CreatableSince: 27},

@@ -72,6 +72,10 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	if p.CheckoutRevision != "" && p.CheckoutRevision != p.Revision {
 		fmt.Fprintf(&text, "\n\nStart the task workspace at input revision %s.", p.CheckoutRevision)
 	}
+	if check := definition.Check; check != nil {
+		fmt.Fprintf(&text, "\n\nRun the assigned Verification check %s from approved version %d. Record its result at %s.",
+			check.Reference, check.ApprovedVersion, p.Revision)
+	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
 	}
@@ -287,5 +291,5 @@ func taskBriefReportPath(issue, attempt, receipt string) string {
 }
 
 func taskUsesReviewRange(task dispatch.WorkflowTask) bool {
-	return !legacyProductionTask(task.BlockID) && report.IsReviewTaskRole(task.Role, task.Type)
+	return task.Check == nil && !legacyProductionTask(task.BlockID) && report.IsReviewTaskRole(task.Role, task.Type)
 }

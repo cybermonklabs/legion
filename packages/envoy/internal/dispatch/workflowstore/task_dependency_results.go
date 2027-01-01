@@ -181,6 +181,9 @@ func (task PlanTask) AppendReferenceIssues(keys []string) []string {
 	for _, input := range task.DependencyInputs {
 		keys = append(keys, input.Issue)
 	}
+	if task.Check != nil {
+		keys = append(keys, task.Check.Issue)
+	}
 	return keys
 }
 
@@ -189,6 +192,10 @@ func (task *PlanTask) FilterReferenceIssues(visible func(string) bool) bool {
 	changed := task.ChildIssue != "" && !visible(task.ChildIssue)
 	if changed {
 		task.ChildIssue = ""
+	}
+	if task.Check != nil && !visible(task.Check.Issue) {
+		task.Check = nil
+		changed = true
 	}
 	inputs := slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
 		return !visible(input.Issue)
@@ -476,6 +483,16 @@ func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *T
 	if err != nil || !ready {
 		return nil, false, err
 	}
+	readLocal := func(input *PlanTask) (*TaskDependencyResult, error) {
+		if task.Check != nil && task.Check.Merger == input.ID {
+			result, err := r.explicitMergeResultWithIdentity(ctx, workflow, *input, true)
+			if err != nil || result == nil || task.Check.Repository != "" && !strings.EqualFold(task.Check.Repository, result.Repository) {
+				return nil, err
+			}
+			return result, nil
+		}
+		return r.taskResult(ctx, workflow.Issue, input.TaskKey(), exactReports, false)
+	}
 	local := make(map[string]bool)
 	addChild := func(input *PlanTask) (bool, error) {
 		if input == nil || input.ChildIssue == "" || local[input.ChildIssue] {
@@ -492,7 +509,7 @@ func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *T
 	if exactReports {
 		for _, id := range taskNeeds(task) {
 			if input := workflow.Plan.taskByID(id); input != nil && input.ChildIssue == "" {
-				result, err := r.taskResult(ctx, workflow.Issue, input.TaskKey(), exactReports, false)
+				result, err := readLocal(input)
 				if err != nil || result == nil {
 					return nil, false, err
 				}
@@ -518,7 +535,7 @@ func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *T
 					return nil, false, nil
 				}
 				if input.ChildIssue == "" {
-					result, err := r.taskResult(ctx, need.Issue, need.TaskKey, exactReports, false)
+					result, err := readLocal(input)
 					if err != nil || result == nil {
 						return nil, false, err
 					}
@@ -655,9 +672,10 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 }
 
 type protectedTaskDelivery struct {
-	result TaskDependencyResult
-	pull   int
-	head   string
+	result               TaskDependencyResult
+	pull                 int
+	head                 string
+	repositoryID, pullID int64
 }
 
 func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context, workflow *TaskWorkflow, attempt *TaskAttempt) (*protectedTaskDelivery, error) {
@@ -676,16 +694,18 @@ func (r *dependencyResultsReader) protectedTaskFinalization(ctx context.Context,
 func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context, workflow *TaskWorkflow, pull *TaskPull) (*protectedTaskDelivery, error) {
 	merge := workflow.DeliveryMerge(pull)
 	owner, repository, number, head, base := workflow.Issue, pull.Repository, pull.Number, pull.Head, pull.Base
+	facts := workflow.pullFacts(pull)
+	repositoryID, pullID := facts.repositoryID, facts.pullRequestID
 	if !pull.Protected {
-		facts := workflow.pullFacts(pull)
 		err := r.q.QueryRow(ctx, `
-			select landed.issue_key, landed.repo, landed.number, landed.head_sha, landed.base_ref
+			select landed.issue_key, landed.repo, landed.number, landed.head_sha, landed.base_ref,
+			       coalesce(landed.pull_repository_id, 0), coalesce(landed.pull_request_id, 0)
 			from pull_request_heads h
 			`+store.AttributedPullRequestMergeTargetJoin+`
 			where h.issue_key = $1 and h.repo = $2 and h.number = $3 and h.head_sha = $4
 			  and h.pull_repository_id = $5 and h.pull_request_id = $6 and landed.merge_commit_sha = $7`,
 			owner, repository, number, head, facts.repositoryID, facts.pullRequestID, merge).
-			Scan(&owner, &repository, &number, &head, &base)
+			Scan(&owner, &repository, &number, &head, &base, &repositoryID, &pullID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
@@ -730,8 +750,9 @@ func (r *dependencyResultsReader) protectedPullFinalization(ctx context.Context,
 		result: TaskDependencyResult{
 			Issue: workflow.Issue, Repository: strings.ToLower(repository), Revision: merge, Evidence: evidence,
 		},
-		pull: number,
-		head: head,
+		pull:         number,
+		head:         head,
+		repositoryID: repositoryID, pullID: pullID,
 	}, nil
 }
 
@@ -844,6 +865,10 @@ func receiptLaunch(attempt *TaskAttempt) *AttemptLaunch {
 }
 
 func (r *dependencyResultsReader) explicitMergeResult(ctx context.Context, workflow *TaskWorkflow, task PlanTask) (*TaskDependencyResult, error) {
+	return r.explicitMergeResultWithIdentity(ctx, workflow, task, false)
+}
+
+func (r *dependencyResultsReader) explicitMergeResultWithIdentity(ctx context.Context, workflow *TaskWorkflow, task PlanTask, bound bool) (*TaskDependencyResult, error) {
 	duty, merge := workflow.explicitMergeDuty(task)
 	if !merge {
 		return nil, nil
@@ -867,9 +892,15 @@ func (r *dependencyResultsReader) explicitMergeResult(ctx context.Context, workf
 	}
 	if proof != nil {
 		proof.result.TaskKey = task.TaskKey()
+		if bound {
+			if proof.repositoryID <= 0 || proof.pullID <= 0 {
+				return nil, nil
+			}
+			proof.result.RepositoryID, proof.result.PullRequest, proof.result.PullID = proof.repositoryID, proof.pull, proof.pullID
+		}
 		return &proof.result, nil
 	}
-	if source.Report.Commit != "" || ResultPullRequest(source) != nil {
+	if bound || source.Report.Commit != "" || ResultPullRequest(source) != nil {
 		return nil, nil
 	}
 	prerequisites, ready, err := r.inputs(ctx, workflow, task)

@@ -997,6 +997,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
 		return store.ErrTaskCustodyChanged
 	}
+	if attempt.Definition.Check != nil {
+		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
+		p := confirmed.Placement
+		if delivery == nil || p.PullRequest != 0 || p.RepositoryID != delivery.RepositoryID ||
+			!strings.EqualFold(p.Repository, delivery.Repository) || p.Revision != delivery.Revision {
+			return store.ErrTaskCustodyChanged
+		}
+	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
 		return store.ErrTaskCustodyChanged
@@ -1597,6 +1605,12 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 
 func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, slot dispatch.WorkflowTaskSlot, saved store.SavedTaskLaunch, agent string) report.Binding {
 	b := report.Binding{TeamRun: saved.TeamRun, BindingID: saved.BindingID, ReadinessRevision: slot.ReadinessRevision, AgentKey: agent}
+	if attempt.Definition.Check != nil {
+		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil {
+			b.Repository, b.Revision = delivery.Repository, delivery.Revision
+		}
+		return b
+	}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	for _, confirmed := range attempt.Launches {
 		p := confirmed.Placement

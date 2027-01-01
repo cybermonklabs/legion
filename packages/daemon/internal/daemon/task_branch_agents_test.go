@@ -87,6 +87,49 @@ func TestScriptedAgentsPushToTheBranchesOfTheirTaskIds(t *testing.T) {
 	})
 }
 
+func TestAssignedCheckingDoesNotChangeTheBranchOfTheExplicitRole(t *testing.T) {
+	t.Parallel()
+	run := newTaskBranchRun(t, "review", "verify", "attest")
+	for i, row := range []struct {
+		role, want string
+	}{
+		{role: "reviewer"},
+		{role: "implementer", want: "legion/LEGION-209.verify"},
+		{role: "implementer", want: "legion/LEGION-209.attest"},
+	} {
+		attempt := run.snapshot.Attempts[i]
+		attempt.Definition.Role, attempt.Definition.Type = row.role, ""
+		if attempt.Task == "attest" {
+			attempt.Definition.Attests = []string{"work"}
+		} else {
+			attempt.Definition.Check = &report.PlanCheck{Block: "protected", Merger: "deliver"}
+		}
+		run.snapshot.Plan.Tasks[i] = attempt.Definition
+		ctx := t.Context()
+		worker, err := claim.AgentToken(run.r.project, run.snapshot.Issue, claim.Agent(attempt.Definition.Agent))
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch, err := run.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{
+			Issue: run.snapshot.Issue, Task: attempt.TaskKey, Attempt: attempt.ID, Launch: 1,
+		}, attempt.TeamRun, worker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		picked, err := run.w.taskLaunchBranch(ctx, run.snapshot, attempt, launch, run.placement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		if picked != nil {
+			got = picked.Branch
+		}
+		if got != row.want {
+			t.Errorf("%s with role %s has branch %q, want %q", attempt.Task, row.role, got, row.want)
+		}
+	}
+}
+
 // taskBranchRun is one run on fresh daemon state: a store, a supervisor on the fake runtime, a
 // workflow runtime with a Dispatch stand-in, a real repository and a GitHub stand-in.
 type taskBranchRun struct {

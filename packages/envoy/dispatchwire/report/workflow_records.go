@@ -19,6 +19,7 @@ type PlanTask struct {
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
 	MergeOf          string                 `json:"merge_of,omitempty"`
+	Check            *PlanCheck             `json:"check,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`
@@ -46,12 +47,38 @@ type TaskNeed struct {
 
 // TaskDependencyResult is the exact Dispatch evidence used to grant an attempt.
 type TaskDependencyResult struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
+	Issue        string `json:"issue"`
+	TaskKey      string `json:"task_key,omitempty"`
+	Attempt      string `json:"attempt,omitempty"`
+	Repository   string `json:"repository,omitempty"`
+	Revision     string `json:"revision,omitempty"`
+	Evidence     string `json:"evidence,omitempty"`
+	RepositoryID int64  `json:"repository_id,omitempty"`
+	PullRequest  int    `json:"pull_request,omitempty"`
+	PullID       int64  `json:"pull_id,omitempty"`
+}
+
+// CheckDelivery finds the protected delivery bound to an authored check attempt.
+func CheckDelivery(inputs []TaskDependencyResult) *TaskDependencyResult {
+	for i := range inputs {
+		if inputs[i].PullID > 0 {
+			return &inputs[i]
+		}
+	}
+	return nil
+}
+
+// PlanCheck identifies an approved Verification check and its named delivery task.
+type PlanCheck struct {
+	Reference       string `json:"reference"`
+	Issue           string `json:"issue"`
+	Artifact        string `json:"artifact"`
+	Block           string `json:"block"`
+	ApprovedVersion int    `json:"approved_version"`
+	BlockVersion    int    `json:"block_version"`
+	Words           string `json:"words"`
+	Repository      string `json:"repository,omitempty"`
+	Merger          string `json:"merger"`
 }
 
 // AttemptPlanTask is the definition saved with an attempt. Unlike a selected
@@ -72,6 +99,7 @@ type AttemptPlanTask struct {
 	Workspace        *string                `json:"workspace,omitempty" enum:"issue,worktree,pod"`
 	Merges           *bool                  `json:"merges,omitempty"`
 	MergeOf          string                 `json:"merge_of,omitempty"`
+	Check            *PlanCheck             `json:"check,omitempty"`
 	Repository       string                 `json:"repository,omitempty"`
 	PullRequest      int                    `json:"pull_request,omitempty"`
 	ChildIssue       string                 `json:"child_issue,omitempty"`

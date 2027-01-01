@@ -1435,6 +1435,19 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("read reviews waiting on the checks of %s: %w", issue, err)
 		}
 	}
+	if taskWorkflow && len(marks) != 0 && beforeTasks.Plan.TaskForm() && beforeTasks.Open {
+		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, beforeTasks)
+		if err != nil {
+			return settled, err
+		}
+		for _, task := range authored {
+			wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, wake)
+		}
+	}
 	if taskWorkflow && (len(taskHeads) > 0 || restamp || waitingReview || len(windowWakes) > 0) {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {

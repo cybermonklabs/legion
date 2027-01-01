@@ -158,7 +158,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		attempt := workflow.Attempt(write.Run)
 		if attempt == nil || attempt.TeamRun != team || !write.writer.ProvesProjectDaemon(attempt.TeamProject) ||
 			attempt.Definition.Workspace == nil || *attempt.Definition.Workspace == "issue" ||
-			attempt.Definition.PullRequest != 0 {
+			attempt.Definition.Check != nil || attempt.Definition.PullRequest != 0 {
 			return nil
 		}
 		turn, err := workflow.LaunchTurn(ctx, tx, attempt, number)
@@ -232,7 +232,7 @@ func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (tas
 func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) *report.ResultPullRequest {
 	plan, task := workflow.Plan, workflowstore.PlanTask(attempt.Definition)
 	check := task.Testing() || task.Role == "reviewer" || task.Role == "acceptance" || task.Type == "review" || task.Type == "reviewing"
-	if plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID || task.Type == "production" || !check ||
+	if plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID || task.Type == "production" || task.Check != nil || !check ||
 		slices.ContainsFunc(plan.Tasks, workflowstore.PlanTask.ProducesWork) {
 		return nil
 	}
@@ -582,6 +582,22 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	requested, err := taskLaunchCapabilityRepository(workflow, a, input.Repository)
 	if err != nil {
 		return nil, err
+	}
+	if a.Definition.Check != nil {
+		delivery := report.CheckDelivery(a.Definition.DependencyInputs)
+		if delivery == nil || input.PullRequest != 0 || input.Revision != "" && input.Revision != delivery.Revision ||
+			requested != "" && !strings.EqualFold(requested, delivery.Repository) {
+			return nil, core.ErrReportStale
+		}
+		workspace, key := "worktree", workflow.Issue+"/"+a.TaskKey
+		if a.Definition.Workspace != nil {
+			workspace = *a.Definition.Workspace
+			if workspace == "issue" {
+				key = workflow.Issue
+			}
+		}
+		return &report.Placement{Workspace: workspace, PlaceKey: key, Repository: delivery.Repository,
+			RepositoryID: delivery.RepositoryID, Revision: delivery.Revision, CheckoutRevision: delivery.Revision}, nil
 	}
 	if opening != nil && !strings.EqualFold(workflow.TaskSourceRepository(workflowstore.PlanTask(a.Definition)), opening.Repository) {
 		return nil, core.ErrReportStale

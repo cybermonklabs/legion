@@ -1,14 +1,88 @@
 package checkkit
 
 import (
+	"context"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+// SettleAuthoredChecks applies standing results to their accepted attempts.
+func SettleAuthoredChecks(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow) ([]string, error) {
+	var changed []string
+	for i := range workflow.Attempts {
+		attempt := &workflow.Attempts[i]
+		check, receipt, launch := attempt.Definition.Check, attempt.Report, attempt.LatestLaunch()
+		if check == nil || !attempt.Current || attempt.Decision != report.TaskWaiting || receipt == nil ||
+			launch == nil || launch.Retired || !receipt.ForLaunch(workflow.Issue, attempt.ID, uint64(launch.Number), launch.Session) ||
+			!workflow.InputsCurrent(attempt) {
+			continue
+		}
+		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
+		if delivery == nil || receipt.Commit != delivery.Revision || launch.Placement == nil ||
+			launch.Placement.RepositoryID != delivery.RepositoryID || launch.Placement.Repository != delivery.Repository ||
+			launch.Placement.Revision != delivery.Revision || launch.Placement.PullRequest != 0 {
+			continue
+		}
+		stands, err := authoredCheckPass(ctx, tx, workflow.Issue, *check, *delivery)
+		if err != nil {
+			return nil, err
+		}
+		if stands {
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, *receipt, report.TaskPass, 0, nil,
+				workflowstore.TestingResult{Head: delivery.Revision}); err != nil {
+				return nil, err
+			}
+			changed = append(changed, attempt.Task)
+		}
+	}
+	return changed, nil
+}
+
+func authoredCheckPass(ctx context.Context, q core.Queryer, issue string, check report.PlanCheck, delivery report.TaskDependencyResult) (bool, error) {
+	results, err := LoadCheckResults(ctx, q, check.Artifact)
+	if err != nil {
+		return false, err
+	}
+	retractions, err := LoadCheckResultRetractions(ctx, q, check.Artifact)
+	if err != nil {
+		return false, err
+	}
+	ownRepo, err := refs.IssueRepository(ctx, q, check.Issue)
+	if err != nil {
+		return false, err
+	}
+	var exact []displaymodel.CheckResult
+	for _, result := range results[check.Block] {
+		if result.CIAbsent || result.CommitSHA != delivery.Revision || result.IssueKey != issue || result.CheckIssueKey != check.Issue ||
+			result.CheckVersion != check.BlockVersion && result.CheckSHA256 != check.Words {
+			continue
+		}
+		if _, withdrawn := retractions[result.ID]; withdrawn {
+			continue
+		}
+		repo := result.CommitRepo
+		if repo == nil {
+			repo = ownRepo
+		}
+		if repo == nil || !strings.EqualFold(*repo, delivery.Repository) {
+			continue
+		}
+		result.CommitStands = &model.ResultCommitStands{Answer: model.CommitAtBasis}
+		result.CheckWordsMoved = new(false)
+		exact = append(exact, result)
+	}
+	return newestResultStands(displaymodel.CheckBlock{Results: exact}, comparison{}).Answer == model.PassStandsYes, nil
+}
 
 func StandingCommit(result displaymodel.CheckResult) string {
 	if result.Retracted != nil || result.NotCounted != "" || result.CheckWordsMoved == nil || *result.CheckWordsMoved || result.CommitStands == nil {

@@ -5,7 +5,9 @@ package schemanodes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -180,9 +182,9 @@ func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.
 		t.Fatalf("install the store's schema: %v", err)
 	}
 	for field, since := range creations(decodeSchema(t, pmdoc.SchemaJSON())) {
-		want := pmdoc.BuiltSchemaVersion()
+		want := 27
 		if field == "fixes_defect" {
-			want++
+			want = 29
 		}
 		if since != want {
 			t.Errorf("this build serves plan_task.%s as created from %d, want %d", field, since, want)
@@ -199,8 +201,8 @@ func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.
 	if string(served) != string(wanted) {
 		t.Errorf("from the store this build serves\n%s\nwant its own manifest\n%s", served, wanted)
 	}
-	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 27 || creatable != 27 {
-		t.Errorf("this build serves schema version %d and creates up to %d, want 27 and 27", version, creatable)
+	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 28 || creatable != 27 {
+		t.Errorf("this build serves schema version %d and creates up to %d, want 28 and 27", version, creatable)
 	}
 }
 
@@ -242,5 +244,104 @@ func TestTheHeldPlanFieldsOpenAloneWhereTheProcessIsTold(t *testing.T) {
 		if creatable := pmdoc.SchemaCreatable(); creatable != 27 {
 			t.Errorf("%s: this build creates up to schema version %d, want 27", step.name, creatable)
 		}
+	}
+}
+
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
+func TestTheInstalledSchemaKeepsAnAuthoredCheckAndNamedDelivery(t *testing.T) {
+	const deliveryPlan = `:::plan_task{#work role="implementer"}
+Implement and publish the change.
+:::
+
+:::plan_task{#independent role="reviewer" needs="dispatch://ACME-1/artifact/plan-md#b-work" attests="dispatch://ACME-1/artifact/plan-md#b-work"}
+Review the exact pull request head independently.
+:::
+
+:::plan_task{#deliver role="merger" merge_of="work" needs="dispatch://ACME-1/artifact/plan-md#b-work dispatch://ACME-1/artifact/plan-md#b-independent"}
+Deliver the reviewed input to the protected base.
+:::
+`
+	const checkRef = "dispatch://ACME-1/artifact/verification-md#b-main"
+	const checkedPlan = deliveryPlan + `
+:::plan_task{#check-main needs="dispatch://ACME-1/artifact/plan-md#b-deliver" check="` + checkRef + `"}
+Verify the assigned check after delivery.
+:::
+`
+	ctx := t.Context()
+	database := storetest.OpenThroughMigration(t, 20270101011039)
+	pmdoctest.UseBlockSchema(t, decodeSchema(t, pmdoc.SchemaJSON()))
+	previous, err := Read(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("read the graph of the named-delivery release: %v", err)
+	}
+	if err := pmdoc.Install(previous); err != nil {
+		t.Fatalf("install the graph of the named-delivery release: %v", err)
+	}
+	legacy, _, _, err := pmdoc.ParseWritten(deliveryPlan, nil)
+	if err != nil {
+		t.Fatalf("write the named delivery under the previous graph: %v", err)
+	}
+	if since := pmdoc.DocumentSince(legacy); since != 27 {
+		t.Fatalf("the named delivery needs schema %d, want 27", since)
+	}
+	if _, err := pmdoc.Parse(checkedPlan); !errors.Is(err, pmdoc.ErrUnknownElement) || !strings.Contains(err.Error(), `attribute "check"`) {
+		t.Fatalf("the previous graph read the authored check with %v, want an unknown check attribute", err)
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the named-delivery store: %v", err)
+	}
+	if err := InstallFromStore(ctx, database.Pool); err != nil {
+		t.Fatalf("install the migrated graph: %v", err)
+	}
+	held, err := pmdoc.Parse(checkedPlan)
+	if err != nil {
+		t.Fatalf("read the authored check under the migrated graph: %v", err)
+	}
+	if _, _, _, err := pmdoc.ParseWritten(checkedPlan, nil); !errors.Is(err, pmdoc.ErrSchema) ||
+		!strings.Contains(err.Error(), `reads attribute "check" of typed block "plan_task" but cannot write it yet`) {
+		t.Errorf("create an authored check under the reader: %v, want a creation refusal for check", err)
+	}
+	if pmdoc.CanIntroduceQualifiedPlanNeed() {
+		t.Error("the reader allows a new need into another issue")
+	}
+	const defect = ":::plan_task{#fix fixes_defect=\"13e783d2-b3d5-43cd-ba1d-a0f2c0fe434c\"}\nFix the defect.\n:::\n"
+	if _, _, _, err := pmdoc.ParseWritten(defect, nil); !errors.Is(err, pmdoc.ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
+		t.Errorf("create a defect reference under the reader: %v, want a creation refusal", err)
+	}
+	_, _, saved, err := pmdoc.ParseWritten(strings.Replace(checkedPlan, "Implement and", "Implement safely and", 1), held)
+	if err != nil {
+		t.Fatalf("save the edited plan with a held check: %v", err)
+	}
+	reopened, err := pmdoc.Parse(saved.Markdown)
+	if err != nil {
+		t.Fatalf("reread the saved plan: %v", err)
+	}
+	if len(reopened.Children) != 4 || reopened.Children[2].ID() != "deliver" || reopened.Children[3].ID() != "check-main" {
+		t.Fatalf("reread the delivery and check blocks: %s", saved.Markdown)
+	}
+	delivery := pmdoc.PlanTaskOf(reopened.Children[2])
+	if mergeOf, ok := delivery.MergeOf(); !ok || mergeOf != "work" {
+		t.Errorf("reread delivery merge_of = %q, want work", mergeOf)
+	}
+	check := pmdoc.PlanTaskOf(reopened.Children[3])
+	if references, ok := check.Check(); !ok || !slices.Equal(references, []string{checkRef}) {
+		t.Errorf("reread authored check = %q, want %q", references, checkRef)
+	}
+	if role, ok := check.Role(); ok {
+		t.Errorf("reread an explicit role %q on the task that omitted it", role)
+	}
+	if !strings.Contains(saved.Markdown, "Implement safely and publish the change.") {
+		t.Errorf("the saved plan lost the prose edit: %s", saved.Markdown)
+	}
+	since := pmdoc.DocumentSince(reopened)
+	if since != 28 {
+		t.Errorf("the checked plan needs schema %d, want 28", since)
+	}
+	if err := pmdoc.Install(previous); err != nil {
+		t.Fatalf("reinstall the graph of the named-delivery release: %v", err)
+	}
+	if err := pmdoc.AdmitDeclared(since, saved.Markdown); !errors.Is(err, pmdoc.ErrUnknownElement) {
+		t.Errorf("the previous reader admitted a stored plan holding check with %v", err)
 	}
 }

@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "approved_version": {
+      "type": "integer"
+    },
+    "artifact": {
+      "type": "string"
+    },
+    "block": {
+      "type": "string"
+    },
+    "block_version": {
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "merger": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "reference",
+    "issue",
+    "artifact",
+    "block",
+    "approved_version",
+    "block_version",
+    "words",
+    "merger"
+  ],
+  "type": "object"
+}

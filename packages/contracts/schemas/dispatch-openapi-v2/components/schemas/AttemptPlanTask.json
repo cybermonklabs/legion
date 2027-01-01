@@ -19,6 +19,9 @@
     "block_id": {
       "type": "string"
     },
+    "check": {
+      "$ref": "#/components/schemas/PlanCheck"
+    },
     "child_issue": {
       "type": "string"
     },

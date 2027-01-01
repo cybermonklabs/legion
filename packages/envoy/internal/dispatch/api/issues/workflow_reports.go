@@ -916,6 +916,17 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
+	if input.Commit == "" && input.PullRequest == nil && launch.Placement != nil {
+		var authored bool
+		if err := write.tx.QueryRow(ctx, `select exists (
+			select 1 from workflow_task_attempts where issue_key = $1 and id = $2::uuid
+				and jsonb_typeof(task->'check') = 'object')`, write.Issue, write.Run).Scan(&authored); err != nil {
+			return nil, err
+		}
+		if authored {
+			input.Commit = launch.Placement.Revision
+		}
+	}
 	if output := input.PullRequest; output != nil {
 		owner, repository, err := refs.ParseGitHubRepo(strings.TrimSpace(output.Repository))
 		if err != nil || output.Number <= 0 || !commitid.Valid(input.Commit) || launch.Placement == nil {
@@ -1046,7 +1057,8 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
 		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
 			workflowstore.PlanTask(taskReport.attempt.Definition).ReviewsWork()
-		if joinOwed || reviewOwed {
+		authoredOwed := taskReport.attempt.Definition.Check != nil
+		if joinOwed || reviewOwed || authoredOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
 			}

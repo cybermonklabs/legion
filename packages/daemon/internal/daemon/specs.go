@@ -320,6 +320,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			spec.ReviewBase = baseCommit
 			spec.ReviewCheckoutOnly = !reviewTask
 		}
+		if task.Definition.Check != nil {
+			spec.ReviewCheckoutOnly = true
+		}
 	}
 	var reviewerEnv map[string]string
 	if s.hostWorkspaces && s.ensureWorkspace != nil && !spec.Repository.IsZero() {

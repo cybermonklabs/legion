@@ -180,6 +180,7 @@ type WorkflowTask struct {
 	Workspace        *string                   `json:"workspace,omitempty"`
 	Merges           *bool                     `json:"merges,omitempty"`
 	MergeOf          string                    `json:"merge_of,omitempty"`
+	Check            *report.PlanCheck         `json:"check,omitempty"`
 	Repository       string                    `json:"repository,omitempty"`
 	PullRequest      int                       `json:"pull_request,omitempty"`
 
@@ -195,14 +196,7 @@ type WorkflowQualifiedNeed struct {
 	TaskKey   string `json:"task_key,omitempty"`
 }
 
-type WorkflowDependencyInput struct {
-	Issue      string `json:"issue"`
-	TaskKey    string `json:"task_key,omitempty"`
-	Attempt    string `json:"attempt,omitempty"`
-	Repository string `json:"repository,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
-}
+type WorkflowDependencyInput = report.TaskDependencyResult
 
 type WorkflowTaskGuidance struct {
 	Skills string `json:"skills"`
