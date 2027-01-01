@@ -558,10 +558,11 @@ Each write of the new build goes in this order:
 
 1. Ask the function of step 6, and take every other lock that the older build takes, in its order.
 
-2. If the answer is no, only insert.
-   An update or a delete would meet a row that appeared a moment ago, and take new before old.
+2. If the answer is no, only insert, with the save's own `on conflict`.
+   Another session can make the same item after the answer, and the trigger of step 5 locks the row in old before the insert meets that item in new.
+   An update, a delete or a lock has no such trigger: it would meet the row that appeared a moment ago, and take new before old.
 
-3. Lock the row in new, `for update`, before the program reads a value from it.
+3. If the answer is yes, lock the row in new, `for update`, before the program reads a value from it.
    Read values from new alone, and write new alone.
 
 4. If the answer is yes, write so that a missing row is made too: `insert … on conflict … do update`, and never an update alone.
@@ -609,7 +610,8 @@ The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch
 Before it, search all functions of the database for old's name, and point each one to new, but for those of the merge itself.
 One that writes old fails from this release on, because old refuses the write, and so does the act that called it.
 One that only reads old gives values that have fallen behind, and fails once old is gone.
-The migration compares the tables for the last time and moves each foreign key that names old to new.
+Its migration drops triggers of old and new, and each foreign key that names old, so it first locks these two and each table with such a key in `access exclusive` mode ([The locks of a merge](#the-locks-of-a-merge)).
+It compares the tables for the last time and moves each foreign key that names old to new.
 It replaces the function of step 6 with one that always answers yes, drops the triggers of steps 4 and 5 on both tables, and puts two triggers on old that refuse every insert, every update of a value and every delete:
 
 ```sql
