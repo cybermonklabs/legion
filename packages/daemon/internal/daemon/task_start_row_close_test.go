@@ -6,6 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -144,6 +146,82 @@ func TestAStartRowFinishesAfterAnEndWhileItsHandedBackStartWaits(t *testing.T) {
 					"launch attempts in all (%d before the end) and is %s over %+v, and TaskStartWait = %v; want the row finished, no attempt after the end and no "+
 					"wait: the end dropped the start, and the handed-back start must not stand with nothing left to make it\n%s",
 					row.ID, left, rig.starts()-before, waited, c.State, c.Locator, rig.machine.TaskStartWait(), asks.log())
+			}
+		})
+	}
+}
+
+// An end row newer than a start row ends the start that the row's run asked the task roster for, when the end acts
+// before the roster's pass answers (INFRA-10393). The start row's run asks the roster to start the reported tester
+// (askTaskStart) and waits for its answer (TaskStartWait). Meanwhile a newer end_session or issue_close row of the
+// tester's issue runs: the open start row does not hold those rows back, and the end acts, since no start row newer
+// than it has run (workflow.StopActs). The tester's session is already ended, so the end changes nothing else of the
+// queued claim, but the start must not stand after it: the roster's answer must not start the tester after the newer
+// end, and the start row's next run finishes it with no start. The control has no end: the roster's answer starts the
+// tester once. The reviewer of round 5 wrote this as a probe, which this test reuses. The test fails while an end of
+// the queued tester leaves the start it asked for standing.
+func TestAnEndRowNewerThanAStartRowBeforeTheRostersAnswerLeavesNoStart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		op   record.SuperviseOp
+	}{
+		{name: "an end_session row newer than the start row", op: "end_session"},
+		{name: "an issue_close row newer than the start row", op: "issue_close"},
+		{name: "control: no end, the roster's pass answers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			asks.answer(rig, "after the end")
+			rig.rosterPass("a roster pass after the end")
+			before, asked := rig.starts(), asks.count()
+			row := enqueueStartRow(t, rig, "Check the release notes of LEGION-208.")
+			runStartRow(t, rig, row)
+			if state, wait := startRowState(t, rig, row.ID), rig.machine.TaskStartWait(); state == "" || wait == nil || asks.count() == asked ||
+				rig.starts() != before {
+				t.Fatalf("the premise: after start row %d ran it is %q, its claim waits %v, its machine asked the roster %d times and made %d starts; "+
+					"want the row open and waiting for the start it asked of the roster, and no start yet\n%s",
+					row.ID, state, wait, asks.count()-asked, rig.starts()-before, asks.log())
+			}
+			want := 1
+			if tc.op != "" {
+				want = 0
+				end := enqueueSuperviseRow(t, rig, record.SuperviseRequest{Op: tc.op, Tree: rig.issue.Tree, Role: claim.RoleTester, Claim: rig.token,
+					Generation: rig.issue.Generation, Reason: "the workflow ends the session"})
+				if end.ID <= row.ID {
+					t.Fatalf("the premise: the %s row %d is not newer than start row %d", tc.op, end.ID, row.ID)
+				}
+				err := runOutboxRow(t, rig, end)
+				c := rig.claim()
+				if err != nil || startRowState(t, rig, end.ID) != "" || c.State != supervise.StateQueued || c.Locator != nil {
+					t.Fatalf("the premise: the %s row %d ran with error %v and is %q, and the tester is %s over %+v; want the row finished and the tester queued "+
+						"with no process\n%s", tc.op, end.ID, err, startRowState(t, rig, end.ID), c.State, c.Locator, asks.log())
+				}
+				t.Logf("after the %s row %d: the tester is %s, pending %+v, last start row %d; TaskStartWait = %v; the start row %q; starts %d",
+					tc.op, end.ID, c.State, c.Pending, c.LastStartRow, rig.machine.TaskStartWait(), startRowState(t, rig, row.ID), rig.starts()-before)
+			}
+			for runs := range 3 {
+				rig.rosterPass(fmt.Sprintf("roster pass %d", runs+1))
+				ran, errs := asks.answerFailing(rig, fmt.Sprintf("after roster pass %d", runs+1))
+				if startRowState(t, rig, row.ID) != "" {
+					runStartRow(t, rig, row)
+				}
+				c := rig.claim()
+				t.Logf("after roster pass %d and the start row's run: %d passes with errors %v; the row %q; starts %d; claim %s over %+v; TaskStartWait = %v",
+					runs+1, ran, errs, startRowState(t, rig, row.ID), rig.starts()-before, c.State, c.Locator, rig.machine.TaskStartWait())
+				if c.Locator != nil && c.ProcessEndedAt().IsZero() && c.State == supervise.StateLaunching {
+					rig.boot()
+				}
+			}
+			c, left := rig.claim(), startRowState(t, rig, row.ID)
+			if left != "" || rig.starts()-before != want {
+				t.Fatalf("after %q, the roster's passes and the start row's runs, the row is %q and the tester made %d process starts (is %s over %+v); "+
+					"want the row finished and %d starts: an end newer than the start must leave no start\n%s",
+					tc.op, left, rig.starts()-before, c.State, c.Locator, want, asks.log())
 			}
 		})
 	}

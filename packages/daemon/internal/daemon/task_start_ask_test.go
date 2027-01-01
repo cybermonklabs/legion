@@ -1022,14 +1022,20 @@ func TestAStartRowsStartOfAReportedTaskWorkerSurvivesADaemonRestart(t *testing.T
 // enqueueStartRow queues a start row of the tester that gives it task, as the workflow queues a start of a role.
 func enqueueStartRow(t *testing.T, rig *readyWorkerRig, task string) record.OutboxRow {
 	t.Helper()
-	row := mustOutboxRow(t, rig.issue.Key, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleTester, Claim: rig.token,
-		Generation: rig.issue.Generation, Task: task}, time.Now())
+	return enqueueSuperviseRow(t, rig, record.SuperviseRequest{Op: "start", Tree: rig.issue.Tree, Role: claim.RoleTester, Claim: rig.token,
+		Generation: rig.issue.Generation, Task: task})
+}
+
+// enqueueSuperviseRow queues a supervise row of the tester's issue, as the workflow queues a start, an end or a close.
+func enqueueSuperviseRow(t *testing.T, rig *readyWorkerRig, payload record.SuperviseRequest) record.OutboxRow {
+	t.Helper()
+	row := mustOutboxRow(t, rig.issue.Key, payload, time.Now())
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		row.ID, err = rig.records.EnqueueID(ctx, tx, row)
 		return err
 	}); err != nil {
-		t.Fatalf("queue the tester's start row: %v", err)
+		t.Fatalf("queue the tester's %s row: %v", payload.Op, err)
 	}
 	return row
 }
@@ -1037,15 +1043,23 @@ func enqueueStartRow(t *testing.T, rig *readyWorkerRig, task string) record.Outb
 // runStartRow makes the start row due and runs it as the outbox does (runRow: claim, run, then finish or retry).
 func runStartRow(t *testing.T, rig *readyWorkerRig, row record.OutboxRow) {
 	t.Helper()
-	ctx := context.Background()
-	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() - interval '1 minute' where id = $1`, row.ID); err != nil {
-		t.Fatalf("make start row %d due: %v", row.ID, err)
-	}
-	if err := rig.runner.runRow(ctx, row); err != nil {
+	if err := runOutboxRow(t, rig, row); err != nil {
 		t.Fatalf("run start row %d: %v", row.ID, err)
 	}
+}
+
+// runOutboxRow makes row due and runs it as the outbox does (runRow: claim, run, then finish or retry), and returns the
+// error of the run.
+func runOutboxRow(t *testing.T, rig *readyWorkerRig, row record.OutboxRow) error {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() - interval '1 minute' where id = $1`, row.ID); err != nil {
+		t.Fatalf("make outbox row %d due: %v", row.ID, err)
+	}
+	err := rig.runner.runRow(ctx, row)
 	rig.follow()
 	testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+	return err
 }
 
 // startRowState names the attempts and the last error of start row id, or is empty when the start row is gone. A row

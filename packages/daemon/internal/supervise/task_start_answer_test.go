@@ -290,6 +290,79 @@ func TestAnEndWhileAHandedBackStartWaitsLeavesNoStandingAsk(t *testing.T) {
 	}
 }
 
+// An end of an exact task claim's session that acts after the machine asked the task roster for the claim's start
+// (askTaskStart), and before the roster's pass answers, ends that start (INFRA-10393). The end is newer than the start:
+// an end_session or issue_close row acts only when no start row newer than it has run (workflow.StopActs), and a project
+// release or a close of the tree acts on the claim as it is. The claim's session is already ended, so the end changes
+// nothing else of the queued claim (endQueuedSession), but the start must stand no more (TaskStartWait), and the roster's
+// answer must start nothing. An end that the machine's fences keep from acting leaves the start standing, and the
+// roster's answer makes it once, as with no end: an end of another pod's process or an end older than the claim's last
+// start row (endFenced), and an end of another start (endNamesAnotherStart). The test fails while an end of the queued
+// claim leaves the plain ask standing, and the controls fail while a fenced end drops it.
+func TestAnEndBeforeTheRostersAnswerEndsTheStartTheMachineAskedFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		end    func(h *harness)
+		stands bool
+	}{
+		{name: "the daemon ends the claim's session, as an end_session row does", end: func(h *harness) {
+			h.must(RequestEnd{Claim: h.token, Reason: "the workflow ends the session"})
+		}},
+		{name: "the project release's end", end: func(h *harness) {
+			h.must(RequestEnd{Claim: h.token, ProjectRelease: true, Reason: "the project release's bound passed"})
+		}},
+		{name: "the workflow's close of the issue", end: func(h *harness) { h.must(RequestIssueClose{Claim: h.token}) }},
+		{name: "the workflow's close of the tree", end: func(h *harness) { h.must(RequestTreeClose{Claim: h.token}) }},
+		{name: "control: an end of another pod's process", stands: true, end: func(h *harness) {
+			h.must(RequestEnd{Claim: h.token, PodUID: "pod-of-another-launch", Reason: "the workflow ends the session"})
+		}},
+		{name: "control: an end older than the claim's last start row", stands: true, end: func(h *harness) {
+			h.must(RequestEnd{Claim: h.token, StartRow: 41, Reason: "the workflow ends the session"})
+		}},
+		{name: "control: an end of another start", stands: true, end: func(h *harness) {
+			h.must(RequestEnd{Claim: h.token, StartAttempt: "another-start", Reason: "the workflow ends the session"})
+		}},
+		{name: "control: no end", stands: true, end: func(*harness) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, asks := askingHarness(t)
+			h.m.mu.Lock()
+			h.m.claim.LastStartRow = 42
+			err := h.m.launchGated(h.ctx, false, false, true, nil, "a start row's retry", false)
+			asked := h.m.taskStartAsked
+			h.m.mu.Unlock()
+			if err != nil || asks.Load() != 1 || asked == nil || asked.handedBack || h.m.TaskStartWait() == nil || launchesOf(h) != 0 {
+				t.Fatalf("the premise: the requested start returned %v, asked the roster %d times, keeps %+v, waits %v and made %d launches; "+
+					"want one plain ask kept and standing, and no launch", err, asks.Load(), asked, h.m.TaskStartWait(), launchesOf(h))
+			}
+
+			tc.end(h)
+			c, left := h.claim(), h.m.TaskStartWait()
+			if c.State != StateQueued || c.Locator != nil || c.StopHolds() {
+				t.Fatalf("the premise: after the end the claim is %s over %+v, its stop holding %t; want it queued with no process and no stop",
+					c.State, c.Locator, c.StopHolds())
+			}
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			c = h.claim()
+			t.Logf("after the end: TaskStartWait %v; the roster's answer = (%t, %v); %d launch attempts; the claim %s over %+v",
+				left, still, err, launchesOf(h), c.State, c.Locator)
+			if tc.stands {
+				if left == nil || launchesOf(h) != 1 || c.Locator == nil {
+					t.Fatalf("control: after an end that does not act, TaskStartWait = %v, the roster's answer = (%t, %v) made %d launch attempts, and the claim is "+
+						"%s over %+v; want the start standing and made once", left, still, err, launchesOf(h), c.State, c.Locator)
+				}
+				return
+			}
+			if left != nil || still || launchesOf(h) != 0 || c.Locator != nil {
+				t.Fatalf("after an end newer than the start the machine asked the roster for, TaskStartWait = %v, and the roster's answer = (%t, %v) made %d launch "+
+					"attempts (the claim is %s over %+v); want no standing start and no launch: the end ended the start", left, still, err, launchesOf(h), c.State, c.Locator)
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
