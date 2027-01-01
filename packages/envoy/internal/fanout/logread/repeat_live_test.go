@@ -32,19 +32,19 @@ func newRepeatRig(t testing.TB, options ...nats.Option) (liveRig, bus.DefiniteDi
 	return rigOn(t, testnats.Connect(t, url)), bus.DialWith(url, append([]nats.Option{nats.CustomInboxPrefix(againInbox)}, options...)...)
 }
 
-type lostAfterTheAnswer struct{}
+type lostAfterTheAnswer struct{ lost *atomic.Bool }
 
 func (d lostAfterTheAnswer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
 }
 
-func (lostAfterTheAnswer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (d lostAfterTheAnswer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	return &losingConn{Conn: conn}, nil
+	return &losingConn{Conn: conn, injected: d.lost}, nil
 }
 
 type losingConn struct {
@@ -52,6 +52,7 @@ type losingConn struct {
 	seen     []byte
 	answered atomic.Bool
 	lost     atomic.Bool
+	injected *atomic.Bool
 }
 
 func (c *losingConn) Read(p []byte) (int, error) {
@@ -76,6 +77,7 @@ func (c *losingConn) Read(p []byte) (int, error) {
 func (c *losingConn) Write(p []byte) (int, error) {
 	if c.answered.Load() && bytes.Contains(p, []byte("PING\r\n")) {
 		c.lost.Store(true)
+		c.injected.Store(true)
 	}
 	return c.Conn.Write(p)
 }
@@ -618,9 +620,10 @@ func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 		for _, lost := range []bool{false, true} {
 			name := strings.Trim(strings.TrimPrefix(c.request, "$JS.API."), ".")
 			var options []nats.Option
+			injected := &atomic.Bool{}
 			if lost {
 				name += "/the connection of its own lost after the answer"
-				options = append(options, nats.SetCustomDialer(lostAfterTheAnswer{}))
+				options = append(options, nats.SetCustomDialer(lostAfterTheAnswer{lost: injected}))
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -656,6 +659,9 @@ func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 				case err := <-ended:
 					if !errors.Is(err, jetstream.ErrStreamNotFound) || repeated.Load() == 0 {
 						t.Fatalf("the request whose repeat the server answered that the stream is not found ended with %v after %d repeats, want %v", err, repeated.Load(), jetstream.ErrStreamNotFound)
+					}
+					if lost && !injected.Load() {
+						t.Fatalf("no connection of its own was lost after the answer to a repeat; the read ended with %v", err)
 					}
 				case <-time.After(goesOnWithin):
 					t.Fatalf("the reading goes on for %s after the server answered a repeat that the stream is not found", goesOnWithin)
