@@ -281,6 +281,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		}
 	}
 
+	judgeAgents(ctx, d, hold, running)
 	rows := listed
 	for _, candidate := range running {
 		hidden, err := hold.hidesSession(d.sessions, d.known, candidate.SessionID)
@@ -290,11 +291,21 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, records session.Kn
 		if err != nil {
 			return nil, err
 		}
-		if hidden {
+		if hidden || errors.Is(candidate.unseen, errHidden) {
 			continue
+		}
+		if candidate.unseen != nil {
+			return nil, candidate.unseen
 		}
 		if judgeSession(sessionReading{heard: candidate.heard}) == sessionUnread {
 			return nil, &sessionUnreadError{sessionID: candidate.SessionID, err: candidate.probeErr}
+		}
+		hidden, err = hold.hidesSessionScope(candidate.SessionID, recordScope(candidate.record))
+		if err != nil {
+			return nil, err
+		}
+		if hidden {
+			continue
 		}
 		row, err := candidate.row(hold, held)
 		if err != nil {
