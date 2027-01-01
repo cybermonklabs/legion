@@ -187,3 +187,14 @@ export const ROUTES = [
 ] as const satisfies readonly RouteEntry[];
 
 export type RouteId = (typeof ROUTES)[number]["id"];
+
+/** The page a path of the route draws: its component, or for a redirect the component of the route it sends its reader to. */
+export function routePage(route: RouteEntry): string {
+  if (route.redirectTo === undefined) return route.component;
+  const target = route.redirectTo.split("?")[0];
+  const destination = (ROUTES as readonly RouteEntry[]).find((entry) =>
+    entry.paths.includes(target)
+  );
+  if (destination === undefined) throw new Error(`No destination page for ${route.id}`);
+  return destination.component;
+}

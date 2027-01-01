@@ -1,0 +1,275 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
+import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
+import {
+  ContributionErrors,
+  cleanGenerated,
+  printSets,
+  renderContributions,
+  renderIndex,
+} from "../web/scripts/contributions/render";
+
+const made: string[] = [];
+
+afterEach(() => {
+  for (const directory of made.splice(0)) rmSync(directory, { force: true, recursive: true });
+});
+
+function tree(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), "contributions-"));
+  made.push(root);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+async function errorsOf(run: Promise<unknown>): Promise<readonly string[]> {
+  try {
+    await run;
+  } catch (error) {
+    if (error instanceof ContributionErrors) return error.errors;
+    throw error;
+  }
+  throw new Error("the run passed");
+}
+
+const scope: ContributionKind = {
+  fields: { id: "required", label: "required", order: "optional" },
+  find: { roots: ["web/src/features"], suffix: ".scope.ts" },
+  name: "scope",
+  render: (contributions) => [
+    {
+      body: `export const SCOPES = ${JSON.stringify(contributions.map((c) => stringField(c, "id")))};\n`,
+      imports: [],
+      module: "web/src/ids.generated.ts",
+    },
+  ],
+  sets: async (contributions) =>
+    contributions.map((c) => `scope ${stringField(c, "id")} ${stringField(c, "label")}`),
+  unique: ["label"],
+};
+
+const write: ContributionKind = {
+  fields: { name: "required" },
+  find: { call: "defineWriteKind", roots: ["web/src/features"] },
+  idField: "name",
+  name: "write-kind",
+  sets: async (contributions) => contributions.map((c) => `write-kind ${c.exportName}`),
+};
+
+describe("a kind found by a suffix", () => {
+  test("reads the literal fields of each file's contribution or contributions, in order, then by id", async () => {
+    const root = tree({
+      "web/src/features/a/a.scope.ts":
+        'export const contribution = { id: "b", label: "B", order: 2 };\n',
+      "web/src/features/c/c.scope.ts":
+        "export const contributions = [\n" +
+        '  { id: "z", label: "Z" } satisfies object,\n' +
+        '  { id: "a", label: "A" + "!", order: 2 },\n' +
+        "];\n",
+      "web/src/features/c/c.scope.test.ts":
+        'export const contribution = { id: "t", label: "T" };\n',
+      "web/src/features/d/notes.ts": 'export const contribution = { id: "n", label: "N" };\n',
+    });
+    const { found, modules } = await renderIndex({ kinds: [scope], packageDir: root });
+    expect(found[0]?.contributions.map((c) => [c.file, c.index, c.fields])).toEqual([
+      ["web/src/features/c/c.scope.ts", 0, { id: "z", label: "Z" }],
+      ["web/src/features/c/c.scope.ts", 1, { id: "a", label: "A!", order: 2 }],
+      ["web/src/features/a/a.scope.ts", undefined, { id: "b", label: "B", order: 2 }],
+    ]);
+    expect(modules.get("web/src/ids.generated.ts")).toEndWith(
+      'export const SCOPES = ["z","a","b"];\n'
+    );
+  });
+
+  test("fails naming both files when two contributions have one id", async () => {
+    const root = tree({
+      "web/src/features/one/zz.scope.ts":
+        'export const contribution = { id: "zz", label: "One" };\n',
+      "web/src/features/two/zz.scope.ts":
+        'export const contribution = { id: "zz", label: "Two" };\n',
+    });
+    expect(await errorsOf(renderContributions({ kinds: [scope], packageDir: root }))).toEqual([
+      'two scope contributions have the id "zz": web/src/features/one/zz.scope.ts (contribution) and web/src/features/two/zz.scope.ts (contribution)',
+    ]);
+  });
+
+  test("fails naming both files when a unique field repeats", async () => {
+    const root = tree({
+      "web/src/features/one/one.scope.ts":
+        'export const contribution = { id: "one", label: "Same" };\n',
+      "web/src/features/two/two.scope.ts":
+        'export const contribution = { id: "two", label: "Same" };\n',
+    });
+    const errors = await errorsOf(renderContributions({ kinds: [scope], packageDir: root }));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("web/src/features/one/one.scope.ts");
+    expect(errors[0]).toContain("web/src/features/two/two.scope.ts");
+  });
+
+  test("fails on a field it cannot read without running the file, and on a missing one", async () => {
+    const root = tree({
+      "web/src/features/one/one.scope.ts":
+        'const label = "L";\nexport const contribution = { id: "one", label };\n',
+      "web/src/features/two/two.scope.ts": 'export const contribution = { id: "two" };\n',
+      "web/src/features/three/three.scope.ts": "export const contributions = [make()];\n",
+    });
+    expect(await errorsOf(renderContributions({ kinds: [scope], packageDir: root }))).toEqual([
+      "web/src/features/one/one.scope.ts: label is not a literal, so the script cannot read it without running the file",
+      "web/src/features/three/three.scope.ts: contributions[0] is not an object literal",
+      "web/src/features/two/two.scope.ts: no label",
+    ]);
+  });
+});
+
+describe("a kind found by a call", () => {
+  test("takes each exported top-level const and fails on a call anywhere else", async () => {
+    const found = tree({
+      "web/src/features/a/kinds.ts":
+        'export const sendIt = defineWriteKind({ name: "send" });\n' +
+        'export const pinIt = defineWriteKind({ name: "pin" } as const);\n',
+    });
+    expect(await printSets({ kinds: [write], packageDir: found })).toEqual([
+      "write-kind pinIt",
+      "write-kind sendIt",
+    ]);
+    const hidden = tree({
+      "web/src/features/a/kinds.ts":
+        'const sendIt = defineWriteKind({ name: "send" });\nexport function f() {\n  return defineWriteKind({ name: "f" });\n}\n',
+    });
+    expect(await errorsOf(printSets({ kinds: [write], packageDir: hidden }))).toEqual([
+      "web/src/features/a/kinds.ts:1: calls defineWriteKind outside an exported top-level const",
+      "web/src/features/a/kinds.ts:3: calls defineWriteKind outside an exported top-level const",
+    ]);
+  });
+});
+
+describe("writing the modules", () => {
+  test("writes a module only when its text changes", async () => {
+    const root = tree({
+      "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
+    });
+    const options = { kinds: [scope], packageDir: root };
+    expect(await renderContributions(options)).toEqual(["web/src/ids.generated.ts"]);
+    const path = join(root, "web/src/ids.generated.ts");
+    const past = new Date("2026-01-01T00:00:00Z");
+    utimesSync(path, past, past);
+    expect(await renderContributions(options)).toEqual([]);
+    expect(statSync(path).mtimeMs).toBe(past.getTime());
+    writeFileSync(
+      join(root, "web/src/features/a/a.scope.ts"),
+      'export const contribution = { id: "b", label: "A" };\n'
+    );
+    expect(await renderContributions(options)).toEqual(["web/src/ids.generated.ts"]);
+    expect(readFileSync(path, "utf8")).toContain('["b"]');
+  });
+
+  test("parallel runs leave one whole file", async () => {
+    const root = tree({
+      "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
+    });
+    await Promise.all(
+      Array.from({ length: 8 }, () => renderContributions({ kinds: [scope], packageDir: root }))
+    );
+    const { modules } = await renderIndex({ kinds: [scope], packageDir: root });
+    expect(readFileSync(join(root, "web/src/ids.generated.ts"), "utf8")).toBe(
+      modules.get("web/src/ids.generated.ts") as string
+    );
+  });
+
+  test("--clean removes the generated modules and nothing else", () => {
+    const root = tree({
+      "e2e/review.generated.ts": "",
+      "e2e/testdata/x.generated.json": "{}",
+      "web/src/ids.generated.ts": "",
+      "web/src/keep.ts": "",
+    });
+    expect(cleanGenerated(root).sort()).toEqual([
+      "e2e/review.generated.ts",
+      "web/src/ids.generated.ts",
+    ]);
+    expect(() => statSync(join(root, "web/src/keep.ts"))).not.toThrow();
+    expect(() => statSync(join(root, "e2e/testdata/x.generated.json"))).not.toThrow();
+  });
+});
+
+describe("the review kind", () => {
+  const entry = (name: string, pattern: string) =>
+    `{ kind: "reviewed", layers: ["scan"], name: "${name}", path: () => "${pattern}", pattern: "${pattern}", ready: (page) => [page.getByRole("main")] }`;
+
+  test("renders each review file's entries in the order of their route, then by name", async () => {
+    const kit = 'import type { ReviewRoute } from "../../../../e2e/review-kit";\n';
+    const root = tree({
+      "web/src/features/agents/agents.review.ts": `${kit}export const contributions: readonly ReviewRoute[] = [${entry("zz-agents", "/agents")}, ${entry("agents", "/agents")}];\n`,
+      "web/src/inbox-page.review.ts":
+        'import type { ReviewRoute } from "../../e2e/review-kit";\n' +
+        `export const contributions: readonly ReviewRoute[] = [${entry("inbox", "/")}];\n` +
+        "",
+      "web/src/features/shell/shell.review.ts": `${kit}export const contributions: readonly ReviewRoute[] = [{ kind: "excluded", name: "not-found", pattern: "*", reason: "a" + "b" }];\n`,
+    });
+    const { modules } = await renderIndex({ kinds: [reviewKind], packageDir: root });
+    const text = modules.get("e2e/review.generated.ts") as string;
+    expect(text).toContain('import type { ReviewRoute } from "./review-kit";');
+    expect(text).toContain(
+      'import { contributions as agentsReviews } from "../web/src/features/agents/agents.review";'
+    );
+    expect(text).toContain(
+      "= [\n  inboxPageReviews[0],\n  agentsReviews[1],\n  agentsReviews[0],\n  shellReviews[0],\n];"
+    );
+    expect(await printSets({ kinds: [reviewKind], packageDir: root })).toEqual([
+      "review agents reviewed /agents scan",
+      "review inbox reviewed / scan",
+      "review not-found excluded * -",
+      "review zz-agents reviewed /agents scan",
+    ]);
+  });
+
+  test("fails naming both files on a duplicate name, and on an import other than its kit's", async () => {
+    const kit =
+      'import type { Page } from "@playwright/test";\nimport type { ReviewRoute } from "../../../../e2e/review-kit";\n';
+    const root = tree({
+      "web/src/features/one/one.review.ts": `${kit}export const contributions: readonly ReviewRoute[] = [${entry("zz", "/agents")}];\n`,
+      "web/src/features/two/two.review.ts":
+        `${kit}import { seed } from "../../../../e2e/seed";\n` +
+        `export const contributions: readonly ReviewRoute[] = [${entry("zz", "/settings")}];\n`,
+    });
+    const errors = await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }));
+    expect(errors).toEqual([
+      expect.stringMatching(
+        /^web\/src\/features\/two\/two\.review\.ts: imports \.\.\/\.\.\/\.\.\/\.\.\/e2e\/seed: /
+      ),
+      'two review contributions have the name "zz": web/src/features/one/one.review.ts (contributions[0]) and web/src/features/two/two.review.ts (contributions[0])',
+    ]);
+  });
+
+  test("fails on a pattern that no route has, and on layers it cannot read", async () => {
+    const root = tree({
+      "web/src/features/one/one.review.ts":
+        `export const contributions = [${entry("one", "/no-such-route")}, ` +
+        '{ kind: "reviewed", layers: both, name: "two", pattern: "/agents" }];\n',
+    });
+    expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual([
+      "web/src/features/one/one.review.ts: contributions[1]: layers is not a literal, so the script cannot read it without running the file",
+    ]);
+    writeFileSync(
+      join(root, "web/src/features/one/one.review.ts"),
+      `export const contributions = [${entry("one", "/no-such-route")}];\n`
+    );
+    expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual([
+      'web/src/features/one/one.review.ts: one: pattern "/no-such-route" is no path of ROUTES (web/src/route-data.ts)',
+    ]);
+  });
+});
