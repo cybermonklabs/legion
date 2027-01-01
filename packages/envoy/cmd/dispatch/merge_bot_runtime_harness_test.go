@@ -194,6 +194,9 @@ type mergeBotRuntime struct {
 	ready                                                            chan struct{}
 	commands                                                         []map[string]any
 	assertions                                                       []runtimeAssertion
+	// stagingArtifactRead is set once fake GitHub serves the artifact of a staging's push run: the
+	// stale scenario's pull request heads move only after that (merge_bot_runtime_github_test.go).
+	stagingArtifactRead bool
 }
 type runtimeAssertion struct {
 	Name     string   `json:"name"`
@@ -845,25 +848,29 @@ func (h *mergeBotRuntime) stagings() []mergebot.Staging {
 	return rows
 }
 
-// awaitStaging waits for a staging of every visible pull request that ready accepts. Its runtime
-// must hold the bot's staging step until the group holds them all (WholeGroup), or the bot can
-// stage part of them first and no staging of all of them follows.
+// awaitStaging waits until the day's first staging, which must hold every visible pull request,
+// satisfies ready. Its runtime must hold the bot's staging step until the group holds them all
+// (WholeGroup), or the bot can stage part of them first. A first staging of fewer ends the test at
+// once, rather than waiting for a later staging of all of them.
 func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging) bool) mergebot.Staging {
 	h.t.Helper()
 	if !h.scenario.WholeGroup {
 		h.t.Fatalf("awaitStaging(%q) waits for a staging of all %d visible pull requests: start the runtime with runtimeScenario.WholeGroup", name, h.visible)
 	}
 	var got mergebot.Staging
+	partial := false
 	testwait.Until(h.t, name, func() (withOutput[string], bool) {
 		rows := h.stagings()
-		for _, s := range rows {
-			if len(s.Members) == h.visible {
-				got = s
-				return readWith(fmt.Sprintf("%+v", s), h.process.Output), ready(s)
-			}
+		if len(rows) == 0 {
+			return readWith("stagings []", h.process.Output), false
 		}
-		return readWith(fmt.Sprintf("stagings %+v", rows), h.process.Output), false
+		got = rows[0]
+		partial = len(got.Members) != h.visible
+		return readWith(fmt.Sprintf("%+v", got), h.process.Output), partial || ready(got)
 	})
+	if partial {
+		h.t.Fatalf("%s: the first staging holds %d of the %d visible pull requests: %+v", name, len(got.Members), h.visible, got)
+	}
 	return got
 }
 func (h *mergeBotRuntime) assert(name, check string, controls []string, ok bool, observed any) {

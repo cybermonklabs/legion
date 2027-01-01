@@ -419,10 +419,16 @@ func runtimeLandTestedHeads(t *testing.T) {
 func runtimeLandOpenGatesOnly(t *testing.T) {
 	h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "gate-block", BuildService: true, Members: 2, Gates: map[int]bool{1: true, 2: false}, LegionBranches: map[int]bool{2: true}})
 	var group mergebot.Group
+	// A pass before every fact is read lists an unread head as not judged or a fact not read; wait
+	// for a pass that judged both heads, so the assertion below reads each head's own reason.
 	testwait.Until(t, "both heads to be judged", func() (withOutput[string], bool) {
 		g, found, err := mergebotstore.New(h.database.Pool).LastGroup(t.Context(), runtimeRepo)
 		group = g
-		return readWith(fmt.Sprintf("%+v %v", g, err), h.process.Output), err == nil && found && len(g.Members)+len(g.LeftOut) == 2
+		judged := err == nil && found && len(g.Members)+len(g.LeftOut) == 2
+		for _, left := range g.LeftOut {
+			judged = judged && left.Reason != mergebot.LeftOutNotJudged && left.Reason != mergebot.LeftOutFactNotRead
+		}
+		return readWith(fmt.Sprintf("%+v %v", g, err), h.process.Output), judged
 	})
 	held := len(group.LeftOut) == 1 && group.LeftOut[0].Number == 2 && group.LeftOut[0].Reason == mergebot.LeftOutDesignGateNotOpen
 	h.assert("closed-gate-left-out", "c-staging-runtime", []string{"gate-admits-closed"}, held && len(group.Members) == 1 && group.Members[0].Number == 1, group)
