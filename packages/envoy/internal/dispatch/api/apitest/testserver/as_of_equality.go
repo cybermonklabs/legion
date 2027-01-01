@@ -435,19 +435,13 @@ func NewTracedAsOfRig(t *testing.T, serving TestServerOptions) *AsOfRig {
 	if database == nil {
 		database = storetest.Open(t)
 	}
-	rig := NewAsOfRigOn(t, storetest.TracedStore(t, database, statements), serving)
-	rig.Statements = statements
-	return rig
-}
-
-func NewAsOfRigOn(t *testing.T, database *store.Store, serving TestServerOptions) *AsOfRig {
-	t.Helper()
+	database = storetest.TracedStore(t, database, statements)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	serving.Store = database
 	serving.EnvoyURL = apitest.NewAsOfListener(t)
 	serving.TestHooks = true
 	rig := NewBrokerTokenRigOn(t, serving)
-	return &AsOfRig{BrokerTokenRig: rig, key: NewBrokerCaller(t)}
+	return &AsOfRig{BrokerTokenRig: rig, key: NewBrokerCaller(t), Statements: statements}
 }
 
 func (r *AsOfRig) Callers(t *testing.T) []apitest.AsOfReader {
