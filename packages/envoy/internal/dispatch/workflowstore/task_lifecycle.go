@@ -226,7 +226,7 @@ const taskReadmissionSQL = `
 		select e.id, e.seq from edits e, closed c, clear_authorized a
 		where e.seq >= a.seq and e.seq > $3::bigint and e.moved and e.status = 'todo'
 			and e.parent is not distinct from c.parent
-			and (e.person or c.parent is not null and e.controller and not e.daemon)
+			and (e.person or e.controller and not e.daemon and (c.parent is not null or e.seq = a.seq))
 			and (c.parent is not null or exists (
 				select from jsonb_array_elements_text(case when jsonb_typeof(e.labels) = 'array'
 					then e.labels else '[]'::jsonb end) label where lower(label) = 'legion'))

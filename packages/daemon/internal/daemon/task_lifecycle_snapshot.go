@@ -233,7 +233,9 @@ func (q *taskIssueQueue) recoverSnapshotRootReopen(ctx context.Context, snapshot
 	if err != nil {
 		return nil, false, err
 	}
-	if recovered.Hint.Event == 0 || recovered.Issue.DispatchUser() == "" || !recovered.Issue.HandedOver ||
+	controllerReopened := recovered.Issue.ControllerStatusMove && !recovered.Issue.DaemonActor &&
+		recovered.Change.Reopened && recovered.Hint.Event == recovered.Reopen.Event
+	if recovered.Hint.Event == 0 || recovered.Issue.DispatchUser() == "" && !controllerReopened || !recovered.Issue.HandedOver ||
 		knownClose && !recovered.ClosedAt.Equal(*local.ClosedOnChecksAt) {
 		return nil, false, errTaskRootAdmissionMoved
 	}

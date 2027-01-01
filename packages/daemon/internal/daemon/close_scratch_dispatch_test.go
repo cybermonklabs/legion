@@ -358,6 +358,21 @@ func (unavailableCloseHistory) EventsAfter(context.Context, string, int64) ([]js
 
 func TestScratchDispatchMissedRootCloseAndReadmission(t *testing.T) {
 	t.Parallel()
+	testScratchDispatchRootReadmission(t, false, true)
+}
+
+func TestScratchDispatchMissedRootCloseAndControllerReadmission(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, true, true)
+}
+
+func TestScratchDispatchDeliveredControllerTodoAfterVerifiedClose(t *testing.T) {
+	t.Parallel()
+	testScratchDispatchRootReadmission(t, true, false)
+}
+
+func testScratchDispatchRootReadmission(t *testing.T, controller, missed bool) {
+	t.Helper()
 	const project = "LEGION"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -378,7 +393,11 @@ func TestScratchDispatchMissedRootCloseAndReadmission(t *testing.T) {
 	})
 	holdSlot(t, pool, issue)
 	openTree(t, pool, project, issue)
-	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatch: unavailableCloseHistory{client},
+	var events dispatch.Client = client
+	if missed {
+		events = unavailableCloseHistory{client}
+	}
+	w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatch: events,
 		dispatchProject: project, projectID: "legion", log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
@@ -391,22 +410,58 @@ func TestScratchDispatchMissedRootCloseAndReadmission(t *testing.T) {
 	if err != nil || closed.Outcome != closedOutcome {
 		t.Fatalf("Dispatch close = %+v, %v", closed, err)
 	}
+	deliver := func(revision int64) {
+		t.Helper()
+		for _, event := range scratchEventsOf(t, board.base, issue) {
+			if event.Seq == revision {
+				if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq,
+					Kind: event.Type, Lifecycle: true}); err != nil {
+					t.Fatalf("deliver %s at %d: %v", event.Type, revision, err)
+				}
+				return
+			}
+		}
+		t.Fatalf("Dispatch has no event at revision %d", revision)
+	}
+	if !missed {
+		deliver(closed.Revision)
+	}
 	setDispatchStatus(t, board.base, issue, "todo")
+	if controller {
+		db, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close(context.Background()) })
+		var move int64
+		if err := db.QueryRow(ctx, `update events
+			set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
+			where issue_key = $1 and seq = $2 and type = 'issue.updated' returning seq`, issue, closed.Revision+1).Scan(&move); err != nil {
+			t.Fatalf("attribute the direct Todo to the controller: %v", err)
+		}
+	}
 	after, err := client.WorkflowSnapshot(ctx, issue)
 	if err != nil || !after.Open || after.Status != "todo" || after.Revision <= closed.Revision {
 		t.Fatalf("Dispatch after Todo = %+v, %v", after, err)
 	}
-	for range 2 {
-		if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Revision: after.Revision, Reload: true}); err != nil {
-			t.Fatalf("reconcile missed close and Todo with event ranges unavailable: %v", err)
+	if missed {
+		for range 2 {
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Revision: after.Revision, Reload: true}); err != nil {
+				t.Fatalf("reconcile missed close and Todo with event ranges unavailable: %v", err)
+			}
 		}
+	} else {
+		deliver(after.Revision)
 	}
 	want := recordOf(t, pool, records, issue)
 	if want.Generation != 2 || want.ReadmittedSeq != after.Revision || want.ClosedOnChecksAt == nil {
-		t.Fatalf("missed close and Todo left generation %d, readmission %d, verified close %v", want.Generation, want.ReadmittedSeq, want.ClosedOnChecksAt)
+		t.Fatalf("verified close and Todo left generation %d, readmission %d, verified close %v", want.Generation, want.ReadmittedSeq, want.ClosedOnChecksAt)
 	}
-	if held, err := w.reopenedRootCloseWaits(ctx, after); err != nil || !held {
-		t.Fatalf("automatic close hold after readmission with event ranges unavailable: %t, error %v", held, err)
+	if !missed {
+		return
+	}
+	if held, err := w.reopenedRootCloseWaits(ctx, after); err != nil || held == controller {
+		t.Fatalf("automatic close hold after readmission with event ranges unavailable: %t, want %t, error %v", held, !controller, err)
 	}
 	start := supervise.Claim{Token: mustClaimToken(t, issue, claim.RoleArchitect), Project: "legion", Tree: issue, Issue: issue,
 		Role: claim.RoleArchitect, Generation: 2, ServingGeneration: 1, State: supervise.StateLaunching}
