@@ -115,6 +115,7 @@ func (p *Program) help(cmd *cobra.Command, _ []string) {
 	if !declared {
 		fmt.Fprint(cmd.OutOrStdout(), cmd.UsageString())
 		if cmd == p.Root {
+			p.printTree(cmd.OutOrStdout())
 			fmt.Fprintln(cmd.OutOrStdout(), "\nHelp topics: environment, output, exit-codes\nCatalogue: "+cmd.Name()+" help --json")
 		}
 		return
@@ -154,6 +155,23 @@ func (p *Program) help(cmd *cobra.Command, _ []string) {
 	fmt.Fprintf(out, "\nAuthority:\n  %s\n\nExamples:\n", row.Authority)
 	for _, example := range row.Examples {
 		fmt.Fprintf(out, "  %s\n", example.Command)
+	}
+}
+
+func (p *Program) printTree(out io.Writer) {
+	var rows [][2]string
+	width := 0
+	walk(p.Root, func(cmd *cobra.Command) {
+		if cmd == p.Root || cmd.Hidden {
+			return
+		}
+		path := p.Root.Name() + " " + strings.Join(pathOf(cmd), " ")
+		rows = append(rows, [2]string{path, cmd.Short})
+		width = max(width, len(path))
+	})
+	fmt.Fprintln(out, "\nAll commands:")
+	for _, row := range rows {
+		fmt.Fprintf(out, "  %-*s  %s\n", width, row[0], row[1])
 	}
 }
 
