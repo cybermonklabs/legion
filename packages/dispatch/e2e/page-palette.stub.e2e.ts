@@ -158,6 +158,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
           border: details.borderTopColor,
           "border-strong": field.borderTopColor,
           danger: failedInk,
+          disclosure: quietInk,
           "empty-state": quietInk,
           link: inkOf(issuePage),
           "ink-muted-strong": details.color,
