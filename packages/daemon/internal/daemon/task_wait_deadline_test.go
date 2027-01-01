@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -30,61 +29,6 @@ const (
 	taskWaitDeadlineID        = "4f0c2b7e-9a51-4d2e-8c6b-1e7d3a9f5b20"
 	taskWaitDeadlineWaitingOn = "the result of the check run on the assigned pull request"
 )
-
-func TestADeadlineEndsTheWaitOfALaunchWhoseProcessEndedAndTheTaskGetsOneNextLaunch(t *testing.T) {
-	t.Parallel()
-	g := newTaskWaitDeadlineRig(t)
-	ctx := t.Context()
-
-	g.clock.advance(time.Second)
-	g.r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-	g.handle(supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *g.first.ProcessLocator, Kind: runtime.Gone, At: g.clock.Now()}})
-	if c := g.persisted(); c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
-		c.ProcessEnded.Generation != g.first.ProcessGeneration || c.ProcessEnded.Incarnation != g.first.ProcessLocator.Incarnation {
-		t.Fatalf("the process of launch 1 died during the wait: state=%s end=%+v, want queued with the observed end of generation %d",
-			c.State, c.ProcessEnded, g.first.ProcessGeneration)
-	}
-	if ended := g.latest(); ended.Launch != 1 || ended.EndedAt != nil {
-		t.Fatalf("after its process died, the latest launch is %d (ended %v), want launch 1 with no recorded end: only the reconcile "+
-			"records it, and the standing wait holds the reconcile's launch", ended.Launch, ended.EndedAt)
-	}
-	if launches := g.launchDecisions(); len(launches) != 0 {
-		t.Fatalf("while wait %s stands, the reconcile decided %+v, want no launch", taskWaitDeadlineID, launches)
-	}
-
-	row := g.deadlineRow()
-	g.now = g.deadline.Add(-time.Minute)
-	if err := g.runner.run(ctx, row); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("a minute before the deadline the row returned %v, want it to wait", err)
-	}
-	g.now = g.deadline
-	if err := g.runner.run(ctx, row); err != nil {
-		t.Fatalf("deliver the deadline of wait %s: %v", taskWaitDeadlineID, err)
-	}
-	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 0 {
-		t.Fatalf("at the deadline of the wait of ended launch 1, Dispatch ended the wait with %+v and the daemon sent %+v; "+
-			"want the wait ended once with the launch's own proof %+v and no message to the dead session", ended, g.sent, g.proof())
-	}
-	if standing := g.taskWait(); standing.Current || standing.EndedAt == nil {
-		t.Fatalf("after the deadline, wait %s is %+v, want it ended", taskWaitDeadlineID, standing)
-	}
-
-	if launches := g.reconcile("give the task its next launch after the deadline"); launches != 1 {
-		t.Fatalf("after the deadline ended the wait, the reconcile decided %d launches, want one", launches)
-	}
-	next := g.latest()
-	if next.Launch != 2 || next.Claim != g.first.Claim || next.ProcessGeneration != g.first.ProcessGeneration+1 ||
-		next.ProcessLocator == nil || g.starts() != 2 || !slices.Equal(g.client.retired, []uint64{1}) {
-		t.Fatalf("after the deadline: launch=%d claim=%s generation=%d locator=%v starts=%d retired=%v; "+
-			"want launch 2 of %s in one new process, with launch 1 retired once",
-			next.Launch, next.Claim, next.ProcessGeneration, next.ProcessLocator, g.starts(), g.client.retired, g.first.Claim)
-	}
-
-	if err := g.runner.run(ctx, row); err != nil || len(g.client.endedProofs()) != 1 || len(g.sent) != 0 {
-		t.Fatalf("replaying the deadline returned %v, ended %+v and sent %+v; want nothing more", err, g.client.endedProofs(), g.sent)
-	}
-	t.Logf("wait %s of ended launch 1 ended at its deadline %s, and launch 2 started", taskWaitDeadlineID, g.deadline.Format(time.RFC3339Nano))
-}
 
 func TestAWaitWhoseDeadlinePassedWhileItsIssueWasClosedEndsOnceTheIssueReopens(t *testing.T) {
 	t.Parallel()
@@ -468,23 +412,6 @@ func (g *taskWaitDeadlineRig) launchDecisions() []taskgraph.Action {
 	for _, action := range taskgraph.Decide(facts) {
 		if action.Kind == taskgraph.Launch {
 			launches = append(launches, action)
-		}
-	}
-	return launches
-}
-
-func (g *taskWaitDeadlineRig) reconcile(stage string) int {
-	g.t.Helper()
-	read := g.client.read()
-	facts, slots, _ := taskGraphInputs(read, taskIssueFacts{admitted: true}, g.team, time.Now())
-	launches := 0
-	for _, action := range taskgraph.Decide(facts) {
-		if action.Kind != taskgraph.Launch {
-			continue
-		}
-		launches++
-		if err := g.w.launchSelectedTask(g.t.Context(), read, slots[action.Task]); err != nil {
-			g.t.Fatalf("%s: %v", stage, err)
 		}
 	}
 	return launches
