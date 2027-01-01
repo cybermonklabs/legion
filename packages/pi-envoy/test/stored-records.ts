@@ -58,6 +58,10 @@ export const nativeNewsIn = (
   entries: readonly unknown[]
 ): readonly HostRecordPayloads["native-session"][] => payloadsIn(entries, "native-session");
 
+export const handOversIn = (
+  entries: readonly unknown[]
+): readonly HostRecordPayloads["hand-over"][] => payloadsIn(entries, "hand-over");
+
 const recordsIn = (entries: readonly unknown[]) =>
   entries.flatMap((entry) => (hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]);
 
