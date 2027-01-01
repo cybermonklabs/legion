@@ -7,11 +7,12 @@ import type { NatsConnection } from "@nats-io/nats-core";
 import { LoggableError } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
 import { MailAgentStream } from "./mail-agent-stream";
-import type { SignedIn } from "./mail-connection";
+import type { PathNeed, SignedIn, SignIn } from "./mail-connection";
 import { MailDial } from "./mail-dial";
 import { MailLink } from "./mail-link";
 import { failureText } from "./mail-log";
 import type { SessionMail, SessionMailWire } from "./mail-options";
+import { type OtherPath, OtherPathError } from "./mail-path";
 import { SignInRequests } from "./mail-sign-in";
 import type { NativeMail, NativeMailOptions } from "./native-mail";
 import { type FittedPresence, fittingPresence } from "./presence";
@@ -22,7 +23,8 @@ const STOOD_MS = 10_000;
 export interface MailLinksOptions {
   readonly session: string;
   readonly process: string;
-  readonly signIn: (signal: AbortSignal) => Promise<SignedIn>;
+  readonly signIn: SignIn;
+  readonly need?: PathNeed;
   readonly presence: () => EnvoyPresence;
   readonly log: NativeMailOptions["log"];
   readonly clock?: NativeClock | undefined;
@@ -36,13 +38,14 @@ interface Current {
   readonly since: number;
   readonly unfollow: (() => void) | undefined;
   readonly refresh: SignedIn["refresh"];
+  readonly otherPath: SignedIn["otherPath"];
 }
 
 type Mail = Pick<
   NativeMail,
   "up" | "heartbeatUp" | "down" | "rightsEnd" | "rights" | "noRights" | "push"
 > &
-  Partial<Pick<NativeMail, "live" | "written">>;
+  Partial<Pick<NativeMail, "live" | "written" | "pathUnknown" | "oldPath">>;
 
 export class MailLinks implements SessionMailWire {
   readonly #options: MailLinksOptions;
@@ -57,6 +60,8 @@ export class MailLinks implements SessionMailWire {
   #connecting = false;
   #changed = false;
   #rightsEnded = false;
+  #isDown = false;
+  readonly #unknownTold = new Set<string>();
   #isOver = false;
   #capabilities: readonly string[] = [];
 
@@ -184,21 +189,54 @@ export class MailLinks implements SessionMailWire {
       this.#changed = false;
       let signedIn: SignedIn | undefined;
       try {
-        signedIn = await this.#dial.signIn(this.#options.signIn);
+        signedIn = await this.#dial.signIn((signal) =>
+          this.#options.signIn(signal, this.#options.need)
+        );
         this.#take(signedIn);
       } catch (error) {
         if (signedIn !== undefined) this.#close(signedIn.connection);
         if (this.#isOver) break;
-        this.#warn("the session has no connection for its roles, and dials again", error);
         this.#changed = true;
-        await this.#dial.pause();
+        if (error instanceof OtherPathError) await this.#waitForPath(error);
+        else {
+          this.#warn("the session has no connection for its roles, and dials again", error);
+          await this.#dial.pause();
+        }
       }
     }
     this.#connecting = false;
   }
 
+  async #waitForPath(error: OtherPathError): Promise<void> {
+    const { path } = error;
+    if (path.kind === "old") {
+      this.close();
+      this.#mail?.oldPath?.();
+      return;
+    }
+    this.#warn("the session has no connection, and asks for its path again", error);
+    if (!this.#unknownTold.has(path.reason)) {
+      this.#unknownTold.add(path.reason);
+      this.#mail?.pathUnknown?.(path.reason);
+    }
+    await this.#dial.pauseForPath();
+  }
+
+  #otherPath(ofToken: SignedIn["otherPath"]): OtherPath | undefined {
+    return this.#options.need === undefined ? undefined : ofToken?.();
+  }
+
+  #closeOnOtherPath(): void {
+    const current = this.#current;
+    if (current === undefined || !this.#isDown) return;
+    if (this.#otherPath(current.otherPath) !== undefined)
+      this.#close(current.link ?? current.connection);
+  }
+
   #take(signedIn: SignedIn): void {
-    const { connection, rights, follow, refresh } = signedIn;
+    const { connection, rights, follow, refresh, otherPath } = signedIn;
+    const path = this.#otherPath(otherPath);
+    if (path !== undefined) throw new OtherPathError(path);
     if (connection.isClosed())
       throw new LoggableError("the connection closed before it could be used");
     if (this.#isOver || !signedIn.current()) {
@@ -210,10 +248,15 @@ export class MailLinks implements SessionMailWire {
     let isStale = false;
     const isCurrent = () => current !== undefined && this.#current === current;
     const link = rights && this.#linkOver(signedIn, rights, isCurrent);
-    const unfollow = follow?.(() => {
-      isStale = true;
-      if (isCurrent()) this.#rightsEnd(link);
-    });
+    const unfollow = follow?.(
+      () => {
+        isStale = true;
+        if (isCurrent()) this.#rightsEnd(link);
+      },
+      () => {
+        if (isCurrent()) this.#closeOnOtherPath();
+      }
+    );
     if (isStale || this.#isOver) {
       this.#changed = true;
       this.#leave({ connection, link, unfollow });
@@ -223,7 +266,8 @@ export class MailLinks implements SessionMailWire {
       context_id: tokenAnswerContextId(rights, this.#options.session),
       rights,
     };
-    current = { connection, link, under, since: this.#clock.now(), unfollow, refresh };
+    const since = this.#clock.now();
+    current = { connection, link, under, since, unfollow, refresh, otherPath };
     void connection.closed().then(() => {
       if (!isCurrent()) return;
       if (link !== undefined) this.#mail?.down();
@@ -233,6 +277,9 @@ export class MailLinks implements SessionMailWire {
     const isKept = link !== undefined || follow !== undefined;
     this.#current = isKept ? current : undefined;
     this.#rightsEnded = false;
+    this.#isDown = false;
+    this.#unknownTold.clear();
+    this.#dial.pathKnown();
     this.#stream.listen();
     this.#tellMail(before, current);
     if (before !== undefined) this.#leave(before);
@@ -276,10 +323,15 @@ export class MailLinks implements SessionMailWire {
         this.#mail?.written?.(capabilities);
       },
       up: () => {
-        if (isCurrent()) this.#up(this.#current?.under);
+        if (!isCurrent()) return;
+        this.#isDown = false;
+        this.#up(this.#current?.under);
       },
       down: () => {
-        if (isCurrent()) this.#mail?.down();
+        if (!isCurrent()) return;
+        this.#isDown = true;
+        this.#mail?.down();
+        this.#closeOnOtherPath();
       },
       push: (role, epoch) => {
         if (isCurrent()) this.#mail?.push(role, epoch);

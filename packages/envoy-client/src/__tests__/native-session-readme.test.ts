@@ -17,6 +17,12 @@ test("the README's programs are the files that the type check compiles", () => {
   ]);
 });
 
+test("the README's host for a session that moves is the file that the round trip plays", () => {
+  const [, code] =
+    text("README.md").match(/between the two mail paths\n[\s\S]*?```ts\n([\s\S]*?)```/) ?? [];
+  expect(code).toBe(text("test/native/readme-session-move.ts"));
+});
+
 test("the README's program shows a message once, also after a start before its receipt", async () => {
   const bench = new Bench();
   const handled = new Set<string>();

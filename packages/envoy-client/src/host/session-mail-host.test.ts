@@ -280,6 +280,24 @@ const DURABLE: readonly Row[] = [
     ],
   },
   {
+    what: "a topic of the old path whose list was saved before anything said where it came from",
+    seeds: [
+      follows("alerts", "deploys"),
+      native({
+        list: {
+          topics: ["alerts", "deploys"],
+          leavesOut: [],
+          at: { ...SAVED_AT, untold: ["deploys"] },
+        },
+      }),
+    ],
+    saves: {
+      list: list("alerts", "deploys"),
+      takenOn: [{ topic: "deploys", reason: "move" }],
+    },
+    reads: ["This session follows these topics too, from Envoy's old path: deploys."],
+  },
+  {
     what: "in one answer, a topic that is gone, one that is new and one that is added back",
     seeds: [
       {
@@ -638,6 +656,7 @@ describe("what the agent reads on native", () => {
 
   test.each([
     [{ kind: "no-rights" }, "does not say what this session may see."],
+    [{ kind: "path-unknown", reason: "try_again" }, "on which path this session is (try_again)."],
     [{ kind: "presence-refused", code: "too_old" }, "Envoy refused this session (too_old)."],
   ] as const satisfies readonly (readonly [SessionMailNotice, string])[])(
     "%o is told once, and its end once mail arrives",
