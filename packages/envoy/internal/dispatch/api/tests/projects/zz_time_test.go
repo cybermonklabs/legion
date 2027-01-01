@@ -41,7 +41,7 @@ func TestZZTimeOfTheLabels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apitest.SeedExec(t, rig.Database, "analyze", `vacuum analyze`)
+	apitest.SeedExec(t, rig.Database, "analyze", `analyze`)
 	handlers := map[string]http.Handler{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		if route.Method == http.MethodGet && route.Pattern == "/api/v2/projects/{key}/labels" {
