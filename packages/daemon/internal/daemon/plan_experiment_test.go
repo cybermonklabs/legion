@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchlog"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,6 +33,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	start := time.Now()
 	natsURL := testnats.URL(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged})
+	t.Cleanup(func() { logExperimentRequests(t, board) })
 	t.Logf("experiment scratch Dispatch booted at %dns", time.Since(start).Nanoseconds())
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
@@ -339,6 +341,32 @@ func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
 	return logPhase
 }
 
+func logExperimentRequests(t *testing.T, board *scratchDispatch) {
+	t.Helper()
+	var logs int
+	for _, line := range dispatchlog.ServerLines(board.output.String()) {
+		if line.Message != "dispatch: request" {
+			continue
+		}
+		path, _ := line.Field("path")
+		if !strings.HasPrefix(path, "/api/v1/issues") && !strings.HasPrefix(path, "/api/v2/issues") {
+			continue
+		}
+		timestamp, _ := line.Field("time")
+		method, _ := line.Field("method")
+		agent, _ := line.Field("user_agent")
+		status, _ := line.Field("status")
+		elapsed, _ := line.Field("elapsed_ms")
+		db, _ := line.Field("db_ms")
+		statements, _ := line.Field("db_calls")
+		pool, _ := line.Field("db_wait_ms")
+		t.Logf("experiment issue request method=%s path=%q daemon=%t end=%s status=%s elapsed_ms=%s db_ms=%s db_calls=%s db_wait_ms=%s",
+			method, path, strings.HasPrefix(agent, "legion-daemon"), timestamp, status, elapsed, db, statements, pool)
+		logs++
+	}
+	t.Logf("experiment issue requests count=%d", logs)
+}
+
 func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	t := r.t
 	path := "/legion/v1/issues/" + key + "/record"
@@ -376,9 +404,25 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 		return issue.Status != "" && issue.Status != string(api.Unrecorded)
 	}
 	var recorded bool
+	var probes int
+	var probeTime time.Duration
+	var lastAbsentStart, firstPresentEnd int64
+	readiness := func() bool {
+		begin := time.Now()
+		probes++
+		present := recordStored()
+		end := time.Now()
+		probeTime += end.Sub(begin)
+		if present && firstPresentEnd == 0 {
+			firstPresentEnd = end.UnixNano()
+		} else if !present {
+			lastAbsentStart = begin.UnixNano()
+		}
+		return present
+	}
 	for time.Now().Before(deadline) {
 		interval := 50 * time.Millisecond
-		if reads == 0 || recordStored() {
+		if reads == 0 || readiness() {
 			if recorded = readRecord(); recorded {
 				break
 			}
@@ -391,12 +435,15 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	if !recorded {
 		recorded = readRecord()
 	}
-	elapsed := time.Since(started)
+	finished := time.Now()
+	elapsed := finished.Sub(started)
 	if !recorded {
 		t.Fatalf("the daemon did not commit the issue record of %s within %s after %d reads, %d missing, %s in reads over %s; last response HTTP %d %s",
 			key, bound, reads, missing, readTime, elapsed, status, body)
 	}
 	t.Logf("experiment record wait %s: %d reads, %d missing, %s in reads over %s", key, reads, missing, readTime, elapsed)
+	t.Logf("experiment visibility %s start=%d end=%d absent_since=%d present_by=%d probes=%d probe_ns=%d",
+		key, started.UnixNano(), finished.UnixNano(), lastAbsentStart, firstPresentEnd, probes, probeTime.Nanoseconds())
 }
 
 func (r *personHandoverRig) givePlan(key, document string, grant func() string) planAnswer {
@@ -452,14 +499,16 @@ func (r *personHandoverRig) launchedRoles(key string) []claim.Role {
 
 func (r *personHandoverRig) readGroup(issue *drawnIssue) {
 	r.t.Helper()
-	err := r.pool.QueryRow(r.t.Context(), `select variant, plan from experiment_assignments where issue_key = $1 and experiment = 'planning'`,
-		issue.key).Scan(&issue.variant, &issue.plan)
+	var drawnAt time.Time
+	err := r.pool.QueryRow(r.t.Context(), `select variant, plan, drawn_at from experiment_assignments where issue_key = $1 and experiment = 'planning'`,
+		issue.key).Scan(&issue.variant, &issue.plan, &drawnAt)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		r.t.Fatalf("read the row of the experiment planning of %s: %v", issue.key, err)
 	default:
 		issue.drawn = true
+		r.t.Logf("experiment draw clock %s drawn_at=%d", issue.key, drawnAt.UnixNano())
 	}
 }
 
