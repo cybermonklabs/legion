@@ -16,15 +16,15 @@ body: |-
   session in ten has moved. It turns on neither a life for one message nor
   the refusal of purges, since NATS takes neither setting back.
 
-  No run of this release makes that stream. A later release makes it, once it can read that the auth
-  service denies the stream's subject to other clients. Until then the topology Job names the
-  stream as owed and exits 0. If a hub already holds an `ENVOY_MAILBOXES` that captures
+  A run makes that stream and its reader `catchup-old-mail` only where `ENVOY_COPIED_BUCKET_REPAIR` is
+  `create` or `create:all`, or names the stream. Any other run names it as missing and exits 1. No run looks
+  at the login level: the native servers have to stand at level 8 or higher before one makes the stream.
+  If a hub already holds an `ENVOY_MAILBOXES` that captures
   `notifications.envoy.mailbox.>` or has `allow_msg_ttl` on, delete that stream before you deploy, since
   no run can update it to this row.
 
   The table now declares the bucket `envoy_transfers`, which holds the records of session moves, at
-  1 GiB. It no longer declares `ENVOY_CONTROL`, which no program of this release uses, and
-  `ENVOY_NOTIFICATIONS` no longer declares seven subjects of fan-out and catch-up. The table's version is 6.
+  1 GiB. The table's version is 6.
 
   `topology apply` gives `envoy_transfers` an `envoy_stream_id` where it stands without one, since the
   read service refuses a store without one. An `ENVOY_MAILBOXES` that stands without one gets it only

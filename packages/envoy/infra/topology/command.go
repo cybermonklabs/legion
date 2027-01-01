@@ -86,8 +86,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       other, and a refusal exits 1.
     ENVOY_COPIED_BUCKET_REPAIR says which missing stores apply makes, empty: create, each one in every
       run, for a hub whose stores may start empty; create:<name>[,<name>]..., those that it names;
-      create:all, each one but the role service's seven on the native servers, which only their names
-      make. Unset and restore make none.
+      create:all, each one. Unset and restore make none.
       create:<name>[,<name>]... and create:all need ENVOY_TOPOLOGY_REPORT. A bucket goes by its
       bucket name, a stream by its stream name, a reader by its durable name. apply names each in
       the record before it makes it, and makes each once for one value of the variable: a run after
@@ -393,11 +392,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		differences = append(slices.DeleteFunc(differences, func(d reconcile.Difference) bool {
 			return d.Owing == reconcile.OwedLane && slices.Contains(lanes, strings.Trim(d.Declared, `"`))
 		}), lacked...)
-	}
-	if err == nil && len(lanes) > 0 {
-		var ofLanes []reconcile.Difference
-		ofLanes, err = reconcile.CheckLanes(held.work, held, bus.Stream, lanes)
-		differences = append(differences, ofLanes...)
 	}
 	var printErr error
 	for _, difference := range differences {

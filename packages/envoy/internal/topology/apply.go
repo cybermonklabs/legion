@@ -276,21 +276,20 @@ func unansweredWrite(err error, changes ...Change) error {
 // server/stream.go:2591-2592).
 //
 // Each store is made with a fresh stream identity, a random one: one derived from the store could be the
-// one an operator's recovery replaced. An existing store
-// whose readers need one (topology.Store.AdoptsStreamID) and that holds none, such as a
-// KV_envoy_presence another table made, is given a fresh one in its update, once, in place, its other
-// settings and its stored keys kept, and before its declared consumers are made. Where two calls give one
-// at the same time, the later update stands. Where another call made a store after the read, Apply reads it again and keeps the
-// identity it holds. A store whose byte limit is unresolved
-// (topology.Store.Unresolved) is never made: Apply returns a change that names it and its owed
-// inputs (Change.Owed), and makes none of its consumers; such a store the hub holds keeps its byte
-// limit. A bucket a listener copies and a reserved row's stream that the hub lacks are made under
-// Options.MakeMissing alone: without it Apply returns a MissingStore for each and goes on to the next
-// store. Under Options.Restoring that holds for each store that stands in $G. A stream is made without its keyed lanes (topology.Store.HeldSubjects), and an existing one
-// keeps each it holds; for each the stream lacks Apply returns a change that names it as owed
-// (Change.Owed). ENVOY_NOTIFICATIONS' fast batches (allow_batched) stay as the hub has them. A table
-// whose subjects overlap is refused before any request. A store or a consumer that Options.Lost covers
-// is made again, empty.
+// one an operator's recovery replaced. An existing store whose readers need one
+// (topology.Store.AdoptsStreamID) and that holds none, such as a KV_envoy_presence another table made, is
+// given a fresh one in its update, once, in place, its other settings and its stored keys kept, and before
+// its declared consumers are made. Where two calls give one at the same time, the later update stands.
+// Where another call made a store after the read, Apply reads it again and keeps the identity it holds. A
+// store whose byte limit is unresolved (topology.Store.Unresolved) is never made: Apply returns a change
+// that names it and its owed inputs (Change.Owed), and makes none of its consumers; such a store the hub
+// holds keeps its byte limit. A store that the hub lacks is made only under Options.MakeMissing or where
+// Options.Lost covers it. Else Apply returns a MissingStore for it and goes on to the next store. A stream
+// is made without its keyed lanes (topology.Store.HeldSubjects), and an existing one keeps each it holds;
+// for each the stream lacks Apply returns a change that names it as owed (Change.Owed).
+// ENVOY_NOTIFICATIONS' fast batches (allow_batched) stay as the hub has them. A table whose subjects
+// overlap is refused before any request. A store or a consumer that Options.Lost covers is made again,
+// empty.
 //
 // Apply gives a store that stands an identity (topology.Store.AdoptsStreamID) only where the stream's leader
 // answers that it holds none (bus.AnsweredByLeader): any other member can answer with the configuration from

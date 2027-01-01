@@ -125,9 +125,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
   The writer hold checks effective flow-control protection after apply.
 
-- The topology Job adds no capture of a protected family (`natsgrant.ProtectedFamilies`) that production does not capture yet, until it can read that the auth service denies the family to every client that is no writer of it.
-  It makes or updates the stream without that subject.
-  A stream keeps whatever any client publishes on its subjects, so a capture made before the deny would hand a family's readers messages that no writer of it sent.
+- No run of the topology Job looks at the hub's login level.
+  A stream keeps whatever any client publishes on its subjects, so a capture of a protected family (`natsgrant.ProtectedFamilies`) that is made before the deny would hand the family's readers messages that no writer of it sent.
+  Whoever gives the word for a store (`ENVOY_COPIED_BUCKET_REPAIR`) or names a lane (`ENVOY_TOPOLOGY_ADD_LANES`) keeps the order: first the login level that denies the family to every client that is no writer of it, then the run.
 
 - The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.

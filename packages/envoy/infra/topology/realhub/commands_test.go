@@ -104,7 +104,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			var own []string
 			require.NoError(t, json.Unmarshal(before["subjects"], &own))
 			run("check").wantBesideOwed(t, 1, "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[0], "stream ENVOY_NOTIFICATIONS lacks the lane "+lanes[1])
-			run("apply").wantBesideOwed(t, 0, append(heldLines(), fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))...)
+			run("apply").wantBesideOwed(t, 0, slices.Insert(heldLines(), 1, fmt.Sprintf("stream ENVOY_NOTIFICATIONS: set subjects from %q to %q", own, append(slices.Clone(own), lanes...)))...)
 			after := held()
 			require.NotEqual(t, before["subjects"], after["subjects"])
 			delete(before, "subjects")
@@ -176,11 +176,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				waited := time.Since(answered)
 				if !strings.Contains(applied.stderr, "error code 10005)") {
 					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
-					applied.wantBesideOwed(t, 0, append(heldLines(), want...)...)
+					applied.wantBesideOwed(t, 0, append(firstHeldLines(), want...)...)
 					return
 				}
 				took = true
-				applied.wantBesideOwed(t, 0, append(heldLines(), want...)...)
+				applied.wantBesideOwed(t, 0, append(firstHeldLines(), want...)...)
 				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
 				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
 			})
@@ -700,7 +700,7 @@ func (h *hub) initialApplyAs(t *testing.T, id identity) {
 
 func (h *hub) applyBesideReserved(t *testing.T, id identity) {
 	t.Helper()
-	h.topology(t, "apply", id).wantBesideOwed(t, 0, slices.Concat(heldLines(), reservedConsumerLines(), madeLines())...)
+	h.topology(t, "apply", id).wantBesideOwed(t, 0, slices.Concat(firstHeldLines(), reservedConsumerLines(), madeLines())...)
 	h.settle(t)
 }
 

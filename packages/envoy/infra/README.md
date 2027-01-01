@@ -279,7 +279,7 @@ The ConfigMap must exist, and the pod's ServiceAccount needs a get and an update
 | `refused` | `{"store","consumer","field","hub","row"}` for each refused difference, with the field `room` where the hub had no file-store room, a missing stream with `hub` `absent` and `row` `declared`, and `{"missingBucket":...}` for each missing copied bucket |
 | `owed` | `{"store","consumer","field","subject","reason"}` for each owed difference, with one of the reasons below; `subject` is the capture that a stream lacks, with `lane key` alone |
 | `lanes` | a list of the subjects under `notifications.envoy.` that `ENVOY_NOTIFICATIONS` captured when the run ended; no key where the run's set has no such stream, the hub holds none, or the run could not read it |
-| `created` | `{"word","made","done"}`, with a `create:` value of `ENVOY_COPIED_BUCKET_REPAIR` alone: the value, each name that its runs were about to make, and whether nothing that it names is missing any more |
+| `created` | `{"word","made","stood","done"}`, with a `create:` value of `ENVOY_COPIED_BUCKET_REPAIR` alone: the value, each name that its runs were about to make, those of them whose store the hub held when a run ended while the value still had others to make, and whether nothing that it names is missing any more |
 | `failure` | the error, with `failed` alone |
 
 | Reason in `owed` | What it is given for |

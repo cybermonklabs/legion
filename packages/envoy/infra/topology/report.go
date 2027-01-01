@@ -114,6 +114,8 @@ type outcome struct {
 	missing []*reconcile.MissingStore
 	owed    []owedEntry
 	failure []error
+	// made is each stream that the run made.
+	made []string
 	// unmade is each stream that the run left the hub without: for want of room, or as missing.
 	unmade []string
 	// lanes is nil where the run did not read the log.
@@ -132,6 +134,9 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			owe(owedEntry{Store: change.Stream, Reason: owedHold})
 		}
 		if change.Owed == "" {
+			if change.Field == "" && change.Consumer == "" && !change.Held {
+				o.made = append(o.made, change.Stream)
+			}
 			continue
 		}
 		reason := owedReason(change.Owing)
@@ -317,8 +322,8 @@ func (r *runRecord) note(ctx context.Context, name string) error {
 	return nil
 }
 
-// end writes the run's result, and with done that its word has nothing left to make.
-func (r *runRecord) end(ctx context.Context, o outcome, done bool) (bool, error) {
+// end writes the run's result, and what its word has made.
+func (r *runRecord) end(ctx context.Context, o outcome) (bool, error) {
 	object, err := r.maps.read(ctx)
 	if err != nil {
 		return false, err
@@ -327,10 +332,8 @@ func (r *runRecord) end(ctx context.Context, o outcome, done bool) (bool, error)
 		return false, nil
 	}
 	object.data = endData(object.data, o)
-	if done {
-		ended := r.created
-		ended.Done = true
-		object.data[createdKey] = compactJSON(ended)
+	if r.created.Word != "" {
+		object.data[createdKey] = compactJSON(r.created)
 	}
 	err = r.maps.write(ctx, object)
 	if !errors.Is(err, errConflict) {

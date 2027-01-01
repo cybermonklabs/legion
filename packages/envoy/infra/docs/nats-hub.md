@@ -674,8 +674,8 @@ keeps 1 unless you say otherwise.
 
 With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the stream of the sessions' mail, where `ENVOY_COPIED_BUCKET_REPAIR` says so, and its reader `catchup-old-mail`.
 A run does not look at the hub's [login level](#the-login-level).
-So raise the hub to level 8 first: from level 4 on no login but the stream's writers can write to it, and below level 8 the auth service refuses the Job the reader.
-Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
+So the hub has to stand at level 8 or higher before that run: from level 4 on no login but the stream's writers can write to it, and below level 8 the auth service refuses the Job the reader.
+Before the run, too, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
 An older one that answers refuses the Job, and the run fails with the refused call in its error.
 At level 8 or higher, no auth service that offers only lower levels can answer.
 With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
@@ -2211,10 +2211,11 @@ each of them again, empty, and notes that in [its record](../README.md#the-recor
 by its stream name, and a consumer by its durable name. Each value works once: a store that is lost
 later is reported missing again, though the variable still names it.
 
-`create:all` passes over the role service's stores on the native servers: `envoy_role_leases`,
-`envoy_role_outcomes`, `envoy_role_succession` and the four `ENVOY_ROLE_MAILBOXES_<n>`. They are given up
-together, and only their names make them. Run
-`envoy-role-service change-group --leases-lost --store-lost` first: it writes the time of the loss into
+The topology table has no row yet for the role service's stores on the native servers: `envoy_role_leases`,
+`envoy_role_outcomes`, `envoy_role_succession` and the four `ENVOY_ROLE_MAILBOXES_<n>`. So no run makes or
+checks them, and a value that names one exits 2. Once the table declares them, `create:all` passes over them,
+since they are given up together, and only their names make them. Run
+`envoy-role-service change-group --leases-lost --store-lost` first then: it writes the time of the loss into
 both stores of the group keys, and then prints the value to set.
 
 A hub whose stores may start empty, such as a test's, takes the plain value `create`: each run then makes

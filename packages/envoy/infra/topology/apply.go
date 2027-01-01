@@ -39,7 +39,7 @@ func (a applyRun) run(ctx context.Context) int {
 			}
 			record = started
 			if record.created.Word != "" && !record.created.Done {
-				lost = &lostRun{word: a.pod.word, stores: a.wait.stores, record: record}
+				lost = &lostRun{word: a.pod.word, stores: a.wait.stores, record: record, stood: record.created.Stood}
 				a.wait.options.Lost = lost.lost()
 			}
 		}
@@ -67,7 +67,10 @@ func (a applyRun) run(ctx context.Context) int {
 	}
 	if record != nil {
 		ended.lanes = a.logLanes()
-		wrote, err := record.end(context.WithoutCancel(ctx), ended, lost != nil && lost.done(ended))
+		if lost != nil {
+			record.created = lost.after(ended)
+		}
+		wrote, err := record.end(context.WithoutCancel(ctx), ended)
 		switch {
 		case err != nil:
 			stderrf(a.stderr, "%s: write the result %s to the record %s: %v\n", a.program, ended.result(), a.pod.report, err)

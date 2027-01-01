@@ -106,7 +106,7 @@ Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
 
 With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch makes no stream or bucket: it opens the existing redelivery bucket without creating it or raising its replicas.
-The topology Job (`envoy-infra topology apply`) makes that bucket from its table, and the hub's session listener makes the notification stream at its start.
+The topology Job (`envoy-infra topology apply`) makes that bucket from its table where `ENVOY_COPIED_BUCKET_REPAIR` tells it to, and the hub's session listener makes the notification stream at its start.
 A missing redelivery bucket does not end Dispatch's boot.
 It fails the sweep's open, and the next sweep tries again.
 The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.

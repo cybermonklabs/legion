@@ -230,12 +230,10 @@ type Store struct {
 	HeldSubjects []string
 	// Reserved is whether the topology Job's hold (ENVOY_TOPOLOGY_HOLD) covers the row,
 	// ENVOY_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends no update of its
-	// store or of its consumers, and makes only each declared consumer the store lacks. An apply makes
-	// a missing one only where the deployment says that a missing store is made again.
+	// store or of its consumers, and makes only each declared consumer the store lacks.
 	Reserved bool
-	// Copied is whether the row's bucket is one a listener copies (internal/bus.CopiedBuckets). A
-	// bucket made again empty loses each write a listener acknowledged, so an apply makes a missing
-	// one only where the deployment says so, as with Reserved.
+	// Copied is whether the row's bucket is one a listener copies (internal/bus.CopiedBuckets). One
+	// made again empty loses each write that a listener acknowledged.
 	Copied bool
 	// LowersWhenEmpty is whether the topology Job may give the store's stream a smaller byte limit while the
 	// stream holds no message. A store that is often empty in use, as one of role mail is, must not set it:

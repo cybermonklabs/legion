@@ -58,7 +58,8 @@ body: |-
     `notifications.envoy.notice.>` and `private.*.notifications.legion.wake` are declared for
     `ENVOY_NOTIFICATIONS`. A run adds one only where `ENVOY_TOPOLOGY_ADD_LANES` names it, and names each
     other one that the stream lacks as owed.
-  - No run looks at the hub's login level. Raise the hub to level 8 before a run makes `ENVOY_MAILBOXES`.
+  - No run looks at the hub's login level. The native servers have to stand at level 8 or higher before a
+    run makes `ENVOY_MAILBOXES`.
   - `--max-store-bytes` caps only a store that declares a byte limit. A store without one gets none.
   - `ENVOY_TOPOLOGY_REPORT` names a ConfigMap in which a run records its result, what it refused,
     what it left owed and, as `lanes`, which subjects under `notifications.envoy.` the log captured at its

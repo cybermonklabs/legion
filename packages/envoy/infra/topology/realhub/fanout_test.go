@@ -39,7 +39,7 @@ func TestFanoutReadersOnARealHub(t *testing.T) {
 	before := logConfig()
 	args := []string{"topology", "apply", "--set", "one", "--servers", strings.Join(h.urls, ","), "--seed-file", h.seeds["topology"], "--placement-wait", "30s"}
 	got := runCommand(t, bin.infra, args, cleanEnvironment(), nil)
-	got.wantBesideOwed(t, 0, slices.Concat(heldLines(), reservedConsumerLines(), madeLines())...)
+	got.wantBesideOwed(t, 0, slices.Concat(firstHeldLines(), reservedConsumerLines(), madeLines())...)
 
 	for slice := range 8 {
 		for _, reader := range []struct {

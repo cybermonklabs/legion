@@ -124,7 +124,7 @@ func TestGoogleTopologyApplyOnARealHub(t *testing.T) {
 		})
 	}
 	made := slices.Concat(reservedConsumerLines(), madeLines())
-	apply(writerToken).wantBesideOwed(t, 0, append(heldLines(), made...)...)
+	apply(writerToken).wantBesideOwed(t, 0, append(firstHeldLines(), made...)...)
 	h.settle(t)
 	require.Len(t, takeWrites(t), len(made), "watch must see the first apply's writes")
 	_, err = js.StreamInfo(handledStream)

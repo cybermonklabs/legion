@@ -922,8 +922,14 @@ func (h *hub) takesAMessage(t *testing.T) {
 	require.Contains(t, string(stored.Data), "event-first")
 }
 
-func heldLines() []string {
-	return []string{"held stream " + topology.Stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it as the hub holds it"}
+// firstHeldLines are the held lines of a hub's first apply, which finds ENVOY_NOTIFICATIONS and makes
+// ENVOY_MAILBOXES. heldLines are those of each later one.
+func firstHeldLines() []string { return []string{heldLine(topology.Stream)} }
+
+func heldLines() []string { return append(firstHeldLines(), heldLine(topology.MailboxStream)) }
+
+func heldLine(stream string) string {
+	return "held stream " + stream + ": the row is reserved, and the hold (ENVOY_TOPOLOGY_HOLD) leaves it as the hub holds it"
 }
 
 // makeReserved makes ENVOY_NOTIFICATIONS with its complete row but its keyed lanes and a stream

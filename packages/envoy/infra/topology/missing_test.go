@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	command "github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -93,7 +94,8 @@ func aWordGoesOnAfterAnInterruptedRun(t *testing.T, h *commandHub) {
 	require.Contains(t, stderr, topology.RoleClaimBucket+" is not made")
 	h.requireStream(t, interestsStream, true)
 	h.requireStream(t, rolesStream, false)
-	require.Equal(t, &createdStores{Word: word, Made: []string{topology.InterestBucket}}, readRecordOf(t, record).created)
+	require.Equal(t, &createdStores{Word: word, Made: []string{topology.InterestBucket}, Stood: []string{topology.InterestBucket}},
+		readRecordOf(t, record).created)
 
 	record.BeforeWrite = nil
 	code, _, stderr = h.applyUnder(t, word, record)
@@ -226,13 +228,15 @@ func TestTopologyApplyMakesWhatItMayOnOneHub(t *testing.T) {
 // A store comes back only by its name. A run without the word names each store that the hub lacks, also
 // before the first one is made, makes none of them and fails, and it still makes a reader that a standing
 // store lacks. The word makes each store that it names once: one that is lost after that is named again and
-// not made. The break it catches is a lost store that comes back empty with nobody told.
+// not made, also while the word still has a store to make, here one that found no room. The break it catches
+// is a lost store that comes back empty with nobody told.
 //
 //nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
 func TestALostStoreComesBackOnceByItsNameAlone(t *testing.T) {
 	h := startNamedHub(t, "envoy-native-test")
 	recordInput(t, "off")
 	record := &command.FakeRecord{}
+	servers := h.url
 	apply := func(repair string) (int, string, string) {
 		if repair == "" {
 			unsetenv(t, "ENVOY_COPIED_BUCKET_REPAIR")
@@ -240,7 +244,7 @@ func TestALostStoreComesBackOnceByItsNameAlone(t *testing.T) {
 			t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", repair)
 		}
 		var stdout, stderr bytes.Buffer
-		args := []string{"apply", "--set", "native", "--servers", h.url, "--seed-file", h.seedFile}
+		args := []string{"apply", "--set", "native", "--servers", servers, "--seed-file", h.seedFile}
 		code := command.CommandWithRecord(testwait.Context(t), args, &stdout, &stderr, record)
 		return code, stdout.String(), stderr.String()
 	}
@@ -277,6 +281,31 @@ func TestALostStoreComesBackOnceByItsNameAlone(t *testing.T) {
 	require.Equal(t, 1, code, "a word that is done made a store that was lost after it")
 	require.Contains(t, stderr, "stream "+nativeRecords+" is missing")
 	h.requireStream(t, nativeRecords, false)
+
+	const liveness, noRoom = "KV_" + topology.FanoutLivenessBucket, "test.no-room"
+	const both = word + "," + topology.FanoutLivenessBucket
+	h.delete(t, liveness)
+	testnats.RespondOn(t, h.adminConn, noRoom, `{"error":{"code":500,"err_code":10047,"description":"insufficient storage resources available"}}`)
+	relay := testnats.StartUnansweredRelayOn(t, h.url, "$JS.API.STREAM.CREATE."+liveness)
+	relay.Misdirect(0, 1, noRoom)
+	servers = relay.URL()
+	code, _, stderr = apply(both)
+	require.Equal(t, 1, code, stderr)
+	h.requireStream(t, nativeRecords, true)
+	h.requireStream(t, liveness, false)
+	created := readRecordOf(t, record).created
+	require.ElementsMatch(t, []string{topology.SessionRecordsBucket, topology.FanoutLivenessBucket}, created.Made)
+	require.Equal(t, []string{topology.SessionRecordsBucket}, created.Stood)
+	require.False(t, created.Done)
+
+	h.delete(t, nativeRecords)
+	servers = h.url
+	code, _, stderr = apply(both)
+	require.Equal(t, 1, code, "a word with a store left to make made again the one that it had made")
+	require.Contains(t, stderr, "stream "+nativeRecords+" is missing")
+	h.requireStream(t, nativeRecords, false)
+	h.requireStream(t, liveness, true)
+	require.True(t, readRecordOf(t, record).created.Done)
 }
 
 // A word that names nothing of the table, or a store of the other set of servers, exits 2, and one whose

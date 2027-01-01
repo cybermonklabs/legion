@@ -83,9 +83,10 @@ type readRecord struct {
 }
 
 type createdStores struct {
-	Word string   `json:"word"`
-	Made []string `json:"made"`
-	Done bool     `json:"done"`
+	Word  string   `json:"word"`
+	Made  []string `json:"made"`
+	Stood []string `json:"stood"`
+	Done  bool     `json:"done"`
 }
 
 func stringFields(raw json.RawMessage) (map[string]string, error) {

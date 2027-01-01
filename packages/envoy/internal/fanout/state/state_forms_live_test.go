@@ -65,7 +65,7 @@ no_auth_user: store
 `, strings.Join(exports, ", "), strings.Repeat("F", topology.ImportingAccountNameMaxBytes), strings.Join(imports, ", ")))
 	store = testnats.Connect(t, cluster.URL())
 	t.Cleanup(store.Close)
-	if _, err := provision.Apply(testnats.Context(t), store, []topology.Store{declared}); err != nil {
+	if _, err := provision.Apply(testnats.Context(t), store, []topology.Store{declared}, provision.Options{MakeMissing: true}); err != nil {
 		t.Fatal(err)
 	}
 	fanout = testnats.Connect(t, cluster.URL(), nats.UserInfo("fanout", "fanout"))

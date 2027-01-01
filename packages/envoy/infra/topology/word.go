@@ -85,7 +85,10 @@ type created struct {
 	Word string `json:"word"`
 	// Made is each name before its create was sent, so that no store is made unnoted.
 	Made []string `json:"made"`
-	Done bool     `json:"done,omitempty"`
+	// Stood is each store of Made that the hub held when a run ended. One that is lost after that is named as
+	// missing, also while the word still has another store to make.
+	Stood []string `json:"stood,omitempty"`
+	Done  bool     `json:"done,omitempty"`
 }
 
 func createdBy(data map[string]string, word createWord) (created, error) {
@@ -107,6 +110,8 @@ type lostRun struct {
 	word   createWord
 	stores []topology.Store
 	record *runRecord
+	// stood is the record's Stood as the run found it.
+	stood []string
 }
 
 func (l *lostRun) lost() *reconcile.Lost {
@@ -119,6 +124,9 @@ func (l *lostRun) name(stream string) string {
 }
 
 func (l *lostRun) covers(stream, consumer string) bool {
+	if slices.Contains(l.stood, l.name(stream)) {
+		return false
+	}
 	return l.word.all && !ofRoleGroup(stream) || slices.Contains(l.word.names, l.name(stream)) || consumer != "" && slices.Contains(l.word.names, consumer)
 }
 
@@ -134,6 +142,24 @@ func (l *lostRun) making(ctx context.Context, stream, consumer string) error {
 		return fmt.Errorf("%s is not made, since the record could not name it first: %w", name, err)
 	}
 	return nil
+}
+
+// after is what the record holds of the word once the run has ended so. A run that failed answers only for the
+// stores that it made itself.
+func (l *lostRun) after(ended outcome) created {
+	word := l.record.created
+	if word.Done = l.done(ended); word.Done {
+		word.Stood = nil
+		return word
+	}
+	for _, store := range l.stores {
+		name := storeName(store)
+		stands := !slices.Contains(ended.unmade, store.Name()) && (len(ended.failure) == 0 || slices.Contains(ended.made, store.Name()))
+		if stands && slices.Contains(word.Made, name) && !slices.Contains(word.Stood, name) {
+			word.Stood = append(word.Stood, name)
+		}
+	}
+	return word
 }
 
 // done reports whether nothing that the word covers is missing after a run that ended so, except what
