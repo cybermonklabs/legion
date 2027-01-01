@@ -45,7 +45,7 @@ import {
   conversationsQuery,
   type DayGroup,
   dayGroup,
-  LEVEL_WORDS,
+  levelWords,
   STATE_WORDS,
 } from "./conversations";
 import {
@@ -108,7 +108,7 @@ function ConversationRow({
             <span className={`shrink-0 text-xs ${textMutedOnSurface}`}>{place}</span>
           )}
           <span className={`shrink-0 text-xs ${textMutedOnSurface}`}>
-            {LEVEL_WORDS[conversation.level] ?? conversation.level}
+            {levelWords(conversation.level)}
           </span>
           <span className={`shrink-0 text-xs ${textMutedOnSurface}`}>
             <Timestamp at={conversation.at} />
