@@ -19,6 +19,7 @@ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageRowAct } from "../../theme/classes";
 import {
   pageInkText,
+  pageLineBorder,
   pageMutedText,
   pageQuietText,
   pressClearance,
@@ -96,7 +97,12 @@ export function FocusedNodeFacts({
   if (handlesOn !== undefined && handlesOn !== node.id) setHandlesOn(undefined);
   const handlesOpen = handlesOn === node.id;
   return (
-    <section data-focused-node={node.id} data-testid="focused-node-facts" ref={section}>
+    <section
+      className={`border-b pb-2 ${pageLineBorder}`}
+      data-focused-node={node.id}
+      data-testid="focused-node-facts"
+      ref={section}
+    >
       <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
         {PROPERTY_LABELS.focused_node}
       </h2>
