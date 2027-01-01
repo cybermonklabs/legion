@@ -16,7 +16,12 @@ import (
 )
 
 const (
-	editNearTexts    = 0.05
+	editNear         = 0.05
+	editReach        = 0.15
+	editSmallSize    = 0.4
+	editHourlyFloor  = 12.0
+	editHourlySlack  = 0.01
+	editWorstKept    = 10
 	editStep         = 0.6180339887498949
 	editNoStandIn    = "production's edited documents name no later version of such a document"
 	editGroupSpec    = 0
@@ -31,6 +36,9 @@ type editCandidate struct {
 	project bool
 	recent  bool
 	texts   int64
+	length  int64
+	rank    int
+	crowd   int
 }
 
 type editPlace struct{ id, owner, pick string }
@@ -38,17 +46,47 @@ type editPlace struct{ id, owner, pick string }
 type editStandIn struct {
 	editCandidate
 	versions float64
+	hourly   float64
+	bound    float64
 	places   []editPlace
 }
 
-func (s *editStandIn) group() int {
+func (s *editStandIn) group() int { return editGroupOf(s.spec, s.project) }
+
+func (u editUnit) group() int { return editGroupOf(u.spec, u.project) }
+
+func editGroupOf(spec, project bool) int {
 	switch {
-	case s.spec:
+	case spec:
 		return editGroupSpec
-	case s.project:
+	case project:
 		return editGroupProject
 	}
 	return editGroupIssue
+}
+
+func (u editUnit) bound() float64 { return max(u.versions, editHourlyFloor) }
+
+func fullestReplica(held []bool) int {
+	if !slices.Contains(held, true) {
+		return 0
+	}
+	draws := make([]int, len(held))
+	for at := range held {
+		for !held[at%len(held)] {
+			at++
+		}
+		draws[at%len(held)]++
+	}
+	return slices.Max(draws)
+}
+
+func (s *editStandIn) fullestPlace() int {
+	held := make([]bool, len(s.places))
+	for k, place := range s.places {
+		held[k] = place.id != ""
+	}
+	return fullestReplica(held)
 }
 
 func (s *editStandIn) source(hole string) string {
@@ -78,66 +116,195 @@ func (c editCell) String() string {
 	return fmt.Sprintf("%s with %s texts", kind, editClasses[c.class].name)
 }
 
-func chooseStandIns(units []editUnit, held []editCandidate, editable func(editCandidate) (bool, error)) ([]*editStandIn, map[editCell]float64, error) {
-	type candidate struct {
-		*editStandIn
-		checked, out bool
-	}
-	cells := map[editCell][]*candidate{}
-	for _, c := range held {
-		cell := editCell{c.spec, editClassOf(c.texts)}
-		cells[cell] = append(cells[cell], &candidate{editStandIn: &editStandIn{editCandidate: c}})
-	}
-	nearest := func(u editUnit, among []*candidate) *candidate {
-		near := func(c *candidate) int64 { return max(c.texts-u.texts, u.texts-c.texts) }
-		limit := int64(math.MaxInt64)
-		for _, c := range among {
-			if !c.out {
-				limit = min(limit, near(c))
-			}
-		}
-		limit = max(limit, int64(editNearTexts*float64(u.texts)))
-		var best *candidate
-		for _, c := range among {
-			if c.out || near(c) > limit {
-				continue
-			}
-			if best == nil || cmp.Or(-compareBool(c.project == u.project, best.project == u.project), cmp.Compare(c.versions, best.versions),
-				-compareBool(c.recent, best.recent), cmp.Compare(near(c), near(best))) < 0 {
-				best = c
-			}
-		}
-		return best
-	}
-	units = slices.Clone(units)
-	slices.SortStableFunc(units, func(a, b editUnit) int {
-		return cmp.Or(cmp.Compare(b.texts, a.texts), cmp.Compare(b.versions, a.versions))
-	})
-	missing := map[editCell]float64{}
-	var chosen []*editStandIn
+type editPair struct {
+	unit     editUnit
+	standIn  *editStandIn
+	versions float64
+}
+
+type editChoice struct {
+	standIns []*editStandIn
+	pairs    []editPair
+	missing  map[editCell]float64
+}
+
+type editScale struct {
+	lengths bool
+	means   [2]editReads
+}
+
+func editScaleOf(units []editUnit) editScale {
+	var weights [2][]editWeight
 	for _, u := range units {
-		cell := editCell{u.spec, editClassOf(u.texts)}
-		best := nearest(u, cells[cell])
-		for best != nil && !best.checked {
-			ok, err := editable(best.editCandidate)
-			if err != nil {
-				return nil, nil, err
-			}
-			if best.checked, best.out = true, !ok; !ok {
-				best = nearest(u, cells[cell])
-			}
-		}
-		if best == nil {
-			missing[cell] += u.versions
+		weights[kindIndex(u.spec)] = append(weights[kindIndex(u.spec)], u.editWeight)
+	}
+	scale := editScale{means: [2]editReads{editReadsOf(weights[0]), editReadsOf(weights[1])}}
+	scale.lengths = scale.means[0].MeanLength+scale.means[1].MeanLength > 0
+	return scale
+}
+
+func (scale editScale) size(spec bool, texts, length int64) (ofTexts, ofLength float64) {
+	means := scale.means[kindIndex(spec)]
+	ofTexts = math.Abs(float64(texts)) / max(means.MeanTexts, 1)
+	if scale.lengths {
+		ofLength = math.Abs(float64(length)) / max(means.MeanLength, 1)
+	}
+	return ofTexts, ofLength
+}
+
+func (scale editScale) away(u editUnit, c *editStandIn) float64 {
+	ofTexts, ofLength := scale.size(u.spec, c.texts-u.texts, c.length-u.length)
+	return ofTexts + ofLength
+}
+
+func (scale editScale) first(u editUnit, c *editStandIn) float64 {
+	if !u.heavy || !scale.lengths {
+		return scale.away(u, c)
+	}
+	_, ofLength := scale.size(u.spec, 0, c.length-u.length)
+	return ofLength
+}
+
+func (scale editScale) nearest(u editUnit, among []*editOption, taken []*editOption, hourly, reach float64) *editOption {
+	var open, fit []*editOption
+	for _, c := range among {
+		if c.out || slices.Contains(taken, c) {
 			continue
 		}
-		if best.versions == 0 {
-			chosen = append(chosen, best.editStandIn)
+		open = append(open, c)
+		if c.hourly+hourly*float64(max(1, c.crowd)) <= max(c.bound, u.bound())*(1+editHourlySlack) {
+			fit = append(fit, c)
 		}
-		best.versions += u.versions
 	}
-	slices.SortStableFunc(chosen, func(a, b *editStandIn) int { return cmp.Or(cmp.Compare(a.texts, b.texts), strings.Compare(a.id, b.id)) })
-	return chosen, missing, nil
+	if len(fit) > 0 {
+		open = fit
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	least := math.Inf(1)
+	for _, c := range open {
+		least = min(least, scale.first(u, c.editStandIn))
+	}
+	ofTexts, ofLength := scale.size(u.spec, u.texts, u.length)
+	size := ofTexts + ofLength
+	if scale.lengths {
+		size = max(size, editSmallSize)
+	}
+	near, far := max(least, editNear*size), max(least, reach*size)
+	asLong := func(c *editOption) bool {
+		return !scale.lengths || (c.length > editLongLength) == (u.length > editLongLength)
+	}
+	textsOff := func(c *editOption) int64 {
+		if !u.heavy || !scale.lengths {
+			return 0
+		}
+		return max(c.texts-u.texts, u.texts-c.texts)
+	}
+	order := func(a, b *editOption) int {
+		awayA, awayB := scale.first(u, a.editStandIn), scale.first(u, b.editStandIn)
+		return cmp.Or(
+			-compareBool(asLong(a), asLong(b)),
+			-compareBool(a.project == u.project, b.project == u.project),
+			-compareBool(a.rank == u.rank, b.rank == u.rank),
+			-compareBool(awayA <= near, awayB <= near),
+			cmp.Compare(textsOff(a), textsOff(b)),
+			cmp.Compare(a.versions, b.versions),
+			-compareBool(a.recent, b.recent),
+			cmp.Compare(awayA, awayB))
+	}
+	open = slices.DeleteFunc(open, func(c *editOption) bool { return scale.first(u, c.editStandIn) > far })
+	return slices.MinFunc(open, order)
+}
+
+type editOption struct {
+	*editStandIn
+	checked, out bool
+}
+
+func chooseStandIns(units []editUnit, held []editCandidate, paces editGroups, reach float64, editable func(editCandidate) (bool, error)) (editChoice, error) {
+	cells := map[editCell][]*editOption{}
+	for _, c := range held {
+		cell := editCell{c.spec, editClassOf(c.texts)}
+		cells[cell] = append(cells[cell], &editOption{editStandIn: &editStandIn{editCandidate: c}})
+	}
+	scale := editScaleOf(units)
+	units = slices.Clone(units)
+	slices.SortStableFunc(units, func(a, b editUnit) int {
+		return cmp.Or(cmp.Compare(b.versions*float64(b.length), a.versions*float64(a.length)), cmp.Compare(b.texts, a.texts), cmp.Compare(b.versions, a.versions))
+	})
+	out := editChoice{missing: map[editCell]float64{}}
+	for _, u := range units {
+		cell := editCell{u.spec, editClassOf(u.texts)}
+		hourly := paces[u.group()] * u.versions
+		parts := max(1, int(math.Ceil(hourly/u.bound()-editHourlySlack)))
+		var taken []*editOption
+		for len(taken) < parts {
+			c := scale.nearest(u, cells[cell], taken, hourly/float64(parts), reach)
+			if c == nil {
+				break
+			}
+			if !c.checked {
+				ok, err := editable(c.editCandidate)
+				if err != nil {
+					return editChoice{}, err
+				}
+				if c.checked, c.out = true, !ok; !ok {
+					continue
+				}
+			}
+			taken = append(taken, c)
+		}
+		if len(taken) == 0 {
+			out.missing[cell] += u.versions
+			continue
+		}
+		share := 1 / float64(len(taken))
+		for _, c := range taken {
+			if c.versions == 0 {
+				out.standIns = append(out.standIns, c.editStandIn)
+			}
+			c.versions += share * u.versions
+			c.hourly += share * hourly * float64(max(1, c.crowd))
+			c.bound = max(c.bound, u.bound())
+			out.pairs = append(out.pairs, editPair{unit: u, standIn: c.editStandIn, versions: share * u.versions})
+		}
+	}
+	slices.SortStableFunc(out.standIns, func(a, b *editStandIn) int {
+		return cmp.Or(cmp.Compare(a.texts, b.texts), strings.Compare(a.id, b.id))
+	})
+	return out, nil
+}
+
+func settleStandIns(units []editUnit, held []editCandidate, paces editGroups, editable func(editCandidate) (bool, error), accept func(editChoice) error) error {
+	known := map[string]bool{}
+	once := func(c editCandidate) (bool, error) {
+		ok, held := known[c.id]
+		if held {
+			return ok, nil
+		}
+		ok, err := editable(c)
+		known[c.id] = ok
+		return ok, err
+	}
+	reaches := []float64{editNear}
+	if editScaleOf(units).lengths {
+		reaches = []float64{editReach, editNear}
+	}
+	var refused error
+	for _, reach := range reaches {
+		choice, err := chooseStandIns(units, held, paces, reach, once)
+		if err != nil {
+			return err
+		}
+		if len(choice.missing) > 0 {
+			return missingStandIns(units, choice.missing)
+		}
+		if refused = accept(choice); refused == nil {
+			return nil
+		}
+	}
+	return refused
 }
 
 type editSequence struct {
@@ -200,7 +367,11 @@ func (d *mixDrawer) standIn(pool *mixTargetPool) *editStandIn {
 type mixEditPlan struct {
 	input    *editDocumentsInput
 	standIns []*editStandIn
+	pairs    []editPair
+	units    []editUnit
+	held     []editHeld
 	planned  editReadsByKind
+	most     editMostVersions
 }
 
 func (plan *mixEditPlan) moves() [][]string {
@@ -244,18 +415,43 @@ func (s *mixSetup) acceptedPerHour(mount string) float64 {
 	return sum
 }
 
-func (kinds mixKindDraw) sentShare(name string) float64 {
+func (kinds mixKindDraw) shareOnceSent(name string) float64 {
 	var of, total int64
 	for _, kind := range kinds {
-		if kind.notSent != "" {
-			continue
-		}
-		total += kind.day
-		if kind.name == name {
-			of += kind.day
+		switch {
+		case kind.name == name && kind.write != nil:
+			of, total = of+kind.day, total+kind.day
+		case kind.notSent == "":
+			total += kind.day
 		}
 	}
 	return float64(of) / float64(max(total, 1))
+}
+
+type editGroups [editGroupProject + 1]float64
+
+type editRates struct {
+	shares []float64
+	hourly editGroups
+	pace   editGroups
+}
+
+func (s *mixSetup) editRates(p *mixPools, edits float64, wanted editGroups) editRates {
+	uploads := make([]float64, len(wanted))
+	for g, mount := range map[int]string{editGroupIssue: mixIssueUploadRoute, editGroupProject: mixProjectUploadRoute} {
+		if wanted[g] > 0 {
+			uploads[g] = s.acceptedPerSecond(mount) * p.weights.of(mount).shareOnceSent(mixKindNewVersion)
+		}
+	}
+	out := editRates{shares: editShares(wanted[:], uploads, edits, s.opt.editDocuments.File.reads().Later.specShare())}
+	for g, versions := range wanted {
+		if versions > 0 {
+			perVersion := time.Hour.Seconds() * (edits*out.shares[g] + uploads[g]) / versions
+			out.hourly[g] = perVersion / s.opt.multiple()
+			out.pace[g] = perVersion * float64(max(1, s.opt.phaseCopies)) / float64(max(1, s.copy.Multiple))
+		}
+	}
+	return out
 }
 
 func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
@@ -264,37 +460,53 @@ func loadMixEditPlan(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSet
 	if in == nil || edits == 0 {
 		return nil
 	}
-	held, err := readEditCandidates(ctx, conn, p, s)
-	if err != nil {
-		return fmt.Errorf("the documents that the load may edit: %w", err)
+	if !in.File.lengths() && !s.seeded() {
+		return fmt.Errorf("-%s: %s holds no length of production's documents, so only a run on a seed may take it: make the file again with this loadgen's query", editDocumentsFlag, in.Name)
 	}
 	form, err := versions.ReadForm(ctx, conn)
 	if err != nil {
 		return err
 	}
+	_, from, to := s.uploadWindow()
+	held, err := readEditCandidates(ctx, conn, form, editCopy{multiple: s.copy.Multiple, closing: p.closes.ids(), standing: s.editsStanding(), from: from, to: to, lengths: in.File.lengths()})
+	if err != nil {
+		return fmt.Errorf("the documents that the load may edit: %w", err)
+	}
 	units := in.File.later()
-	chosen, missing, err := chooseStandIns(units, held, func(c editCandidate) (bool, error) {
+	var wanted editGroups
+	for _, u := range units {
+		wanted[u.group()] += u.versions
+	}
+	return settleStandIns(units, held, s.editRates(p, edits, wanted).pace, editableIn(ctx, conn, form), func(choice editChoice) error {
+		if err := readEditPlaces(ctx, conn, p, s, choice.standIns); err != nil {
+			return fmt.Errorf("the replicas of the documents to edit: %w", err)
+		}
+		plan := &mixEditPlan{input: in, standIns: choice.standIns, pairs: choice.pairs, units: units, held: editHeldOf(held)}
+		if err := plan.schedule(p, s, edits); err != nil {
+			return err
+		}
+		p.edits = plan
+		return nil
+	})
+}
+
+func (s *mixSetup) editsStanding() *time.Time {
+	recovery := s.copy.Clone.RecoveryPoint
+	if recovery.IsZero() {
+		return nil
+	}
+	at := recovery.Add(time.Duration(s.copy.TimeShiftSeconds * float64(time.Second)))
+	return &at
+}
+
+func editableIn(ctx context.Context, conn *pgx.Conn, form versions.Form) func(editCandidate) (bool, error) {
+	return func(c editCandidate) (bool, error) {
 		vs, err := readEditVersions(ctx, conn, form, c.id, mixNewestVersions)
 		if err != nil {
 			return false, fmt.Errorf("the versions of %s: %w", c.id, err)
 		}
 		return changes(vs), nil
-	})
-	if err != nil {
-		return err
 	}
-	if len(missing) > 0 {
-		return missingStandIns(units, missing)
-	}
-	if err := readEditPlaces(ctx, conn, p, s, chosen); err != nil {
-		return fmt.Errorf("the replicas of the documents to edit: %w", err)
-	}
-	plan := &mixEditPlan{input: in, standIns: chosen}
-	if err := plan.schedule(p, s, edits); err != nil {
-		return err
-	}
-	p.edits = plan
-	return nil
 }
 
 func changes(newestFirst []mixEditVersion) bool {
@@ -323,29 +535,51 @@ func missingStandIns(units []editUnit, missing map[editCell]float64) error {
 	return fmt.Errorf("-%s: the copy holds no document that the load can edit of these classes: %s", editDocumentsFlag, strings.Join(lacks, "; "))
 }
 
-func readEditCandidates(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) ([]editCandidate, error) {
+type editCopy struct {
+	multiple int
+	closing  []string
+	standing *time.Time
+	from, to time.Time
+	lengths  bool
+}
+
+func readEditCandidates(ctx context.Context, conn *pgx.Conn, form versions.Form, in editCopy) ([]editCandidate, error) {
 	twin := ""
-	if s.copy.Multiple > 1 {
+	if in.multiple > 1 {
 		twin = ` and exists (select 1 from public.artifacts twin where twin.id = md5(a.id::text || ':1')::uuid)`
 	}
-	_, from, to := s.uploadWindow()
-	var standing *time.Time
-	if recovery := s.copy.Clone.RecoveryPoint; !recovery.IsZero() {
-		at := recovery.Add(time.Duration(s.copy.TimeShiftSeconds * float64(time.Second)))
-		standing = &at
-	}
+	within := mixWithin("v.created_at", in.from, in.to)
 	rows, err := conn.Query(ctx, `with editable as materialized (
-			select a.id, coalesce(a.issue_key, a.project_key) as owner, a.is_primary as spec, a.issue_key is null as project, `+mixLaterVersions(" and "+mixWithin("v.created_at", from, to))+` as recent
-			from public.artifacts a where `+mixEditable("")+` and `+mixUnmarkedArtifactName+` and a.id::text <> all($1::text[])`+twin+`)
-		select d.id::text, d.owner, d.spec, d.project, d.recent, s.texts from editable d
+			select a.id, coalesce(a.issue_key, a.project_key) as owner, a.is_primary as spec, a.issue_key is null as project, `+mixLaterVersions(" and "+within)+` as recent
+			from public.artifacts a where `+mixEditable("")+` and `+mixUnmarkedArtifactName+` and a.id::text <> all($1::text[])`+twin+`
+		), written as materialized (
+			select i.project_key as key, sum(`+form.DocumentSizeOf("v")+`) as size from public.artifact_versions v
+			join public.artifacts a on a.id = v.artifact_id join public.issues i on i.key = a.issue_key
+			where $3::boolean and a.kind = 'doc' and a.session_id is null and `+within+` and `+form.IsDocument("v")+` group by 1
+		), ranked as (select key, least(row_number() over (order by size desc, key), $4::int) as rank from written)
+		select d.id::text, d.owner, d.spec, d.project, d.recent, s.texts, case when $3::boolean then coalesce((
+				select length(`+form.TextOf("v")+`) from public.artifact_versions v
+				where v.artifact_id = d.id and v.created_at < coalesce($2::timestamptz, 'infinity') and `+form.IsDocument("v")+` order by v.number desc limit 1), 0) else 0 end,
+			case when d.project or not $3::boolean then 0 else coalesce(r.rank, $4::int) end
+		from editable d
+		left join public.issues i on i.key = d.owner and not d.project left join ranked r on r.key = i.project_key
 		cross join lateral (select count(*) as texts from (`+editScopeTexts+`) q where q.created_at < coalesce($2::timestamptz, 'infinity')) s
-		order by md5(d.id::text)`, p.closes.ids(), standing)
+		order by md5(d.id::text)`, in.closing, in.standing, in.lengths, editOtherProjects)
 	if err != nil {
 		return nil, err
 	}
+	closing := map[string]bool{}
+	for _, id := range in.closing {
+		closing[id] = true
+	}
 	var out []editCandidate
 	var c editCandidate
-	_, err = pgx.ForEachRow(rows, []any{&c.id, &c.owner, &c.spec, &c.project, &c.recent, &c.texts}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&c.id, &c.owner, &c.spec, &c.project, &c.recent, &c.texts, &c.length, &c.rank}, func() error {
+		held := make([]bool, max(1, in.multiple))
+		for k := range held {
+			held[k] = !closing[copyReplicaID(c.id, k)]
+		}
+		c.crowd = fullestReplica(held)
 		out = append(out, c)
 		return nil
 	})
@@ -391,7 +625,7 @@ func readEditPlaces(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetu
 func (plan *mixEditPlan) schedule(p *mixPools, s *mixSetup, edits float64) error {
 	groups := make([]*editSequence, editGroupProject+1)
 	members := make([][]*editStandIn, len(groups))
-	wanted := make([]float64, len(groups))
+	var wanted editGroups
 	for _, stand := range plan.standIns {
 		members[stand.group()] = append(members[stand.group()], stand)
 		wanted[stand.group()] += stand.versions
@@ -399,10 +633,8 @@ func (plan *mixEditPlan) schedule(p *mixPools, s *mixSetup, edits float64) error
 	for g := range groups {
 		groups[g] = newEditSequence(members[g])
 	}
-	uploads := make([]float64, len(groups))
 	for g, mount := range map[int]string{editGroupIssue: mixIssueUploadRoute, editGroupProject: mixProjectUploadRoute} {
-		kinds := p.weights.of(mount)
-		for _, kind := range kinds {
+		for _, kind := range p.weights.of(mount) {
 			if kind.name != mixKindNewVersion || kind.write == nil {
 				continue
 			}
@@ -412,22 +644,66 @@ func (plan *mixEditPlan) schedule(p *mixPools, s *mixSetup, edits float64) error
 				kind.pool.order = newEditOrder([]*editSequence{newEditSequence(members[g])}, []float64{1})
 			}
 		}
-		uploads[g] = s.acceptedPerSecond(mount) * kinds.sentShare(mixKindNewVersion)
 	}
-	production := plan.input.File.reads().Later
-	shares := editShares(wanted, uploads, edits, production.specShare())
+	rates := s.editRates(p, edits, wanted)
 	pool := editTargets(plan.standIns, mixTargetSpecs[mixDocumentEditRoute].hole)
-	pool.order = newEditOrder(groups, shares)
+	pool.order = newEditOrder(groups, rates.shares)
 	p.targets[mixDocumentEditRoute] = pool
-	hourly := time.Hour.Seconds() / s.opt.multiple()
-	var planned [2][]editWeight
 	for _, stand := range plan.standIns {
-		g := stand.group()
+		stand.hourly = rates.pace[stand.group()] * stand.versions * float64(stand.fullestPlace())
+	}
+	plan.weigh(rates.hourly)
+	return plan.refusal(s.seeded())
+}
+
+type editMostVersions struct {
+	Planned float64 `json:"planned"`
+	Real    float64 `json:"real"`
+	Least   float64 `json:"allowed_at_least"`
+	Over    int     `json:"documents_over,omitempty"`
+}
+
+func (plan *mixEditPlan) weigh(hourly editGroups) {
+	var planned [2][]editWeight
+	plan.most = editMostVersions{Least: editHourlyFloor}
+	for _, stand := range plan.standIns {
 		kind := kindIndex(stand.spec)
-		planned[kind] = append(planned[kind], editWeight{versions: hourly * (edits*shares[g] + uploads[g]) * stand.versions / wanted[g], texts: stand.texts})
+		planned[kind] = append(planned[kind], editWeight{versions: hourly[stand.group()] * stand.versions, texts: stand.texts, length: stand.length, rank: stand.rank})
+		plan.most.Planned = max(plan.most.Planned, stand.hourly)
+		if stand.hourly > stand.bound*(1+editHourlySlack) {
+			plan.most.Over++
+		}
+	}
+	for _, u := range plan.units {
+		plan.most.Real = max(plan.most.Real, u.versions)
 	}
 	plan.planned = readsByKind(planned, editReadsOf(planned[0]).Versions)
-	return errors.Join(offMean("specs", plan.planned.Specs, production.Specs), offMean("all edited documents", plan.planned.All, production.All))
+}
+
+func (plan *mixEditPlan) refusal(seeded bool) error {
+	production := plan.input.File.reads().Later
+	refused := errors.Join(offMean("specs", plan.planned.Specs, production.Specs), offMean("all edited documents", plan.planned.All, production.All))
+	if plan.input.File.lengths() {
+		refused = errors.Join(refused, offLength("specs", plan.planned.Specs, production.Specs), offLength("all edited documents", plan.planned.All, production.All), offLong(plan.planned.All, production.All))
+	}
+	if plan.most.Over > 0 && !seeded {
+		refused = errors.Join(refused, fmt.Errorf("-%s: %d documents of the copy would get more later versions an hour than their real documents had, and more than %.0f; the most for one is %.0f, against production's %.0f",
+			editDocumentsFlag, plan.most.Over, editHourlyFloor, plan.most.Planned, plan.most.Real))
+	}
+	return refused
+}
+
+func (plan *mixEditPlan) worst() []editMatch {
+	scale := editScaleOf(plan.units)
+	away := func(pair editPair) float64 { return pair.versions * scale.away(pair.unit, pair.standIn) }
+	pairs := slices.Clone(plan.pairs)
+	slices.SortStableFunc(pairs, func(a, b editPair) int { return cmp.Compare(away(b), away(a)) })
+	var out []editMatch
+	for _, pair := range pairs[:min(len(pairs), editWorstKept)] {
+		out = append(out, editMatch{Versions: pair.versions, Spec: pair.unit.spec, Heavy: pair.unit.heavy, Texts: pair.unit.texts, TextsOff: pair.standIn.texts - pair.unit.texts,
+			Length: pair.unit.length, LengthOff: pair.standIn.length - pair.unit.length})
+	}
+	return out
 }
 
 func (r editReadsByKind) specShare() float64 {
@@ -467,6 +743,30 @@ func offMean(of string, planned, production editReads) error {
 	}
 	return fmt.Errorf("-%s: the load would make the server read %.1f texts after a new version of %s, %+.0f%% from production's %.1f; the limit is %.0f%%",
 		editDocumentsFlag, planned.MeanTexts, of, 100*off, production.MeanTexts, 100*editMeanLimit)
+}
+
+func offLength(of string, planned, production editReads) error {
+	off := editLengthOff(planned, production)
+	if math.Abs(off) <= editMeanLimit {
+		return nil
+	}
+	return fmt.Errorf("-%s: a new version that the load writes to %s would have %.0f characters on average, %+.0f%% from production's %.0f; the limit is %.0f%%",
+		editDocumentsFlag, of, planned.MeanLength, 100*off, production.MeanLength, 100*editMeanLimit)
+}
+
+func offLong(planned, production editReads) error {
+	if math.Abs(100*(planned.Long-production.Long)) <= editSharePoints {
+		return nil
+	}
+	return fmt.Errorf("-%s: %.1f%% of the new versions that the load writes would have more than %d characters, and %.1f%% of production's have; the limit is %.0f percentage points",
+		editDocumentsFlag, 100*planned.Long, editLongLength, 100*production.Long, editSharePoints)
+}
+
+func editLengthOff(of, production editReads) float64 {
+	if production.Versions == 0 || of.MeanLength == production.MeanLength {
+		return 0
+	}
+	return of.MeanLength/max(production.MeanLength, 1) - 1
 }
 
 func editMeanOff(of, production editReads) float64 {
