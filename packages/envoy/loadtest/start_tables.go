@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +40,23 @@ type startTables struct {
 	At             time.Time           `json:"at"`
 	Unwritten      unwrittenRows       `json:"search_items_unwritten"`
 	WorkerStart    *unwrittenRows      `json:"worker_start,omitempty"`
+	DecisionsStep  *decisionsStep      `json:"decisions_step,omitempty"`
 	ScopeQuestions *scopeQuestionsRows `json:"document_scope_questions,omitempty"`
+}
+
+type decisionsStep struct {
+	LimitS  float64               `json:"limit_s"`
+	Servers []decisionsStepServer `json:"servers"`
+}
+
+type decisionsStepServer struct {
+	Pod         string     `json:"pod"`
+	Deployment  string     `json:"deployment"`
+	StartedAt   *time.Time `json:"started_at"`
+	RunsStep    bool       `json:"runs_step"`
+	FinishedAt  *time.Time `json:"finished_at"`
+	SinceStartS *float64   `json:"since_start_s,omitempty"`
+	FailedTicks int        `json:"failed_ticks"`
 }
 
 type unwrittenRows struct {
@@ -208,7 +225,7 @@ func readScopeQuestions(ctx context.Context, conn *pgx.Conn) scopeQuestionsRows 
 func runStartTables(args []string) error { return startTablesCommand(args, clock.Real()) }
 
 func startTablesCommand(args []string, clk clock.Clock) error {
-	fs := newCommandFlagSet("start-tables", "-dsn-file <file> -out <file> (-before-worker | -limit <duration> | -no-wait <why>) [-read-before-worker <file>] [-worker-started-at <time>] [-worker-start <file>] [-scope-questions]",
+	fs := newCommandFlagSet("start-tables", "-dsn-file <file> -out <file> (-before-worker | -limit <duration> | -no-wait <why>) [-read-before-worker <file>] [-worker-started-at <time>] [-worker-start <file>] [-decisions-step <file>] [-scope-questions]",
 		fmt.Sprintf("Waits until %s, the rows that the keyword indexes owe, holds at most %d, and ends with a\n"+
 			"failure once -limit has passed. Writes what it read as JSON ("+startTablesFile+"), which says so where the database\n"+
 			"has no such table: then nothing waits. With -before-worker it reads once, before the search worker starts, and refuses\n"+
@@ -225,6 +242,7 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 	noWait := fs.String("no-wait", "", "why the run's server cannot clear the table: one count is taken and recorded with these words, and nothing waits")
 	startedAt := fs.String("worker-started-at", "", "when the search worker was started, RFC 3339: the JSON holds the time from then until the count was reached")
 	workerStart := fs.String("worker-start", "", "what this command wrote at the worker's start, which the JSON carries as worker_start")
+	decisions := fs.String("decisions-step", "", "the servers and when each finished a tick of its decisions step, as replay-mix writes them, which the JSON carries with each one's seconds since its start")
 	scope := fs.Bool("scope-questions", false, "count the documents and their rows in "+scopeQuestionsTable+" too")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -268,6 +286,7 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 		}
 		rec.WorkerStart = &before.Unwritten
 	}
+	_ = decisions
 	dsn, err := readNeighbourDSN(*dsnFile)
 	if err != nil {
 		return err
@@ -328,6 +347,37 @@ func (q *scopeQuestionsRows) text() string {
 	return fmt.Sprintf("%s is filled: each of the %d documents has a row", scopeQuestionsTable, q.Documents)
 }
 
+func (d *decisionsStep) ran() bool {
+	return d != nil && slices.ContainsFunc(d.Servers, func(s decisionsStepServer) bool { return s.RunsStep })
+}
+
+func (d *decisionsStep) text() string {
+	if !d.ran() {
+		return "no server ran the decisions step, by its own line of its jobs, so nothing was waited for"
+	}
+	var servers []string
+	for _, s := range d.Servers {
+		if s.RunsStep {
+			text := s.Pod + " " + secondsOf(s.SinceStartS)
+			if s.FailedTicks > 0 {
+				text += fmt.Sprintf(" (%d ticks failed before)", s.FailedTicks)
+			}
+			servers = append(servers, text)
+		}
+	}
+	return fmt.Sprintf("each of the %d servers that run the decisions step had finished a tick of it, from its start: %s", len(servers), strings.Join(servers, ", "))
+}
+
+const decisionsStepRestart = "; these servers run the decisions step, which main no longer has, so their start time and their processor time just after are not those of main"
+
+func decisionsStepRestartText(dir string) string {
+	rec, _, err := readStepFile[startTables](filepath.Join(dir, startTablesFile), "tables before the load", "a start-tables output", true)
+	if err != nil || !rec.DecisionsStep.ran() {
+		return ""
+	}
+	return decisionsStepRestart
+}
+
 func startTablesText(dir string) []string {
 	rec, found, err := readStepFile[startTables](filepath.Join(dir, startTablesFile), "tables before the load", "a start-tables output", true)
 	switch {
@@ -342,11 +392,15 @@ func startTablesText(dir string) []string {
 	if rec.WorkerStart != nil {
 		lines = append(lines, "at the search worker's start "+rec.WorkerStart.text())
 	}
+	if rec.DecisionsStep != nil {
+		lines = append(lines, "before the load "+rec.DecisionsStep.text())
+	}
 	return append(lines, "before the load "+rec.Unwritten.text(), "before the load "+rec.ScopeQuestions.text())
 }
 
 func writeShapeStartTables(b *strings.Builder, sum shapesSummary) {
 	fmt.Fprintf(b, "\n## Tables that a run's server starts from\n\nWhere a run's server clears %s, its load starts once the table holds at most %d rows. "+
+		"Where its servers run the decisions step, its load starts once each has finished a tick of it. "+
 		"Documents without a row in %s hold no run back: the server settles their questions beside the load. Neither changes a verdict. "+
 		"A search that reads the lists of each kind without a reason is no pass.\n\n"+
 		"| Shape | Run | Reading |\n| --- | --- | --- |\n", searchUnwrittenTable, startUnwrittenMost, scopeQuestionsTable)
