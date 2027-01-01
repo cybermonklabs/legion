@@ -14,14 +14,23 @@ import (
 )
 
 // The event store reads the stream that the answers go to. A long run pauses at the first two bounds
-// and goes on below the last two. Both counts leave room for the two batches of 100 messages that the
-// event store can hold unacknowledged while nothing waits.
+// and goes on below the last two. Both counts are what --pause-at and --resume-below set, and leave room
+// for the two batches of 100 messages that the event store can hold unacknowledged while nothing waits.
 const (
 	eventStorePausedAt     = 300
 	eventStorePausedAtAge  = 30 * time.Second
 	eventStoreGoesOnUnder  = 150
 	eventStoreGoesOnBefore = 15 * time.Second
 )
+
+type eventStoreLimits struct{ pausedAt, goesOnUnder uint64 }
+
+func (l eventStoreLimits) refusal() error {
+	if l.goesOnUnder < 1 || l.goesOnUnder >= l.pausedAt {
+		return fmt.Errorf("--resume-below is %d and --pause-at is %d, but --resume-below must be 1 or more, and --pause-at greater than it", l.goesOnUnder, l.pausedAt)
+	}
+	return nil
+}
 
 const (
 	eventStoreReadEvery    = time.Second
@@ -36,10 +45,10 @@ type eventStoreLag struct {
 }
 
 // Between the two pairs of bounds a run keeps the state it has.
-func (l eventStoreLag) allows(running bool, more uint64, now time.Time) bool {
-	messages, age := uint64(eventStoreGoesOnUnder), eventStoreGoesOnBefore
+func (l eventStoreLag) allows(limits eventStoreLimits, running bool, more uint64, now time.Time) bool {
+	messages, age := limits.goesOnUnder, eventStoreGoesOnBefore
 	if running {
-		messages, age = eventStorePausedAt, eventStorePausedAtAge
+		messages, age = limits.pausedAt, eventStorePausedAtAge
 	}
 	return !l.since.IsZero() && l.messages+more < messages && now.Sub(l.since) < age
 }
@@ -90,6 +99,7 @@ func (r *eventStoreReadings) add(asked time.Time, stream bus.NotificationStreamS
 // finds the event store behind keeps mu until it has caught up: so no two installations use the same
 // room, and nothing is on its way while the run is paused.
 type eventStoreGate struct {
+	limits      eventStoreLimits
 	mu          sync.Mutex
 	readings    eventStoreReadings
 	lag         eventStoreLag
@@ -126,17 +136,21 @@ func (r *ciBackfillRun) awaitRoom(ctx context.Context, inst *backfillInstallatio
 	return inst.stopped()
 }
 
+func belowCeiling(stream bus.NotificationStreamState) error {
+	if fill := (lanerepair.StreamFill{Bytes: stream.Bytes, Limit: stream.MaxBytes}); fill.Reached(backfillStreamCeiling) {
+		return fmt.Errorf("the stream of the answers holds %d of its %d bytes, and a backfill stops at %d %%", fill.Bytes, fill.Limit, backfillStreamCeiling)
+	}
+	return nil
+}
+
 func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error) {
 	g, asked := &r.gate, r.pace.clock.Now()
-	if g.running && asked.Sub(g.readAt) < eventStoreReadEvery && g.lag.allows(true, g.sentSince+more, asked) {
+	if g.running && asked.Sub(g.readAt) < eventStoreReadEvery && g.lag.allows(g.limits, true, g.sentSince+more, asked) {
 		return false, nil
 	}
 	stream, err := r.lane.stream(ctx)
-	if fill := (lanerepair.StreamFill{Bytes: stream.Bytes, Limit: stream.MaxBytes}); err == nil && fill.Reached(backfillStreamCeiling) {
-		return false, fmt.Errorf("the stream of the answers holds %d of its %d bytes, and a backfill stops at %d %%", fill.Bytes, fill.Limit, backfillStreamCeiling)
-	}
-	if !r.pausesForEventStore() {
-		return false, err
+	if full := belowCeiling(stream); err == nil && full != nil {
+		return false, full
 	}
 	if err == nil && !stream.FromLeader {
 		err = errors.New("the server that answered for the stream does not lead it")
@@ -169,7 +183,7 @@ func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error
 	wasUnread := !g.unreadSince.IsZero()
 	g.lag, g.readAt, g.sentSince, g.unreadSince = g.readings.add(asked, stream, reader), asked, 0, time.Time{}
 	g.lag.messages += g.unacknowledged
-	g.running = g.lag.allows(g.running, more, now)
+	g.running = g.lag.allows(g.limits, g.running, more, now)
 	switch {
 	case !g.running && (!g.said || wasUnread):
 		fmt.Fprintf(r.out, "ci-backfill: paused: %s\n", g.lag.at(now))
@@ -181,8 +195,19 @@ func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error
 }
 
 // streamRoom is awaitRoom for a request. waited says that it took a second or longer, also where another
-// installation held the gate, so the caller asks again for what it waited for before.
+// installation held the gate, so the caller asks again for what it waited for before. A form that does not
+// pause never waited: a hub that answers slowly would keep it from its request, without a line or a limit.
 func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) (waited bool, err error) {
+	if !r.pausesForEventStore() {
+		stream, err := r.lane.stream(ctx)
+		if err == nil {
+			err = belowCeiling(stream)
+		}
+		if err != nil {
+			inst.halt(fmt.Errorf("ci-backfill: %s: %w", inst.owner, err))
+		}
+		return false, inst.stopped()
+	}
 	began := r.pace.clock.Now()
 	r.gate.mu.Lock()
 	defer r.gate.mu.Unlock()

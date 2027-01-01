@@ -128,7 +128,7 @@ It reads each of these commits that no backfill has covered since the activation
 A closed issue's page reads its results from the same record, and a full run leaves out a commit that merged more than 30 days ago.
 Run it once for an activation, before `ci-lane serve` or right after it: it does not wait for `ci-lane serve`.
 
-`--needed` takes no other flag, and `--needed=all` takes only `--no-event-store`.
+`--needed` takes no other flag, and `--needed=all` takes only `--pause-at`, `--resume-below` and `--no-event-store`.
 
 ## Starting a run
 
@@ -218,13 +218,16 @@ So a full run, `--needed=all` and `--statuses-only` pause while the event store 
 The run knows only the highest age that the oldest message can have: it is the time since the run last read a stream whose last message the event store has acknowledged by now.
 So a run that finds unacknowledged messages when it starts pauses for a moment.
 
-A paused run sends no request to GitHub and publishes nothing, in any installation, and reads the state about once a second.
+A paused run starts no request to GitHub and publishes nothing, in any installation, and reads the state about once a second.
+A request that had its turn just before the pause still goes out, at most one in each installation, and its answer waits.
 It keeps what it has read from GitHub and publishes it when it goes on.
 The hub delivers a message to the event store again and again until the event store acknowledges it, so one message that it can never store keeps a run paused until somebody stops the run.
 Only a message that the stream has not acknowledged can still come in during a pause, and the run has counted it.
-The run writes one line when it pauses and one when it goes on:
+The flags `--pause-at N` and `--resume-below N` set the two numbers of messages, 300 and 150 where they are not given, and no flag sets the two ages.
+The run names its limits in its first line, and then writes one line when it pauses and one when it goes on:
 
 ```
+ci-backfill: this run pauses at 300 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 150 and 15s
 ci-backfill: paused: the event store has not acknowledged <n> messages, the oldest at most <duration> old
 ci-backfill: goes on: the event store has not acknowledged <n> messages, the oldest at most <duration> old
 ```

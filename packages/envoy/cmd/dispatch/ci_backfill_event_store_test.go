@@ -188,6 +188,44 @@ func TestOnlyALongRunWaitsForAnEventStoreThatIsBehind(t *testing.T) {
 	}
 }
 
+func TestTheLimitsOfThePauseComeFromTheFlags(t *testing.T) {
+	head := "--head=" + backfillRepo + "@" + backfillSHA(1)
+	for _, test := range []struct {
+		args string
+		code int
+		says string
+	}{
+		{"", 0, "pauses at 300 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 150 and 15s\n"},
+		{"--pause-at=40 --resume-below=10", 0, "pauses at 40 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 10 and 15s\n"},
+		{"--needed=all --pause-at=600", 0, "pauses at 600 messages that the event store has not acknowledged, or when the oldest may be 30s old, and goes on below 150 and 15s\n"},
+		{"--statuses-only --resume-below=1", 0, "and goes on below 1 and 15s\n"},
+		{"--pause-at=0", 2, "--resume-below is 150 and --pause-at is 0"},
+		{"--resume-below=0", 2, "--resume-below is 0 and --pause-at is 300"},
+		{"--pause-at=-1", 2, "-pause-at"},
+		{"--pause-at=150", 2, "--resume-below is 150 and --pause-at is 150"},
+		{"--resume-below=301", 2, "--resume-below is 301 and --pause-at is 300"},
+		{"--no-event-store --pause-at=40", 2, "switches the pause off"},
+		{"--needed=all --no-event-store --resume-below=10", 2, "switches the pause off"},
+		{"--needed --pause-at=40", 2, "each take no other flag"},
+		{head + " --resume-below=10", 2, "each take no other flag"},
+		{"--compare --pause-at=40", 2, "each take no other flag"},
+	} {
+		t.Run(test.args, func(t *testing.T) {
+			t.Parallel()
+			rig := newBackfillRig(t, backfillStart)
+			rig.recordGap()
+			rig.serve(true)
+			startFakeEventStore(t, rig.js)
+
+			code, out := rig.runWith(t.Context(), func(string) {}, strings.Fields(test.args)...)
+
+			if code != test.code || !strings.Contains(out, test.says) || len(rig.github.seen()) != 0 {
+				t.Errorf("the run exited %d after %d requests, want %d, none and %q:\n%s", code, len(rig.github.seen()), test.code, test.says, out)
+			}
+		})
+	}
+}
+
 // Beta's answer is on its way while acme finds the event store behind, in the middle of a listing of two
 // pages.
 func TestAPausedRunAsksForNothingAndPublishesNothing(t *testing.T) {
@@ -374,10 +412,12 @@ func TestAStopEndsAPausedRun(t *testing.T) {
 	}
 }
 
+var usualLimits = eventStoreLimits{pausedAt: eventStorePausedAt, goesOnUnder: eventStoreGoesOnUnder}
+
 func pausingRun(t *testing.T, state func() (bus.CIConsumerState, error)) (run *ciBackfillRun, out *bytes.Buffer, clk *clocktest.Fake) {
 	out, clk = &bytes.Buffer{}, clocktest.New(backfillStart)
 	clk.MoveAtEachArm(t)
-	return &ciBackfillRun{pace: &backfillPace{clock: clk}, out: out, err: out, lane: backfillLane{
+	return &ciBackfillRun{pace: &backfillPace{clock: clk}, out: out, err: out, gate: eventStoreGate{limits: usualLimits}, lane: backfillLane{
 		stream: func(context.Context) (bus.NotificationStreamState, error) {
 			return bus.NotificationStreamState{Epoch: 1, LastSeq: 1000, FromLeader: true}, nil
 		},
@@ -412,7 +452,7 @@ func TestTheExactBoundsOfThePause(t *testing.T) {
 		if test.unaged {
 			lag.since = time.Time{}
 		}
-		if got := lag.allows(test.running, test.more, backfillStart); got != test.want {
+		if got := lag.allows(usualLimits, test.running, test.more, backfillStart); got != test.want {
 			t.Errorf("a run that runs %t, finds %q and has %d more messages runs %t, want %t", test.running, lag.at(backfillStart), test.more, got, test.want)
 		}
 	}
@@ -509,6 +549,30 @@ func TestARequestThatWaitedForAnotherInstallationsPauseAsksTheWindowAgain(t *tes
 	}
 }
 
+func TestAFormThatDoesNotPauseAsksASlowStreamOnce(t *testing.T) {
+	run, out, clk := pausingRun(t, func() (bus.CIConsumerState, error) {
+		return bus.CIConsumerState{}, errors.New("the form asked for the event store's state")
+	})
+	run.noEventStore = true
+	reads := 0
+	run.lane.stream = func(context.Context) (bus.NotificationStreamState, error) {
+		reads++
+		clk.Advance(eventStoreReadEvery)
+		if !run.gate.mu.TryLock() {
+			t.Error("the other installations wait while this one reads the stream")
+			return bus.NotificationStreamState{}, nil
+		}
+		run.gate.mu.Unlock()
+		return bus.NotificationStreamState{}, nil
+	}
+
+	waited, err := run.streamRoom(t.Context(), &backfillInstallation{owner: "acme"})
+
+	if err != nil || waited || reads != 1 || out.Len() != 0 {
+		t.Errorf("the request has room after %d reads of a second and says that it waited %t (%v), want one, false and no line:\n%s", reads, waited, err, out)
+	}
+}
+
 // pausedHub is a run's gate and publisher on a hub of its own. At each pause it lets the run read the
 // state ten more times before the event store catches up, and keeps the most messages that the event store
 // had not acknowledged then, and the most that came in after the decision.
@@ -534,7 +598,7 @@ func startPausedHub(t *testing.T, options ...envoybustest.ConnectOption) *paused
 	t.Cleanup(client.Close)
 	h := &pausedHub{t: t, js: js, clock: clocktest.New(backfillStart), events: startFakeEventStore(t, js), decided: make(chan uint64)}
 	h.clock.MoveAtEachArm(t)
-	h.run = &ciBackfillRun{pace: &backfillPace{clock: h.clock}, out: h, err: h, lane: newBackfillLane(client)}
+	h.run = &ciBackfillRun{pace: &backfillPace{clock: h.clock}, out: h, err: h, gate: eventStoreGate{limits: usualLimits}, lane: newBackfillLane(client)}
 	return h
 }
 
@@ -621,16 +685,21 @@ func (h *pausedHub) publishAll(ctx context.Context, owner string, answers int) {
 }
 
 func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
-	for name, lists := range map[string]map[string]int{
-		"five installations that ask for the last places at once": {"acme": 100, "beta": 100, "gamma": 100, "delta": 100, "omega": 100},
-		"a list of 3,000 that is read whole":                      {"acme": 3000},
+	for name, test := range map[string]struct {
+		lists  map[string]int
+		limits eventStoreLimits
+	}{
+		"five installations that ask for the last places at once": {map[string]int{"acme": 100, "beta": 100, "gamma": 100, "delta": 100, "omega": 100}, usualLimits},
+		"a list of 3,000 that is read whole":                      {map[string]int{"acme": 3000}, usualLimits},
+		"a list of 200 at limits of its own":                      {map[string]int{"acme": 200}, eventStoreLimits{pausedAt: 40, goesOnUnder: 10}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			hub := startPausedHub(t)
-			want := 0
+			hub.run.gate.limits = test.limits
+			want, pausedAt := 0, int(test.limits.pausedAt)
 			hub.follow(func(ctx context.Context) {
 				var publishers sync.WaitGroup
-				for owner, answers := range lists {
+				for owner, answers := range test.lists {
 					want += answers
 					publishers.Go(func() { hub.publishAll(ctx, owner, answers) })
 				}
@@ -642,9 +711,9 @@ func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
 				t.Errorf("%d messages came in after a decision to pause, want none", hub.late)
 			}
 			// The hub counts a message for a consumer a moment after it has acknowledged it.
-			if hub.pauses < want/eventStorePausedAt || hub.behind < eventStorePausedAt-1 || hub.behind > eventStorePausedAt+5 {
+			if hub.pauses < want/pausedAt || hub.behind < pausedAt-1 || hub.behind > pausedAt+5 {
 				t.Errorf("the run paused %d times with at most %d messages behind, want at least %d pauses and at most %d messages",
-					hub.pauses, hub.behind, want/eventStorePausedAt, eventStorePausedAt-1)
+					hub.pauses, hub.behind, want/pausedAt, pausedAt-1)
 			}
 			if stored := int(hub.lastSeq()); stored != want {
 				t.Errorf("the stream holds %d messages, want each of the %d answers once", stored, want)

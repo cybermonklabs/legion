@@ -41,9 +41,9 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	flags := flag.NewFlagSet("ci-backfill", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
-		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill [--hours HH-HH] [--statuses-only] [--no-event-store]")
+		fmt.Fprintln(errOut, "usage: envoy-dispatch ci-backfill [--hours HH-HH] [--statuses-only] [--pause-at N] [--resume-below N] [--no-event-store]")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed")
-		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed=all [--no-event-store]")
+		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --needed=all [--pause-at N] [--resume-below N] [--no-event-store]")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --head OWNER/REPO@SHA")
 		fmt.Fprintln(errOut, "       envoy-dispatch ci-backfill --compare")
 		fmt.Fprintln(errOut, "Reads the CI of each head that no backfill has covered since the latest activation, and of each covered head whose record is not whole, and publishes it on the CI lane.")
@@ -57,7 +57,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	hours := flags.String("hours", "", "send only in these UTC hours of each day, HH-HH; every hour where it is not given")
 	statusesOnly := flags.Bool("statuses-only", false, "read only the status lists of the open pull requests' current heads whose record holds a row and is not whole, after a recorded lane gap")
 	scope := backfillEveryHead
-	flags.BoolFunc("needed", "read only the merged commits that open issues need and that events do not complete, and nothing before ci-lane serve; with --needed=all every such commit that no backfill has covered, also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag but --no-event-store beside --needed=all", func(value string) error {
+	flags.BoolFunc("needed", "read only the merged commits that open issues need and that events do not complete, and nothing before ci-lane serve; with --needed=all every such commit that no backfill has covered, also those of closed issues with a check that CI proves, and before ci-lane serve too; permits nothing, and takes no other flag, but --needed=all takes --pause-at, --resume-below and --no-event-store", func(value string) error {
 		switch value {
 		case "true":
 			scope = backfillNeededByOpen
@@ -78,6 +78,9 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		return nil
 	})
 	compare := flags.Bool("compare", false, "write nothing, compare the record of every open pull request's head with GitHub, and exit 1 where they differ; takes no other flag")
+	var limits eventStoreLimits
+	flags.Uint64Var(&limits.pausedAt, "pause-at", eventStorePausedAt, "pause when the event store has not acknowledged `N` messages")
+	flags.Uint64Var(&limits.goesOnUnder, "resume-below", eventStoreGoesOnUnder, "go on once the event store has fewer than `N` messages to acknowledge")
 	noEventStore := flags.Bool("no-event-store", false, "do not pause for the event store: only for an installation where nothing reads the consumer "+bus.ClickHouseDurable)
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -91,12 +94,24 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: unexpected argument %q\n", flags.Arg(0))
 		return 2
 	}
-	others := flags.NFlag() - 1
-	if *noEventStore && scope == backfillNeededByAll {
-		others--
-	}
+	others, limited := flags.NFlag()-1, false
+	flags.Visit(func(f *flag.Flag) {
+		ofPause := f.Name == "pause-at" || f.Name == "resume-below"
+		limited = limited || ofPause
+		if scope == backfillNeededByAll && (ofPause || f.Name == "no-event-store") {
+			others--
+		}
+	})
 	if (*compare || head != nil || scope != backfillEveryHead) && others > 0 {
-		fmt.Fprintln(errOut, "ci-backfill: --needed, --head OWNER/REPO@SHA and --compare each take no other flag, but --needed=all takes --no-event-store")
+		fmt.Fprintln(errOut, "ci-backfill: --needed, --head OWNER/REPO@SHA and --compare each take no other flag, but --needed=all takes --pause-at, --resume-below and --no-event-store")
+		return 2
+	}
+	if limited && *noEventStore {
+		fmt.Fprintln(errOut, "ci-backfill: --pause-at and --resume-below are for a run that pauses, and --no-event-store switches the pause off")
+		return 2
+	}
+	if err := limits.refusal(); err != nil {
+		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 2
 	}
 	if *statusesOnly {
@@ -170,7 +185,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 	run := &ciBackfillRun{
 		pool: database.Pool, github: github, wire: wire, pace: &backfillPace{clock: clk, window: window},
 		scope: scope, onlyHead: head, calls: calls.Load, out: out, err: errOut,
-		lane: newBackfillLane(natsClient), noEventStore: *noEventStore,
+		lane: newBackfillLane(natsClient), noEventStore: *noEventStore, gate: eventStoreGate{limits: limits},
 	}
 	return run.run(ctx)
 }

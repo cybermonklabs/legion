@@ -190,6 +190,10 @@ func (r *ciBackfillRun) readAndPublish(ctx context.Context) int {
 	var lines sync.Mutex
 	r.out, r.err = backfillOutput{&lines, r.out}, backfillOutput{&lines, r.err}
 	r.started = r.pace.clock.Now().UTC()
+	if r.pausesForEventStore() {
+		fmt.Fprintf(r.out, "ci-backfill: this run pauses at %d messages that the event store has not acknowledged, or when the oldest may be %s old, and goes on below %d and %s\n",
+			r.gate.limits.pausedAt, eventStorePausedAtAge, r.gate.limits.goesOnUnder, eventStoreGoesOnBefore)
+	}
 	var heads, listed []backfillHead
 	var err error
 	if r.onlyHead != nil {
