@@ -267,6 +267,7 @@ export async function holdReviewReads(
       pathname === `${issue}/artifacts` ||
       pathname === `${issue}/asks` ||
       pathname === artifact ||
+      pathname === `/api/v2/artifacts/${artifactId}` ||
       pathname.startsWith(`${artifact}/`),
     async (route) => {
       if (route.request().method() !== "GET" || !holding) return route.fallback();

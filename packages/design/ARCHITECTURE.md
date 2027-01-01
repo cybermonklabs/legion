@@ -38,6 +38,7 @@ This package has no `AGENTS.md`.
   `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
+  The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   `PropertyGroup` and `Property` draw the property groups of Dispatch's issue Details drawer: a heading, which folds the group when the caller holds the fold, over rows of a label and its value, whose label column is sized in rem and whose value stands under its label in a group narrower than 18rem.

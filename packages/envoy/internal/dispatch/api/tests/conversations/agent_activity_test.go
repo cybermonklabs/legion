@@ -49,6 +49,10 @@ func TestTheAgentsOpenAsksAreReadThroughTheirAuthorsIndex(t *testing.T) {
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
+	if _, err := database.Pool.Exec(context.Background(), `insert into events (seq, type, actor, payload, notify, created_at) values
+		(0, 'check_in.reminded', '{"kind":"session","id":"planner"}', '{"issue":"TEST-1"}', false, '2026-09-13T17:00:00Z')`); err != nil {
+		t.Fatalf("write the reminder: %v", err)
+	}
 	plan := apitest.PlanWithoutSeqScans(t, database, access.AgentLastActivityQueryForTest, agentActivitySessions)
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)

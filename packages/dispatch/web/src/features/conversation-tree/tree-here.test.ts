@@ -33,16 +33,18 @@ const specOf = (...sizes: (number | undefined)[]) =>
     })),
   }) as unknown as Artifact;
 
-test("a spec document holds words when its newest version is not empty, or does not give its size", () => {
+test("a document is written once one of its versions holds words, also when a person took every word out and the read gives its newest version alone", () => {
+  const emptied = specOf(12, 0);
   expect([
     holdsSpecDocument(undefined),
     holdsSpecDocument(specOf()),
     holdsSpecDocument(specOf(0)),
     holdsSpecDocument(specOf(12)),
-    holdsSpecDocument(specOf(12, 0)),
+    holdsSpecDocument(emptied),
+    holdsSpecDocument({ ...emptied, versions: (emptied.versions ?? []).slice(1) }),
     holdsSpecDocument(specOf(0, 12)),
     holdsSpecDocument(specOf(undefined)),
-  ]).toEqual([false, false, false, true, false, true, true]);
+  ]).toEqual([false, false, false, true, true, true, true, true]);
 });
 
 test("the tree holds a requirement only when one of its nodes is a requirement", () => {

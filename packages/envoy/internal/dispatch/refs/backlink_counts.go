@@ -37,7 +37,7 @@ const backlinkCountStatementTimeout = 170 * time.Second
 // decides what zero means.
 //
 // It is for a caller that counts beside its other reads instead of spending a round trip on it (the
-// issue read's own count, api.getIssue). No id queues nothing and leaves counts as it is, so a
+// issue read's own count, issues.getIssue). No id queues nothing and leaves counts as it is, so a
 // caller need not ask whether it has any. A kind the arm table does not declare is refused before
 // anything is queued.
 //

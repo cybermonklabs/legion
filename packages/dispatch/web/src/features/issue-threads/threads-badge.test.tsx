@@ -102,6 +102,7 @@ function drawTabs(client: QueryClient, path: string) {
           onBeforeTabChange={() => {}}
           onSelect={() => {}}
           page={{
+            asked: undefined,
             threads: threadsTabOn(search),
             tree: false,
             views: "today",

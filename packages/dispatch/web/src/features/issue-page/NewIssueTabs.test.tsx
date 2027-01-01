@@ -112,7 +112,14 @@ function drawRow(
             issue={planned}
             onBeforeTabChange={() => {}}
             onSelect={onSelect}
-            page={{ threads: true, tree, views, works: true, written: views !== "tree" }}
+            page={{
+              asked: undefined,
+              threads: true,
+              tree,
+              views,
+              works: true,
+              written: views !== "tree",
+            }}
           />
           <div role="tabpanel">
             <a href="#row">A row</a>
