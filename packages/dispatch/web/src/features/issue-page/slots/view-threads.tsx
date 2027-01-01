@@ -37,7 +37,9 @@ export function ViewThreadsSlot({ issue, onAddressDrawn, route }: ViewSlotProps)
       data-issue-threads-view=""
       ref={setBox}
       style={
-        top === undefined ? undefined : { height: `max(${LEAST_HEIGHT_PX}px, calc(100dvh - ${top}px))` }
+        top === undefined
+          ? undefined
+          : { height: `max(${LEAST_HEIGHT_PX}px, calc(100dvh - ${top}px))` }
       }
     >
       <Suspense fallback={null}>

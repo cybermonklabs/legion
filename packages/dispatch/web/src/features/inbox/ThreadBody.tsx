@@ -81,7 +81,6 @@ import { StoredReplies } from "../conversation/reply-delivery";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import { placeInView } from "../doc/readers-place";
-import { LandingTurn } from "./landing-turn";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
@@ -96,10 +95,10 @@ import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type DwellRef, useDwell } from "../shell/useDwell";
-import { EarlierReplies } from "../threads/EarlierReplies";
-import { quoteInto } from "../threads/quote-reply";
 import { CommentEditPlace, useOwnCommentEdit } from "../threads/comment-edit";
+import { EarlierReplies } from "../threads/EarlierReplies";
 import { useOldThreadDrafts } from "../threads/old-thread-drafts";
+import { quoteInto } from "../threads/quote-reply";
 import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
@@ -111,6 +110,7 @@ import { answerDraft } from "./answer-drafts";
 import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
+import { LandingTurn } from "./landing-turn";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
@@ -273,7 +273,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
     id: turn.id,
   });
   const actions =
-    edit.control === null ? (read ? turnActions?.(turn) : undefined) : (
+    edit.control === null ? (
+      read ? (
+        turnActions?.(turn)
+      ) : undefined
+    ) : (
       <>
         {edit.control}
         {read ? turnActions?.(turn) : undefined}
@@ -791,52 +795,52 @@ function CommentThreadBody({
   );
   return (
     <CommentEditPlace value={editPlace}>
-    <QuotableReplyThread
-      composer={
-        root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
-          <KeptReplyToDeleted
-            actor={root.author}
-            mutationKey={threadSendKey(thread.thread_id)}
-            parentKind="comment"
-          />
-        ) : (
-          <MentionComposer
-            box="inbox-thread-reply"
-            closed={closed}
-            frame="mt-2"
-            inline
-            kind="comment"
-            key={`composer:${thread.thread_id}`}
-            mutationKey={threadSendKey(thread.thread_id)}
-            onClose={noReturn}
-            onSent={noReturn}
-            owner={owner}
-            replyParent={root}
-            replyTo={{
-              actor: root.author,
-              excerpt: "",
-              id: root.id,
-              parentKind: "comment",
-              questionDocument: root.question_document,
-            }}
-            standing
-          />
-        )
-      }
-      opening={opening}
-      openAtFirstUnread={openAtFirstUnread}
-      owner={owner}
-      replies={replies}
-      root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
-      sending={sending}
-      stale={
-        failed === undefined || opening !== undefined
-          ? undefined
-          : { retry: refetch, retrying: comments.isFetching }
-      }
-      thread={thread}
-      turnActions={turnActions}
-    />
+      <QuotableReplyThread
+        composer={
+          root === undefined || owner === undefined ? null : postDeletion(root) !== null ? (
+            <KeptReplyToDeleted
+              actor={root.author}
+              mutationKey={threadSendKey(thread.thread_id)}
+              parentKind="comment"
+            />
+          ) : (
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={closed}
+              frame="mt-2"
+              inline
+              kind="comment"
+              key={`composer:${thread.thread_id}`}
+              mutationKey={threadSendKey(thread.thread_id)}
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={owner}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "comment",
+                questionDocument: root.question_document,
+              }}
+              standing
+            />
+          )
+        }
+        opening={opening}
+        openAtFirstUnread={openAtFirstUnread}
+        owner={owner}
+        replies={replies}
+        root={root === undefined ? undefined : commentTurn(root, thread.thread_id)}
+        sending={sending}
+        stale={
+          failed === undefined || opening !== undefined
+            ? undefined
+            : { retry: refetch, retrying: comments.isFetching }
+        }
+        thread={thread}
+        turnActions={turnActions}
+      />
     </CommentEditPlace>
   );
 }

@@ -47,8 +47,9 @@ function putThePaneBack(box: HTMLElement, note: PaneNote): void {
     const turn =
       note.turn === undefined
         ? null
-        : (content?.querySelector<HTMLElement>(`${TURN}[data-inbox-reply="${CSS.escape(note.turn.id)}"]`) ??
-          null);
+        : (content?.querySelector<HTMLElement>(
+            `${TURN}[data-inbox-reply="${CSS.escape(note.turn.id)}"]`
+          ) ?? null);
     if (turn === null || note.turn === undefined) scroller.scrollTop = note.top;
     else {
       const shift =

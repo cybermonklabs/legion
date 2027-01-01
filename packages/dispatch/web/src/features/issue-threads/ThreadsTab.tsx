@@ -27,6 +27,7 @@ import {
   InboxRowShell,
 } from "../../components/list/InboxRowFrame";
 import { PaintMark } from "../../components/list/paint-mark";
+import { useKeptAcrossLayouts } from "../../components/list-pane/kept-across-layouts";
 import { PaneDivider } from "../../components/list-pane/PaneDivider";
 import { PhoneReadingView, type ReadingItem } from "../../components/list-pane/PhoneReadingView";
 import {
@@ -37,7 +38,6 @@ import {
   type ReadingViewTarget,
 } from "../../components/list-pane/ReadingView";
 import { rowPaneKeys } from "../../components/list-pane/row-pane-keys";
-import { useKeptAcrossLayouts } from "../../components/list-pane/kept-across-layouts";
 import { columnTemplate, useListWidth, useSplit } from "../../components/list-pane/useInboxLayout";
 import { QueryError } from "../../components/QueryError";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
@@ -56,6 +56,7 @@ import { InAskRowContext } from "../inbox/ask-writes";
 import { HeadActsContext } from "../inbox/head-acts";
 import { InboxAskWrites } from "../inbox/Inbox";
 import { ROW_SELECTOR } from "../inbox/inbox-row";
+import { LandingTurn } from "../inbox/landing-turn";
 import { type InboxListRow, rowId, rowLastActivityAt } from "../inbox/list-row";
 import {
   ASK_OPTION_KEYS,
@@ -68,13 +69,12 @@ import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { SAME_SPOT_PX, SAME_TOUCH_PX, SECOND_PRESS_MS } from "../inbox/second-press";
 import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
-import { LandingTurn } from "../inbox/landing-turn";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { stateForIssue } from "../issue/pins";
+import { THREADS_WORDS } from "../issue-page/page-words";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
-import { THREADS_WORDS } from "../issue-page/page-words";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding, takesText, useKeymap } from "../shell/keymap";
@@ -83,13 +83,13 @@ import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
-import { THREADS_TAB_WORDS } from "./threads-words";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
 import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 import { ThreadsControls } from "./ThreadsControls";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
+import { THREADS_TAB_WORDS } from "./threads-words";
 import {
   entryRecord,
   type IssueThreadOpening,

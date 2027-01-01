@@ -5,17 +5,17 @@ import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../../__tests__/network";
-import { issueCollaborators } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
-import { parseIssuePath } from "../../refs/page-routes";
-import type { PublishedReferences } from "../../refs/reference-names";
-import { useKeymapScope } from "../../shell/keymap";
-import { issueDetails } from "../decisions-filter/decisions-fixtures";
-import { NoTooltips } from "../NoTooltips";
-import { Publisher } from "../projection-fixture";
-import { AppProviders } from "../slots/stage-fixtures";
+import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
+import { answerRequests } from "../../__tests__/network";
+import { issueCollaborators } from "../../__tests__/search-fixture";
+import { api } from "../../api/client";
+import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { NoTooltips } from "../issue-page/NoTooltips";
+import { Publisher } from "../issue-page/projection-fixture";
+import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { parseIssuePath } from "../refs/page-routes";
+import type { PublishedReferences } from "../refs/reference-names";
+import { useKeymapScope } from "../shell/keymap";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
@@ -25,7 +25,7 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesLimitBody from "./fixtures/replies-limit-200.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { ThreadsView } from "./ThreadsView";
+import ThreadsTab from "./ThreadsTab";
 
 export const KEY = "PDFD720CB-1";
 export const ISSUE = { ...issueDetails(), key: KEY, project: "PDFD720CB" };
@@ -119,14 +119,26 @@ interface Held {
 }
 
 function AtAddress({ held }: { held: Held }): ReactNode {
-  useKeymapScope("issue");
+  useKeymapScope("threads");
   const { pathname, search } = useLocation();
   const [issue, setIssue] = useState(ISSUE);
   held.close = () => setIssue({ ...ISSUE, closed_at: "2026-11-27T09:00:00Z" });
   held.navigate = useNavigate();
   held.pathname = pathname;
   const route = parseIssuePath(pathname, search);
-  return route === undefined ? null : <ThreadsView issue={issue} route={route} />;
+  return route === undefined ? null : (
+    <ThreadsTab
+      conversationLink
+      issueKey={issue.key}
+      priorities={{
+        priority: issue.priority,
+        priority_from: issue.priority_from ?? null,
+        resolved_priority: issue.resolved_priority ?? null,
+      }}
+      record={route.kind === "threads" ? route.record : undefined}
+      title={issue.title}
+    />
+  );
 }
 
 interface DrawnThreads {

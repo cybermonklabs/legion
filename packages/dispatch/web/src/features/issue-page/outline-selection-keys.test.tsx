@@ -11,6 +11,15 @@ import { api } from "../../api/client";
 import type { Artifact, Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 import { issueAsk, mockAskReads, selectWords, stateCardBox } from "../inbox/inbox-fixture";
+import asksThreadBody from "../issue-threads/fixtures/asks-thread.json";
+import commentsInBody from "../issue-threads/fixtures/comments-in.json";
+import ThreadsTab from "../issue-threads/ThreadsTab";
+import {
+  answerThreads,
+  ISSUE as THREADS_ISSUE,
+  KEY as THREADS_KEY,
+  threadsAt,
+} from "../issue-threads/threads-tab-fixture";
 import { MarginSheet, type MarginSheetModel } from "../margin/MarginSheet";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -27,15 +36,6 @@ import { DETAILS_ATTRIBUTE, MarginSlotProvider, useFillMarginSlot } from "./marg
 import { NoTooltips } from "./NoTooltips";
 import { publishedTree } from "./projection-fixture";
 import { AppProviders } from "./slots/stage-fixtures";
-import asksThreadBody from "../issue-threads/fixtures/asks-thread.json";
-import commentsInBody from "../issue-threads/fixtures/comments-in.json";
-import { ThreadsView } from "./threads/ThreadsView";
-import {
-  answerThreads,
-  ISSUE as THREADS_ISSUE,
-  KEY as THREADS_KEY,
-  threadsAt,
-} from "./threads/threads-view-fixture";
 import { useIssueKeymap } from "./useIssueKeymap";
 
 beforeAll(async () => {
@@ -94,7 +94,19 @@ function ThreadsPage(): ReactNode {
   return (
     <>
       <PageKeys issueKey={THREADS_KEY} />
-      {route === undefined ? null : <ThreadsView issue={THREADS_ISSUE} route={route} />}
+      {route === undefined ? null : (
+        <ThreadsTab
+          conversationLink
+          issueKey={THREADS_KEY}
+          priorities={{
+            priority: THREADS_ISSUE.priority,
+            priority_from: THREADS_ISSUE.priority_from ?? null,
+            resolved_priority: THREADS_ISSUE.resolved_priority ?? null,
+          }}
+          record={route.kind === "threads" ? route.record : undefined}
+          title={THREADS_ISSUE.title}
+        />
+      )}
     </>
   );
 }

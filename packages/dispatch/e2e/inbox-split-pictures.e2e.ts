@@ -68,9 +68,7 @@ test("with the sidebar open, the Inbox draws the list beside the reading pane wh
       await writeFile(testInfo.outputPath(`${name}.json`), JSON.stringify(seen));
       expect.soft(seen.sideways, `the page does not scroll sideways at ${at}`).toBe(false);
       expect.soft(seen.past, `nothing of the Inbox passes the window's edge at ${at}`).toEqual([]);
-      expect
-        .soft(seen.divider, `the list beside the reading pane at ${at}`)
-        .toBe(seen.box >= 832);
+      expect.soft(seen.divider, `the list beside the reading pane at ${at}`).toBe(seen.box >= 832);
       expect.soft(seen.phoneBar, `one column at ${at}`).toBe(seen.box < 832);
     }
   } finally {

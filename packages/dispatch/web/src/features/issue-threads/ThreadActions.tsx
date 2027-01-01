@@ -24,7 +24,6 @@ import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
-import { THREADS_WORDS } from "../issue-page/page-words";
 import { writePin } from "../issue/pin-write";
 import {
   type ConversationPinKind,
@@ -32,6 +31,7 @@ import {
   isPinnedConversation,
   stateForIssue,
 } from "../issue/pins";
+import { THREADS_WORDS } from "../issue-page/page-words";
 import {
   type CommentAction,
   type CommentActionFailure,

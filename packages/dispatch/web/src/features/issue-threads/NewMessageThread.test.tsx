@@ -4,17 +4,17 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
-import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
-import { heldNotDisabled } from "../../../__tests__/held-press";
-import { answerRequests } from "../../../__tests__/network";
-import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
-import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
-import { relativeTimeLabel } from "../../../components/list/relative-time";
-import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
+import { REFUSAL } from "../../__tests__/draft-matrix-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
+import { answerRequests } from "../../__tests__/network";
+import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
+import { api } from "../../api/client";
+import type { Message } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
+import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../issue-page/page-words";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import messageCreatedBody from "./fixtures/message-created.json";
-import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
+import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-tab-fixture";
 
 const PLANNER_ROLE = "role:planner";
 const PLANNER_SESSION = "session:planner-session";

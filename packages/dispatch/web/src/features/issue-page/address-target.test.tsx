@@ -10,6 +10,11 @@ import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
+import ask404Body from "../issue-threads/fixtures/ask-404.json";
+import comment404Body from "../issue-threads/fixtures/comment-404.json";
+import messagesBareBody from "../issue-threads/fixtures/messages-bare.json";
+import messagesNoneBody from "../issue-threads/fixtures/messages-none.json";
+import { answerThreads, ISSUE, KEY, stubWindow } from "../issue-threads/threads-tab-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { KEY_REPORTS } from "./page-structure";
@@ -17,11 +22,6 @@ import { PRESET_NAMES, THREADS_WORDS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
-import ask404Body from "../issue-threads/fixtures/ask-404.json";
-import comment404Body from "../issue-threads/fixtures/comment-404.json";
-import messagesBareBody from "../issue-threads/fixtures/messages-bare.json";
-import messagesNoneBody from "../issue-threads/fixtures/messages-none.json";
-import { answerThreads, ISSUE, KEY, stubWindow } from "./threads/threads-view-fixture";
 
 const CONVERSATION = messagesBareBody as unknown as MessageRead[];
 

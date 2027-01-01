@@ -54,17 +54,17 @@ import type {
   UserIssueState,
 } from "../../api/types";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { PanelShown } from "../shell/KeptPanel";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import askBody from "./fixtures/ask.json";
 import commentBody from "./fixtures/comment-head.json";
 import commentsBody from "./fixtures/comments-in.json";
 import messageRootBody from "./fixtures/message-root.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import agentMessagesBody from "./fixtures/messages-none.json";
-import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
-import { PanelShown } from "../shell/KeptPanel";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";

@@ -25,7 +25,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useDraftUpload } from "../artifacts/ArtifactUpload";
-import { placeInView } from "../doc/readers-place";
 import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
@@ -41,6 +40,7 @@ import {
 } from "../conversation/MentionField";
 import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
+import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -51,8 +51,8 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { CommentEditPlace, useOwnCommentEdit } from "../threads/comment-edit";
-import { useOldThreadDrafts } from "../threads/old-thread-drafts";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { useOldThreadDrafts } from "../threads/old-thread-drafts";
 import {
   type QuoteRef,
   useFieldTextarea,
@@ -120,18 +120,17 @@ const AskReply = memo(function AskReply({
     id: comment.id,
   });
   const tooltips = useTooltips();
-  const words =
-    edit.editor ?? (
-      <PostBody
-        taskComments={WHOLE_TEXT}
-        deleted={postDeletion(comment)}
-        markdown={comment.body}
-        source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
-        surface="ask-thread-reply"
-        tree={comment.body_tree}
-        wholeText
-      />
-    );
+  const words = edit.editor ?? (
+    <PostBody
+      taskComments={WHOLE_TEXT}
+      deleted={postDeletion(comment)}
+      markdown={comment.body}
+      source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+      surface="ask-thread-reply"
+      tree={comment.body_tree}
+      wholeText
+    />
+  );
   const failures = threadMentionFailures(comment, { reads: [askThreadQuery(askId).queryKey] });
   if (framed) {
     return (
@@ -156,7 +155,10 @@ const AskReply = memo(function AskReply({
           {unread ? <UnreadDot /> : null}
           {edit.control === null ? null : <span className="ml-auto">{edit.control}</span>}
           {reference === undefined ? null : (
-            <CopyRefButton className={edit.control === null ? "ml-auto" : undefined} route={reference} />
+            <CopyRefButton
+              className={edit.control === null ? "ml-auto" : undefined}
+              route={reference}
+            />
           )}
         </p>
         <div className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : pageInkText}`}>
@@ -669,22 +671,22 @@ export function AskThread({
 
   return (
     <CommentEditPlace value={editPlace}>
-    <section
-      aria-label="Replies"
-      className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
-      data-ask-thread=""
-      data-ask-thread-ruled={ruled ? "" : undefined}
-      data-testid={`thread-${ask.id}`}
-      ref={quote?.ref}
-    >
-      {framed ? (
-        <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
-      ) : null}
-      {composerFirst ? inFlow : fold}
-      {replyList}
-      {composerFirst ? fold : inFlow}
-      {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
-    </section>
+      <section
+        aria-label="Replies"
+        className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
+        data-ask-thread=""
+        data-ask-thread-ruled={ruled ? "" : undefined}
+        data-testid={`thread-${ask.id}`}
+        ref={quote?.ref}
+      >
+        {framed ? (
+          <RepliesHead count={replies.length} onOrderChange={setOrder} order={order} />
+        ) : null}
+        {composerFirst ? inFlow : fold}
+        {replyList}
+        {composerFirst ? fold : inFlow}
+        {held && composer !== null ? <HeldFoot held>{composer}</HeldFoot> : null}
+      </section>
     </CommentEditPlace>
   );
 }
