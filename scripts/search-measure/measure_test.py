@@ -6,15 +6,14 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 from unittest.mock import patch
 
 from dispatch_read import DispatchRefused, ReadOnlyDispatch
-from stand_in_dispatch import problem, refusal
+from stand_in_dispatch import QuietHandler, problem, refusal, serving
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -39,7 +38,7 @@ class FakeClock:
         self.now += seconds
 
 
-class StandInDispatch(BaseHTTPRequestHandler):
+class StandInDispatch(QuietHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         self.server.requests.append(url.path)
@@ -57,9 +56,6 @@ class StandInDispatch(BaseHTTPRequestHandler):
             self.send_header("Location", answer["location"])
         self.end_headers()
         self.wfile.write(body)
-
-    def log_message(self, *_args):
-        pass
 
 
 def ask_case(case_id):
@@ -91,13 +87,8 @@ class MeasureTest(unittest.TestCase):
 
     def start_server(self, routes):
         server = ThreadingHTTPServer(("127.0.0.1", 0), StandInDispatch)
-        self.addCleanup(server.server_close)
         server.requests, server.routes = [], routes
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return server
+        return serving(self, server)
 
     def command(self, cases, *arguments):
         inputs, output = self.directory / "cases.json", self.directory / "run.jsonl"

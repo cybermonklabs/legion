@@ -8,12 +8,11 @@ import os
 import subprocess
 import sys
 import tempfile
-import threading
 import traceback
 import unittest
 from collections import deque
 from contextlib import redirect_stderr, redirect_stdout
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 from urllib.parse import urlsplit
@@ -29,7 +28,7 @@ from quality_run import read_saved_run, write_saved_run
 from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
-from stand_in_dispatch import V2Reads, directory_routes, file_path, serve
+from stand_in_dispatch import QuietHandler, V2Reads, directory_routes, file_path, serve, serving
 
 # Each bootstrap interval takes quality_score.BOOTSTRAP_RESAMPLES (2,000) resamples, most of an
 # in-process call's time. No case reads an interval, the count or the "N resamples" line, so the
@@ -82,6 +81,14 @@ path = pathlib.Path(args[args.index("--path") + 1])
 '''
 
 
+def publish_prompt(routes, listed, markdown=PROMPT, name="judge-prompt.md", doc_id="parcel-rubric"):
+    """List a judge prompt document in listed and serve its markdown from routes; the path it is read at."""
+    listed.append({"kind": "doc", "name": name, "id": doc_id})
+    path = f"/api/v2/artifacts/{doc_id}"
+    routes[path] = {"markdown": markdown}
+    return path
+
+
 class JudgeTest(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -98,10 +105,9 @@ class JudgeTest(unittest.TestCase):
         executable = self.directory / "dispatch"
         executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
         executable.chmod(0o700)
-        prompt_path = "/api/v2/artifacts/parcel-rubric"
-        self.routes = {prompt_path: {"markdown": PROMPT},
-                       f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
-        self.documents = [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}]
+        self.routes = {f"/api/v2/issues/{REFERENCE_SET_ISSUE}": {"children": []}}
+        self.documents = []
+        publish_prompt(self.routes, self.documents)
         self.put("set-v1.jsonl.gz", self.set_bytes())
         self.put("judge2-sample-v1.jsonl", json_lines(
             {"pair": f"A001|{ITEM}", "model": OTHER_MODEL, "score": 3},
@@ -112,18 +118,7 @@ class JudgeTest(unittest.TestCase):
             self.routes[f"/api/v2/issues/{key}"] = {"key": key, "status": "todo", "title": f"Parcel {index}"}
         fixture = self
 
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *_args):
-                pass
-
-            def respond(self, status, data):
-                if not isinstance(data, bytes):
-                    data = json.dumps(data).encode()
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
+        class Handler(QuietHandler):
             def do_GET(self):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
@@ -153,11 +148,7 @@ class JudgeTest(unittest.TestCase):
                         return
                     self.respond(200, {"choices": [{"message": {"content": content}}]})
 
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
-        thread.start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
+        server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
                     "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
@@ -260,11 +251,8 @@ class JudgeTest(unittest.TestCase):
         return self.directory / f"{ISSUE}.{version}.{judge.filename}"
 
     def add_prompt(self, markdown):
-        name, doc_id = "parcel-alternate.md", "parcel-alternate"
-        self.documents.append({"kind": "doc", "name": name, "id": doc_id})
-        path = f"/api/v2/artifacts/{doc_id}"
-        self.routes[path] = {"markdown": markdown}
-        return name, path
+        name = "parcel-alternate.md"
+        return name, publish_prompt(self.routes, self.documents, markdown, name, "parcel-alternate")
 
     def test_other_model_with_named_prompt_does_not_read_malformed_header_prompt(self):
         header_path = "/api/v2/artifacts/parcel-rubric"

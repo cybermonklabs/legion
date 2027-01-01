@@ -13,13 +13,13 @@ import unittest
 import urllib.error
 from pathlib import Path
 import unittest.mock
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from unittest.mock import call, patch
 from urllib.parse import quote
 
 from dispatch_read import (SEARCH_USER_AGENT, _CLI_RETRY_CODES, _CLI_STATUSES, AnswerMalformed, DispatchRefused,
                            _cli_code, DispatchUnanswered, ReadOnlyDispatch, pmap, program_wrong, read_items)
-from stand_in_dispatch import _ROUTES, V2Reads, problem
+from stand_in_dispatch import _ROUTES, QuietHandler, V2Reads, problem, serving
 
 
 DISPATCH_URL = "https://dispatch.example.invalid"
@@ -28,7 +28,7 @@ ISSUE = {"key": "ACME-1", "status": "todo"}
 ISSUE_BODY = json.dumps(ISSUE).encode()
 
 
-class StandIn(BaseHTTPRequestHandler):
+class StandIn(QuietHandler):
     """Records each request's target and headers, and answers with the next of the server's
     answers, a status, a body and any Link values, else 404."""
 
@@ -46,9 +46,6 @@ class StandIn(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *_args):
-        pass
-
 
 class ReadOnlyDispatchTest(unittest.TestCase):
     def setUp(self):
@@ -58,13 +55,8 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.sleep = self.enterContext(patch("dispatch_read.time")).sleep
 
     def serve(self, server):
-        self.addCleanup(server.server_close)
         server.requests, server.answers = [], []
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
-        return server
+        return serving(self, server)
 
     def loopback(self, *answers):
         server = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), StandIn))
@@ -634,7 +626,6 @@ class TheLocalCommandRoute(unittest.TestCase):
         subprocess boundary, the stderr line and the loop are all real.
         """
         server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
-        self.addCleanup(server.server_close)
         server.requests = []
         # Each body carries the word for the OTHER decision, so only the stated number can give
         # the right one: without the line, the 503 would refuse at once and the 404 would be asked
@@ -642,10 +633,7 @@ class TheLocalCommandRoute(unittest.TestCase):
         server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
                           (200, b'{"key": "INFRA-1"}'),
                           (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
+        serving(self, server)
         url = f"http://127.0.0.1:{server.server_port}"
         with tempfile.TemporaryDirectory() as path:
             command = Path(path) / "dispatch"
@@ -681,16 +669,12 @@ class TheLocalCommandRoute(unittest.TestCase):
         says SEARCH_TIMEOUT is asked again until the tries run out.
         """
         server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
-        self.addCleanup(server.server_close)
         server.requests = []
         server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
                           (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
                           (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
                           (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.shutdown)
+        serving(self, server)
         url = f"http://127.0.0.1:{server.server_port}"
         with tempfile.TemporaryDirectory() as path:
             command = Path(path) / "dispatch"

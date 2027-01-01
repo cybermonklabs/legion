@@ -16,7 +16,7 @@ from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
 from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
 from quality_judge import Judge, JudgePrompt
-from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT
+from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT, publish_prompt
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_run_test import production_run
 from quality_score import ScoreRefused
@@ -214,9 +214,9 @@ class LeaveOutGateTest(unittest.TestCase):
         return out.getvalue(), err.getvalue()
 
     def publish_prompt(self, *rows):
-        self.client.routes[f"/api/v2/issues/{ISSUE}/artifacts"].extend(
-            [{"kind": "doc", "name": "judge-prompt.md", "id": "parcel-rubric"}, *rows])
-        self.client.routes["/api/v2/artifacts/parcel-rubric"] = {"markdown": PROMPT}
+        listed = self.client.routes[f"/api/v2/issues/{ISSUE}/artifacts"]
+        publish_prompt(self.client.routes, listed)
+        listed.extend(rows)
 
     def gateway(self):
         token = self.root / "gateway-token"
