@@ -630,6 +630,28 @@ const SCOPED_BODY = [
     fields: exclusions(["words_revision", "write precondition, not the replacement"]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/asks"],
+      ["POST", "/api/v1/issues/{key}/asks"],
+      ["PATCH", "/api/v1/asks/{id}"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["pictures.[].ref", "references to code, deployments or attachments"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks/preflight"],
+      ["POST", "/api/v2/issues/{key}/asks/preflight"],
+      ["POST", "/api/v2/asks/{id}/preflight"],
+    ]),
+    fields: exclusions([
+      "authored_question options.[].description options.[].label pictures.[].name pictures.[].ref question ref uploads.[].header uploads.[].mime uploads.[].name",
+      "ask preflight; nothing is recorded",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
