@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -1678,6 +1679,8 @@ type dispatchOptions struct {
 	HeldStderr      *os.File
 	Stderr          *os.File
 	BeforeStart     func(cmd *exec.Cmd, port int)
+	// WithoutStep starts the server alone, on whatever schema its database has.
+	WithoutStep bool
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1826,6 +1829,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.Env["ENVOY_URL"] != "" && !tokenFile && !googleAudience {
 		environment["ENVOY_ACCOUNT_TOKEN_FILE"] = writeFile(t, "envoy-account-token", "dispatch-test-account-token\n")
 	}
+	if !options.EarlierBuild {
+		environment["DISPATCH_MIGRATE_STEP"] = "on"
+	}
 	maps.Copy(environment, options.Env)
 	if options.ListedSettingsOnly {
 		for name := range environment {
@@ -1847,6 +1853,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
+	}
+	if !options.WithoutStep {
+		if err := testdispatchstep.Run(testwait.Context(t), binary, cmd); err != nil {
+			t.Fatalf("the step before the server: %v", err)
+		}
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")

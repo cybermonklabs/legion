@@ -259,17 +259,17 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	}
 }
 
-// The server's open runs the step's index build budget (openServerStore, storeOpenOptions). At the
+// The migrate step's open runs the step's index build budget (storeOpenOptions). At the
 // default bound, the extra marked build of ib_budget_k on ib_budget_t, a small table with rows, on
 // which an INVALID ib_budget_k stands, as a build cancelled in mid-build leaves one, with no
 // transaction held open, is recorded as owed at once; a session of the test holds the owed index
-// build's key (store.OwedIndexLockKey) from before the boot, so the job, which starts once the
+// build's key (store.OwedIndexLockKey) from before the step, so the job, which starts once the
 // process serves, finds it held. The process serves with that version recorded, the leftover
 // standing and not valid, and the leftover's own line logged; once the test frees the key, the
 // job's next round, DISPATCH_TEST_INDEX_BUILD_RETRY later, drops the leftover and builds the index.
-// The control is a boot whose open passes no budget, which drops the leftover and builds the index
-// in the step, before it serves, and logs no line of the leftover.
-func TestABootOpensWithTheStepsIndexBuildBudget(t *testing.T) {
+// The control is a step whose open passes no budget, which drops the leftover and builds the index
+// itself, and logs no line of the leftover.
+func TestTheMigrateStepOpensWithItsIndexBuildBudget(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
@@ -283,19 +283,22 @@ func TestABootOpensWithTheStepsIndexBuildBudget(t *testing.T) {
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.OwedIndexLockKey); err != nil {
 		t.Fatalf("hold the owed index build's key: %v", err)
 	}
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_MIGRATIONS":        extraMigrations(t, map[string]string{"29991231000001_ib_budget_k.up.sql": markedIndexBuild("ib_budget_k", "ib_budget_t (k)")}),
-		"DISPATCH_TEST_INDEX_BUILD_RETRY": "200ms",
-	}, Without: []string{indexBuildJobOffSetting}})
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEST_MIGRATIONS"] = extraMigrations(t, map[string]string{"29991231000001_ib_budget_k.up.sql": markedIndexBuild("ib_budget_k", "ib_budget_t (k)")})
+	env["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "200ms"
+	output := releaseResult(t, env, 0, "", "migrate")
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env, Without: []string{indexBuildJobOffSetting},
+	})
 	process.waitHealthy(t)
 	requireVersionsRecorded(t, database, 29991231000001)
 	if oid, valid, found := indexState(t, database, "ib_budget_k"); !found || oid != leftover || valid {
 		t.Errorf("once the process serves, ib_budget_k is oid %d, valid %t, found %t; want the INVALID leftover %d still standing, the build owed", oid, valid, found, leftover)
 	}
 	leftoverOwed := logLine(owedByALeftoverLine, "index", "public.ib_budget_k", "table", "public.ib_budget_t").at("INFO")
-	lines := process.linesMatching(leftoverOwed)
+	lines := slices.DeleteFunc(dispatchlog.ServerLines(output), func(line dispatchlog.Line) bool { return !leftoverOwed.holds(line) })
 	if len(lines) != 1 {
-		t.Errorf("the boot logged %q; want one line of %s", rawLines(lines), leftoverOwed)
+		t.Errorf("migrate logged %q; want one line of %s", rawLines(lines), leftoverOwed)
 	}
 	t.Log(rawLines(lines))
 	waits := logLine(owedIndexBuildWaitsLine).holding("why", "another session holds the owed index build's advisory lock")
@@ -310,34 +313,36 @@ func TestABootOpensWithTheStepsIndexBuildBudget(t *testing.T) {
 	}
 }
 
-// A boot whose search indexes are missing, on a search_items as small as every test's, leaves them
-// to the background task while another session builds a partial index (store.ErrIndexBuildDeferred),
-// whose table scan their builds' last wait would wait for. With S building ib_scanned_p, a partial
-// index of ib_scanned, held in its table scan, the process serves, logs at INFO before it listens
-// that it leaves the search indexes to the background, and writes no ERROR about them; once the test
-// ends S's build, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds them. A boot
-// that took the deferral as a failed build would log it at ERROR.
-func TestABootLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testing.T) {
+// A migrate step whose search indexes are missing, on a search_items as small as every test's,
+// leaves them to the workers' background task while another session builds a partial index
+// (store.ErrIndexBuildDeferred), whose table scan their builds' last wait would wait for. With S
+// building ib_scanned_p, a partial index of ib_scanned, held in its table scan, the step logs at
+// INFO that it leaves the search indexes to the workers, and no ERROR about them, and the process
+// serves, with no ERROR about them either; once the test ends S's build, the task's next try,
+// DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds them. A step that took the deferral as a failed
+// build would log it at ERROR.
+func TestTheMigrateStepLeavesTheSearchIndexesToTheBackgroundBehindAPartialBuild(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
 	endScan := startPartialIndexScan(t, database, "ib_scanned_p", "ib_scanned")
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_SEARCH_INDEX_RETRY": (200 * time.Millisecond).String(),
-	}})
-	process.waitHealthy(t)
-	deferred := process.logIndex(logLine(searchIndexesDeferredLine).at("INFO"))
-	listening := process.logIndex(process.listeningWant())
-	if deferred < 0 || listening < 0 || deferred > listening {
-		t.Fatalf("the boot's line %q is line %d of its log and its listening line is line %d; want it at INFO before the process listens:\n%s",
-			searchIndexesDeferredLine, deferred, listening, process.Output.String())
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEST_SEARCH_INDEX_RETRY"] = (200 * time.Millisecond).String()
+	output := releaseResult(t, env, 0, "", "migrate")
+	if want := logLine(searchIndexesMigrateDeferredLine).at("INFO"); !want.in(output) {
+		t.Fatalf("migrate beside S logged no line of %s:\n%s", want, output)
 	}
-	t.Log(process.serverLines()[deferred].Raw)
+	process := stepProcess(t, database, env)
+	process.waitHealthy(t)
 	requireBootSearchIndexesReady(t, database, false, "while S scans")
 	endScan()
 	process.awaitLoggedLine(t, logLineStarting("dispatch: built the search indexes in the background"))
 	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
 	namesSearchIndex := func(line dispatchlog.Line) bool { return strings.Contains(line.Raw, "the search index") }
-	if lines := process.linesMatching(logLineStarting("").at("ERROR").where("naming the search index", namesSearchIndex)); len(lines) != 0 {
+	failed := logLineStarting("").at("ERROR").where("naming the search index", namesSearchIndex)
+	if failed.in(output) {
+		t.Errorf("migrate wrote an ERROR about the search indexes:\n%s", output)
+	}
+	if lines := process.linesMatching(failed); len(lines) != 0 {
 		t.Errorf("the process wrote %q; want no ERROR about the search indexes", rawLines(lines))
 	}
 }

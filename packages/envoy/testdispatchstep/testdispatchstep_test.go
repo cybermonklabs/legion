@@ -1,0 +1,76 @@
+package testdispatchstep
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func standInDispatch(t *testing.T, settings, migrate string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "envoy-dispatch")
+	script := "#!/bin/sh\ncase \"$*\" in\nsettings) " + settings + " ;;\nmigrate) " + migrate + " ;;\n*) exit 9 ;;\nesac\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func listing(row string) string {
+	return fmt.Sprintf(`echo '{"settings":[{"name":"DATABASE_URL","default":null}%s]}'`, row)
+}
+
+func TestTheStepOfDispatchRunsUnlessTheBuildMigratesAtItsStart(t *testing.T) {
+	t.Parallel()
+	const offByDefault = ",{\"name\":\"DISPATCH_MIGRATE_STEP\",\"default\":\"`off`\"}"
+	for _, row := range []struct {
+		name, settings string
+		env            []string
+		steps          bool
+	}{
+		{"the setting has no default", listing(`,{"name":"DISPATCH_MIGRATE_STEP","default":null}`), nil, true},
+		{"off by default", listing(offByDefault), nil, false},
+		{"off by default, on for this server", listing(offByDefault), []string{"DISPATCH_MIGRATE_STEP=on"}, true},
+		{"the setting is not listed", listing(""), nil, false},
+		{"no settings command", "exit 2", nil, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ran := filepath.Join(t.TempDir(), "ran")
+			binary := standInDispatch(t, row.settings, `{ pwd; env; } >"$RAN"`)
+			server := exec.Command("/bin/sh", "-c", `exec "$0"`, binary)
+			server.Dir = t.TempDir()
+			server.Env = append([]string{"RAN=" + ran, "DATABASE_URL=postgres://given", "DISPATCH_LISTEN_FD=3"}, row.env...)
+			if err := Run(testwait.Context(t), binary, server); err != nil {
+				t.Fatal(err)
+			}
+			wrote, err := os.ReadFile(ran)
+			if !row.steps {
+				if err == nil {
+					t.Fatalf("the step ran:\n%s", wrote)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the step did not run: %v", err)
+			}
+			if text := string(wrote); !strings.HasPrefix(text, server.Dir+"\n") || !strings.Contains(text, "\nDATABASE_URL=postgres://given\n") || strings.Contains(text, "DISPATCH_LISTEN_FD") {
+				t.Errorf("the step ran with\n%s\nwant the server's directory %s and its environment without DISPATCH_LISTEN_FD", text, server.Dir)
+			}
+		})
+	}
+}
+
+func TestAFailedStepOfDispatchIsAnErrorWithItsOutput(t *testing.T) {
+	t.Parallel()
+	binary := standInDispatch(t, listing(`,{"name":"DISPATCH_MIGRATE_STEP","default":null}`), "echo told out; echo told err >&2; exit 1")
+	err := Run(testwait.Context(t), binary, exec.Command(binary))
+	if err == nil || !strings.Contains(err.Error(), "told out\ntold err") || !strings.Contains(err.Error(), "exit status 1") {
+		t.Errorf("a step that exits 1 answers %v, want its exit status and its output", err)
+	}
+}

@@ -1,0 +1,76 @@
+// Package testdispatchstep runs the migrate step of an envoy-dispatch before a test or a harness
+// starts it, as a deployment does.
+package testdispatchstep
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+)
+
+const migrateStepSetting = "DISPATCH_MIGRATE_STEP"
+
+// Run runs `binary migrate` before server, the command that is to start binary, an
+// envoy-dispatch. The step gets server's directory and its environment without DISPATCH_LISTEN_FD,
+// whose socket it is not handed. A build that migrates at its own start needs no step and gets
+// none: its `settings` lists no DISPATCH_MIGRATE_STEP, or lists it with the default `off`, and
+// server's environment does not set it to `on`.
+func Run(ctx context.Context, binary string, server *exec.Cmd) error {
+	env := server.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	value, listed := Settings(ctx, binary)[migrateStepSetting]
+	if !listed || value == "`off`" && !slices.Contains(env, migrateStepSetting+"=on") {
+		return nil
+	}
+	step := exec.CommandContext(ctx, binary, "migrate")
+	step.Dir = server.Dir
+	step.Env = slices.DeleteFunc(slices.Clone(env), func(entry string) bool { return strings.HasPrefix(entry, "DISPATCH_LISTEN_FD=") })
+	if output, err := step.CombinedOutput(); err != nil {
+		return fmt.Errorf("%s migrate: %w\n%s", binary, err, output)
+	}
+	return nil
+}
+
+var listings sync.Map
+
+// Settings answers the default of each setting that the `settings` command of binary, an
+// envoy-dispatch, lists, by the setting's name, and nil for a build that has no such command. It
+// reads each binary once.
+func Settings(ctx context.Context, binary string) map[string]string {
+	if read, ok := listings.Load(binary); ok {
+		return read.(map[string]string)
+	}
+	command := exec.CommandContext(ctx, binary, "settings")
+	command.Env = []string{}
+	output, err := command.Output()
+	if ctx.Err() != nil {
+		return nil
+	}
+	var defaults map[string]string
+	if err == nil {
+		defaults = listedDefaults(output)
+	}
+	read, _ := listings.LoadOrStore(binary, defaults)
+	return read.(map[string]string)
+}
+
+func listedDefaults(output []byte) map[string]string {
+	var listing struct {
+		Settings []struct{ Name, Default string }
+	}
+	if json.Unmarshal(output, &listing) != nil {
+		return nil
+	}
+	defaults := make(map[string]string, len(listing.Settings))
+	for _, setting := range listing.Settings {
+		defaults[setting.Name] = setting.Default
+	}
+	return defaults
+}

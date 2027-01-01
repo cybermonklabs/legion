@@ -115,7 +115,7 @@ func requireStartingRoutes(t *testing.T, p *dispatchProcess) {
 func stepProcess(t *testing.T, db *store.Store, env map[string]string) *dispatchProcess {
 	t.Helper()
 	return startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{
-		WebDist: env["DISPATCH_WEB_DIST"], Env: env,
+		WithoutStep: true, WebDist: env["DISPATCH_WEB_DIST"], Env: env,
 	})
 }
 

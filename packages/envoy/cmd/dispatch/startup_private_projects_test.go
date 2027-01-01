@@ -101,12 +101,18 @@ func (s restoredStart) start(t *testing.T, natsURL string) (process *dispatchPro
 	process = startDispatchProcessWith(t, databaseURLOf(t, s.database), dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
 	first = firstRequest{answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
 	go func() {
-		answer, err := process.trySend(http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember))
-		if err != nil {
-			first.failed <- err
-			return
+		for {
+			answer, err := process.trySend(http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember))
+			if err != nil {
+				first.failed <- err
+				return
+			}
+			if answer.status != http.StatusServiceUnavailable || answer.code() != "NOT_READY" {
+				first.answered <- answer
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		first.answered <- answer
 	}()
 	return process, first
 }
@@ -118,11 +124,11 @@ func (p *dispatchProcess) awaitTheWaitForTheComparison(t *testing.T) {
 	})
 }
 
-func (p *dispatchProcess) requireComparedBeforeItListens(t *testing.T) {
+func (p *dispatchProcess) requireComparedBeforeItServes(t *testing.T) {
 	t.Helper()
-	p.awaitLoggedLine(t, p.listeningWant())
-	if compared, listening := p.logIndex(comparedLine), p.logIndex(p.listeningWant()); listening < compared {
-		t.Errorf("Dispatch logged that it listens at line %d, before the comparison's line %d:\n%s", listening, compared, p.Output.String())
+	p.awaitLoggedLine(t, gateOpenedLine)
+	if compared, serving := p.logIndex(comparedLine), p.logIndex(gateOpenedLine); serving < compared {
+		t.Errorf("Dispatch opened its readiness gate at line %d, before the comparison's line %d:\n%s", serving, compared, p.Output.String())
 	}
 }
 
@@ -252,7 +258,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		first.require(t, process, http.StatusNotFound)
 		process.requireReadsAsMissing(t, "ONE")
 		process.waited(t, comparedLine)
-		process.requireComparedBeforeItListens(t)
+		process.requireComparedBeforeItServes(t)
 	})
 	t.Run("a process of the api role alone", func(t *testing.T) {
 		t.Parallel()
@@ -268,13 +274,13 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 		process, first := restored.start(t, relay.url)
 		process.awaitTheWaitForTheComparison(t)
-		if lines := process.linesMatching(process.listeningWant()); len(lines) != 0 {
-			t.Fatalf("Dispatch listens before the list's connection came up:\n%s", rawLines(lines))
+		if lines := process.linesMatching(gateOpenedLine); len(lines) != 0 {
+			t.Fatalf("Dispatch serves before the list's connection came up:\n%s", rawLines(lines))
 		}
 		relay.release()
 		first.require(t, process, http.StatusNotFound)
 		process.waited(t, comparedLine)
-		process.requireComparedBeforeItListens(t)
+		process.requireComparedBeforeItServes(t)
 	})
 	t.Run("a project created since the backup", func(t *testing.T) {
 		t.Parallel()
@@ -408,45 +414,29 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 
 func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name        string
-		migrateStep bool
-		serving     string
-	}{
-		{"without the migrate step", false, "dispatch: listening"},
-		{"with it", true, "dispatch: readiness gate opened"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			restored := newRestoredStart(t, "ONE")
-			if row.migrateStep {
-				restored.env = stepEnvironment(t, restored.database)
-				releaseResult(t, restored.env, 0, "", "migrate")
-			}
-			relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
-			process, first := restored.start(t, relay.url)
-			testwait.Receive(t, "the list's connection to come up", relay.reached)
-			process.awaitTheWaitForTheComparison(t)
-			if err := process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
-				t.Fatalf("stop Dispatch: %v", err)
-			}
-			process.WaitExit(t, "SIGTERM")
-			for _, want := range []lineWant{comparedLine, notComparedLine} {
-				if lines := process.linesMatching(want); len(lines) != 0 {
-					t.Fatalf("control: the stop came after the wait:\n%s", rawLines(lines))
-				}
-			}
-			if lines := process.linesMatching(logLine(row.serving)); len(lines) != 0 {
-				t.Errorf("Dispatch served without the comparison and without its line:\n%s", rawLines(lines))
-			}
-			select {
-			case answer := <-first.answered:
-				if answer.status == http.StatusOK {
-					t.Errorf("a full member reads %s", answer.body)
-				}
-			case <-first.failed:
-			}
-		})
+	restored := newRestoredStart(t, "ONE")
+	relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
+	process, first := restored.start(t, relay.url)
+	testwait.Receive(t, "the list's connection to come up", relay.reached)
+	process.awaitTheWaitForTheComparison(t)
+	if err := process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("stop Dispatch: %v", err)
+	}
+	process.WaitExit(t, "SIGTERM")
+	for _, want := range []lineWant{comparedLine, notComparedLine} {
+		if lines := process.linesMatching(want); len(lines) != 0 {
+			t.Fatalf("control: the stop came after the wait:\n%s", rawLines(lines))
+		}
+	}
+	if lines := process.linesMatching(gateOpenedLine); len(lines) != 0 {
+		t.Errorf("Dispatch served without the comparison and without its line:\n%s", rawLines(lines))
+	}
+	select {
+	case answer := <-first.answered:
+		if answer.status == http.StatusOK {
+			t.Errorf("a full member reads %s", answer.body)
+		}
+	case <-first.failed:
 	}
 }
 

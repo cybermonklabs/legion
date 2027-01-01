@@ -1406,6 +1406,7 @@ go_test(
         "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testdispatchstep",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",

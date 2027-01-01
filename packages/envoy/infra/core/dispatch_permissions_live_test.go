@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -249,6 +250,7 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
 	}
+	require.NoError(t, testdispatchstep.Run(t.Context(), binary, cmd))
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	return cmdtest.Start(t, "Dispatch", cmd), held.Port
 }

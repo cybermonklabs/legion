@@ -90,6 +90,19 @@ var (
 	eventStoreStartLine = logLine("dispatch: starting the event store migrations")
 )
 
+func TestADefaultStartOfTheHarnessServesAfterTheStepAndDoesNoReleaseWork(t *testing.T) {
+	t.Parallel()
+	process := startDispatchProcess(t, storetest.Open(t).Pool.Config().ConnString())
+	process.waitHealthy(t)
+	process.awaitLoggedLine(t, gateOpenedLine)
+	process.awaitLinesQueuedSoFar(t)
+	for _, work := range []string{"dispatch: no dashboard build to publish: the web dist holds no index.html", "dispatch: published dashboard assets", "dispatch: pruned dashboard builds"} {
+		if lines := process.linesMatching(logLine(work)); len(lines) != 0 {
+			t.Errorf("a server whose step has run logged the release work %q", rawLines(lines))
+		}
+	}
+}
+
 func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int64
@@ -468,7 +481,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			if mode == "unset" {
-				delete(env, "DISPATCH_MIGRATE_STEP")
+				env["DISPATCH_MIGRATE_STEP"] = "off"
 			} else {
 				env["DISPATCH_MIGRATE_STEP"] = mode
 			}
@@ -497,7 +510,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 		ctx := testwait.Context(t)
 		db := storetest.Open(t)
 		env := stepEnvironment(t, db)
-		delete(env, "DISPATCH_MIGRATE_STEP")
+		env["DISPATCH_MIGRATE_STEP"] = "off"
 		p := stepProcess(t, db, env)
 		p.waitForLoggedLine(t, time.Minute, p.listeningWant())
 		lock, err := db.Pool.Begin(ctx)
@@ -585,7 +598,7 @@ func TestAStepOnServerIsReadyAndMigrateEndsWithTaskRunStartsOwed(t *testing.T) {
 	}
 }
 
-func TestAStepOffServerFillsTaskRunStartsInTheBackground(t *testing.T) {
+func TestAServerFillsTaskRunStartsInTheBackground(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	seedReleaseFill(t, db, 1)
@@ -599,12 +612,12 @@ func TestAStepOffServerFillsTaskRunStartsInTheBackground(t *testing.T) {
 	release := holdTaskRunStartsLease(t, db)
 
 	env := stepEnvironment(t, db)
-	delete(env, "DISPATCH_MIGRATE_STEP")
 	env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
+	releaseResult(t, env, 0, "", "migrate")
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	if !taskRunStartsOwed(t, db) {
-		t.Fatal("step-off Dispatch was ready with no task run starts owed: its start filled them before it listened")
+		t.Fatal("Dispatch was ready with no task run starts owed: its start filled them before it served")
 	}
 	release()
 	p.awaitLoggedLine(t, taskRunStartsEndedLine)
@@ -614,7 +627,7 @@ func TestAStepOffServerFillsTaskRunStartsInTheBackground(t *testing.T) {
 		where v.artifact_id = $1`, doc)
 	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": {}, "4": {"review": 4}, "6": {"review": 6}}`
 	if got != want {
-		t.Errorf("step-off Dispatch's background fill stored task run starts %s, want %s", got, want)
+		t.Errorf("Dispatch's background fill stored task run starts %s, want %s", got, want)
 	}
 }
 
@@ -635,7 +648,7 @@ func seedUnreadableTaskVersions(t *testing.T, db *store.Store) (string, string) 
 	return doc, otherDoc
 }
 
-func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
+func TestAServerFillsPastUnreadableTaskVersions(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	doc, otherDoc := seedUnreadableTaskVersions(t, db)
@@ -651,7 +664,7 @@ func TestAStepOffServerFillsPastUnreadableTaskVersions(t *testing.T) {
 		values ($1, 1, $2), ($1, 2, $3)`, taskless, malformed, example)
 
 	env := stepEnvironment(t, db)
-	delete(env, "DISPATCH_MIGRATE_STEP")
+	releaseResult(t, env, 0, "", "migrate")
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
 	p.awaitLoggedLine(t, taskRunStartsEndedLine)

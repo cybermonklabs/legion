@@ -320,7 +320,7 @@ func eventLogListeners(t *testing.T, database *store.Store) []string {
 func TestARolesSettingWithAnUnknownWordStopsTheBoot(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
-	p := startTaggedRole(t, database, "role-unknown", "web", dispatchOptions{})
+	p := startTaggedRole(t, database, "role-unknown", "web", dispatchOptions{WithoutStep: true})
 	p.WaitExit(t, "an unknown role")
 	if p.Cmd.ProcessState.ExitCode() <= 0 || !strings.Contains(roleLogFields(t, p, "dispatch: resolve boot config")["error"], `unknown role "web"`) {
 		t.Fatalf("DISPATCH_ROLES=web exited %d, want a boot refusal naming web:\n%s", p.Cmd.ProcessState.ExitCode(), p.Output.String())
@@ -335,7 +335,7 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			database := storetest.Open(t)
 			server, natsURL := multiprocessNATS(t)
 			const tag = "role-extra-caller"
-			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
+			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, WithoutStep: true, Env: map[string]string{
 				"DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
 			}})
 			p.WaitExit(t, "the undeclared caller")
@@ -503,7 +503,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		t.Run(test.key+"="+test.value, func(t *testing.T) {
 			database := storetest.Open(t)
 			p := startTaggedRole(t, database, "role-invalid-pool", test.role, dispatchOptions{
-				Env: map[string]string{test.key: test.value},
+				WithoutStep: true, Env: map[string]string{test.key: test.value},
 			})
 			p.WaitExit(t, test.key)
 			requireRoleBootRefused(t, p, database)

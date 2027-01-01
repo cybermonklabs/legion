@@ -1,7 +1,5 @@
 ["TestABackfillCarriesAnApprovalThroughTheFormGate"]	120
 ["TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0"]	120
-["TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"]	120
-["TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes"]	120
 ["TestABootOverTheTextTreesARevertLeftPlainRefusesToStart"]	120
 ["TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable"]	120
 ["TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn"]	120
@@ -77,7 +75,7 @@
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
 ["TestAStepOnServerWritesNoAssetBytes"]	120
 ["TestAStepOnServerWritesNothingOverADatabaseMissingAMigration"]	120
-["TestAStopDuringParentStatusRepairExitsCleanly"]	120
+["TestAStopDuringTheParentStatusRepairOnceReadyExitsCleanly"]	120
 ["TestAStoreSchemaAboveTheBuildAnswersHealthzOK"]	120
 ["TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain"]	120
 ["TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot"]	120
@@ -146,7 +144,6 @@
 ["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]	120
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
-["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
 ["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
 ["TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline"]	120
@@ -243,6 +240,7 @@
 ["TestMigrateRefusesATextTreesARollbackLeftPlain"]	120
 ["TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase"]	120
 ["TestMigrateRepairsTheParentStatusesOnEveryRun"]	120
+["TestMigrateRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"]	120
 ["TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing"]	120
 ["TestMountedPathsRefusesAnArgument"]	120
@@ -375,8 +373,8 @@
 ["TestTheReleaseBuildPreservesExecutableErrors"]	120
 ["TestTheRepairCountReadsAcrossARestart"]	120
 ["TestTheRequestSeriesIsOnMetrics"]	120
-["TestTheServerAnswersOnlyAfterTheParentStatusRepair"]	120
 ["TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive"]	120
+["TestTheServerServesOnlyAfterTheStepRepairedTheParentStatuses"]	120
 ["TestTheServersRateReadingCountsEachCallerUnderItsKind"]	120
 ["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]	120
 ["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]	120

@@ -9285,8 +9285,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAPersonalTokensExpiryOnTheRunningServer"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesideIt"]	300	-
+//packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAProcessWaitingForAdmissionBindsNoDurable"]	300	["//packages/envoy/cmd/dispatch:dispatch_multiprocess_test","go",["TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables"]]
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAPublisherCutFromNATSHandsOverWithin10Seconds"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWithin10Seconds"]	300	-
@@ -9337,8 +9337,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABackfillCarriesAnApprovalThroughTheFormGate"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootOverTheTextTreesARevertLeftPlainRefusesToStart"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_17","go",["TestABootOverTheTextTreesARevertLeftPlainRefusesToStart"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_6","go",["TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_6","go",["TestABootWithNoSignInRefusesACookieIssuedWhileSignInWasOn"]]
@@ -9414,7 +9412,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerWritesNoAssetBytes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestAStepOnServerWritesNoAssetBytes"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStepOnServerWritesNothingOverADatabaseMissingAMigration"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStopDuringParentStatusRepairExitsCleanly"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestAStopDuringParentStatusRepairExitsCleanly"]]
+//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStopDuringTheParentStatusRepairOnceReadyExitsCleanly"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAStopDuringParentStatusRepairExitsCleanly"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStoreSchemaAboveTheBuildAnswersHealthzOK"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_6","go",["TestAStoreSchemaAboveTheBuildAnswersHealthzOK"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_16","go",["TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot"]]
@@ -9483,7 +9481,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDevSignInRefusesTheSignInSettings"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestDevSignInRefusesTheSignInSettings"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_18","go",["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_13","go",["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline"]]
@@ -9580,6 +9577,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRefusesATextTreesARollbackLeftPlain"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestMigrateRefusesATextTreesARollbackLeftPlain"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRepairsTheParentStatusesOnEveryRun"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestMigrateRepairsTheParentStatusesOnEveryRun"]]
+//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_5","go",["TestMigrateWaitWaitsForTheAssetsAfterTheDDLThenExitsZero"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMountedPathsRefusesAnArgument"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestMountedPathsRefusesAnArgument"]]
@@ -9712,8 +9710,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheReleaseBuildPreservesExecutableErrors"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_24","go",["TestTheReleaseBuildPreservesExecutableErrors"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheRepairCountReadsAcrossARestart"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestTheReplacementAndRepairCountsReadAcrossARestart"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheRequestSeriesIsOnMetrics"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestTheRequestSeriesIsOnMetrics"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheServerAnswersOnlyAfterTheParentStatusRepair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive"]]
+//packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheServerServesOnlyAfterTheStepRepairedTheParentStatuses"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestTheServerAnswersOnlyAfterTheParentStatusRepair"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheServersRateReadingCountsEachCallerUnderItsKind"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_18","go",["TestTheServersRateReadingCountsEachCallerUnderItsKind"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestTheServiceTokenBootLineNamesNoCredentialOfTheIssuer"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_3","go",["TestTheSharedAzureSignInWithNoReaderRefusesBoot"]]
