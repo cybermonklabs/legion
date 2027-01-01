@@ -104,16 +104,14 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, err
 	}
 
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey))
+	})
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
 	defer tx.Rollback(ctx)
 
-	// Retractions take the same owner lock. Recheck the pair and its repository after GitHub answers.
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey)); err != nil {
-		return displaymodel.CheckResultSupersession{}, err
-	}
 	if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}

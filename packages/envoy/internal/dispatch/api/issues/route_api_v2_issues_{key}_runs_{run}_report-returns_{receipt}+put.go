@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).putRunReportReturn, Resource: "report-returns", Kind: core.KindItemForAPI, Key: "{run}/{receipt}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: runReportReturnInput{}}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Receipt{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI, NoRequestKey: true, NoCommand: "program-only:run-report",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
+		Refusals: []apicode.Refusal{core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
 			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, runReportNoSessionRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
 		RefusalForm: core.RefusalProblem,

@@ -3,11 +3,9 @@
 package legion_test
 
 import (
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -20,119 +18,13 @@ import (
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// joinedInputRig is one issue whose joined task merges inputs that each passed on a pull request of
-// its own, over a real Git origin. The joined reads (JoinedComponentPreserved) compare that origin.
-// The gate's forward-merge worker is absent, so a forward-merge read never answers.
-type joinedInputRig struct {
-	testserver.TaskSettlementFixture
-	h    *mergewindowtest.Harness
-	work string
-	base string
-	deps core.Deps
-}
-
-func newJoinedInputRig(t *testing.T) joinedInputRig {
+func newJoinedInputRig(t *testing.T) testserver.JoinedInputRig {
 	t.Helper()
-	f := testserver.TaskSettlementFixture{TaskWorkflowRig: testserver.NewTaskWorkflowRig(t), Team: uuid.NewString()}
-	f.ServeRepositoryRead(mergewindowtest.Repo)
-	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), mergewindowtest.Repo)
-	h := mergewindowtest.NewHarness(t, f.Database)
-	work := h.Origin.Clone(t)
-	transport := &apitest.JoinedContentGitTransport{Dir: work, Env: h.Origin.Environment(), Compared: make(map[[2]string]int)}
-	deps := (*api.ServerDepsForTest(f.Served))
-	deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
-	deps.ConflictWorker = nil
-	owner, name, _ := strings.Cut(mergewindowtest.Repo, "/")
-	token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), owner, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	transport.ContentsToken = token
-	return joinedInputRig{TaskSettlementFixture: f, h: h, work: work, base: h.Origin.SHA("main"), deps: deps}
-}
-
-func (r joinedInputRig) git(t *testing.T, args ...string) string {
-	t.Helper()
-	return r.h.Origin.Git(t, r.work, args...)
-}
-
-func (r joinedInputRig) Commit(t *testing.T, parent, message string, files map[string]string) string {
-	t.Helper()
-	return r.h.Origin.Commit(t, r.work, parent, message, files)
-}
-
-// contains reports whether commit is an ancestor of head in the origin.
-func (r joinedInputRig) contains(t *testing.T, head, commit string) bool {
-	t.Helper()
-	return r.git(t, "merge-base", commit, head) == commit
-}
-
-// open pushes head to branch and opens pull request number from it into main.
-func (r joinedInputRig) Open(t *testing.T, number int, branch, head string) {
-	t.Helper()
-	r.git(t, "push", "--quiet", "origin", head+":refs/heads/"+branch)
-	r.h.Open(number, r.Issue.Key, head, branch, "main")
-	r.ServeTaskPullIdentity(mergewindowtest.Repo, number)
-	apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, number)
-}
-
-// run takes task, binds its launch to head on pull request number and reports a pass at head.
-func (r joinedInputRig) Run(t *testing.T, task, session, head string, number int, body string) report.Receipt {
-	t.Helper()
-	attempt := r.Take(t, task, r.Team)
-	worker := r.Worker(t, session)
-	binding := uuid.NewString()
-	apitest.WantStatus(t, "confirm "+task+" at its exact head", r.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, r.Daemon, map[string]any{
-		"team_run": r.Team, "session": session, "agent_key": session, "binding_id": binding,
-		"repository": mergewindowtest.Repo, "pull_request": number, "revision": head,
-		"readiness_revision": r.LaunchRevision(t, attempt),
-	}), http.StatusOK)
-	return r.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Finished " + task, Verdict: "pass", Commit: head, Body: body})
-}
-
-// writeFact records GitHub's fact about pull request number as the intake does: its state, and its
-// merge commit when merge is not empty. The time is the database's clock, so the fact is newer than
-// every fact before it.
-func (r joinedInputRig) writeFact(t *testing.T, number int, branch, head, state, merge string) {
-	t.Helper()
-	var at time.Time
-	if err := r.Database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
-		t.Fatal(err)
-	}
-	fact := delivery.PullRequestHead{
-		Repo: mergewindowtest.Repo, Number: number, HeadSHA: head, HeadRef: branch, BaseRef: "main",
-		PullRepositoryID: mergewindowtest.RepositoryID, PullRequestID: mergewindowtest.PullRequestID(number),
-		IssueKey: &r.Issue.Key, AttributionSource: "title", AttributionComplete: true, VerifiedHeadRepository: mergewindowtest.Repo,
-		State: state, EventAt: &at, CheckedAt: &at,
-	}
-	if merge != "" {
-		fact.MergeCommitSHA, fact.MergedAt = merge, &at
-	}
-	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, api.ServerDepsForTest(r.Served).Events, fact); err != nil {
-		t.Fatalf("record pull request #%d %s at %s: %v", number, state, head, err)
-	}
-	apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, number)
-}
-
-// mergeCarries returns, sorted, the receipts the issue's merged pull request number carries at head
-// from a post-merge proof: plain carry rows, with no joined scope, whose base is the merge commit.
-func (r joinedInputRig) mergeCarries(t *testing.T, number int, head, merge string) []string {
-	t.Helper()
-	var receipts []string
-	if err := r.Database.Pool.QueryRow(t.Context(), `
-		select coalesce(array_agg(receipt_id::text order by receipt_id::text), '{}')
-		from workflow_task_carried_heads
-		where issue_key = $1 and repository = lower($2) and pull_request = $3 and base_ref = 'main'
-		  and head_sha = $4 and base_sha = $5 and joined_scopes is null and not joined_withdrawn`,
-		r.Issue.Key, mergewindowtest.Repo, number, head, merge).Scan(&receipts); err != nil {
-		t.Fatalf("read the carry of #%d at %s: %v", number, head, err)
-	}
-	return receipts
+	return testserver.NewJoinedInputRigOn(t, testserver.NewTaskWorkflowRig(t))
 }
 
 // TestAJoinedMergeDeliversOnlyInputsItsHeadContains follows a joined pull request merged outside
@@ -159,19 +51,19 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
 			const joinedPull, aPull, bPull = 70, 71, 72
-			aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
-			bHead := r.Commit(t, r.base, "Contribute b", map[string]string{"b.txt": "b\n"})
+			aHead := r.Commit(t, r.Base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			bHead := r.Commit(t, r.Base, "Contribute b", map[string]string{"b.txt": "b\n"})
 			var joinedHead string
 			if tc.joinsB {
-				r.git(t, "checkout", "--quiet", "--detach", aHead)
-				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Join a and b", bHead)
-				joinedHead = r.git(t, "rev-parse", "HEAD")
+				r.Git(t, "checkout", "--quiet", "--detach", aHead)
+				r.Git(t, "merge", "--quiet", "--no-ff", "-m", "Join a and b", bHead)
+				joinedHead = r.Git(t, "rev-parse", "HEAD")
 			} else {
 				joinedHead = r.Commit(t, aHead, "Join a alone", map[string]string{"joined.txt": "a alone\n"})
 			}
-			if !r.contains(t, joinedHead, aHead) || r.contains(t, joinedHead, bHead) != tc.joinsB {
+			if !r.Contains(t, joinedHead, aHead) || r.Contains(t, joinedHead, bHead) != tc.joinsB {
 				t.Fatalf("joined head %s: contains a=%t b=%t, want a and b=%t",
-					joinedHead, r.contains(t, joinedHead, aHead), r.contains(t, joinedHead, bHead), tc.joinsB)
+					joinedHead, r.Contains(t, joinedHead, aHead), r.Contains(t, joinedHead, bHead), tc.joinsB)
 			}
 			r.Open(t, aPull, "input-a", aHead)
 			r.Open(t, bPull, "input-b", bHead)
@@ -183,20 +75,20 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			joined := r.Run(t, "joined", "session-joined", joinedHead, joinedPull, "")
 
 			// The merge event: GitHub merged the joined pull request into main outside the gate.
-			tree := r.git(t, "merge-tree", "--write-tree", r.base, joinedHead)
+			tree := r.Git(t, "merge-tree", "--write-tree", r.Base, joinedHead)
 			if tc.joinsB && !tc.landsB {
 				// The landed tree is a's alone. The joined head stays a parent of the merge, so b stays an
 				// ancestor of the merge where the joined head joins it, but b's file does not land.
-				tree = r.git(t, "rev-parse", aHead+"^{tree}")
+				tree = r.Git(t, "rev-parse", aHead+"^{tree}")
 			}
-			merge := r.git(t, "commit-tree", tree, "-p", r.base, "-p", joinedHead, "-m", "Merge the joined pull request outside the gate")
-			if lands := r.git(t, "ls-tree", "--name-only", merge, "b.txt") == "b.txt"; lands != tc.landsB || r.contains(t, merge, bHead) != tc.joinsB {
-				t.Fatalf("protected merge %s: lands b.txt=%t and contains b=%t, want %t and %t", merge, lands, r.contains(t, merge, bHead), tc.landsB, tc.joinsB)
+			merge := r.Git(t, "commit-tree", tree, "-p", r.Base, "-p", joinedHead, "-m", "Merge the joined pull request outside the gate")
+			if lands := r.Git(t, "ls-tree", "--name-only", merge, "b.txt") == "b.txt"; lands != tc.landsB || r.Contains(t, merge, bHead) != tc.joinsB {
+				t.Fatalf("protected merge %s: lands b.txt=%t and contains b=%t, want %t and %t", merge, lands, r.Contains(t, merge, bHead), tc.landsB, tc.joinsB)
 			}
-			r.writeFact(t, joinedPull, "joined", joinedHead, "merged", merge)
+			r.WriteFact(t, joinedPull, "joined", joinedHead, "merged", merge)
 			// The closure consumer: each input's own pull request closes after the merge.
-			r.writeFact(t, aPull, "input-a", aHead, "closed", "")
-			r.writeFact(t, bPull, "input-b", bHead, "closed", "")
+			r.WriteFact(t, aPull, "input-a", aHead, "closed", "")
+			r.WriteFact(t, bPull, "input-b", bHead, "closed", "")
 
 			closer := testserver.CloseRig{RouteTour: r.RouteTour, Project: core.LegionProjectOfForTest(r.Issue.Key), Issue: r.Issue.Key, Daemon: r.Daemon}
 			before := r.Workflow(t)
@@ -211,7 +103,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 					t.Fatalf("after its pull request closed, input %s must keep its standing pass and get no delivery credit: %+v", input.Run, got)
 				}
 			}
-			if got := r.mergeCarries(t, joinedPull, joinedHead, merge); len(got) != 0 {
+			if got := r.MergeCarries(t, joinedPull, joinedHead, merge); len(got) != 0 {
 				t.Fatalf("the merge carries %v before any read, want none", got)
 			}
 			testserver.WantCloseRefused(t, closer.Close(t, closer.Daemon, uuid.NewString(), closer.Revision(t)), apicode.CloseDeliveryMissing, "joined")
@@ -221,7 +113,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 			if err != nil || len(marks) == 0 {
 				t.Fatalf("the merge and the closes left no due settlement: marks=%v err=%v", marks, err)
 			}
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.Deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
 				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
@@ -237,7 +129,7 @@ func TestAJoinedMergeDeliversOnlyInputsItsHeadContains(t *testing.T) {
 
 			after := r.Workflow(t)
 			got := apitest.TaskAttemptIn(t, after, joined.Run)
-			carried := r.mergeCarries(t, joinedPull, joinedHead, merge)
+			carried := r.MergeCarries(t, joinedPull, joinedHead, merge)
 			if !tc.landsB {
 				if got.Delivered || len(carried) != 0 {
 					t.Fatalf("a protected merge %s whose tree lacks input b at %s: delivered=%t carried=%v, want no delivery and no carry", merge, bHead, got.Delivered, carried)
@@ -284,7 +176,7 @@ func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
 			const joinedPull, aPull = 70, 71
-			aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			aHead := r.Commit(t, r.Base, "Contribute a", map[string]string{"a.txt": "a\n"})
 			r.Open(t, aPull, "input-a", aHead)
 			r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
 				map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
@@ -293,18 +185,18 @@ func TestAJoinedReviewDoesNotWaitOnItsInputPullRequestsReadiness(t *testing.T) {
 			r.Run(t, "a", "session-a", aHead, aPull, "{}")
 			review := r.Run(t, "a-review", "session-a-review", aHead, aPull, "{}")
 			if tc.forward {
-				advanced := r.Commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
-				r.git(t, "checkout", "--quiet", "--detach", aHead)
-				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
-				moved := r.git(t, "rev-parse", "HEAD")
-				if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
+				advanced := r.Commit(t, r.Base, "Advance main", map[string]string{"main.txt": "main\n"})
+				r.Git(t, "checkout", "--quiet", "--detach", aHead)
+				r.Git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
+				moved := r.Git(t, "rev-parse", "HEAD")
+				if moved == aHead || !r.Contains(t, moved, aHead) || !r.Contains(t, moved, advanced) {
 					t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
 				}
-				r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
-				r.h.Push(aPull, moved)
+				r.Git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
+				r.H.Push(aPull, moved)
 				apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, aPull)
 			} else {
-				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
+				r.WriteFact(t, aPull, "input-a", aHead, "closed", "")
 			}
 			joinedHead := aHead
 			if !tc.joinedHolds {
@@ -371,7 +263,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			r := newJoinedInputRig(t)
 			const joinedPull, aPull = 70, 71
 			const ciRun, ciSuite = int64(9101), int64(9100)
-			aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+			aHead := r.Commit(t, r.Base, "Contribute a", map[string]string{"a.txt": "a\n"})
 			r.Open(t, aPull, "input-a", aHead)
 			r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
 				map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}},
@@ -396,18 +288,18 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			reviewIs("CI still runs at the reviewed head", report.TaskWaiting, aPull, "checks_pending", "ci-ok")
 
 			if tc.forward {
-				advanced := r.Commit(t, r.base, "Advance main", map[string]string{"main.txt": "main\n"})
-				r.git(t, "checkout", "--quiet", "--detach", aHead)
-				r.git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
-				moved := r.git(t, "rev-parse", "HEAD")
-				if moved == aHead || !r.contains(t, moved, aHead) || !r.contains(t, moved, advanced) {
+				advanced := r.Commit(t, r.Base, "Advance main", map[string]string{"main.txt": "main\n"})
+				r.Git(t, "checkout", "--quiet", "--detach", aHead)
+				r.Git(t, "merge", "--quiet", "--no-ff", "-m", "Merge main into a", advanced)
+				moved := r.Git(t, "rev-parse", "HEAD")
+				if moved == aHead || !r.Contains(t, moved, aHead) || !r.Contains(t, moved, advanced) {
 					t.Fatalf("forward merge %s must contain the reviewed head %s and main %s", moved, aHead, advanced)
 				}
-				r.git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
-				r.h.Push(aPull, moved)
+				r.Git(t, "push", "--quiet", "origin", moved+":refs/heads/input-a")
+				r.H.Push(aPull, moved)
 				apitest.VerifyFixturePullRepository(t, r.Database, mergewindowtest.Repo, aPull)
 			} else {
-				r.writeFact(t, aPull, "input-a", aHead, "closed", "")
+				r.WriteFact(t, aPull, "input-a", aHead, "closed", "")
 			}
 			var joinedHead string
 			if tc.joined != noJoin {
@@ -417,9 +309,9 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				case joinCommit:
 					joinedHead = r.Commit(t, aHead, "Join a", map[string]string{"joined.txt": "joined\n"})
 				case joinedApart:
-					joinedHead = r.Commit(t, r.base, "Join a apart from its reviewed commit", map[string]string{"a.txt": "a\n", "joined.txt": "joined\n"})
+					joinedHead = r.Commit(t, r.Base, "Join a apart from its reviewed commit", map[string]string{"a.txt": "a\n", "joined.txt": "joined\n"})
 				}
-				if contains := r.contains(t, joinedHead, aHead); contains == (tc.joined == joinedApart) || (joinedHead == aHead) != (tc.joined == joinedAtInput) {
+				if contains := r.Contains(t, joinedHead, aHead); contains == (tc.joined == joinedApart) || (joinedHead == aHead) != (tc.joined == joinedAtInput) {
 					t.Fatalf("joined head %s for %q: contains the reviewed commit %s=%t", joinedHead, tc.joined, aHead, contains)
 				}
 				r.Open(t, joinedPull, "joined", joinedHead)
@@ -446,7 +338,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 				!slices.Equal(owed, []string{review.ID}) {
 				t.Fatalf("the end of the CI owes the review checks of %v, want the review %s: %v", owed, review.ID, err)
 			}
-			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.Deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			for round := 1; ; round++ {
 				more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 				if err != nil {
@@ -470,7 +362,7 @@ func TestAJoinedReviewSettlesItsChecksOnTheJoiningPullRequest(t *testing.T) {
 			// The review's own CI credits the joined merge with nothing: the gate's joined containment
 			// proof finds the reviewed commit outside the joined head, so it names the review.
 			reviewKey := apitest.TaskSlotIn(t, r.Workflow(t), "a-review").Key
-			gate, err := apiMoveDelivery.NewGateReader(r.deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.base, joinedPull)
+			gate, err := apiMoveDelivery.NewGateReader(r.Deps, nil).ResultsAt(t.Context(), r.Issue.Key, joinedHead, mergewindowtest.Repo, r.Base, joinedPull)
 			if err != nil {
 				t.Fatalf("the gate's answer for #%d at %s: %v", joinedPull, joinedHead, err)
 			}
@@ -497,7 +389,7 @@ func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
 	r := newJoinedInputRig(t)
 	const aPull = 71
 	const ciRun, ciSuite = int64(9201), int64(9200)
-	aHead := r.Commit(t, r.base, "Contribute a", map[string]string{"a.txt": "a\n"})
+	aHead := r.Commit(t, r.Base, "Contribute a", map[string]string{"a.txt": "a\n"})
 	r.Open(t, aPull, "input-a", aHead)
 	r.SetPlan(t, map[string]any{"id": "a", "role": "implementer"},
 		map[string]any{"id": "a-review", "role": "reviewer", "attests": []string{"a"}})
@@ -538,7 +430,7 @@ func TestAReleasedReviewThatWaitsOnItsChecksKeepsItsReceipt(t *testing.T) {
 		!slices.Equal(owed, []string{review.ID}) {
 		t.Fatalf("the end of the CI owes the review checks of %v, want the kept review %s: %v", owed, review.ID, err)
 	}
-	settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	settler := apiMoveDelivery.NewCheckStatesSettlerForTest(r.Deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	for round := 1; ; round++ {
 		more, err := apiMoveDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key)
 		if err != nil {
