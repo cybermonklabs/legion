@@ -897,18 +897,14 @@ func TestAValuedFlagTakesTheNextWord(t *testing.T) {
 }
 
 // programRefuses says whether a fresh envoy refuses args before a command runs, and what it does
-// with them: the migration table (Before), the path (Root.Find), an unknown flag (ParseFlags),
-// --help, and a group's Args. A leaf's operands and the flags' values are not in the contract.
-// Of a refusal by the migration table it quotes the lines that envoy prints (refusalLines): that
-// usage error carries no detail, so its Error text is empty.
+// with them: the migration table and --source envoy (Before), the path (Root.Find), an unknown flag
+// (ParseFlags), --help, and a group's Args. A leaf's operands and the flags' values are not in the
+// contract. Of a refusal by Before or by a group's Args it quotes the lines that envoy prints
+// (refusalReason).
 func programRefuses(args []string) (bool, string) {
 	program := newProgram(migration)
 	if _, err := program.Before(args); err != nil {
-		var refusal *clikit.CommandError
-		if errors.As(err, &refusal) && refusal.Problem.Detail == "" {
-			return true, "refuses it by the migration table: " + strings.Join(refusalLines(refusal), " ")
-		}
-		return true, "refuses it by the migration table: " + err.Error()
+		return true, "refuses it by the migration table: " + refusalReason(err)
 	}
 	cmd, rest, err := program.Root.Find(args)
 	if err != nil {
@@ -926,10 +922,20 @@ func programRefuses(args []string) (bool, string) {
 	}
 	if cmd.HasSubCommands() {
 		if err := cmd.ValidateArgs(cmd.Flags().Args()); err != nil {
-			return true, "refuses a word after " + cmd.CommandPath() + ": " + err.Error()
+			return true, "refuses a word after " + cmd.CommandPath() + ": " + refusalReason(err)
 		}
 	}
 	return false, "runs " + cmd.CommandPath()
+}
+
+// refusalReason gives the words of a refusal: for a usage error, which carries no detail, so that
+// its Error text is empty, the lines that envoy prints for it (refusalLines); else its Error text.
+func refusalReason(err error) string {
+	var refusal *clikit.CommandError
+	if errors.As(err, &refusal) && refusal.Problem.Detail == "" {
+		return strings.Join(refusalLines(refusal), " ")
+	}
+	return err.Error()
 }
 
 // agreementException excuses, in the agreement test, the texts of one row of the case table whose
@@ -1062,8 +1068,9 @@ func TestAnAgreementExceptionExcusesOnlyItsOwnDisagreement(t *testing.T) {
 }
 
 // TestProgramRefusesQuotesTheTableRefusal holds the reason that the agreement test prints to the
-// lines that envoy prints for an old form and for a bare envoy role (refusalLines): each problem,
-// then each line of the hint, such as the new form and the note of envoy ps --json.
+// lines that envoy prints (refusalLines) for an old form, for a bare envoy role and for a word that
+// a group does not know, of envoy role and of envoy session: each problem, then each line of the
+// hint, such as the new form and the note of envoy ps --json.
 func TestProgramRefusesQuotesTheTableRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -1071,6 +1078,8 @@ func TestProgramRefusesQuotesTheTableRefusal(t *testing.T) {
 	}{
 		{[]string{"ps", "--json"}, "refuses it by the migration table: The old command envoy ps is retired. Use its new form: envoy session list --json One page keeps the bare JSON array."},
 		{[]string{"role"}, "refuses it by the migration table: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."},
+		{[]string{"role", "ops-lead"}, "refuses a word after envoy role: Unknown command \"ops-lead\" for \"envoy role\". The old command envoy role is retired. Use its new form: envoy role view ROLE"},
+		{[]string{"session", "zz"}, "refuses a word after envoy session: Unknown command \"zz\" for \"envoy session\"."},
 	} {
 		if refused, why := programRefuses(tc.args); !refused || why != tc.want {
 			t.Errorf("envoy %s: programRefuses gave %t, %q, want true, %q", strings.Join(tc.args, " "), refused, why, tc.want)
