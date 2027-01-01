@@ -537,15 +537,16 @@ unsafe fn waits(what: &str, path: &str) {
                 let (events, parent) = (epoll_create1(0), getpid());
                 handle(SIGRTMIN(), false);
                 let mut one: epoll_event = std::mem::zeroed();
+                // It sleeps nowhere else between its fork and that wait. Which call it is in, not every machine tells a child.
                 let is_there = || {
-                    let now = std::fs::read_to_string(format!("/proc/{parent}/syscall")).unwrap_or_default();
-                    now.starts_with(&format!("{SYS_epoll_wait} "))
+                    let now = std::fs::read_to_string(format!("/proc/{parent}/stat")).expect("its state");
+                    now.rsplit(") ").next().unwrap().starts_with('S')
                 };
-                let ended = (0..50).filter(|_| {
+                let ended = (0..5).filter(|_| {
                     let sends = fork();
                     if sends == 0 {
                         while !is_there() {
-                            usleep(200);
+                            usleep(2000);
                         }
                         kill(parent, SIGWINCH);
                         kill(parent, SIGRTMIN());

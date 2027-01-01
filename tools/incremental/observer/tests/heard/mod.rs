@@ -37,13 +37,16 @@ pub type Said = (String, i32, Vec<String>);
 /// The longest that a run may take, far more than any of them needs.
 const WITHIN: Duration = Duration::from_secs(40);
 
+/// What a run says that did not end by then.
+const NO_END: &str = "IT DID NOT END";
+
 /// What a program says without the recorder, or watched in this way. The calls in `blind` pass unseen. A run that does not end
 /// says that.
 pub fn said(words: &[&str], way: Way, blind: &[i64]) -> Said {
     let (say, all) = std::sync::mpsc::channel();
     let (words, blind): (Vec<String>, _) = (words.iter().map(|word| (*word).to_owned()).collect(), blind.to_vec());
     std::thread::spawn(move || say.send(run(&words, way, &blind)));
-    all.recv_timeout(WITHIN).unwrap_or_else(|_| ("IT DID NOT END".to_owned(), -1, Vec::new()))
+    all.recv_timeout(WITHIN).unwrap_or_else(|_| (NO_END.to_owned(), -1, Vec::new()))
 }
 
 fn run(words: &[String], way: Way, blind: &[i64]) -> Said {
@@ -73,6 +76,10 @@ pub fn differ(all: &[Vec<&str>], times: usize, ways: &[Way]) -> Vec<String> {
     let mut bad = Vec::new();
     for words in all {
         let alone = said(words, Way::None, &[]);
+        if alone.0 == NO_END {
+            bad.push(format!("{words:?}: it does not end alone either, so this shows nothing"));
+            continue;
+        }
         for way in ways {
             // A process has one tracer, so there the program can trace nothing.
             if *way == Way::Trace && words.contains(&"child-is-traced") {
