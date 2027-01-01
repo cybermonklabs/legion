@@ -226,12 +226,14 @@ function showTheRow(scroller: HTMLElement, row: HTMLElement, foot: ListFoot | un
 }
 
 export function useReadingViewPlace({
+  columns,
   foot,
   list,
   listScroller,
   open,
   region,
 }: {
+  readonly columns: boolean;
   readonly foot: ListFoot | undefined;
   readonly list: RefObject<HTMLElement | null>;
   readonly listScroller: RefObject<HTMLElement | null>;
@@ -275,7 +277,7 @@ export function useReadingViewPlace({
     const back = place.current;
     place.current = undefined;
     const scroller = listScroller.current;
-    if (!scrollsInItself(scroller)) return;
+    if (columns || !scrollsInItself(scroller)) return;
     if (covered) putTheBoxAt(null, back?.page ?? 0);
     if (back !== undefined) {
       footPassNow();
@@ -328,7 +330,7 @@ export function useReadingViewPlace({
       window.clearTimeout(timer);
       settled();
     };
-  }, [list, listScroller, open, region]);
+  }, [columns, list, listScroller, open, region]);
   const footShown = foot?.shown === true;
   useLayoutEffect(() => {
     const row = showing.current;

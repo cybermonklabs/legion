@@ -890,6 +890,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     takeHandOff: paneSelection.takeHandOff,
   });
   useReadingViewPlace({
+    columns: mode === "columns",
     foot,
     list: listRef,
     listScroller,

@@ -7,11 +7,17 @@ import { useReadingViewPlace } from "./useInboxLayout";
 
 const WINDOW_HEIGHT = 800;
 
-function Page({ open }: { readonly open: string | undefined }) {
+function Page({
+  columns = false,
+  open,
+}: {
+  readonly columns?: boolean;
+  readonly open: string | undefined;
+}) {
   const list = useRef<HTMLUListElement>(null);
   const listScroller = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLElement>(null);
-  useReadingViewPlace({ foot: undefined, list, listScroller, open, region });
+  useReadingViewPlace({ columns, foot: undefined, list, listScroller, open, region });
   return (
     <div>
       <section ref={region}>
@@ -131,5 +137,29 @@ test("at Back the place keeper shows the opened row again while the list grows, 
     expect(late.moved(), "a list that grows after the second moves nothing").toBe(false);
   } finally {
     late.unmount();
+  }
+});
+
+test("when the window widens to two columns with a row open, the place keeper takes no focus and moves nothing", async () => {
+  const sizes = installResizeObserver();
+  const drawn = render(<Page open={undefined} />);
+  try {
+    const scroller = drawn.getByTestId("scroller");
+    const row = drawn.container.querySelector<HTMLElement>('[data-inbox-row="b"]');
+    if (row === null) throw new Error("no row b");
+    placeAt(scroller, () => 0, 700);
+    placeAt(row, () => 900, 40);
+    drawn.rerender(<Page open="b" />);
+    const listTop = scroller.scrollTop;
+    drawn.rerender(<Page columns open={undefined} />);
+    await act(afterFrameAndTasks);
+    expect(document.activeElement, "the row does not take the focus").not.toBe(row);
+    expect({ list: scroller.scrollTop, window: windowMoves }, "nothing moves").toEqual({
+      list: listTop,
+      window: [],
+    });
+  } finally {
+    drawn.unmount();
+    sizes.restore();
   }
 });
