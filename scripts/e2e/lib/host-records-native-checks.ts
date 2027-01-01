@@ -27,6 +27,8 @@ export interface NativeSession {
   /** Asks the agent for a turn as a person does, and waits for its end. */
   readonly prompt: (words: string) => Promise<void>;
   readonly kill: () => Promise<void>;
+  /** Whether the next start leaves the native servers out of the program's setting, so that the session works on the relay. */
+  readonly onRelay: (isOnRelay: boolean) => void;
   /** Ends the program by SIGTERM, and waits until the plugin has ended by itself, so that it can save and sign off. Refuses where one of them does not. */
   readonly stopInOrder: () => Promise<Json>;
   /** A turn that the model holds open, and how it goes on. */
@@ -55,6 +57,9 @@ const PROJECT = "NAT";
 /** What the agent is told where mail can be missing, in any of the host's wordings. */
 const MAY_BE_MISSING = /may be missing|mail can be missing|stream recreated|list was lost/i;
 /** The same, with the words for an outage and for lines that the conversation lost. A session that nothing happened to reads none of them. */
+/** What a card says of a message that another session has handled, or may have handled. */
+const HANDLED_ELSEWHERE = "Another session has handled this message already.";
+const MAY_BE_A_REPEAT = "This may be a repeat:";
 const ANY_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|may not have reached this session|were not kept|handled was lost`, "i");
 /** A loss of mail or of the conversation's own lines. An outage that the host also tells of is not one. */
 const A_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|were not kept|handled was lost`, "i");
@@ -75,16 +80,16 @@ const LIFE_MS = 45_000;
 /** How long the host gets to tell of a loss by itself before a person writes. */
 const TELLS_BY_ITSELF_MS = 120_000;
 
-const storesOf = (session: NativeSession, id = session.id()): Promise<Stores> => Stores.of(session, { id });
+export const storesOf = (session: NativeSession, id = session.id()): Promise<Stores> => Stores.of(session, { id });
 
 /** One more turn of a person, in which the agent uses a tool where the host shows its own lines only then. */
-const asks = (session: NativeSession): Promise<void> => session.prompt(marker("a-person-asks"));
+export const asks = (session: NativeSession): Promise<void> => session.prompt(marker("a-person-asks"));
 
 /** How often the words stand in a conversation: one row can hold several cards. */
-const rowsWith = async (session: NativeSession, id: string, words: string): Promise<number> => (await session.rows(id)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words)).length;
+export const rowsWith = async (session: NativeSession, id: string, words: string): Promise<number> => (await session.rows(id)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words)).length;
 
 /** Each line that the host itself wrote into a conversation, and each row that speaks of a loss, whatever else it holds. */
-const told = async (session: NativeSession, id = session.id()): Promise<readonly string[]> =>
+export const told = async (session: NativeSession, id = session.id()): Promise<readonly string[]> =>
   [...(await session.rows(id)), ...((await session.heldLines?.(id)) ?? [])].filter((row) => ANY_LOSS.test(row) || (!/^envoy:$/m.test(row) && !row.includes("HOST-RECORDS")));
 
 const lossesIn = (words: RegExp, ...lists: readonly (readonly string[])[]): readonly string[] => lists.flat().filter((said) => words.test(said));
@@ -105,7 +110,7 @@ async function owedLines(session: NativeSession, id = session.id()): Promise<rea
 const orError = <T>(reading: Promise<T>): Promise<T | string> => reading.catch((error: unknown) => `not read: ${String(error).slice(0, 400)}`);
 
 /** Waits until the session's own mailbox holds the words, and answers the place of the copy and of the log's entry. */
-async function inTheMailbox(stores: Stores, words: string): Promise<{ readonly copy: number; readonly logged: number; readonly loggedAt: number }> {
+export async function inTheMailbox(stores: Stores, words: string): Promise<{ readonly copy: number; readonly logged: number; readonly loggedAt: number }> {
   return until(
     `the mailbox to hold ${words}`,
     async () => {
@@ -117,16 +122,16 @@ async function inTheMailbox(stores: Stores, words: string): Promise<{ readonly c
   );
 }
 
-const relayFrames = ({ relay }: NativeSession, sessions: readonly string[], words: readonly string[]): number =>
+export const relayFrames = ({ relay }: NativeSession, sessions: readonly string[], words: readonly string[]): number =>
   relay.deliveries.filter((row) => sessions.includes(row.session) && words.some((each) => String(row.data).includes(each))).length;
 
-const shows = (session: NativeSession, words: string, ms: number): Promise<number> => {
+export const shows = (session: NativeSession, words: string, ms: number): Promise<number> => {
   const from = Date.now();
   return until(`the conversation to show ${words}`, async () => ((await rowsWith(session, session.id(), words)) > 0 ? Date.now() - from : undefined), ms, session.log);
 };
 
 /** Sends the session a direct message, and waits until the conversation shows it and the session's own mailbox has brought it. */
-async function arrives(session: NativeSession, words: string, ms = MAIL_MS): Promise<number> {
+export async function arrives(session: NativeSession, words: string, ms = MAIL_MS): Promise<number> {
   await session.relay.publish(session.id(), words);
   const afterMs = await shows(session, words, ms);
   const copies = (await (await storesOf(session)).copies(words)).length;
@@ -137,7 +142,7 @@ async function arrives(session: NativeSession, words: string, ms = MAIL_MS): Pro
 }
 
 /** The agent asks for a topic, and the log holds the session's list with it. */
-async function follows(session: NativeSession): Promise<string> {
+export async function follows(session: NativeSession): Promise<string> {
   const issue = await session.relay.ensureIssue(PROJECT, "A topic of a session on native");
   const topic = `notifications.dispatch.issue.${PROJECT}.${issue}.comment.created`;
   const stores = await storesOf(session);
@@ -347,13 +352,16 @@ export async function endsUnreadOnNative(session: NativeSession): Promise<void> 
   assert.deepEqual(lossesIn(ANY_LOSS, found.told, found.owed), [], "The new conversation reads that mail may be missing");
   assert.equal(found.relayFrames, 0, "The relay carried a message");
   if (leftAgain !== null) {
-    assert.deepEqual(leftAgain.again, { [stays]: { inTheOld: 1, inTheNew: 0 }, [onTheTopic]: { inTheOld: 1, inTheNew: 0 }, [waits]: { inTheOld: 0, inTheNew: 1 }, [handled]: { inTheOld: 1, inTheNew: 0 }, [next]: { inTheOld: 0, inTheNew: 1 } }, "A message shows again once the person resumes the conversation that they left");
-    assert.equal(leftAgain.readAgain, 0, "An agent reads the message again after the resume of the conversation that the person left");
+    const { [waits]: taken, ...others } = leftAgain.again;
+    assert.deepEqual(others, { [stays]: { inTheOld: 1, inTheNew: 0 }, [onTheTopic]: { inTheOld: 1, inTheNew: 0 }, [handled]: { inTheOld: 1, inTheNew: 0 }, [next]: { inTheOld: 0, inTheNew: 1 } }, "A message shows again once the person resumes the conversation that they left");
+    assert(taken.inTheNew === 1 && taken.inTheOld <= 1, `The message that the new conversation took shows more than once in one of the two: ${JSON.stringify(taken)}`);
+    assert(!leftAgain.said.includes("nothing"), "The conversation that the person left shows the message and does not say that another session has, or may have, handled it");
+    assert(leftAgain.turnsOfItsOwn === 0 || leftAgain.said.includes("maybe"), "A message that another session has handled starts a turn in the conversation that the person left");
     if (leftAgain.own.inTheOld !== 1) throw new Refusal(`The conversation that the person left does not get its own new message once after its resume: ${JSON.stringify(leftAgain)}`);
   }
 }
 
-/** The person resumes the conversation that they left at the clear. The message that the new one took must not show there too. */
+/** The person resumes the conversation that they left at the clear. The message that the new one took may show there as a card that says so and starts no turn. */
 async function goesBack(session: NativeSession, resumeLeft: () => Promise<void>, old: string, stores: Stores, all: readonly string[], taken: string, counted: (words: string) => Promise<Json>): Promise<Json> {
   const readBefore = session.requests(taken);
   const listsBefore = (await stores.lists()).length;
@@ -361,6 +369,9 @@ async function goesBack(session: NativeSession, resumeLeft: () => Promise<void>,
   await resumeLeft();
   // Mail for the old conversation goes to the new one until the old one has its own list again.
   const listedMs = await until("the conversation that the person left to have its list again", async () => ((await stores.lists()).length > listsBefore ? true : undefined), AFTER_A_KILL_MS, session.log).then(() => true, () => false);
+  // Envoy may give the old conversation the message that the new one handled, as a card that starts no turn. A later turn reads it with the rest of the conversation, so the turns are counted before anything else comes.
+  await Bun.sleep(LATE_COPY_MS);
+  const turnsOfItsOwn = session.requests(taken) - readBefore;
   const own = marker("for-the-conversation-left-before");
   await session.relay.publish(old, own);
   const shownMs = await shows(session, own, MAIL_MS).catch(() => null);
@@ -368,7 +379,9 @@ async function goesBack(session: NativeSession, resumeLeft: () => Promise<void>,
   await asks(session);
   await session.capture("final-left");
   const again = Object.fromEntries(await Promise.all(all.map(async (words) => [words, await counted(words)] as const)));
-  const found = { listedMs, shownMs, own: await counted(own), again, readAgain: session.requests(taken) - readBefore, told: await told(session, old) };
+  const cards = (await session.rows(old)).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(taken));
+  const said = cards.map((card) => (card.includes(HANDLED_ELSEWHERE) ? "handled" : card.includes(MAY_BE_A_REPEAT) ? "maybe" : "nothing"));
+  const found = { listedMs, shownMs, own: await counted(own), again, said, turnsOfItsOwn, told: await told(session, old) };
   console.log(`native-left-again ${JSON.stringify(found)}`);
   return found;
 }

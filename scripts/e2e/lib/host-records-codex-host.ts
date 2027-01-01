@@ -254,6 +254,8 @@ export class CodexHost {
     this.writeEnvoyConfig(this.rig.dispatch, url);
   }
   private namedServers: NativeServers | undefined;
+  /** What a start puts over the servers' own setting. */
+  environment: Readonly<Record<string, string | undefined>> = {};
   /** The session that the broker of Envoy's real services knows this Codex's machine by, since a thread has no name before its first prompt. */
   readonly machine = randomUUID();
   private native(): NativeServers {
@@ -300,6 +302,7 @@ export class CodexHost {
       DISPATCH_TOKEN_BROKER: "1",
       NATS_AUTH: "broker",
       ...this.native().environment,
+      ...this.environment,
       PERSON_SIGNIN_TRADE: "off",
       LEGION_HOST_RECORDS_PROOF_DIR: this.proofDir,
       HOST_RECORDS_CODEX_RUN: this.run,

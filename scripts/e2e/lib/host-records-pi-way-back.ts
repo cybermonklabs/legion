@@ -238,7 +238,7 @@ const PRIVATE = "PRIV";
 /** The broker's login of a session ends within minutes, and the next one brings the projects that the session has then. */
 const NEXT_LOGIN_MS = 25 * 60_000;
 
-async function asThePerson(scenarios: PiScenarios, method: string, path: string, body: Json): Promise<void> {
+async function asThePerson(scenarios: { readonly rig: { readonly dispatch: string } }, method: string, path: string, body: Json): Promise<void> {
   const response = await fetch(`${scenarios.rig.dispatch}${path}`, {
     method, headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" }, body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
   });
@@ -311,4 +311,26 @@ export async function piLosesAProject(scenarios: PiScenarios, dir: string): Prom
   assert.deepEqual(found.rows, { [allowed]: 1, [waits]: 0, [open]: 1, [late]: 0, [later]: 1, [last]: 1 }, "A private message shows after the project was taken away, or another one does not show once");
   assert.deepEqual(found.asked, { waits: 0, late: 0 }, "The model read a private message after the project was taken away");
   assert.equal(told, 1, `The agent reads ${told} times that the project is gone`);
+}
+
+export interface LostProject {
+  readonly issue: string;
+  readonly topic: string;
+  /** Takes the project from the agents' pods, and waits until the host tells of it in `said`. Null where it never does. */
+  readonly isTaken: (said: () => Promise<string>, log: () => string) => Promise<number | null>;
+}
+
+/** A private project with one issue, and the operator's change that takes it from the agents' pods. */
+export async function losesProject(scenarios: Pick<PiScenarios, "rig" | "relay">, services: Services): Promise<LostProject> {
+  const issue = await scenarios.relay.ensureIssue(PRIVATE, "An issue of a private project");
+  await asThePerson(scenarios, "PUT", `/api/v2/projects/${PRIVATE}/access`, { visibility: "private" });
+  return {
+    issue,
+    topic: `notifications.dispatch.issue.${PRIVATE}.${issue}.comment.created`,
+    isTaken: async (said, log) => {
+      const takenAt = Date.now();
+      await podsKeep(services, "NAT");
+      return until("the host to hear that the project is gone", async () => (/can no longer see project PRIV/.test(await said()) ? Date.now() - takenAt : undefined), NEXT_LOGIN_MS, log).catch(() => null);
+    },
+  };
 }

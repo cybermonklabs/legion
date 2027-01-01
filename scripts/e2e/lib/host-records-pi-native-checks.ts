@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
 import { piEntries, piRecords } from "./host-records-pi-rows";
@@ -67,6 +68,10 @@ function piNative(scenarios: PiScenarios, dir: string): NativeSession {
     resume: () => host.start(true, undefined, false),
     prompt,
     kill: () => host.kill(),
+    onRelay: (isOnRelay) => {
+      const { ENVOY_NATIVE_NATS_URL: _named, ...kept } = host.environment;
+      host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
+    },
     stopInOrder: () => stopsInOrder(host, log),
     heldTurn: async () => {
       const busy = marker("holds-the-turn");
@@ -109,3 +114,4 @@ function piNative(scenarios: PiScenarios, dir: string): NativeSession {
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
+export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir));

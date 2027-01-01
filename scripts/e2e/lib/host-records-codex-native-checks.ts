@@ -5,12 +5,13 @@ import { freeze, inspect, signal } from "./host-records-codex-process";
 import { shownRows } from "./host-records-codex-rollout";
 import type { CodexScenarios } from "./host-records-codex-scenarios";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
 const ENDS_MS = 60_000;
 /** The agent reads the host's lines at a tool call. A word that already has the agent use a tool keeps its own. */
-const withATool = (words: string): string => (words.startsWith("HOST-RECORDS-FOLLOW:") ? words : `${words} HOST-RECORDS-TOOL:${randomUUID()}:1`);
+const withATool = (words: string): string => (/^HOST-RECORDS-(FOLLOW|ROLE):/.test(words) ? words : `${words} HOST-RECORDS-TOOL:${randomUUID()}:1`);
 
 /** Ends Codex itself by SIGTERM, and then clears what the case started beside it. */
 async function stopsInOrder(host: CodexHost): Promise<Json> {
@@ -52,6 +53,9 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
     resume: () => host.resume(false),
     prompt: (words) => host.prompt(withATool(words)),
     kill: () => host.kill(),
+    onRelay: (isOnRelay) => {
+      host.environment = isOnRelay ? { ENVOY_NATIVE_NATS_URL: undefined } : {};
+    },
     stopInOrder: () => stopsInOrder(host),
     heldTurn: async () => {
       const busy = marker("holds-the-turn");
@@ -98,3 +102,5 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
 export const codexGapsOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => gapsOnNative(codexNative(scenarios, dir), () => codexNative(scenarios, join(dir, "another-new-session")));
 export const codexEndsWithUnreadMail = (scenarios: CodexScenarios, dir: string): Promise<void> => endsUnreadOnNative(codexNative(scenarios, dir));
 export const codexOriginOnNative = (scenarios: CodexScenarios, dir: string): Promise<void> => originOnNative(codexNative(scenarios, dir));
+export const codexMovesThereAndBack = (scenarios: CodexScenarios, dir: string): Promise<void> => movesThereAndBack(codexNative(scenarios, dir));
+export const codexLosesAProject = (scenarios: CodexScenarios, dir: string): Promise<void> => losesAProject(codexNative(scenarios, dir));

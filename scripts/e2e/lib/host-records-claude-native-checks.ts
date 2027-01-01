@@ -7,6 +7,7 @@ import { claudeProcess } from "./host-records-claude-stop";
 import { inspect } from "./host-records-codex-process";
 import type { Host } from "./host-records-host";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
+import { losesAProject, movesThereAndBack } from "./host-records-native-moves";
 import { marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { heldNotes, type Json, hostRecords, jsonl, matching, Refusal, rowText, until } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
@@ -77,6 +78,10 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
     resume: () => host.start(true, undefined, false),
     prompt,
     kill: () => host.kill(),
+    onRelay: (isOnRelay) => {
+      const { ENVOY_NATIVE_NATS_URL: _named, ...kept } = host.environment;
+      host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
+    },
     stopInOrder: () => stopsInOrder(host, rig.claude),
     heldTurn: async () => {
       const busy = marker("holds-the-turn");
@@ -130,3 +135,5 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
 export const claudeGapsOnNative = (scenarios: Scenarios, dir: string): Promise<void> => gapsOnNative(claudeNative(scenarios, dir), () => claudeNative(scenarios, join(dir, "another-new-session")));
 export const claudeEndsWithUnreadMail = (scenarios: Scenarios, dir: string): Promise<void> => endsUnreadOnNative(claudeNative(scenarios, dir));
 export const claudeOriginOnNative = (scenarios: Scenarios, dir: string): Promise<void> => originOnNative(claudeNative(scenarios, dir));
+export const claudeMovesThereAndBack = (scenarios: Scenarios, dir: string): Promise<void> => movesThereAndBack(claudeNative(scenarios, dir));
+export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<void> => losesAProject(claudeNative(scenarios, dir));

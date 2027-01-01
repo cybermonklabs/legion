@@ -55,7 +55,7 @@ export async function ran(argv: readonly string[], ms = 120_000): Promise<Ran> {
   return { code: code ?? -1, out, err };
 }
 
-async function rolesTo(services: Services, side: "listener" | "service"): Promise<void> {
+export async function rolesTo(services: Services, side: "listener" | "service"): Promise<void> {
   const gave = await ran([join(services.bin, "nativestores"), "-servers", services.servers, "-seed-file", services.seedFile, `roles-to-${side}`]);
   if (gave.code !== 0) throw new Refusal(`The roles did not go to the ${side}: ${gave.err}`);
 }

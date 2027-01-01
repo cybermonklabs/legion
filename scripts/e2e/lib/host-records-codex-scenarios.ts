@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { codexEndsWithUnreadMail, codexGapsOnNative, codexOriginOnNative } from "./host-records-codex-native-checks";
+import { codexEndsWithUnreadMail, codexGapsOnNative, codexLosesAProject, codexMovesThereAndBack, codexOriginOnNative } from "./host-records-codex-native-checks";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1305,6 +1305,12 @@ export class CodexScenarios {
           break;
         case "follows/native-origin":
           await codexOriginOnNative(this, dir);
+          break;
+        case "follows/native-there-and-back":
+          await codexMovesThereAndBack(this, dir);
+          break;
+        case "follows/native-loses-a-project":
+          await codexLosesAProject(this, dir);
           break;
         case "follows/topics-asked-by-name":
         case "follows/unsubscribed-by-a-person":
