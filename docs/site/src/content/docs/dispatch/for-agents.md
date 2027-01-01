@@ -747,6 +747,10 @@ answer over 1 MiB, or a success holding a comment or an issue message deleted be
 a document version a delete renamed, or, while a project is private, an answer or a refusal that names
 no project and that your person or another of their agents got), the first answer's status and the code
 `ANSWER_NOT_KEPT`.
+A repeat of a graph write (a lens, finding, risk, constraint, pointer, node state, settle or
+pre-mortem conversion) whose first answer was a 4xx runs again, since that refusal is not kept, and
+a kept success of one that names a node of the graph you may not read now answers the first
+answer's status and `ANSWER_NOT_KEPT`.
 When the write landed but Dispatch has no answer to give for it (`409 KEY_COMMITTED`, or a replayed
 2xx reading `ANSWER_NOT_KEPT`), the command exits 0 and says it was made: read it back to see it.
 `dispatch issue blocker add` and `dispatch issue blocker remove` instead exit 1 when the write's answer is lost.
