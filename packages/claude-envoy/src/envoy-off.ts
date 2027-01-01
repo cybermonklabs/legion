@@ -35,6 +35,8 @@ export function inboundOffChannelSession(options: {
     },
     whileClaiming: (_role, claim) => claim(),
     stopping,
+    recordsClosed: async () => undefined,
+    answersInFlight: () => 0,
     shutdown: async () => {
       shutDown = true
     },

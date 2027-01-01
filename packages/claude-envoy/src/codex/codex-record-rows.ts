@@ -518,10 +518,19 @@ export function createCodexRecordRows(options: {
       kind: "found",
       value: { journalId: binding.journalId, incarnation: `codex-thread:${binding.sessionId}` },
     }),
-    close: async (): Promise<void> => {
+    close: async (report?: (error: unknown) => void): Promise<void> => {
       const closing = await inTurn(async () => {
         closed = true
-        const closes = await Promise.allSettled([...held.values()].map(({ file }) => file.close()))
+        const closes = await Promise.allSettled(
+          [...held.values()].map(async ({ file }) => {
+            try {
+              await file.close()
+            } catch (error) {
+              if (report === undefined) throw error
+              report(error)
+            }
+          }),
+        )
         held.clear()
         return closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []))
       })

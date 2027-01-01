@@ -1,4 +1,4 @@
-import { expect, jest, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -294,10 +294,11 @@ test("a queue run waits while another call of its session gets no answer from th
   }
 })
 
-test("a store whose every save comes too late for a queue run is refused as an outage, and the run goes on once a save is in time", async () => {
+test("a queue save that answers after six store-silence notices lets the run continue", async () => {
   const directory = scratch()
   const thread = "01a2b5d3-56bd-7681-b489-339810d0ce49"
   const told: string[] = []
+  const answer = Promise.withResolvers<void>()
   const steps = hostFileSteps()
   const records = createCodexHostRecords({
     binding: { sessionId: thread, journalId: thread },
@@ -306,15 +307,17 @@ test("a store whose every save comes too late for a queue run is refused as an o
     steps: {
       ...steps,
       async run(step) {
-        const done = await steps.run(step)
-        if (told.length < 6) jest.advanceTimersByTime(11_000)
-        return done
+        await answer.promise
+        return steps.run(step)
       },
     },
   })
   const hold = createStoreHold({
     awaitRetry: () => Promise.reject(new Error("the save was refused")),
-    refused: ({ reason }) => told.push(reason),
+    refused: ({ reason }) => {
+      told.push(reason)
+      if (told.length === 6) answer.resolve()
+    },
     answered: () => told.push("answered"),
   })
   const person = {
@@ -324,20 +327,18 @@ test("a store whose every save comes too late for a queue run is refused as an o
     mode: "steer",
     target: `session:${thread}`,
   } as const
-  jest.useFakeTimers()
   try {
-    const saved = await hold.ask(
-      () =>
-        records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
+    const saved = await settledBeforeDeadline("the save to answer after the store-silence reports", hold.ask(
+      () => records.recordRun({ sessionId: thread, source: "dispatch", person }, "words", undefined),
       (work) => work,
-    )
+    ))
     expect(saved.kind).toBe("found")
     expect(told).toEqual([
       ...[5, 10, 15, 20, 25, 30].map((s) => `the store has not answered for ${s} seconds`),
       "answered",
     ])
   } finally {
-    jest.useRealTimers()
+    answer.resolve()
     await records.close()
   }
 })

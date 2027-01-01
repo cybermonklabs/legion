@@ -695,6 +695,7 @@ filegroup(
         ],
     ) + [
         "bunfig.toml",
+        "src/native/clock.ts",
         "package.json",
         "tsconfig.json",
         "//packages/cipher-client:srcs",

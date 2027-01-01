@@ -314,6 +314,7 @@ _RECORD_TESTS = [
     "tests/claude-review-identity.test.ts",
     "tests/claude-two-sessions.test.ts",
     "tests/mod-record-attribution.test.ts",
+    "tests/store-calls.test.ts",
 ]
 
 _STOP_TESTS = [

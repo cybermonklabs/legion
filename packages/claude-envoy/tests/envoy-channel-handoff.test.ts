@@ -1,9 +1,9 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdir, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import {
@@ -48,9 +48,6 @@ import { runHook } from "./transcript-sources-harness"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-afterEach(() => {
-  jest.useRealTimers()
-}, 150_000)
 
 test("follows the session id its Claude process hands off: new subject first, the old one dropped before re-registering, then role transfer", async () => {
   const stateDirectory = scratchState()
@@ -584,11 +581,12 @@ test("two channel servers under different Claude processes rebind independently"
 })
 
 test("a heartbeat tick that outlives the interval is never overlapped by the next one", async () => {
-  jest.useFakeTimers()
+  const clock = manualClock({ start: 0 })
   const stateDirectory = scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const events: string[] = []
   const release = Promise.withResolvers<void>()
+  const reconciled = Promise.withResolvers<void>()
   let registrations = 0
   const client = recordingClient([], {
     subscribe: async () => {
@@ -598,28 +596,32 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
       events.push(`end ${registrations}`)
       return noInterest()
     },
+    getInterest: async (sessionID) => {
+      if (registrations >= 2) reconciled.resolve()
+      return noInterest(sessionID)
+    },
   })
   const session = await startChannelSession(
-    sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25 }),
+    sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25, heartbeatClock: clock }),
   )
 
   try {
-    await turnsUntil("the first heartbeat tick to begin", () => registrations === 2, {
-      each: () => jest.advanceTimersByTime(1),
-    })
-    jest.advanceTimersByTime(100)
-    await turn()
+    await clock.advance(25)
+    await waitFor(async () => registrations === 2, "the first heartbeat tick to begin")
+    await clock.advance(clock.now() + 100)
     expect(events).toEqual(["start 1", "end 1", "start 2"])
 
     release.resolve()
-    await turnsUntil("the heartbeat to resume after the slow tick", () => registrations === 3, {
-      each: () => jest.advanceTimersByTime(25),
-    })
+    await waitSettled("the released heartbeat to reconcile interests", reconciled.promise)
+    await clock.advance(149)
+    expect(events).toEqual(["start 1", "end 1", "start 2", "end 2"])
+
+    await clock.advance(150)
+    await waitFor(async () => registrations === 3, "the heartbeat to resume after the slow tick")
     expect(events.slice(0, 5)).toEqual(["start 1", "end 1", "start 2", "end 2", "start 3"])
   } finally {
     release.resolve()
     await session.shutdown()
-    jest.useRealTimers()
   }
 })
 

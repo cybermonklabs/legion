@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   BUS_UNANSWERED_PREFIX,
   canonicalTopic,
@@ -7,6 +7,7 @@ import {
   SESSION_HEARTBEAT_MS,
   uncapturedTopicWarning,
 } from "@legion/contracts"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import {
   OUTAGE_MS,
   outageRunEnd,
@@ -19,7 +20,6 @@ import {
   WITHIN_MS,
 } from "@legion/envoy-client/test/registration-outage"
 import { createEnvoyClient, EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import {
   type ChannelNotification,
   type ChannelSession,
@@ -66,9 +66,6 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
 }
 
 const scratchState = useScratchState()
-afterEach(() => {
-  jest.useRealTimers()
-}, 150_000)
 
 test("a shared owner handoff retains the listener route until the thread unloads", async () => {
   const stateDirectory = scratchState()
@@ -407,13 +404,13 @@ test("a removal's registry write the listener's message bus did not answer is re
 })
 
 test("a persistent reconciliation failure retries once after a delay of its own, then waits for the next heartbeat, rather than hot-looping", async () => {
-  jest.useFakeTimers()
+  const clock = manualClock({ start: 0 })
   const stateDirectory = scratchState()
   const nats = new FakeNats()
-  let getInterestAttempts = 0
+  const interestReadTimes: number[] = []
   const client = recordingClient([], {
     getInterest: async () => {
-      getInterestAttempts++
+      interestReadTimes.push(clock.now())
       throw new Error("listener degraded")
     },
   })
@@ -423,6 +420,7 @@ test("a persistent reconciliation failure retries once after a delay of its own,
       connection: nats,
       client,
       heartbeatMs: 10_000,
+      heartbeatClock: clock,
       handoffPid: 991,
       scheduleRetry: (run, delayMs) => {
         scheduled.push({ delayMs, run })
@@ -432,21 +430,23 @@ test("a persistent reconciliation failure retries once after a delay of its own,
   )
 
   try {
-    await turnsUntil(
+    await waitFor(
+      async () => interestReadTimes.length >= 2 && scheduled.length >= 1,
       "the startup read, the first reconciliation attempt, and the one extra call it schedules",
-      () => getInterestAttempts >= 2 && scheduled.length === 1,
-      { each: () => jest.advanceTimersByTime(1) },
     )
+    expect(scheduled).toHaveLength(1)
     expect(scheduled[0]?.delayMs).toBeGreaterThanOrEqual(20_000)
     expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(40_000)
     scheduled[0]?.run()
-    await turnsUntil("the extra call itself", () => getInterestAttempts >= 3)
-    for (let ms = 0; ms < 150; ms += 1) {
-      jest.advanceTimersByTime(1)
-      await turn()
-    }
-    expect(getInterestAttempts).toBe(3)
+    await waitFor(async () => interestReadTimes.length >= 3, "the extra call itself")
+    await clock.advance(150)
+    expect(interestReadTimes).toEqual([0, 0, 0])
     expect(scheduled).toHaveLength(1)
+
+    await clock.advance(10_000)
+    await waitFor(async () => scheduled.length >= 2, "the next heartbeat to reconcile and retry")
+    expect(interestReadTimes).toEqual([0, 0, 0, 10_000])
+    expect(scheduled).toHaveLength(2)
   } finally {
     await session.shutdown()
   }

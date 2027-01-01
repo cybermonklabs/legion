@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { manualClock } from "../../test/manual-clock";
 import { createStoreHold } from "./record-delivery";
 import type { Unavailable } from "./records";
 import { recordsOutage } from "./records-outage";
@@ -50,6 +51,29 @@ function tellerOnClock() {
     },
   };
 }
+
+test("the record outage notice appears one millisecond after a minute on its own clock", async () => {
+  const clock = manualClock({ start: 100 });
+  const notices: string[] = [];
+  const outage = recordsOutage({
+    stopping: () => false,
+    show: (text) => notices.push(text),
+    clock,
+    owner: "outage:test",
+  });
+  outage.openRefused(DOWN, PLACE);
+  expect(clock.pending()).toContainEqual(expect.objectContaining({
+    name: "records outage", owner: "outage:test", due: 60_101,
+  }));
+  try {
+    await clock.advance(60_100);
+    expect(notices).toEqual([]);
+    await clock.advance(60_101);
+    expect(notices).toEqual([UNAVAILABLE]);
+  } finally {
+    outage.close();
+  }
+});
 
 test("what to do about an outage is told again once it changes, and not while it stays the same", () => {
   const teller = tellerOnClock();

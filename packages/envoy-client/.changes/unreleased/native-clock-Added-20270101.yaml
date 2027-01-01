@@ -1,0 +1,4 @@
+kind: Added
+body: Envoy clients can use an injected clock for keyed write retry pacing. Active requests and their deadlines continue to use real time.
+custom:
+  Issue: INFRA-8090

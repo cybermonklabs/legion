@@ -1,21 +1,20 @@
 import { expect, test } from "bun:test"
 import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
-import { until } from "@legion/test-fixtures/wait"
+import { span } from "@legion/test-fixtures/wait"
 import { ANSWER, SESSION, useAnsweringSessions } from "./answering-session"
 import { personPostFrame } from "./dispatch-frames"
 
 const {
-  fakeClock,
+  clock,
   gate,
   heldResponses,
   machineOf,
   machineWithHeldSave,
-  pass,
-  passThrough,
-  passUntil,
-  realClock,
+  machineWithLockHolder,
   start,
-  stopwatch,
+  stored,
+  waitThrough,
+  waitUntil,
 } = useAnsweringSessions()
 
 const REPLIES_PATH = "/direct-replies"
@@ -50,18 +49,14 @@ for (const { name, body, mode, words, recorded } of CASES) {
     const held = heldResponses(standIn, REPLIES_PATH)
     const session = await start(machine, held.standIn, { runCommand: async () => PRINTED })
     session.relay(raw)
-    await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
-    await fakeClock()
-    let isEnded = false
-    const stopped = session.end().then(() => {
-      isEnded = true
-    })
-    await pass(2_000)
-    expect(isEnded, "the stop ended before Dispatch had confirmed the answer").toBe(false)
+    await waitUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+    const ending = session.stop()
+    await ending.advanceTo(ending.startedAt + 2_000)
+    expect(ending.isEnded(), "the stop ended before Dispatch had confirmed the answer").toBe(false)
     expect(await machine.completions()).toEqual([])
 
     held.release()
-    await passThrough("the session's end", stopped)
+    await ending.finish()
     expect(await machine.completions()).toEqual([recorded])
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
   })
@@ -71,17 +66,17 @@ for (const { name, body, mode, words, recorded } of CASES) {
     const standIn = directReplyStandIn(() => "stored", body)
     const session = await start(machine, standIn, { runCommand: async () => PRINTED })
     session.relay(raw)
-    await passUntil("the save of the answer", () => order.length > 0)
-    await fakeClock()
-    let isEnded = false
-    const stopped = session.end().then(() => {
-      isEnded = true
+    await waitUntil("the save of the answer", () => order.length > 0)
+    const ending = session.stop()
+    await clock().armed("save at stop", {
+      owner: `${session.scope}/answer:${DIRECT_POST}`,
+      due: ending.startedAt + 1_000,
     })
-    await pass(900)
-    expect({ isEnded, tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
+    await ending.advanceTo(ending.startedAt + 900)
+    expect({ isEnded: ending.isEnded(), tries: standIn.tries }).toEqual({ isEnded: false, tries: [] })
 
     release()
-    await passThrough("the session's end", stopped)
+    await ending.finish()
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
     expect(await machine.completions()).toEqual([recorded])
   })
@@ -92,25 +87,18 @@ for (const { name, body, mode, words, recorded } of CASES) {
     const held = heldResponses(standIn, REPLIES_PATH)
     const session = await start(machine, held.standIn, { runCommand: async () => PRINTED })
     session.relay(raw)
-    await passUntil("the answer to reach Dispatch", () => held.keys.length === 1)
-    await fakeClock()
-    const elapsed = stopwatch()
-    let isEnded = false
-    const stopped = passThrough("the session's end", session.end()).then(() => {
-      isEnded = true
-    })
-    await pass(2_999)
-    expect(isEnded, "the stop ended before its 3 s").toBe(false)
-    await pass(1)
-    await stopped
-    expect(elapsed()).toBe(3_000)
+    await waitUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+    const ending = session.stop()
+    await ending.advanceTo(ending.startedAt + 2_999)
+    expect(ending.isEnded(), "the stop ended before its 3 s").toBe(false)
+    await ending.advanceTo(ending.startedAt + 3_000)
+    expect((await ending.joined()) - ending.startedAt).toBe(3_000)
 
     const second = heldResponses(standIn, REPLIES_PATH)
     second.release()
-    await realClock()
     const next = await start(machine, second.standIn)
     const answers = next.relay(raw, 1, 2)
-    await passUntil("the relay's done", () => answers().includes("done"))
+    await waitUntil("the relay's done", () => answers().includes("done"))
     expect(held.keys).toEqual([expect.any(String)])
     expect(second.keys).toEqual(held.keys)
     expect(standIn.tries[1]).toEqual(standIn.tries[0])
@@ -127,20 +115,52 @@ for (const { name, body, mode, words, recorded } of CASES) {
       runCommand: () => running.promise,
     })
     session.relay(raw)
-    await passUntil("the run to start", () => session.asked() + session.ran() === 1)
-    await fakeClock()
-    const elapsed = stopwatch()
-    const stopped = passThrough("the session's end", session.end({ processLives: true }))
-    await pass(1_000)
-    await stopped
-    expect(elapsed()).toBeLessThanOrEqual(1_000)
+    await waitUntil("the run to start", () => session.asked() + session.ran() === 1)
+    const ending = session.stop({ processLives: true })
+    await ending.advanceTo(ending.startedAt + 1_000)
+    expect((await ending.joined()) - ending.startedAt).toBeLessThanOrEqual(1_000)
     expect(standIn.tries).toEqual([])
 
-    await realClock()
     running.resolve(words)
-    await passUntil("the late answer", () => standIn.tries.length === 1)
-    await until(`the record of ${recorded}`, async () => (await machine.completions()).length > 0)
+    await waitUntil("the late answer", () => standIn.tries.length === 1)
+    await waitUntil(`the record of ${recorded}`, async () => (await machine.completions()).length > 0)
     expect(standIn.tries).toEqual([expect.objectContaining({ body: words })])
     expect(await machine.completions()).toEqual([recorded])
   })
 }
+
+test("a Claude Code stop's three-second deadline excludes real time waiting for a locked record read", async () => {
+  const body = "what blocks it?"
+  const { machine, holdLockNow, openedRecords } = await machineWithLockHolder("Claude Code")
+  const held = heldResponses(directReplyStandIn(() => "stored", body), REPLIES_PATH)
+  const session = await start(machine, held.standIn)
+  session.relay(post(body, "btw"))
+  await waitUntil("the answer to reach Dispatch", () => held.keys.length === 1)
+
+  const lock = await holdLockNow()
+  const ending = session.stop()
+  const mark = stored().mark()
+  const reading = openedRecords().read({ sessionId: SESSION, journalId: SESSION })
+  void reading.catch(() => undefined)
+  const read = stored().active().find(({ began, name }) => began > mark && name === "read")
+  const moving = ending.advanceTo(ending.startedAt + 2_999)
+  void moving.catch(() => undefined)
+  try {
+    if (read === undefined) throw new Error("the locked read was not tracked")
+    await waitUntil("the clock to wait for the locked record read", () =>
+      clock().waiting().startsWith("store calls:") &&
+      clock().waiting().includes("read") &&
+      stored().lockTries(read.id) > 0,
+    )
+    await span(3_100, "hold the record lock longer than the manual stop deadline")
+  } finally {
+    await lock.release()
+    await waitThrough("the locked record read to finish", reading)
+    await waitThrough("the clock to reach one millisecond before the deadline", moving)
+  }
+  expect(ending.isEnded(), "the locked read must not spend the stop's manual deadline").toBe(false)
+  expect(clock().now() - ending.startedAt, "real lock time must not advance the clock").toBe(2_999)
+  expect((await reading).kind).toBe("found")
+  await ending.advanceTo(ending.startedAt + 3_000)
+  expect((await ending.joined()) - ending.startedAt).toBe(3_000)
+})

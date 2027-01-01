@@ -1,4 +1,5 @@
 import { afterEach, test } from "bun:test"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { randomBytes } from "node:crypto"
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"
@@ -451,29 +452,61 @@ export function useScratchState(): TemporaryDirectoryMaker {
   return temporaryDirectories("claude-envoy-state")
 }
 
+interface StoreCall {
+  readonly id: number
+  readonly name: string
+  readonly began: number
+  readonly ended?: number
+  readonly result?: unknown
+}
+
+export const storeContext = new AsyncLocalStorage<StoreCall>()
+
 export interface StoreCalls {
   readonly areOver: () => boolean
-  readonly during: <T>(call: Promise<T>) => Promise<T>
+  readonly open: () => readonly string[]
+  readonly during: <T>(name: string, call: () => T | Promise<T>) => Promise<T>
+  readonly mark: () => number
+  readonly since: (mark: number) => readonly StoreCall[]
+  readonly lockTries: (id: number) => number
+  noteLockTry(): void
+  active(): readonly StoreCall[]
   of<Records extends object>(records: Records): Records
 }
 
 export function storeCalls(): StoreCalls {
-  let open = 0
-  const during = async <T>(call: Promise<T>): Promise<T> => {
-    open += 1
+  let order = 0
+  const active = new Map<number, StoreCall>()
+  const ended: StoreCall[] = []
+  const tries = new Map<number, number>()
+  const during = async <T>(name: string, call: () => T | Promise<T>): Promise<T> => {
+    const span = { id: ++order, name, began: order }
+    active.set(span.id, span)
+    let result: T | undefined
     try {
-      return await call
+      result = await storeContext.run(span, call)
+      return result
     } finally {
-      open -= 1
+      active.delete(span.id)
+      ended.push({ ...span, ended: ++order, result })
     }
   }
   return {
-    areOver: () => open === 0,
+    areOver: () => active.size === 0,
+    open: () => [...active.values()].map(({ name }) => name),
+    active: () => [...active.values()],
+    mark: () => order,
+    since: (mark) => ended.filter(({ began }) => began > mark),
+    lockTries: (id) => tries.get(id) ?? 0,
+    noteLockTry() {
+      const span = storeContext.getStore()
+      if (span !== undefined) tries.set(span.id, (tries.get(span.id) ?? 0) + 1)
+    },
     during,
     of<Records extends object>(records: Records): Records {
       const watched = Object.entries(records).map(([name, member]) => [
         name,
-        typeof member === "function" ? (...args: unknown[]) => during(member(...args)) : member,
+        typeof member === "function" ? (...args: unknown[]) => during(name, () => member.apply(records, args)) : member,
       ])
       return { ...records, ...Object.fromEntries(watched) }
     },

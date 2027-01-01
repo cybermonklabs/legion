@@ -21,6 +21,7 @@ import {
   type DurableEffect,
   showsAgain,
 } from "@legion/envoy-client/host/records"
+import { wallClock } from "@legion/envoy-client/native/clock"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import { type AcceptedUserTurn, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -322,15 +323,14 @@ export function createRecordedUserTurns<Effort>(
                     : mod.runCommand(name, value, body)
               admit()
               let running = true
-              const waiting = setTimeout(() => {
+              const cancelWaiting = (options.clock ?? wallClock).setTimer(waitingMs, () => {
                 if (!running) return
                 void reply(
                   delivery,
                   { body: commandStillRunning(`/${name}`) },
                   acceptingSessionId,
                 ).catch((error: unknown) => warn(replyWarning(delivery.id, error)))
-              }, waitingMs)
-              waiting.unref()
+              }, { name: "command still running", owner: `command:${delivery.id}`, keepsAlive: false })
               let said: string
               let told: DeliveryReplyArgs["command_outcome"]
               try {
@@ -346,7 +346,7 @@ export function createRecordedUserTurns<Effort>(
                     : (typedInputReply(body, { error: messageFor(error) }) ?? messageFor(error))
               } finally {
                 running = false
-                clearTimeout(waiting)
+                cancelWaiting()
                 options.refreshSettings()
               }
               return await answerOnce({

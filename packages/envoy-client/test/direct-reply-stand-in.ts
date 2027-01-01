@@ -1,4 +1,4 @@
-import { IDEMPOTENCY_KEY_COMMITTED, NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_COMMITTED, IDEMPOTENCY_KEY_HEADER, NO_ROUTE_RETRY_DELAYS_MS } from "@legion/contracts";
 import { decode } from "@toon-format/toon";
 import { renderInbound } from "../src/delivery";
 import { keyedLayer } from "./keyed-layer";
@@ -25,6 +25,7 @@ export type ReplyAnswer =
 export interface DirectReplyStandIn {
   readonly tries: { readonly body?: string; readonly error?: string }[];
   readonly triedAt: number[];
+  readonly keys: string[];
   readonly fetchImpl: typeof fetch;
   answers: (attempt: number) => ReplyAnswer;
 }
@@ -73,14 +74,17 @@ function replyAnswer(kind: ReplyAnswer, body: string | undefined): Response {
 
 export function directReplyStandIn(
   answers: DirectReplyStandIn["answers"],
-  storedBody = ""
+  storedBody = "",
+  { now = Date.now }: { readonly now?: () => number } = {},
 ): DirectReplyStandIn {
   const tries: DirectReplyStandIn["tries"] = [];
   const triedAt: number[] = [];
+  const keys: string[] = [];
   let taken: Readonly<Record<string, string | number>> | undefined;
   const standIn: DirectReplyStandIn = {
     tries,
     triedAt,
+    keys,
     answers,
     fetchImpl: keyedLayer(
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -88,7 +92,10 @@ export function directReplyStandIn(
         if (pathname === REPLIES || pathname === `${MESSAGE}/reply`) {
           const sent = JSON.parse(String(init?.body)) as DirectReplyStandIn["tries"][number];
           tries.push(sent);
-          triedAt.push(Date.now());
+          triedAt.push(now());
+          const key = new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER);
+          if (key === null) throw new Error(`no key on ${pathname}`);
+          keys.push(key);
           return replyAnswer(standIn.answers(tries.length), sent.body);
         }
         if (pathname === TAKE) {

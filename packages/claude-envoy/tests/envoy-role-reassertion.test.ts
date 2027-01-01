@@ -1,6 +1,8 @@
-import { afterEach, expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdir, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
+import { setImmediate as turn } from "node:timers/promises"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import {
   EnvoyApiError,
@@ -8,7 +10,6 @@ import {
   type Interest,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
@@ -36,10 +37,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-
-afterEach(() => {
-  jest.useRealTimers()
-})
 
 class IdleNats implements ChannelConnection {
   subscribe(): ChannelTopicSubscription {
@@ -353,18 +350,23 @@ test("a refusal naming this session under another process keeps the record, asks
 })
 
 test("a role taken after an outage runs no regain hook, and a role held in one runs it once", async () => {
-  jest.useFakeTimers()
+  const clock = manualClock({ start: 0 })
+  const heartbeatMs = 60_000
   const stateDirectory = scratchState()
   let isDown = true
   let refusals = 0
   let roleReads = 0
+  let roleReadsAtInterestRead = 0
   const client: FakeClient = {
     subscribe: async () => {
       if (!isDown) return registered()
       refusals += 1
       throw new EnvoyUnreachedError("connect ECONNREFUSED")
     },
-    getInterest: async () => interest(),
+    getInterest: async () => {
+      roleReadsAtInterestRead = roleReads
+      return interest()
+    },
     unsubscribe: async () => undefined,
     unregisterSession: async () => undefined,
     setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
@@ -377,7 +379,8 @@ test("a role taken after an outage runs no regain hook, and a role held in one r
     sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
       connection: new IdleNats(),
       client,
-      heartbeatMs: 60_000,
+      heartbeatMs,
+      heartbeatClock: clock,
       configFile: { path: join(stateDirectory, "envoy.json"), error: null },
       clientInstanceID: INSTANCE,
     }),
@@ -386,10 +389,15 @@ test("a role taken after an outage runs no regain hook, and a role held in one r
   session.onRoleRegained(async (role, reason) => {
     regains.push(`${role} ${reason}`)
   })
-  const step = { each: () => jest.advanceTimersByTime(500) }
   const twoHeartbeats = async (): Promise<void> => {
     const before = roleReads
-    await turnsUntil("two heartbeats that read the role", () => roleReads >= before + 2, step)
+    for (const expected of [before + 1, before + 2]) {
+      await clock.advance(clock.now() + heartbeatMs)
+      await waitFor(
+        async () => roleReadsAtInterestRead >= expected,
+        `the interest check after heartbeat role read ${expected}`,
+      )
+    }
   }
 
   try {
@@ -401,7 +409,8 @@ test("a role taken after an outage runs no regain hook, and a role held in one r
 
     isDown = true
     const before = refusals
-    await turnsUntil("a heartbeat that the listener refuses", () => refusals > before, step)
+    await clock.advance(clock.now() + heartbeatMs)
+    await waitFor(async () => refusals > before, "a heartbeat that the listener refuses")
     isDown = false
     await twoHeartbeats()
     expect(regains).toEqual(["reviewer reregistered"])

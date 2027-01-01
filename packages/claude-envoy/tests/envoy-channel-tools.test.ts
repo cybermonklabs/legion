@@ -43,6 +43,8 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
     capabilitiesChanged: () => undefined,
     observe: () => undefined,
     messageOf: () => undefined,
+    recordsClosed: async () => undefined,
+    answersInFlight: () => 0,
     shutdown: async () => undefined,
   }
 }

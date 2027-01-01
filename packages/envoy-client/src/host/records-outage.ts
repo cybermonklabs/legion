@@ -1,4 +1,5 @@
 import { envoyNoticeText } from "../delivery-ledger";
+import { type NativeClock, wallClock } from "../native/clock";
 import type { Unavailable } from "./records";
 
 const TOLD_AFTER_MS = 60_000;
@@ -15,6 +16,8 @@ export interface RecordsOutageOptions {
   readonly stopping: () => boolean;
   readonly removalLoses?: string;
   readonly now?: () => number;
+  readonly clock?: NativeClock;
+  readonly owner?: string;
 }
 
 export interface RecordsOutage {
@@ -56,7 +59,9 @@ export function recordsOutage({
   show,
   stopping,
   removalLoses,
-  now = Date.now,
+  clock = wallClock,
+  now = () => clock.now(),
+  owner = "outage",
 }: RecordsOutageOptions): RecordsOutage {
   const waiting = new Set<{ readonly since: number }>();
   let began: number | undefined;
@@ -66,10 +71,10 @@ export function recordsOutage({
   let closed = false;
   let opening = false;
   let last: { readonly answer: Unavailable; readonly place: string } | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelTimer: (() => void) | undefined;
   const cancel = (): void => {
-    clearTimeout(timer);
-    timer = undefined;
+    cancelTimer?.();
+    cancelTimer = undefined;
   };
   const check = (): void => {
     cancel();
@@ -87,8 +92,7 @@ export function recordsOutage({
     if (told !== undefined && (advice === "" || advice === told)) return;
     const remaining = TOLD_AFTER_MS + 1 - (now() - Math.max(began, heldSince));
     if (remaining > 0) {
-      timer = setTimeout(check, remaining);
-      timer.unref?.();
+      cancelTimer = clock.setTimer(remaining, check, { keepsAlive: false, name: "records outage", owner });
       return;
     }
     told = advice;

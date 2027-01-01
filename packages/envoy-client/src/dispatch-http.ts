@@ -201,6 +201,7 @@ import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-r
 import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
+import { clockDelay, clockTimeout, type NativeClock } from "./native/clock";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
@@ -1218,6 +1219,7 @@ interface WriteAttempt {
     readonly as: string | undefined;
     readonly with: Readonly<Record<string, string>>;
     readonly at: number;
+    readonly pacedAt: number;
   };
   readonly heard?: { readonly retryAfterMs: number };
 }
@@ -1630,6 +1632,7 @@ export interface DispatchClientOptions {
   readonly retryNoRoute?: boolean | undefined;
   readonly userAgent?: string | undefined;
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
+  readonly clock?: NativeClock | undefined;
 }
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
@@ -1642,6 +1645,8 @@ export class DispatchClient {
   #signal: AbortSignal;
   readonly #stop: AbortSignal | undefined;
   #extendable: boolean;
+  readonly #clock: NativeClock | undefined;
+  readonly #pacing: AbortSignal | undefined;
   readonly #onRunWait: ((wait: DispatchRunWait) => void) | undefined;
   readonly #credential: RequestCredential;
   readonly #sent = new SentTokens();
@@ -1650,6 +1655,7 @@ export class DispatchClient {
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
   readonly #madeAt: number;
+  readonly #pacingMadeAt: number;
   #deadlineAt: number;
   readonly #fetch: typeof fetch;
 
@@ -1684,6 +1690,10 @@ export class DispatchClient {
     );
     const deadlineMs = options.deadlineMs ?? DISPATCH_TOOL_DEADLINE_MS;
     this.#signal = requestSignal(options.signal, deadlineMs);
+    this.#clock = options.clock;
+    this.#pacing = options.clock === undefined
+      ? undefined
+      : clockTimeout(options.clock, deadlineMs, { name: "Dispatch pacing budget", owner: "dispatch" });
     this.#extendable = options.deadlineMs === undefined;
     this.#stop = options.signal;
     this.#onRunWait = options.onRunWait;
@@ -1693,6 +1703,7 @@ export class DispatchClient {
     this.#retryNoRoute = options.retryNoRoute ?? true;
     this.#userAgent = options.userAgent ?? DISPATCH_CLIENT_USER_AGENT;
     this.#madeAt = this.#now();
+    this.#pacingMadeAt = this.#clock === undefined ? this.#madeAt : this.#pacingNow();
   }
 
   get token(): string {
@@ -4155,7 +4166,14 @@ export class DispatchClient {
       runPauseMs,
       runWithinMs,
     } = this.writeRetry;
-    const pause = this.writeRetry.pause ?? pauseFor;
+    const pace = (name: string, ms: number, wait: (ms: number, signal: AbortSignal) => Promise<void>): Promise<void> => {
+      if (this.#clock === undefined || this.#pacing === undefined) return wait(ms, limit);
+      return clockDelay(this.#clock, ms, {
+        name,
+        owner: `dispatch:${key}`,
+        signal: AbortSignal.any([limit, this.#pacing]),
+      });
+    };
     const bodyBytes =
       body === undefined
         ? 0
@@ -4163,19 +4181,20 @@ export class DispatchClient {
           ? Buffer.byteLength(body.content)
           : body.content.byteLength;
     const upload = bodyBytes >= STREAMED_BODY_MIN;
-    const lastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
+    const lastAsk = lastAskAt ?? this.#pacingMadeAt + inFlightWithinMs;
     const routeWaits = this.#retryNoRoute ? [...NO_ROUTE_RETRY_DELAYS_MS] : [];
     let state: WriteState = "nothing-sent";
     let deadTokenTold = false;
-    let started = this.#now();
+    let started = this.#pacingNow();
     let paced = 1;
     let mayStartRunAt: number | undefined;
+    let mayStartRealRunAt: number | undefined;
     let runUntil: number | undefined;
     let toldRunWait = false;
     let inFlight = false;
     let credentialFailure: unknown;
     let login: string | undefined;
-    const pastLastAsk = (): boolean => this.#now() > (runUntil ?? lastAsk);
+    const pastLastAsk = (): boolean => this.#pacingNow() > (runUntil ?? lastAsk);
     const attempt = async (): Promise<WriteAttempt> => {
       let presented: Readonly<Record<string, string>> | undefined;
       try {
@@ -4202,7 +4221,8 @@ export class DispatchClient {
         };
       }
       if (state === "nothing-sent") beforeSend?.();
-      const sent = { as: identity, with: presented, at: this.#now() };
+      const at = this.#now();
+      const sent = { as: identity, with: presented, at, pacedAt: this.#clock === undefined ? at : this.#pacingNow() };
       progress.sent += 1;
       let response: Response;
       try {
@@ -4260,7 +4280,8 @@ export class DispatchClient {
       if (result.sent !== undefined) {
         login = result.sent.as;
         if (result.event !== "in-flight" || mayStartRunAt === undefined) {
-          mayStartRunAt = result.sent.at;
+          mayStartRunAt = result.sent.pacedAt;
+          mayStartRealRunAt = result.sent.at;
         }
       }
       if (result.event === "in-flight") progress.toldRunning = true;
@@ -4284,7 +4305,9 @@ export class DispatchClient {
         } else if (runUntil === undefined && mayStartRunAt !== undefined) {
           runUntil = Math.max(lastAsk, mayStartRunAt + runWithinMs);
           progress.running = true;
-          this.#extendOnce(runUntil - this.#now() + silenceMs);
+          const realLastAsk = lastAskAt ?? this.#madeAt + inFlightWithinMs;
+          const realRunUntil = Math.max(realLastAsk, (mayStartRealRunAt ?? this.#now()) + runWithinMs);
+          this.#extendOnce(realRunUntil - this.#now() + silenceMs);
           limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
         }
       }
@@ -4327,7 +4350,7 @@ export class DispatchClient {
             continue;
           }
           try {
-            await this.#sleep(jitteredDelay(delay), limit);
+            await pace("Dispatch route wait", jitteredDelay(delay), this.#sleep);
           } catch (error) {
             last = waitStopped(error);
             event = last.event;
@@ -4337,14 +4360,14 @@ export class DispatchClient {
             event = "exhausted";
             continue;
           }
-          started = this.#now();
+          started = this.#pacingNow();
           paced = 1;
           last = await next();
           event = last.event;
           continue;
         }
         case "retry": {
-          const now = this.#now();
+          const now = this.#pacingNow();
           const inFlightPace = Math.min(pausesMs[paced - 1] ?? inFlightPauseMs, inFlightPauseMs);
           let scheduled: number | undefined;
           let latest: number;
@@ -4357,7 +4380,7 @@ export class DispatchClient {
             latest = lastAsk;
           } else if (last.answer?.code === "EDIT_QUEUE_FULL") {
             scheduled = pausesMs[paced - 1] ?? pausesMs.at(-1);
-            latest = Math.min(this.#madeAt + queueFullWithinMs, lastAsk);
+            latest = Math.min(this.#pacingMadeAt + queueFullWithinMs, lastAsk);
           } else {
             scheduled = pausesMs[paced - 1];
             latest = Math.min(started + withinMs, lastAsk);
@@ -4377,13 +4400,14 @@ export class DispatchClient {
             });
           }
           try {
-            await pause(wait, limit);
+            await (this.writeRetry.pause?.(wait, limit) ??
+              pace("Dispatch write pause", wait, pauseFor));
           } catch (error) {
             last = waitStopped(error);
             event = last.event;
             continue;
           }
-          if (this.#now() > latest) {
+          if (this.#pacingNow() > latest) {
             event = "exhausted";
             continue;
           }
@@ -4410,6 +4434,10 @@ export class DispatchClient {
 
   #now(): number {
     return this.writeRetry.now?.() ?? performance.now();
+  }
+
+  #pacingNow(): number {
+    return this.writeRetry.now?.() ?? this.#clock?.now() ?? performance.now();
   }
 
   async #attempt(

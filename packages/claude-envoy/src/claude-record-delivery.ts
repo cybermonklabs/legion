@@ -65,6 +65,7 @@ import {
   type Unavailable,
 } from "@legion/envoy-client/host/records"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
+import { clockDelay, type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
 import {
@@ -113,8 +114,8 @@ const ROW_POLL_FIRST_MS = 50
 const ROW_POLL_MS = 1_000
 const OUTAGE_LINE_MS = 60_000
 const WITHDRAWAL_SAVE_MS = 1_500
-const RECORDS_CLOSE_MS = 50
-const LATE_ANSWER_MS = 6 * 60_000
+export const RECORDS_CLOSE_MS = 50
+export const LATE_ANSWER_MS = 6 * 60_000
 const ANSWER_SAVE_MS = 5_000
 const SAVE_AT_STOP_MS = 1_000
 const OPEN_CARDS_MAX = 8
@@ -165,10 +166,13 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   carried?(identity: HandledIdentity): void
 }
 
-export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awaitRetry"> {
+export interface ClaudeRecordRuntimeOptions extends Omit<StoreHoldOptions, "awaitRetry" | "askedOn" | "refused"> {
   readonly binding: Binding
   readonly records: DeliveryRecords
   readonly now?: () => number
+  readonly clock?: NativeClock
+  readonly outageClock?: NativeClock
+  readonly refused?: (answer: Unavailable, askedAt: number) => void
   readonly storeRetryMs?: number
   readonly rowPollMs?: number
   readonly answerSaveMs?: number
@@ -338,6 +342,7 @@ export function createClaudeRecordRuntime(
   const store = options.records
   const binding = { ...options.binding }
   const now = options.now ?? Date.now
+  const { clock, outageClock } = options
   const lifetime = new AbortController()
   const { signal } = lifetime
   const rowWaits = new AbortController()
@@ -388,10 +393,11 @@ export function createClaudeRecordRuntime(
   const silence = createStoreSilence(now)
   const hold = createStoreHold({
     now,
+    ...(outageClock === undefined ? {} : { askedOn: () => outageClock.now() }),
     awaitRetry: outageWait,
-    refused(answer, askedAt) {
+    refused(answer, askedAt, askedOn) {
       silence.refused(askedAt)
-      options.refused?.(answer, askedAt)
+      options.refused?.(answer, askedOn)
     },
     answered() {
       silence.answered()
@@ -769,6 +775,14 @@ export function createClaudeRecordRuntime(
         tell: tellAnswer,
         log: options.log,
         mayBeStored,
+        ...(clock === undefined ? {} : {
+          now: () => clock.now(),
+          pause: (ms, signal) => clockDelay(clock, ms, {
+            signal,
+            name: "answer pause",
+            owner: `answer:${delivery.id}`,
+          }),
+        }),
       })
       answersUntilRecorded(delivery, sending)
       const end = await sending
@@ -790,11 +804,25 @@ export function createClaudeRecordRuntime(
       const saving = append([record("owed", { identity, debt })])
       answersUntilRecorded(delivery, saving)
       const saveMs = options.answerSaveMs ?? ANSWER_SAVE_MS
-      await Promise.race([
-        saving,
-        delay(saveMs, undefined, { ref: false, signal }),
-        stopping.promise.then(() => settledWithin(saving, SAVE_AT_STOP_MS)),
-      ])
+      const race = new AbortController()
+      const bound = AbortSignal.any([signal, race.signal])
+      const clock = options.clock ?? wallClock
+      const owner = `answer:${delivery.id}`
+      try {
+        await Promise.race([
+          saving,
+          options.clock === undefined
+            ? delay(saveMs, undefined, { ref: false, signal: bound })
+            : clockDelay(clock, saveMs, {
+                keepsAlive: false, signal: bound, name: "answer save", owner,
+              }),
+          stopping.promise.then(() => bound.aborted
+            ? undefined
+            : settledWithin(saving, SAVE_AT_STOP_MS, clock, { name: "save at stop", owner, signal: bound })),
+        ])
+      } finally {
+        race.abort()
+      }
       return debt
     },
     async answerOnce(identity, delivery, reply, post) {
@@ -1831,7 +1859,9 @@ export interface ClaudeRecordLifetime {
   readonly recordSteps: HostFileSteps
   readonly retireRecords: (active: ClaudeRecordRuntime | undefined) => void
   readonly recordsEnd: AbortController
-  readonly closeRecords: () => Promise<unknown>
+  readonly closeRecords: () => Promise<void>
+  readonly closed: () => Promise<void>
+  readonly answersInFlight: () => number
   readonly endRecords: (
     saves: readonly unknown[],
     settleBy: number,
@@ -1839,7 +1869,10 @@ export interface ClaudeRecordLifetime {
   ) => Promise<void>
 }
 
-export function claudeRecordLifetime(): ClaudeRecordLifetime {
+export function claudeRecordLifetime(
+  clock: NativeClock = wallClock,
+  log: (line: string) => void = () => undefined,
+): ClaudeRecordLifetime {
   const recordRuntimes = new Set<ClaudeRecordRuntime>()
   const recordSteps = hostFileSteps()
   const retireRecords = (active: ClaudeRecordRuntime | undefined): void => {
@@ -1851,12 +1884,23 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       .catch(() => undefined)
   }
   const recordsEnd = new AbortController()
-  const closeRecords = (): Promise<unknown> => {
-    recordsEnd.abort()
-    return Promise.all([
-      ...Array.from(recordRuntimes, (active) => active.close()),
-      recordSteps.end(),
-    ])
+  const closed = Promise.withResolvers<void>()
+  const lateWait = new AbortController()
+  let closing = false
+  void closed.promise.catch((error: unknown) => {
+    log(`the session's records did not close — ${messageFor(error)}`)
+  })
+  const closeRecords = (): Promise<void> => {
+    if (!closing) {
+      closing = true
+      lateWait.abort()
+      recordsEnd.abort()
+      void Promise.all([
+        ...Array.from(recordRuntimes, async (active) => await active.close()),
+        recordSteps.end(),
+      ]).then(() => closed.resolve(), closed.reject)
+    }
+    return closed.promise
   }
   const endRecords = async (
     saves: readonly unknown[],
@@ -1865,22 +1909,30 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
   ): Promise<void> => {
     recordsEnd.abort()
     for (const active of recordRuntimes) active.endRowWaits()
-    const left = settleBy - Date.now()
-    const closing = Math.min(RECORDS_CLOSE_MS, left / 2)
+    const left = settleBy - clock.now()
+    const closeMs = Math.min(RECORDS_CLOSE_MS, left / 2)
     await settledWithin(
       Promise.allSettled([...saves, ...Array.from(recordRuntimes, (active) => active.idle())]),
-      left - closing,
+      left - closeMs,
+      clock,
+      { name: "records settle", owner: "stop" },
     )
     await settledWithin(
       Promise.all(Array.from(recordRuntimes, (active) => active.answersPosted())),
-      Math.max(0, answersBy - Date.now()),
+      Math.max(0, answersBy - clock.now()),
+      clock,
+      { name: "stop answers (records)", owner: "stop" },
     )
     const due = Array.from(recordRuntimes).flatMap((active) => active.answersDue())
     if (due.length > 0) {
-      void settledWithin(Promise.allSettled(due), LATE_ANSWER_MS).then(closeRecords)
+      void settledWithin(Promise.allSettled(due), LATE_ANSWER_MS, clock, {
+        name: "late answers", owner: "late close", signal: lateWait.signal,
+      }).then(() => { void closeRecords() }, closed.reject)
       return
     }
-    await settledWithin(closeRecords(), Math.max(closing, settleBy - Date.now()))
+    await settledWithin(closeRecords(), Math.max(closeMs, settleBy - clock.now()), clock, {
+      name: "records close", owner: "stop",
+    })
   }
   return {
     recordRuntimes,
@@ -1888,6 +1940,8 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
     retireRecords,
     recordsEnd,
     closeRecords,
+    closed: () => closed.promise,
+    answersInFlight: () => Array.from(recordRuntimes).reduce((count, active) => count + active.answersDue().length, 0),
     endRecords,
   }
 }

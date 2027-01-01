@@ -1,7 +1,8 @@
-import { expect, jest, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { LISTENER_CALL_TIMEOUT_MS, ROLE_TOPIC_PREFIX } from "@legion/contracts"
+import { manualClock } from "@legion/envoy-client/test/manual-clock"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { heldRoleText, lostRoleText } from "@legion/envoy-client/tool-contract"
 import {
@@ -13,6 +14,7 @@ import {
   UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { settled } from "@legion/test-fixtures/wait"
 import type {
   ChannelBrokerMessage,
   ChannelConnection,
@@ -99,7 +101,7 @@ function registered(): SubscribeResult {
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
 
 test("reasserts a role claimed after channel startup on the next heartbeat", async () => {
-  jest.useFakeTimers()
+  const clock = manualClock({ start: 0 })
   const stateDirectory = scratchState()
   const reasserted = Promise.withResolvers<void>()
   const setRoles: unknown[] = []
@@ -123,21 +125,20 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
         connection: new IdleNats(),
         client,
         heartbeatMs: 25,
+        heartbeatClock: clock,
         configFile: { path: join(stateDirectory, "envoy.json"), error: null },
         clientInstanceID: INSTANCE,
       }),
     )
 
     await session.rememberRole("reviewer")
-    jest.advanceTimersByTime(25)
-    jest.useRealTimers()
-    await reasserted.promise
+    await clock.advance(25)
+    await settled("the next heartbeat's soft role claim", reasserted.promise)
     expect(setRoles).toEqual([
       { sessionID: "ses_current", role: "reviewer", soft: true, clientInstanceID: INSTANCE },
     ])
   } finally {
     await session?.shutdown()
-    jest.useRealTimers()
   }
 })
 

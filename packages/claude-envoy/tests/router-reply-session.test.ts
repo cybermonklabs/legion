@@ -4,7 +4,7 @@ import { DIRECT_POST, directReplyStandIn } from "@legion/envoy-client/test/direc
 import { ANSWER, type Host, SESSION, useAnsweringSessions } from "./answering-session"
 import { personPostFrame } from "./dispatch-frames"
 
-const { machineOf, passUntil, start } = useAnsweringSessions()
+const { clock, machineOf, start, waitUntil } = useAnsweringSessions()
 
 for (const host of ["Claude Code", "Codex"] as const satisfies readonly Host[]) {
   test.each([
@@ -34,11 +34,14 @@ for (const host of ["Claude Code", "Codex"] as const satisfies readonly Host[]) 
         mode,
       })
       const answers = session.relay(raw)
-      await passUntil("the original session's first reply attempt", () => requests.length === 1)
+      await waitUntil("the original session's first reply attempt", () => requests.length === 1)
 
       session.identity.set("ses_after_new")
       standIn.answers = () => "stored"
-      await passUntil("the original answer to be confirmed", () => answers().includes("done"))
+      await clock().advanceUntil("the original answer to be confirmed", () => answers().includes("done"), {
+        within: 1000,
+        owner: `${session.scope}/answer:${DIRECT_POST}`,
+      })
 
       expect(requests).toHaveLength(2)
       expect(requests[0]?.key).toBeString()

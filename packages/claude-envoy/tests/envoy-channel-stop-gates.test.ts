@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import * as fsPromises from "node:fs/promises"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -12,11 +12,10 @@ import {
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
-import { settled as waitSettled } from "@legion/test-fixtures/wait"
+import { settled as waitSettled, until } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -60,9 +59,6 @@ const releases = rowReleases()
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-afterEach(() => {
-  jest.useRealTimers()
-}, 150_000)
 reportReleaseFailures(releases)
 
 function held(): { readonly promise: Promise<void>; readonly resolve: () => void } {
@@ -146,29 +142,20 @@ async function boundClaim(unreachable: () => boolean = () => false) {
 }
 
 test("a Legion claim made while the listener is unreachable registers the session before it claims, and claims once", async () => {
-  jest.useFakeTimers()
   let down = true
   const run = await boundClaim(() => down)
   const written = () => run.calls.filter((call) => call !== "getInterest")
   try {
-    await run.claim.booted
+    await waitSettled("the claim to boot", run.claim.booted)
     let ended = false
-    const claimed = run.claim.claimed.then(() => {
-      ended = true
-    })
-    const step = { each: () => jest.advanceTimersByTime(BOUND_MS) }
-    await turnsUntil(
-      "two failed tries, or the claim's end",
-      () => run.lines.length >= 2 || ended,
-      step,
-    )
+    void run.claim.claimed.then(() => { ended = true }, () => { ended = true })
+    await until("two failed tries, or the claim's end", () => run.lines.length >= 2 || ended)
     expect(ended).toBe(false)
     expect(written()).toEqual([])
     for (const line of run.lines) expect(line).toContain("ECONNREFUSED")
 
     down = false
-    await turnsUntil("the claim to land", () => ended, step)
-    await claimed
+    await waitSettled("the claim to land", run.claim.claimed)
     expect(run.stops()).toBe(0)
     expect(written()[0]).toBe(`subscribe ${run.session}`)
     expect(written().filter((call) => call.startsWith("setRole "))).toHaveLength(1)
@@ -193,18 +180,15 @@ test("a channel session the listener registered is not registered again for a cl
   }
 })
 
-test("the Legion claim's bound firing during shutdown() sends no claim and writes no role record", async () => {
-  jest.useFakeTimers()
+test("shutdown before the Legion claim's bound cancels the claim and writes no role record", async () => {
   const { session, stateDirectory, booting, deleting, calls, channel, claim } = await boundClaim()
   let stopping: Promise<void> | undefined
   try {
     await claim.booted
     booting.abort()
     stopping = channel.shutdown()
-    await turnsUntil("the stop's DELETE", () => calls.includes(`unregister ${session}`))
-    jest.advanceTimersByTime(BOUND_MS)
-    await claim.claimed
-    await settled()
+    await until("the stop's DELETE", () => calls.includes(`unregister ${session}`))
+    await waitSettled("the claim to end during shutdown", claim.claimed)
 
     expect(calls.filter((call) => call.startsWith("setRole"))).toEqual([])
     expect(await readPersistedRole(roleStateFile(stateDirectory, session))).toBeUndefined()
@@ -213,7 +197,6 @@ test("the Legion claim's bound firing during shutdown() sends no claim and write
     deleting.resolve()
     await stopping
     await channel.shutdown()
-    jest.useRealTimers()
   }
 })
 

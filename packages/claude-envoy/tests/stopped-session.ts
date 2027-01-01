@@ -1,4 +1,4 @@
-import { afterEach, jest } from "bun:test"
+import { afterEach } from "bun:test"
 import { once } from "node:events"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { createServer, type Socket } from "node:net"
@@ -10,12 +10,12 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import { EnvoyApiError } from "@legion/envoy-client/transport"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
-import { turn as nextTurn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turn as nextTurn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import {
   MOD_MIN_CLAUDE_VERSION,
   type ModCallArguments,
@@ -753,7 +753,7 @@ export async function claudeProcess(
                 return { kind: "unavailable", reason: "the records' store did not open" }
               }
               const { configDir } = machine
-              const records = createClaudeHostRecords({ binding, configDir, steps })
+              const records = store.of(createClaudeHostRecords({ binding, configDir, steps }))
               const view = await takeOverClaudeRecords({
                 binding,
                 records,
@@ -765,7 +765,7 @@ export async function claudeProcess(
               openings.push(opening)
               return {
                 kind: "found",
-                value: { records: throughOutages(store.of(records), opening), view: view.value },
+                value: { records: throughOutages(records, opening), view: view.value },
               }
             },
           },
@@ -853,21 +853,7 @@ export async function claudeProcess(
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
       await service.stop(true)
-      jest.useFakeTimers()
-      try {
-        let hasEnded = false
-        const ending = session.shutdown().finally(() => {
-          hasEnded = true
-        })
-        await turnsUntil("the killed process to end", () => hasEnded, {
-          each: () => {
-            if (store.areOver()) jest.advanceTimersByTime(100)
-          },
-        })
-        await ending
-      } finally {
-        jest.useRealTimers()
-      }
+      await settled("the killed process to end", session.shutdown())
     },
   }
   running.add(live)

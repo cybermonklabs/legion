@@ -1,16 +1,16 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { unwatchFile } from "node:fs"
-import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { setImmediate as turn } from "node:timers/promises"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { type HostRecord, projectRecords } from "@legion/envoy-client/host/records"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
+import { type ManualClock, manualClock } from "@legion/envoy-client/test/manual-clock"
 import type { SubscribeInput } from "@legion/envoy-client/transport"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
-import type { DeliveryRecords } from "../src/claude-record-delivery"
+import { type DeliveryRecords, RECORDS_CLOSE_MS } from "../src/claude-record-delivery"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
@@ -18,6 +18,7 @@ import {
   type ChannelSession,
   type OpenHostRecords,
   startChannelSession,
+  STOP_ANSWERS_WAIT_MS,
 } from "../src/envoy-channel-server"
 import { INBOUND_RESTORED_LINES } from "../src/inbound-outage-lines"
 import * as sessionIdentity from "../src/session-identity"
@@ -38,9 +39,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 isolatePaneEnvironment()
 
 const scratchState = useScratchState()
-afterEach(() => {
-  jest.useRealTimers()
-})
 
 function serverRefusal(text: string): Error {
   return ProtocolHandler.toError(text)
@@ -217,7 +215,6 @@ for (const lost of [
 
 test("a connection closed for good between a /clear's deregistration and its registration tells the outage once, and the /clear completes on the new connection", async () => {
   useRowGuard(30_000)
-  jest.useFakeTimers()
   const SESSION = "ses_clear_closed"
   const NEXT = "ses_clear_closed_next"
   const directory = scratchState()
@@ -258,51 +255,55 @@ test("a connection closed for good between a /clear's deregistration and its reg
       }),
     }),
   )
+  let handoffReads = 0
+  const readHandoff = sessionIdentity.readSessionHandoff
+  const reads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+    const read = await readHandoff(file)
+    if (file === handoff && read === NEXT) handoffReads += 1
+    return read
+  })
   try {
     await writeSessionHandoff(handoff, NEXT)
-    await turnsUntil(
+    await waitFor(
+      async () => notices(notifier, "Envoy inbound unavailable").length === 1,
       "the outage told",
-      () => notices(notifier, "Envoy inbound unavailable").length === 1,
-      {
-        each: () => jest.advanceTimersByTime(1),
-        state: () => JSON.stringify({ moves, registered }),
-      },
+      () => JSON.stringify({ moves, registered }),
     )
     expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
       "because its relay subject could not be opened: Authorization Violation",
     )
     const callsBefore = first.flushes + first.subscribes
-    for (let ms = 0; ms < 200; ms += 1) {
-      jest.advanceTimersByTime(1)
-      await turn()
-    }
+    const readsBefore = handoffReads
+    await waitFor(
+      async () => handoffReads >= readsBefore + 8,
+      "eight more reads of the new session's handoff while the connection is closed",
+      () => JSON.stringify({ handoffReads, moves, registered }),
+    )
     expect(moves).toEqual([])
     expect(first.flushes + first.subscribes).toBe(callsBefore)
     expect(registered).not.toContain(NEXT)
 
     reopened.resolve()
-    await turnsUntil(
-      "the /clear completed on the new connection, and the end told",
-      () =>
+    await waitFor(
+      async () =>
         registered.includes(NEXT) &&
         second.subscriptions.has(deliverSubject(NEXT)) &&
         notices(notifier, "Envoy inbound restored").length === 1,
-      {
-        each: () => jest.advanceTimersByTime(1),
-        state: () =>
-          JSON.stringify({
-            moves,
-            registrations: registered.length,
-            isNextRegistered: registered.includes(NEXT),
-            nextSubscriptions: second.liveSubscriptions(deliverSubject(NEXT)),
-            notices: noticeNames(notifier),
-          }),
-      },
+      "the /clear completed on the new connection, and the end told",
+      () =>
+        JSON.stringify({
+          moves,
+          registrations: registered.length,
+          isNextRegistered: registered.includes(NEXT),
+          nextSubscriptions: second.liveSubscriptions(deliverSubject(NEXT)),
+          notices: noticeNames(notifier),
+        }),
     )
     expect(moves).toEqual(["second"])
     expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
     expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
   } finally {
+    reads.mockRestore()
     await session.shutdown()
   }
 }, 30_000)
@@ -611,7 +612,6 @@ test.each([
   "after a /clear in an outage, a next session %s",
   async (_, isTouched) => {
     useRowGuard(30_000)
-    jest.useFakeTimers()
     const SESSION = "ses_outage_left"
     const NEXT = "ses_outage_next"
     const directory = scratchState()
@@ -638,21 +638,18 @@ test.each([
     )
     const told = () =>
       ["unavailable", "restored"].map((word) => notices(notifier, `Envoy inbound ${word}`).length)
-    const passes = (what: string, isOver: () => boolean) =>
-      turnsUntil(what, isOver, {
-        each: () => jest.advanceTimersByTime(1),
-        state: () => JSON.stringify({ told: told(), registered }),
-      })
+    const until = (what: string, done: () => boolean) =>
+      waitFor(async () => done(), what, () => JSON.stringify({ told: told(), registered }))
     const registersAgain = async (): Promise<void> => {
       const before = registered.length
-      await passes("two more registrations", () => registered.length >= before + 2)
+      await until("two more registrations", () => registered.length >= before + 2)
     }
     try {
       refused.add(SESSION)
       if (isTouched) refused.add(NEXT)
-      await passes("the first session to hear of the outage", () => told()[0] === 1)
+      await until("the first session to hear of the outage", () => told()[0] === 1)
       await writeSessionHandoff(handoff, NEXT)
-      await passes("the next session's registration", () => registered.includes(NEXT))
+      await until("the next session's registration", () => registered.includes(NEXT))
       await registersAgain()
       expect(told()).toEqual([isTouched ? 2 : 1, 0])
 
@@ -988,9 +985,6 @@ class SavingStore {
   }
 }
 
-// Records in memory, one store for each session. A row whose fake clock moves on each turn would
-// count the turns of a real file read as seconds, and the records' silence timers would then tell an
-// outage of their own.
 function recordsInMemory(directory: string) {
   const stores = new Map<string, SavingStore>()
   return {
@@ -1004,31 +998,34 @@ function recordsInMemory(directory: string) {
   }
 }
 
-function pass(): void {
-  jest.advanceTimersByTime(1_000)
-}
+const NOTICE_WINDOW_MS = 62_000
+const STOP_BUDGET = STOP_ANSWERS_WAIT_MS + RECORDS_CLOSE_MS
 
 interface RefusingStoreRig {
   readonly session: ChannelSession
+  readonly clock: ManualClock
   readonly left: SavingStore
   readonly next: SavingStore
   readonly told: (heading: "unavailable" | "restored") => readonly string[]
   readonly hasRelay: (sessionId: string) => boolean
-  readonly passes: (seconds: number) => Promise<void>
+  readonly noticeWindow: (...stores: SavingStore[]) => Promise<void>
+  readonly nextRefusal: (store: SavingStore) => Promise<void>
+  readonly outageToldFor: (sessionId: string) => Promise<void>
   readonly until: (what: string, done: () => boolean) => Promise<void>
-  readonly betweenHeartbeats: () => Promise<void>
   readonly goTo: (sessionId: string, isFork?: boolean) => Promise<void>
-  readonly openRelayOf: (sessionId: string, each?: () => void) => Promise<void>
+  readonly openRelayOf: (sessionId: string) => Promise<void>
   readonly messageWaits: (sessionId: string) => Promise<void>
   readonly leaveAsMessageWaits: (sessionId: string, next: string) => Promise<void>
   readonly repliesTo: (sessionId: string) => readonly string[]
 }
 
 async function inSessionOfRefusingStore(
-  { nextAnswers }: { readonly nextAnswers: boolean },
+  { nextAnswers, heartbeatMs = HEARTBEAT_MS }: {
+    readonly nextAnswers: boolean
+    readonly heartbeatMs?: number
+  },
   run: (rig: RefusingStoreRig) => Promise<void>,
 ): Promise<void> {
-  jest.useFakeTimers()
   const directory = scratchState()
   const handoff = sessionHandoffFile(directory, process.pid)
   await writeSessionHandoff(handoff, LEFT)
@@ -1038,7 +1035,8 @@ async function inSessionOfRefusingStore(
   const storeOf = (id: string) => [left, next].find(({ sessionId }) => sessionId === id) ?? later
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
-  const startedAt = Date.now()
+  const clock = manualClock({ start: Date.now() })
+  const sessionClock = clock.scope("s")
   const identity = new SessionIdentity(LEFT, "/tmp")
   let atLeave: ((sessionId: string) => Promise<void>) | undefined
   const session = await startChannelSession(
@@ -1050,7 +1048,10 @@ async function inSessionOfRefusingStore(
           await atLeave?.(sessionID)
         },
       }),
-      heartbeatMs: HEARTBEAT_MS,
+      heartbeatMs,
+      clock: sessionClock,
+      outageClock: sessionClock,
+      heartbeatClock: sessionClock,
       scheduleRetry: () => () => undefined,
       handoffPid: process.pid,
       hostRecords: {
@@ -1059,33 +1060,32 @@ async function inSessionOfRefusingStore(
       },
     }),
   )
-  unwatchFile(handoff)
-  const fileTurn = async (): Promise<void> => {
-    await readFile(handoff)
-  }
-  const passes = async (seconds: number): Promise<void> => {
-    for (let passed = 0; passed < seconds; passed += 1) {
-      pass()
-      await fileTurn()
-    }
-  }
   const state = (): string =>
     `in ${identity.id}; refused saves: ${left.refusals} in ${LEFT}, ${next.refusals} in ${NEXT}; ` +
     `the store of ${NEXT} was ${next.isOpened ? "opened" : "not opened"}`
   const until = (what: string, done: () => boolean): Promise<void> =>
-    turnsUntil(what, done, { state, each: pass, turn: fileTurn })
-  const betweenHeartbeats = (): Promise<void> =>
-    until(
-      "the middle between two heartbeats",
-      () => (Date.now() - startedAt) % HEARTBEAT_MS === HEARTBEAT_MS / 2,
+    waitFor(async () => done(), what, state)
+  const nextRefusal = (store: SavingStore): Promise<void> => {
+    const before = store.refusals
+    return until(`another refused save of ${store.sessionId}`, () => store.refusals > before)
+  }
+  const noticeWindow = async (...stores: SavingStore[]): Promise<void> => {
+    await Promise.all(stores.map(nextRefusal))
+    await clock.advance(clock.now() + NOTICE_WINDOW_MS)
+    await Promise.all(stores.map(nextRefusal))
+  }
+  const outageToldFor = (sessionId: string): Promise<void> =>
+    clock.advanceUntil(
+      `the records outage of ${sessionId} told`,
+      () =>
+        notifier.notifications.some(
+          ({ line }) => line?.of === "records" && line.session === sessionId && !line.isOver,
+        ),
+      { within: NOTICE_WINDOW_MS, owner: `s/outage:${sessionId}` },
     )
   const hasRelay = (sessionId: string): boolean => nats.subscriptions.has(deliverSubject(sessionId))
-  const openRelayOf = (sessionId: string, each = pass): Promise<void> =>
-    turnsUntil(`the relay of ${sessionId}`, () => hasRelay(sessionId), {
-      state,
-      each,
-      turn: fileTurn,
-    })
+  const openRelayOf = (sessionId: string): Promise<void> =>
+    until(`the relay of ${sessionId}`, () => hasRelay(sessionId))
   const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
   const sendMessage = (sessionId: string): (() => boolean) => {
     const received = () => repliesTo(sessionId).filter((reply) => reply === "received").length
@@ -1112,28 +1112,26 @@ async function inSessionOfRefusingStore(
   }
   const goTo = (sessionId: string, isFork?: boolean): Promise<void> =>
     writeSessionHandoff(handoff, sessionId, isFork)
-  // The clock stands from the message's send until the session is the next one. A turn of the
-  // switch can be one of real file work, and a second for each such turn could make the message
-  // wait a minute in the left session while it is still the session, which is then told there.
   const leaveAsMessageWaits = async (sessionId: string, next: string): Promise<void> => {
-    let isSent = false
     atLeave = async (left) => {
       if (left !== sessionId) return
       atLeave = undefined
-      isSent = true
-      await turnsUntil(`the message taken by ${sessionId}`, sendMessage(sessionId), { state })
+      await until(`the message taken by ${sessionId}`, sendMessage(sessionId))
     }
     await goTo(next)
-    await openRelayOf(next, () => {
-      if (!isSent || identity.id === next) pass()
-    })
+    await openRelayOf(next)
   }
   const end = async (): Promise<void> => {
     let isOver = false
-    const ending = session.shutdown().finally(() => {
+    const ending = session.shutdown()
+    const ended = (): void => {
       isOver = true
+    }
+    void ending.then(ended, ended)
+    await clock.advanceUntil("the session's end", () => isOver, {
+      within: STOP_BUDGET,
+      owner: "s/stop",
     })
-    await until("the session's end", () => isOver)
     await ending
   }
   try {
@@ -1141,13 +1139,15 @@ async function inSessionOfRefusingStore(
     await until("a refused save of the first session", () => left.refusals > 0)
     await run({
       session,
+      clock,
       left,
       next,
       told: (heading) => notices(notifier, `Envoy inbound ${heading}`, true),
       hasRelay,
-      passes,
+      noticeWindow,
+      nextRefusal,
+      outageToldFor,
       until,
-      betweenHeartbeats,
       goTo,
       openRelayOf,
       messageWaits,
@@ -1165,12 +1165,10 @@ test("a save that the store of a left session still refuses is no outage of the 
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: true },
-    async ({ left, goTo, messageWaits, repliesTo, told, passes }) => {
+    async ({ left, goTo, messageWaits, repliesTo, told, noticeWindow }) => {
       await goTo(NEXT)
       await messageWaits(NEXT)
-      const refusedBefore = left.refusals
-      await passes(62)
-      expect(left.refusals).toBeGreaterThan(refusedBefore)
+      await noticeWindow(left)
       expect(repliesTo(NEXT)).not.toContain("done")
       expect(told("unavailable")).toEqual([])
     },
@@ -1181,22 +1179,23 @@ test("a save that the store of a left session takes at last ends no outage of th
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: false },
-    async ({ session, left, next, goTo, messageWaits, told, until, passes }) => {
+    async ({ session, left, next, goTo, messageWaits, told, until, noticeWindow, outageToldFor }) => {
       await goTo(NEXT)
       await messageWaits(NEXT)
       void session.follow([FOLLOWED_LATER])
-      await until("the next session's outage told", () => told("unavailable").length > 0)
+      await outageToldFor(NEXT)
       expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
 
       left.answers = true
       await until("the left session's follow saved", () => left.saved.length > 0)
-      await passes(62)
+      await noticeWindow(next)
       expect(told("restored")).toEqual([])
       expect(told("unavailable")).toHaveLength(1)
 
       next.answers = true
       await until("the next session's follow saved", () => next.saved.length > 0)
       expect(next.follows()).toEqual([FOLLOWED_LATER])
+      await until("the end of the next session's outage told", () => told("restored").length > 0)
       expect(told("restored")).toHaveLength(1)
     },
   )
@@ -1205,17 +1204,19 @@ test("a save that the store of a left session takes at last ends no outage of th
 test("a message that waits in a left session is told of there once that session is open again, and not in the next one", async () => {
   useRowGuard(30_000)
   await inSessionOfRefusingStore({ nextAnswers: false }, async (rig) => {
-    const { session, next, goTo, messageWaits, repliesTo, told, until, passes } = rig
+    const { session, clock, left, next, goTo, messageWaits, repliesTo, told } = rig
     await rig.leaveAsMessageWaits(LEFT, NEXT)
     expect(repliesTo(LEFT)).toContain("received")
     void session.follow([FOLLOWED_LATER])
-    await until("a refused save of the next session", () => next.refusals > 0)
-    await passes(62)
+    await rig.noticeWindow(left, next)
     expect(told("unavailable")).toEqual([])
 
     await goTo(LEFT)
     await messageWaits(LEFT)
-    await passes(62)
+    const windowEnds = clock.now() + NOTICE_WINDOW_MS
+    await rig.outageToldFor(LEFT)
+    await clock.advance(windowEnds)
+    await rig.nextRefusal(left)
     expect(told("unavailable")).toHaveLength(1)
     expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
   })
@@ -1225,9 +1226,9 @@ test("a session told that its records do not answer is told that they do once it
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
     { nextAnswers: true },
-    async ({ left, goTo, messageWaits, openRelayOf, told, until }) => {
+    async ({ left, goTo, messageWaits, openRelayOf, told, until, outageToldFor }) => {
       await messageWaits(LEFT)
-      await until("the first session's outage told", () => told("unavailable").length > 0)
+      await outageToldFor(LEFT)
 
       await goTo(NEXT)
       await messageWaits(NEXT)
@@ -1237,6 +1238,7 @@ test("a session told that its records do not answer is told that they do once it
 
       await goTo(LEFT)
       await openRelayOf(LEFT)
+      await until("the end of the first session's outage told", () => told("restored").length > 0)
       expect(told("restored")).toHaveLength(1)
       expect(told("unavailable")).toHaveLength(1)
     },
@@ -1284,20 +1286,26 @@ test("a fork saves its follows and opens its relay while the store of the sessio
 test("a fork whose own store refuses its first save is told so after a minute, and opens its relay as soon as that save goes through", async () => {
   useRowGuard(30_000)
   await inSessionOfRefusingStore(
-    { nextAnswers: false },
-    async ({ next, goTo, hasRelay, openRelayOf, told, until, betweenHeartbeats, passes }) => {
+    { nextAnswers: false, heartbeatMs: NOTICE_WINDOW_MS },
+    async ({ clock, next, goTo, hasRelay, openRelayOf, told, until, outageToldFor }) => {
       await goTo(NEXT, true)
       await until("a refused save of the fork", () => next.refusals > 0)
-      await passes(62)
+      const refusedAt = clock.now()
+      await clock.armed("records outage", { owner: `s/outage:${NEXT}` })
+      await clock.advance(refusedAt + 60_000)
+      expect(told("unavailable")).toEqual([])
+      await outageToldFor(NEXT)
+      expect(clock.now() - refusedAt).toBe(60_001)
       expect(told("unavailable")).toHaveLength(1)
       expect(told("unavailable")[0]).toContain(`the store of ${NEXT} is full`)
       expect(hasRelay(NEXT)).toBe(false)
 
-      await betweenHeartbeats()
+      const beforeRepair = clock.mark()
       next.answers = true
-      jest.advanceTimersByTime(250)
-      await openRelayOf(NEXT, () => undefined)
+      await openRelayOf(NEXT)
+      expect(clock.since(beforeRepair).fired).toEqual([])
       expect(next.follows()).toEqual([FOLLOWED])
+      await until("the end of the fork's outage told", () => told("restored").length > 0)
       expect(told("restored")).toHaveLength(1)
       expect(told("unavailable")).toHaveLength(1)
     },
@@ -1313,12 +1321,13 @@ test.each([
     useRowGuard(30_000)
     await inSessionOfRefusingStore(
       { nextAnswers: false },
-      async ({ session, next, goTo, openRelayOf, until }) => {
+      async ({ session, left, next, goTo, openRelayOf, until, nextRefusal }) => {
         if (sessionId === NEXT) {
           await goTo(NEXT, true)
           await until("a refused save of the fork", () => next.refusals > 0)
         } else {
           void session.unfollow([FOLLOWED])
+          await nextRefusal(left)
         }
         await goTo(LATER)
         await openRelayOf(LATER)

@@ -1513,6 +1513,25 @@ export async function cleanEndedSharedRegistrations(
   )
 }
 
+export async function closeRecordStores(
+  stores: Iterable<Pick<CodexHostRecords, "close">>,
+  warn: (line: string) => void,
+): Promise<void> {
+  const report = (error: unknown): void => {
+    warn(`envoy-channel: Codex rollout files did not close as Envoy stopped — ${messageFor(error)}\n`)
+  }
+  await settledWithin(
+    Promise.all(Array.from(stores, async (store) => {
+      try {
+        await store.close(report)
+      } catch (error) {
+        report(error)
+      }
+    })),
+    SHUTDOWN_SETTLE_MS,
+  )
+}
+
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
   {
@@ -2358,18 +2377,7 @@ function startCodexThreadRuntime(
         delivery?.stop(),
         session?.shutdown(retainRegistration),
       ])
-      await settledWithin(
-        Promise.all(
-          [...recordStores.values()].map((store) =>
-            store.close().catch((error: unknown) => {
-              process.stderr.write(
-                `envoy-channel: Codex rollout files did not close as Envoy stopped — ${messageFor(error)}\n`,
-              )
-            }),
-          ),
-        ),
-        SHUTDOWN_SETTLE_MS,
-      )
+      await closeRecordStores(recordStores.values(), (line) => process.stderr.write(line))
       if (connection !== undefined) {
         if (session === undefined) await closeUnstartedConnection(connection)
         else await connection.close().catch(() => undefined)

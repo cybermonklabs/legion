@@ -1,21 +1,20 @@
-import { afterEach, beforeEach, jest } from "bun:test"
+import { afterEach, beforeEach } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { runInNewContext } from "node:vm"
 import { IDEMPOTENCY_KEY_HEADER, legacyAgentSubject } from "@legion/contracts"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import type { DirectReplyStandIn } from "@legion/envoy-client/test/direct-reply-stand-in"
+import { type ManualClock, manualClock } from "@legion/envoy-client/test/manual-clock"
 import type { RetainedUserTurnRequest } from "@legion/pi-shared/accept-user-turn"
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
-import type { DeliveryRecords } from "../src/claude-record-delivery"
+import { type DeliveryRecords, LATE_ANSWER_MS, RECORDS_CLOSE_MS } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -31,19 +30,21 @@ import {
   claudeNotifier,
   type OpenHostRecords,
   startChannelSession,
+  STOP_ANSWERS_WAIT_MS,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { withHostFileLock } from "../src/host-file-records"
 import { modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import { StartupDeferral } from "../src/startup-deferral"
-import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
+import { createUserTurnRouter, type UserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import {
   FakeNats,
   optionsWithoutRecords,
   optionsWithRecords,
   type StoreCalls,
   storeCalls,
+  storeContext,
 } from "./channel-session-harness"
 import { codexDelivery } from "./codex-delivery-options"
 import { inputRows, writeRollout } from "./codex-record-fixture"
@@ -75,8 +76,6 @@ type Turns = Pick<UserTurnRouterOptions, "records" | "reply" | "state" | "taken"
 export const claudeTranscript = (directory: string): string =>
   join(directory, "home", "projects", "workspace", `${SESSION}.jsonl`)
 
-const realNow = runInNewContext("() => Date.now()") as () => number
-
 function managedAcceptance(): NonNullable<CodexUserTurnOptions["managedAcceptance"]> {
   const requests = new Map<string, RetainedUserTurnRequest>()
   return () => ({
@@ -91,10 +90,6 @@ function managedAcceptance(): NonNullable<CodexUserTurnOptions["managedAcceptanc
   })
 }
 
-async function settle(): Promise<void> {
-  for (let turns = 4; turns > 0; turns -= 1) await turn()
-}
-
 const completionsIn = async (file: string): Promise<readonly string[]> =>
   completeLines(await readFile(file, "utf8"))
     .map((line) => JSON.parse(line))
@@ -107,59 +102,76 @@ const kindsIn = async (file: string): Promise<readonly string[]> =>
 type Opening = ReturnType<OpenHostRecords>
 
 interface Row {
+  readonly clock: ManualClock
   readonly stored: StoreCalls
-  readonly sending: Set<() => boolean>
   readonly releases: (() => void)[]
-  readonly stops: (() => Promise<unknown>)[]
+  readonly sessions: { readonly end: () => Promise<void>; readonly close: () => Promise<void> }[]
+  sessionsStarted: number
   readonly joins: Promise<unknown>[]
   readonly closes: (() => unknown)[]
   readonly scratch: string[]
-  readonly endings: Set<Promise<unknown>>
-  followed: number
 }
 
-const isQuiet = ({ stored, sending }: Pick<Row, "stored" | "sending">): boolean =>
-  stored.areOver() && [...sending].every((isAtDispatch) => isAtDispatch())
+const STOP_BUDGET = STOP_ANSWERS_WAIT_MS + RECORDS_CLOSE_MS
 
-async function followingRealTime(
-  what: string,
-  done: () => boolean,
-  follows: () => boolean,
-  moving?: Row,
-): Promise<void> {
-  let last = realNow()
-  await turnsUntil(what, done, {
-    each: () => {
-      const now = realNow()
-      if (follows() && now > last) {
-        jest.advanceTimersByTime(now - last)
-        if (moving !== undefined) moving.followed += now - last
-      }
-      last = now
-    },
-  })
+export interface Ending {
+  readonly session: string
+  readonly startedAt: number
+  isEnded(): boolean
+  endedAt(): number
+  advanceTo(to: number): Promise<void>
+  finish(): Promise<number>
+  joined(): Promise<number>
 }
 
-async function settledInCleanup(what: string, work: Promise<unknown>): Promise<void> {
-  if (!jest.isFakeTimers()) {
-    await settled(what, work)
-    return
+export function observeEnding(
+  session: string,
+  clock: ManualClock,
+  shutdown: () => Promise<unknown>,
+  onEnd?: () => void,
+): Ending {
+  const startedAt = clock.now()
+  let at: number | undefined
+  const errors: unknown[] = []
+  const complete = (): void => {
+    at = clock.now()
+    try {
+      onEnd?.()
+    } catch (error) {
+      errors.push(error)
+    }
   }
-  let outcome: { readonly failed: boolean; readonly error?: unknown } | undefined
-  void work.then(
-    () => {
-      outcome = { failed: false }
+  const observed = (async () => await shutdown())().then(complete, (error: unknown) => {
+    errors.push(error)
+    complete()
+  })
+  const isEnded = (): boolean => at !== undefined
+  const endedAt = (): number => {
+    if (at === undefined) throw new Error(`${session} has not ended`)
+    return at
+  }
+  const joined = async (): Promise<number> => {
+    await settled(`the end of ${session}`, observed)
+    if (errors.length === 1) throw errors[0]
+    if (errors.length > 1) throw new AggregateError(errors, `the end of ${session} failed`)
+    return endedAt()
+  }
+  return {
+    session,
+    startedAt,
+    isEnded,
+    endedAt,
+    advanceTo: (to) => clock.advance(to, { owner: `${session}/stop`, done: isEnded, what: `the end of ${session}` }),
+    async finish() {
+      if (!isEnded()) {
+        await clock.advanceUntil(`the end of ${session}`, isEnded, {
+          within: STOP_BUDGET, owner: `${session}/stop`,
+        })
+      }
+      return await joined()
     },
-    (error: unknown) => {
-      outcome = { failed: true, error }
-    },
-  )
-  await followingRealTime(
-    what,
-    () => outcome !== undefined,
-    () => true,
-  )
-  if (outcome?.failed) throw outcome.error
+    joined,
+  }
 }
 
 export function useAnsweringSessions() {
@@ -173,16 +185,20 @@ export function useAnsweringSessions() {
   }
 
   beforeEach(() => {
+    const stored = storeCalls()
     current = {
-      stored: storeCalls(),
-      sending: new Set(),
+      stored,
+      clock: manualClock({
+        start: Date.now(),
+        storeCalls: stored.open,
+        storeCall: () => storeContext.getStore()?.name,
+      }),
       releases: [],
-      stops: [],
+      sessions: [],
+      sessionsStarted: 0,
       joins: [],
       closes: [],
       scratch: [],
-      endings: new Set(),
-      followed: 0,
     }
   })
 
@@ -192,18 +208,21 @@ export function useAnsweringSessions() {
     const failures: unknown[] = []
     const attempt = async (what: string, work: () => unknown): Promise<void> => {
       try {
-        await settledInCleanup(what, Promise.resolve().then(work))
+        await settled(what, Promise.resolve().then(work))
       } catch (error) {
         failures.push(error)
       }
     }
     try {
       for (const release of ending.releases.splice(0)) await attempt("a gate to open", release)
-      for (const stop of ending.stops.splice(0).reverse()) await attempt("the session to end", stop)
+      for (const session of ending.sessions) await attempt("the session to end", session.end)
+      for (const session of ending.sessions) await attempt("the records to close", session.close)
+      failures.push(...ending.clock.violations().map((violation) => new Error(violation)))
+      const pending = ending.clock.pending().filter(({ keepsAlive }) => keepsAlive)
+      if (pending.length > 0) failures.push(new Error(`timers still pending: ${Bun.inspect(pending)}`))
       for (const join of ending.joins.splice(0)) await attempt("a holder to let go", () => join)
       for (const close of ending.closes.splice(0).reverse()) await attempt("a close", close)
     } finally {
-      jest.useRealTimers()
       globalThis.fetch = realFetch
     }
     for (const directory of ending.scratch.splice(0)) {
@@ -229,80 +248,14 @@ export function useAnsweringSessions() {
     return directory
   }
 
-  async function fakeClock(): Promise<void> {
-    const { stored } = row()
-    await until("each store call begun on the real clock to end", () => stored.areOver())
-    jest.useFakeTimers()
+  const clock = (): ManualClock => row().clock
+  const stored = (): StoreCalls => row().stored
+
+  async function waitUntil(what: string, done: () => unknown | PromiseLike<unknown>): Promise<void> {
+    await until(what, done)
   }
 
-  async function realClock(): Promise<void> {
-    if (!jest.isFakeTimers()) return
-    const moving = row()
-    if (moving.endings.size > 0) {
-      throw new Error(
-        "realClock() drops every pending fake timer, so it does not run while a session's end is pending: await the end first",
-      )
-    }
-    await followingRealTime(
-      "each store call and each answer begun on the fake clock to end",
-      () => isQuiet(moving),
-      () => true,
-      moving,
-    )
-    jest.useRealTimers()
-  }
-
-  async function pass(ms: number): Promise<void> {
-    if (!jest.isFakeTimers()) {
-      throw new Error(`pass(${ms}) moves the fake clock, which fakeClock() starts`)
-    }
-    const moving = row()
-    const quiet = (): Promise<void> =>
-      followingRealTime(
-        "each store call and each answer on its way to Dispatch to end",
-        () => isQuiet(moving),
-        () => true,
-        moving,
-      )
-    for (let left = ms; left > 0; left -= 1_000) {
-      await quiet()
-      jest.advanceTimersByTime(Math.min(left, 1_000))
-      await settle()
-    }
-    await quiet()
-  }
-
-  async function waitFor(moving: Row, what: string, done: () => boolean): Promise<void> {
-    if (jest.isFakeTimers()) await followingRealTime(what, done, () => !isQuiet(moving), moving)
-    else await until(what, done)
-  }
-
-  function stopwatch(): () => number {
-    const moving = row()
-    const began = Date.now()
-    const followed = moving.followed
-    return () => Date.now() - began - (moving.followed - followed)
-  }
-
-  const passUntil = (what: string, done: () => boolean): Promise<void> => waitFor(row(), what, done)
-
-  async function passThrough<T>(what: string, work: Promise<T>): Promise<T> {
-    if (!jest.isFakeTimers()) return await settled(what, work)
-    let isSettled = false
-    const observed = work.then(
-      (value) => {
-        isSettled = true
-        return value
-      },
-      (error: unknown) => {
-        isSettled = true
-        throw error
-      },
-    )
-    observed.catch(() => undefined)
-    await waitFor(row(), what, () => isSettled)
-    return await observed
-  }
+  const waitThrough = settled
 
   function gate<T = void>(opened?: T): PromiseWithResolvers<T> {
     const gated = Promise.withResolvers<T>()
@@ -387,13 +340,13 @@ export function useAnsweringSessions() {
         file: (session) => codexHostRecordsFile(directory, session),
         knowsTakes: true,
         async open({ binding, listenerTopics, steps }) {
-          const records = createCodexHostRecords({
+          const records = guarded(createCodexHostRecords({
             binding,
             codexHome: home,
             stateDirectory: directory,
             transcriptPath: () => rollout.path,
             steps,
-          })
+          }))
           closes.push(() => records.close())
           const view = await takeOverCodexRecords({
             binding,
@@ -402,7 +355,7 @@ export function useAnsweringSessions() {
             listenerTopics,
           })
           return view.kind === "found"
-            ? { kind: "found", value: { records: guarded(records), view: view.value } }
+            ? { kind: "found", value: { records, view: view.value } }
             : view
         },
       },
@@ -428,7 +381,7 @@ export function useAnsweringSessions() {
       hostRecords: {
         file: (session) => claudeHostRecordsFile(home, session),
         async open({ binding, listenerTopics, steps }) {
-          const records = createClaudeHostRecords({ binding, configDir: home, steps })
+          const records = guarded(createClaudeHostRecords({ binding, configDir: home, steps }))
           const view = await takeOverClaudeRecords({
             binding,
             records,
@@ -436,7 +389,7 @@ export function useAnsweringSessions() {
             listenerTopics,
           })
           return view.kind === "found"
-            ? { kind: "found", value: { records: guarded(records), view: view.value } }
+            ? { kind: "found", value: { records, view: view.value } }
             : view
         },
       },
@@ -458,6 +411,7 @@ export function useAnsweringSessions() {
       listener = {},
       managed = false,
       queueRefuses = () => false,
+      closeRuntime,
     }: {
       readonly linked?: boolean
       readonly inPane?: boolean
@@ -472,11 +426,13 @@ export function useAnsweringSessions() {
       >
       readonly managed?: boolean
       readonly queueRefuses?: (content: string) => boolean
+      readonly closeRuntime?: (close: () => Promise<void>) => Promise<void>
     } = {},
   ) {
     const { directory, host, hostRecords } = machine
     const started = row()
-    const { sending, stops } = started
+    const scope = `s${++started.sessionsStarted}`
+    const sessionClock = started.clock.scope(scope)
     const configPath = join(directory, "envoy.json")
     await writeFile(
       configPath,
@@ -500,7 +456,7 @@ export function useAnsweringSessions() {
       const { rowsWait } = machine
       if (rowsWait === undefined) await machine.write(text)
       else {
-        const writing = rowsWait.then(() => started.stored.during(machine.write(text)))
+        const writing = rowsWait.then(() => machine.write(text))
         writing.catch(() => undefined)
         started.joins.push(writing)
       }
@@ -566,15 +522,29 @@ export function useAnsweringSessions() {
         return "taken"
       },
     }
-    const dispatch = (ms: number) => userTurnDispatchClient(identity, configFile, ms)
+    const dispatch = (ms: number) => userTurnDispatchClient(identity, configFile, ms, sessionClock)
+    const notifier: ChannelNotifier = host === "Codex"
+      ? queued
+      : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined)
+    const notices = new Set<Promise<unknown>>()
+    const trackNotice = <Result extends Promise<unknown> | undefined>(notice: Result): Result => {
+      if (notice === undefined) return notice
+      notices.add(notice)
+      const remove = () => { notices.delete(notice) }
+      void notice.then(remove, remove)
+      return notice
+    }
+    const note = notifier.note
     const common = {
       ...listener,
       configFile,
       connection: nats,
-      notifier:
-        host === "Codex"
-          ? queued
-          : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined),
+      clock: sessionClock,
+      notifier: {
+        ...notifier,
+        notification: (...args: Parameters<ChannelNotifier["notification"]>) => trackNotice(notifier.notification(...args)),
+        ...(note === undefined ? {} : { note: (text: string) => trackNotice(note(text)) }),
+      },
     }
     let hasEnded = false
     let refuses: (() => void) | undefined
@@ -612,6 +582,12 @@ export function useAnsweringSessions() {
             }
           }
         : undefined
+    const sending = new Set<() => boolean>()
+    const routers = new Set<UserTurnRouter & { answersPosted?(): Promise<void> }>()
+    const observeRouter = <Router extends UserTurnRouter & { answersPosted?(): Promise<void> }>(router: Router): Router => {
+      routers.add(router)
+      return router
+    }
     const watched =
       (reply: Turns["reply"]): Turns["reply"] =>
       async (...answer) => {
@@ -629,17 +605,18 @@ export function useAnsweringSessions() {
         }
       }
     const claudeRouter = (turns: Turns) =>
-      createUserTurnRouter({
+      observeRouter(createUserTurnRouter({
         ...NO_TRANSCRIPT,
         ...turns,
         dispatch,
+        clock: sessionClock,
         effortPicked: () => undefined,
         refreshSettings: () => undefined,
         reply: watched(turns.reply),
         session: claude,
         sessionId: () => identity.id,
         warn: () => undefined,
-      })
+      }))
     const session = await startChannelSession(
       hostRecords === undefined
         ? optionsWithoutRecords(identity, directory, {
@@ -651,49 +628,81 @@ export function useAnsweringSessions() {
             dispatch,
             hostRecords:
               openLasting === undefined ? hostRecords : { ...hostRecords, open: openLasting },
-            router: (state, reply, taken, tell, records) =>
-              host === "Codex"
-                ? createCodexUserTurnRouter({
+            router: (state, reply, taken, tell, records) => {
+              if (closeRuntime !== undefined) {
+                const close = records.close
+                records.close = () => closeRuntime(close)
+              }
+              return host === "Codex"
+                ? observeRouter(createCodexUserTurnRouter({
                     ask: async () => {
                       asked += 1
                       return await ask()
                     },
                     deliver: codex.deliver,
                     dispatch,
+                    clock: sessionClock,
                     ...(managed ? { managedAcceptance: managedAcceptance() } : {}),
                     records,
                     reply: watched(reply),
                     runningSession: () => identity.id,
                     sessionId: () => identity.id,
                     warn: () => undefined,
-                  })
-                : claudeRouter({ state, reply, taken, tell, records }),
+                  }))
+                : claudeRouter({ state, reply, taken, tell, records })
+            },
           }),
     )
-    let ending: Promise<unknown> | undefined
-    const end = async ({ processLives = false } = {}): Promise<unknown> => {
-      if (ending === undefined) {
-        const shutdown = Promise.all([session.shutdown(), codex.stop()])
-        ending = shutdown
-        started.endings.add(shutdown)
-        const forget = () => started.endings.delete(shutdown)
-        shutdown.then(forget, forget)
-      }
-      const ended = await ending
-      if (!processLives) {
-        hasEnded = true
-        await waitFor(started, "the last post of the ended process to reach Dispatch", () =>
-          isQuiet(started),
+    let ending: Ending | undefined
+    let joined = false
+    let closeSettled = false
+    let closeJoined = false
+    const closed = session.recordsClosed()
+    const markClosed = (): void => { closeSettled = true }
+    void closed.then(markClosed, markClosed)
+    const stop = ({ processLives = false, onEnd }: { processLives?: boolean; onEnd?: () => void } = {}): Ending => {
+      ending ??= observeEnding(scope, started.clock, () => Promise.all([session.shutdown(), codex.stop()]), () => {
+        if (!processLives) hasEnded = true
+        onEnd?.()
+      })
+      return ending
+    }
+    const end = async (options?: { processLives?: boolean }): Promise<void> => {
+      if (joined) return
+      await stop(options).finish()
+      joined = true
+      if (hasEnded) {
+        await waitUntil("the last post of the ended process to reach Dispatch", () =>
+          started.stored.areOver() && [...sending].every((isAtDispatch) => isAtDispatch()),
         )
       }
-      return ended
     }
-    stops.push(end)
+    const joinClose = async (): Promise<void> => {
+      if (closeJoined) return
+      if (!closeSettled) {
+        await started.clock.advanceUntil(`the records to close for ${scope}`, () => closeSettled, {
+          within: LATE_ANSWER_MS, owner: `${scope}/late close`,
+        })
+      }
+      closeJoined = true
+      await closed
+    }
+    started.sessions.push({ end, close: joinClose })
     let relayed = 0
     return {
       atBridge,
       asked: () => asked,
       end,
+      stop,
+      scope,
+      recordsClosed: () => closed,
+      joinClose,
+      answersInFlight: session.answersInFlight,
+      repliesSettled: () => sending.size === 0,
+      async noticesDone(): Promise<void> {
+        await Promise.all(Array.from(routers, (router) => router.answersPosted?.()))
+        while (notices.size > 0) await Promise.all(notices)
+      },
       heldRows,
       identity,
       notices: () =>
@@ -769,6 +778,8 @@ export function useAnsweringSessions() {
   }
 
   async function machineWithLockHolder(host: Host) {
+    const { stored, releases, joins } = row()
+    let openedRecords: DeliveryRecords | undefined
     let isHeld = false
     let waits = 0
     let before: { readonly kind: string; readonly take: () => Promise<void> } | undefined
@@ -784,13 +795,17 @@ export function useAnsweringSessions() {
         steps: {
           ...steps,
           check: () => {
-            if (isHeld) waits += 1
+            if (isHeld) {
+              stored.noteLockTry()
+              waits += 1
+            }
             steps.check()
           },
         },
       })
       if (opened.kind !== "found") return opened
       const { records, view } = opened.value
+      openedRecords = records
       const append: DeliveryRecords["append"] = async (address, batch) => {
         const armed = before
         if (armed !== undefined && batch.some(({ kind }) => kind === armed.kind)) {
@@ -801,29 +816,26 @@ export function useAnsweringSessions() {
       }
       return { kind: "found", value: { records: { ...records, append }, view } }
     }
-    function holdLockBefore(kind: string) {
-      const { releases, joins } = row()
+    function lockHolder() {
       const held = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
       releases.push(release.resolve)
       let holding: Promise<void> = Promise.resolve()
       held.promise.catch(() => undefined)
-      before = {
-        kind,
-        take: async () => {
-          holding = withHostFileLock(file(SESSION), async () => {
-            isHeld = true
-            held.resolve()
-            await release.promise
-            isHeld = false
-          })
-          joins.push(holding)
-          holding.catch(held.reject)
-          await held.promise
-        },
+      const take = async (): Promise<void> => {
+        holding = withHostFileLock(file(SESSION), async () => {
+          isHeld = true
+          held.resolve()
+          await release.promise
+          isHeld = false
+        })
+        joins.push(holding)
+        void holding.catch(held.reject)
+        await held.promise
       }
       return {
         held: held.promise,
+        take,
         release: async (): Promise<void> => {
           release.resolve()
           await holding
@@ -832,13 +844,27 @@ export function useAnsweringSessions() {
     }
     return {
       machine: { ...machine, hostRecords: { ...hostRecords, open: watched } },
-      holdLockBefore,
+      holdLockBefore(kind: string) {
+        const holder = lockHolder()
+        before = { kind, take: holder.take }
+        return holder
+      },
+      async holdLockNow() {
+        const holder = lockHolder()
+        await holder.take()
+        return holder
+      },
+      openedRecords(): DeliveryRecords {
+        if (openedRecords === undefined) throw new Error("the test session has not opened its records")
+        return openedRecords
+      },
       lockWaits: () => waits,
     }
   }
 
   return {
-    fakeClock,
+    clock,
+    stored,
     gate,
     heldResponses,
     hold,
@@ -847,11 +873,8 @@ export function useAnsweringSessions() {
     machineWithHeldSave,
     machineWithLockHolder,
     machineWithoutRecords,
-    pass,
-    passThrough,
-    passUntil,
-    realClock,
+    waitUntil,
+    waitThrough,
     start,
-    stopwatch,
   }
 }

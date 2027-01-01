@@ -5,13 +5,11 @@ import {
   directReplyStandIn,
 } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
-import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { SESSION, useAnsweringSessions } from "./answering-session"
 import { personPostFrame } from "./dispatch-frames"
 
-const { fakeClock, machineOf, pass, passUntil, start } = useAnsweringSessions()
-const passOnUntil = (what: string, done: () => boolean): Promise<void> =>
-  turnsUntil(what, done, { turn: () => pass(1_000) })
+const { clock, machineOf, start, waitUntil } = useAnsweringSessions()
 
 const WORDS = "Ship it."
 const POST = personPostFrame({
@@ -66,24 +64,36 @@ for (const outage of [401, 503, "no answer"] as const) {
     test(`a managed Codex worker shows a person's words once after ${TRIES} deliveries while Dispatch gives ${outage} to ${answersReads ? "each take" : "every request"}`, async () => {
       const machine = await machineOf("Codex")
       const { standIn, state, takeKeys } = takingStandIn()
-      await fakeClock()
-      const { relay, shown } = await start(machine, standIn, { managed: true })
+      const { relay, scope, shown } = await start(machine, standIn, { managed: true })
 
       Object.assign(state, { outage, answersReads })
       const given: string[] = []
       const counted: string[] = []
       for (let delivered = 1; delivered <= TRIES; delivered += 1) {
+        const first = takeKeys.length
         const answers = relay(POST, 1, delivered)
-        await passOnUntil(`the relay's answer to delivery ${delivered}`, settledIn(answers))
+        const what = `the relay's answer to delivery ${delivered}`
+        const done = settledIn(answers)
+        await waitUntil("the take to reach Dispatch or settle", () => takeKeys.length > first || done())
+        const key = takeKeys[first]
+        if (!done()) {
+          expect(key).toBeString()
+          await clock().advanceUntil(what, done, {
+            within: USER_TURN_ACCEPT_TIMEOUT_MS.comment,
+            owner: `${scope}/dispatch:${key}`,
+          })
+        }
+        if (outage === 503 && (answersReads || key !== undefined)) expect(takeKeys.length - first).toBe(5)
         given.push(answers().at(-1) ?? "")
         counted.push(...answers().filter((answer) => answer === "refused:busy"))
       }
+      if (outage === 503) expect(takeKeys.length).toBeGreaterThanOrEqual(5)
       expect({ given, shown }).toEqual({ given: Array(TRIES).fill("nak"), shown: [] })
       expect(counted).toEqual([])
 
       state.outage = undefined
       const answers = relay(POST, 1, TRIES + 1)
-      await passOnUntil("the words", () => shown.length > 0)
+      await waitUntil("the words", () => shown.length > 0)
       expect(shown).toEqual([{ as: "turn", text: WORDS }])
       expect(answers()).not.toContain("nak")
       expect(new Set(takeKeys).size).toBe(1)
@@ -103,12 +113,12 @@ for (const refusedBy of ["Codex", "Dispatch"] as const) {
 
     for (const delivered of [1, 2]) {
       const answers = relay(POST, 1, delivered)
-      await passUntil(`the relay's answer to delivery ${delivered}`, settledIn(answers))
+      await waitUntil(`the relay's answer to delivery ${delivered}`, settledIn(answers))
       expect(answers()).toEqual(expect.arrayContaining(["refused:busy", "nak"]))
       expect(shown).toEqual([])
     }
     const answers = relay(POST, 1, 3)
-    await passUntil("the relay's done", () => answers().includes("done"))
+    await waitUntil("the relay's done", () => answers().includes("done"))
     expect(shown).toEqual([
       {
         as: "turn",

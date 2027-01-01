@@ -18,6 +18,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -205,6 +206,7 @@ export interface UserTurnRouterOptions {
   readonly warn: (text: string) => void
   readonly tell?: TellSession
   readonly commandWaitingMs?: number
+  readonly clock?: NativeClock
   readonly records?: ClaudeRecordRuntime
   readonly lateRowMs?: number
 }
@@ -650,7 +652,7 @@ export function createModUserTurnRouter<Effort>(
       return
     }
     let running = true
-    const waiting = setTimeout(() => {
+    const cancelWaiting = (options.clock ?? wallClock).setTimer(waitingMs, () => {
       if (!running) return
       void answer(
         delivery,
@@ -659,8 +661,7 @@ export function createModUserTurnRouter<Effort>(
           output: commandStillRunning(`/${name}`),
         }),
       )
-    }, waitingMs)
-    waiting.unref()
+    }, { name: "command still running", owner: `command:${delivery.id}`, keepsAlive: false })
     let said: string | undefined
     let outcome: DeliveryReplyArgs["command_outcome"] = "ran"
     try {
@@ -681,7 +682,7 @@ export function createModUserTurnRouter<Effort>(
       outcome = mod.errorOutcome(error)
     } finally {
       running = false
-      clearTimeout(waiting)
+      cancelWaiting()
     }
     options.refreshSettings()
     await answer(delivery, said, { acceptingSessionId, outcome })

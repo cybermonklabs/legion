@@ -77,6 +77,25 @@ test("another caller asks when the one that asked is aborted, and the hold stays
   expect(store.hold.waiting()).toBe(false);
 });
 
+test("a refusal reports the time of its question on both clocks", async () => {
+  const response = Promise.withResolvers<typeof down>();
+  let elapsedTime = 5;
+  let noticeTime = 900;
+  const reported: number[][] = [];
+  const hold = createStoreHold({
+    now: () => elapsedTime,
+    askedOn: () => noticeTime,
+    awaitRetry: async () => { throw new Error("enough attempts"); },
+    refused: (_answer, askedAt, askedOn) => reported.push([askedAt, askedOn]),
+  });
+  const asked = hold.ask(() => response.promise, whole);
+  elapsedTime += 4;
+  noticeTime += 200;
+  response.resolve(down);
+  await expect(asked).rejects.toThrow("enough attempts");
+  expect(reported).toEqual([[5, 900]]);
+});
+
 test.each(["never answers", "refuses after four seconds"] as const)(
   "a call that %s counts its outage from the question",
   async (mode) => {

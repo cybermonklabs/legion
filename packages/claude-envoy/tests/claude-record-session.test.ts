@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, spyOn, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
@@ -7,14 +7,15 @@ import { renderInbound } from "@legion/envoy-client/delivery"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { projectRecords } from "@legion/envoy-client/host/records"
+import { type NativeClock, wallClock } from "@legion/envoy-client/native/clock"
+import { type ManualClock, manualClock } from "@legion/envoy-client/test/manual-clock"
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
-import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, span, until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import type { ClaudeKeeper } from "../src/claude-keeper"
-import type { ClaudeRecordRuntime } from "../src/claude-record-delivery"
+import { type ClaudeRecordRuntime, RECORDS_CLOSE_MS } from "../src/claude-record-delivery"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import {
@@ -23,6 +24,7 @@ import {
   claudeTurnStopParts,
   type OpenHostRecords,
   startChannelSession,
+  STOP_ANSWERS_WAIT_MS,
 } from "../src/envoy-channel-server"
 import { ModRequestNotSentError } from "../src/mod-link"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
@@ -40,8 +42,10 @@ import {
   optionsWithoutRecords,
   recordingClient,
   sessionOptions,
-  settled,
+  settled as eventLoopTurn,
+  type StoreCalls,
   storeCalls,
+  storeContext,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -63,9 +67,6 @@ const scratch = useScratchState()
 const FIRST = "33333333-3333-4333-8333-333333333333"
 const SECOND = "44444444-4444-4444-8444-444444444444"
 const never = (): Promise<never> => new Promise(() => undefined)
-afterEach(() => {
-  jest.useRealTimers()
-})
 
 async function handedOff(
   ids: { readonly previous: string; readonly next: string; readonly pid: number },
@@ -363,7 +364,7 @@ test("a frame is answered done only after its completion is saved off the pod", 
       reply: "_INBOX.saved",
     })
     await completing.promise
-    await settled()
+    await eventLoopTurn()
     expect(nats.repliesOn("_INBOX.saved")).not.toContain("done")
     release.resolve()
     await waitFor(
@@ -381,6 +382,9 @@ const REPLACED = {
   reason: "another keeper opening owns the session",
 } as const
 const HEARTBEAT_MS = 25
+const HEARTBEAT_OWNER = "s/heartbeat"
+const STOP_OWNER = "s/stop"
+const STOP_BUDGET = STOP_ANSWERS_WAIT_MS + RECORDS_CLOSE_MS
 
 const answersOn = (nats: FakeNats, reply: string): readonly string[] =>
   nats.repliesOn(reply).filter((body) => body === "done" || body === "nak")
@@ -397,12 +401,14 @@ function linesOnStderr(words: string) {
   return { lines, restore: () => stderr.mockRestore() }
 }
 
-async function outlive(nats: FakeNats): Promise<void> {
+async function outlive(nats: FakeNats, clock: ManualClock): Promise<void> {
+  const mark = clock.mark()
   for (let beat = 0; beat < 8; beat += 1) {
     if (beat === 4) nats.emitStatus("reconnect")
-    jest.advanceTimersByTime(HEARTBEAT_MS)
-    for (let each = 0; each < 10; each += 1) await turn()
+    await clock.advance(clock.now() + HEARTBEAT_MS)
   }
+  expect(clock.since(mark).fired.some(({ owner }) => owner === HEARTBEAT_OWNER)).toBe(false)
+  expect(clock.pending().some(({ owner }) => owner === HEARTBEAT_OWNER)).toBe(false)
 }
 
 test("a save that finds another process in charge of the session ends this one's mail for good, and what it holds stays owed", async () => {
@@ -419,24 +425,32 @@ test("a save that finds another process in charge of the session ends this one's
   const nats = new FakeNats()
   const calls: string[] = []
   const log = linesOnStderr("another process has it now")
-  jest.useFakeTimers()
-  const session = await settledInRealTime(
+  const clock = manualClock({ start: Date.now() })
+  const scope = clock.scope("s")
+  const session = await settled(
     "the session to start",
     startChannelSession(
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
         connection: nats,
         client: recordingClient(calls),
         heartbeatMs: HEARTBEAT_MS,
+        heartbeatClock: scope,
+        clock: scope,
         notifier: pod.notifier,
         hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
       }),
     ),
   )
   try {
+    await clock.armed("heartbeat", { owner: HEARTBEAT_OWNER })
     nats.emitRelay(FIRST, { ...peerMail("evt-open", "open at the end"), reply: "_INBOX.open" })
-    await turnsUntil("the refused save", () => refused > 0)
+    await until("the refused save", () => refused > 0)
+    await settled("the stale owner's relay reply", nats.settled("_INBOX.open"))
+    await until("the stale owner's relay to close", () =>
+      nats.liveSubscriptions(deliverSubject(FIRST)) === 0,
+    )
     const before = calls.length
-    await outlive(nats)
+    await outlive(nats, clock)
     expect({
       answers: answersOn(nats, "_INBOX.open"),
       relays: nats.liveSubscriptions(deliverSubject(FIRST)),
@@ -453,11 +467,10 @@ test("a save that finds another process in charge of the session ends this one's
       log: [expect.stringContaining(REPLACED.reason)],
     })
 
-    await settledInRealTime("the shutdown, with its clock standing still", session.shutdown())
+    await settled("the shutdown, with its clock standing still", session.shutdown())
     expect(calls.slice(before)).toEqual([])
     expect(answersOn(nats, "_INBOX.open")).toEqual(["nak"])
   } finally {
-    jest.useRealTimers()
     await session.shutdown()
     log.restore()
   }
@@ -477,8 +490,8 @@ test("an unfollow that waits behind a heartbeat reaches the listener no more onc
   let holds = false
   const client = recordingClient(calls)
   const log = linesOnStderr("another process has it now")
-  jest.useFakeTimers()
-  const session = await settledInRealTime(
+  const clock = manualClock({ start: Date.now() })
+  const session = await settled(
     "the session to start",
     startChannelSession(
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
@@ -494,6 +507,7 @@ test("an unfollow that waits behind a heartbeat reaches the listener no more onc
           },
         },
         heartbeatMs: HEARTBEAT_MS,
+        heartbeatClock: clock.scope("s"),
         notifier: pod.notifier,
         hostRecords: { configDir: pod.configDir, requiresKeeper: true, keeper },
       }),
@@ -501,21 +515,21 @@ test("an unfollow that waits behind a heartbeat reaches the listener no more onc
   )
   try {
     const topic = "notifications.team.ours"
-    await settledInRealTime("the follow", session.follow([topic]))
+    await settled("the follow", session.follow([topic]))
     holds = true
-    jest.advanceTimersByTime(HEARTBEAT_MS)
-    await settledInRealTime("the heartbeat's read of the registry", reading.promise)
+    const heartbeat = await clock.armed("heartbeat", { owner: HEARTBEAT_OWNER })
+    await clock.advance(heartbeat.due)
+    await settled("the heartbeat's read of the registry", reading.promise)
     isReplaced = true
     const unfollowing = session.unfollow([topic]).catch(() => undefined)
-    await turnsUntil("the end of this session's mail", () => log.lines.length > 0)
+    await until("the end of this session's mail", () => session.stopping() && log.lines.length > 0)
     const before = calls.length
     release.resolve()
-    await settledInRealTime("the unfollow", unfollowing)
-    await outlive(nats)
+    await settled("the unfollow", unfollowing)
+    await outlive(nats, clock)
     expect(calls.slice(before)).toEqual(["getInterest"])
   } finally {
     release.resolve()
-    jest.useRealTimers()
     await session.shutdown()
     log.restore()
   }
@@ -545,14 +559,17 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
     const calls: string[] = []
     const writes = (): readonly string[] => calls.filter((call) => call !== "getInterest")
     const log = linesOnStderr("another process has it now")
-    jest.useFakeTimers()
-    const session = await settledInRealTime(
+    const clock = manualClock({ start: Date.now() })
+    const scope = clock.scope("s")
+    const session = await settled(
       "the session to start",
       startChannelSession(
         sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
           connection: nats,
           client: recordingClient(calls),
           heartbeatMs: HEARTBEAT_MS,
+          heartbeatClock: scope,
+          clock: scope,
           notifier: pod.notifier,
           hostRecords: {
             configDir: pod.configDir,
@@ -566,7 +583,7 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
       ),
     )
     try {
-      await outlive(nats)
+      await outlive(nats, clock)
       expect({
         relays: nats.subscribes,
         writes: writes(),
@@ -581,10 +598,9 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
         log: [expect.stringContaining(REPLACED.reason)],
       })
 
-      await settledInRealTime("the shutdown, with its clock standing still", session.shutdown())
+      await settled("the shutdown, with its clock standing still", session.shutdown())
       expect(writes()).toEqual([])
     } finally {
-      jest.useRealTimers()
       await session.shutdown()
       log.restore()
     }
@@ -648,7 +664,7 @@ test("a waiting side question goes back unanswered when another process has the 
       reply: "_INBOX.side",
     })
     await refused.promise
-    await settled()
+    await eventLoopTurn()
     await session.shutdown()
     expect({ replies: dispatch.replies, answers: answersOn(nats, "_INBOX.side") }).toEqual({
       replies: [],
@@ -688,7 +704,7 @@ test("a shutdown that learns during its last save that another process has the s
   const before = calls.length
   await session.shutdown(async () => {
     release.resolve()
-    await settled()
+    await eventLoopTurn()
     return false
   })
   expect(calls.slice(before)).toEqual([])
@@ -759,7 +775,8 @@ test("a message that failed for good and was told to the agent does not show whe
   }
 })
 
-const OUTAGE_STEP = { each: () => void jest.advanceTimersByTime(1_000) }
+const ONE_MINUTE_MS = 60_000
+const OUTAGE_OWNER = `s/outage:${FIRST}`
 const TEN_MINUTES_MS = 600_000
 
 async function damageRecords(file: string): Promise<() => Promise<void>> {
@@ -787,10 +804,15 @@ const DOWN_LINE = {
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
 
-function recordsBesideClock(configDir: string, stateDirectory: string, keeper: ClaudeKeeper) {
+function recordsBesideClock(
+  configDir: string,
+  stateDirectory: string,
+  keeper: ClaudeKeeper,
+  before?: Promise<void>,
+) {
   const store = storeCalls()
   const openRecords: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
-    const records = createClaudeHostRecords({ binding, configDir, steps, keeper })
+    const records = store.of(createClaudeHostRecords({ binding, configDir, steps, keeper }))
     const view = await takeOverClaudeRecords({
       binding,
       records,
@@ -798,21 +820,47 @@ function recordsBesideClock(configDir: string, stateDirectory: string, keeper: C
       keeper,
       listenerTopics,
     })
-    return view.kind === "found"
-      ? { kind: "found", value: { records: store.of(records), view: view.value } }
-      : view
+    return view.kind === "found" ? { kind: "found", value: { records, view: view.value } } : view
   }
   return {
+    store,
+    refusedSince: (mark: number, operation?: string) =>
+      store.since(mark).some(({ name, result }) =>
+        (operation === undefined || operation === name) &&
+        typeof result === "object" &&
+        result !== null &&
+        "kind" in result &&
+        result.kind === "unavailable",
+      ),
     hostRecords: {
       file: (sessionId: string) => claudeHostRecordsFile(configDir, sessionId),
-      open: (request: Parameters<OpenHostRecords>[0]) => store.during(openRecords(request)),
-    },
-    step: {
-      each: () => {
-        if (store.areOver()) jest.advanceTimersByTime(1_000)
+      async open(request: Parameters<OpenHostRecords>[0]) {
+        if (before !== undefined) await before
+        return await store.during("open", () => openRecords(request))
       },
     },
   }
+}
+
+async function tellOutageAtMinute(
+  clock: ManualClock,
+  from: number,
+  shown: readonly ChannelNotification[],
+): Promise<void> {
+  const timer = await clock.armed("records outage", { owner: OUTAGE_OWNER })
+  expect(timer.due - from).toBe(ONE_MINUTE_MS + 1)
+  await clock.advance(from + ONE_MINUTE_MS)
+  expect(outageLines(shown)).toEqual([])
+  await clock.advance(timer.due)
+  await until("the records outage line", () => outageLines(shown).length > 0)
+}
+
+function clockBesideRecords(store: StoreCalls): ManualClock {
+  return manualClock({
+    start: Date.now(),
+    storeCalls: store.open,
+    storeCall: () => storeContext.getStore()?.name,
+  })
 }
 
 test.each([
@@ -840,23 +888,46 @@ test.each([
     const pod = await launcherPod()
     const down = { kind: "unavailable", reason } as const
     let isDown = false
+    let keeperRefusals = 0
+    const refuses = (): typeof down => {
+      keeperRefusals += 1
+      return down
+    }
     const keeper: ClaudeKeeper = {
       ...pod.keeper,
-      capability: async () => (isDown ? down : await pod.keeper.capability()),
-      save: async (request) => (isDown ? down : await pod.keeper.save(request)),
+      capability: async () => (isDown ? refuses() : await pod.keeper.capability()),
+      save: async (request) => (isDown ? refuses() : await pod.keeper.save(request)),
     }
     const stateDirectory = scratch()
-    const { hostRecords, step } = recordsBesideClock(pod.configDir, stateDirectory, keeper)
+    const { hostRecords, store, refusedSince } = recordsBesideClock(pod.configDir, stateDirectory, keeper)
+    const clock = clockBesideRecords(store)
+    const scope = clock.scope("s")
+    const progressClock: NativeClock = {
+      now: wallClock.now,
+      setTimer(ms, run, options) {
+        const timerClock = options?.name === "relay progress" ? scope : wallClock
+        return timerClock.setTimer(ms, run, options)
+      },
+    }
+    const tenMoreMinutes = async (): Promise<void> => {
+      await clock.advance(clock.now() + TEN_MINUTES_MS + 1)
+      const before = keeperRefusals
+      const mark = store.mark()
+      await until("another refused store retry", () =>
+        outage === undefined ? keeperRefusals > before : refusedSince(mark),
+      )
+    }
     const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
     const nats = new FakeNats()
     const log = linesOnStderr("durable delivery waits")
-    jest.useFakeTimers()
-    const session = await settledInRealTime(
+    const session = await settled(
       "the session to start",
       startChannelSession(
         sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
           connection: nats,
           notifier: pod.notifier,
+          clock: progressClock,
+          outageClock: scope,
           hostRecords,
         }),
       ),
@@ -865,21 +936,14 @@ test.each([
       isDown = outage === undefined
       const repair = await outage?.(recordsFile)
       const following = session.follow(["notifications.team.idle"]).catch(() => undefined)
-      await turnsUntil("a save that gets no answer", () => log.lines.length > 0, step)
-      const idleFrom = Date.now()
-      await turnsUntil(
-        "ten minutes without a message",
-        () => Date.now() - idleFrom > TEN_MINUTES_MS,
-        step,
-      )
+      await until("a save that gets no answer", () => log.lines.length > 0)
+      await tenMoreMinutes()
       expect(pod.shown).toEqual([])
 
-      const sentAt = Date.now()
+      const sentAt = clock.now()
       nats.emitRelay(FIRST, { ...peerMail("evt-wait", "through the wait"), reply: "_INBOX.wait" })
-      await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
-      const toldAt = Date.now()
-      expect(toldAt - sentAt).toBeGreaterThan(60_000)
-      await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+      await tellOutageAtMinute(clock, sentAt, pod.shown)
+      await tenMoreMinutes()
       expect(pod.shown).toEqual([{ ...DOWN_LINE, content: expect.stringContaining(reason) }])
       expect(contents(pod.shown)[0]).toContain(recordsFile)
       expect(contents(pod.shown)[0]?.includes("restart")).toBe(isRestartNamed)
@@ -888,19 +952,14 @@ test.each([
 
       isDown = false
       await repair?.()
-      await turnsUntil(
-        "the message to be answered",
-        () => answersOn(nats, "_INBOX.wait").length > 0,
-        step,
-      )
-      await settledInRealTime("the follow", following)
+      await settled("the message to be answered", nats.settled("_INBOX.wait"))
+      await settled("the follow", following)
       expect(answersOn(nats, "_INBOX.wait")).toEqual(["done"])
       expect(contents(pod.shown).slice(1).toSorted()).toEqual([
         expect.stringContaining("through the wait"),
         expect.stringContaining("Envoy inbound restored"),
       ])
     } finally {
-      jest.useRealTimers()
       await session.shutdown()
       log.restore()
     }
@@ -910,10 +969,12 @@ test.each([
 test("a start whose record file is damaged says so after a minute, and takes its mail once the file is whole", async () => {
   const pod = await launcherPod()
   const stateDirectory = scratch()
-  const { hostRecords, step } = recordsBesideClock(pod.configDir, stateDirectory, pod.keeper)
+  const { hostRecords, store, refusedSince } = recordsBesideClock(pod.configDir, stateDirectory, pod.keeper)
+  const clock = clockBesideRecords(store)
+  const scope = clock.scope("s")
   const recordsFile = claudeHostRecordsFile(pod.configDir, FIRST)
   const calls: string[] = []
-  const start = (connection: FakeNats) =>
+  const start = (connection: FakeNats, timing: Partial<ChannelSessionOptions> = {}) =>
     startChannelSession(
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
         connection,
@@ -921,6 +982,7 @@ test("a start whose record file is damaged says so after a minute, and takes its
         heartbeatMs: 10_000,
         notifier: pod.notifier,
         hostRecords,
+        ...timing,
       }),
     )
   const registrations = (): readonly string[] =>
@@ -929,14 +991,18 @@ test("a start whose record file is damaged says so after a minute, and takes its
   const repair = await damageRecords(recordsFile)
   calls.length = 0
   const nats = new FakeNats()
-  jest.useFakeTimers()
-  const startedAt = Date.now()
-  const session = await settledInRealTime("the session to start", start(nats))
+  const startedAt = clock.now()
+  const session = await settled(
+    "the session to start",
+    start(nats, { outageClock: scope, heartbeatClock: scope }),
+  )
   try {
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, step)
-    const toldAt = Date.now()
-    expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, step)
+    await tellOutageAtMinute(clock, startedAt, pod.shown)
+    await clock.advance(clock.now() + TEN_MINUTES_MS + 1)
+    const mark = store.mark()
+    const retry = await clock.armed("heartbeat", { owner: HEARTBEAT_OWNER })
+    await clock.advance(retry.due)
+    await until("another refused opening on a heartbeat", () => refusedSince(mark, "open"))
     expect(pod.shown).toEqual([
       { ...DOWN_LINE, content: expect.stringContaining("Invalid complete host record JSON") },
     ])
@@ -944,20 +1010,17 @@ test("a start whose record file is damaged says so after a minute, and takes its
     expect(registrations()).toEqual([])
 
     await repair()
-    await turnsUntil("the registration", () => registrations().length > 0, step)
+    const heartbeat = await clock.armed("heartbeat", { owner: HEARTBEAT_OWNER })
+    await clock.advance(heartbeat.due)
+    await until("the registration", () => registrations().length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
-    await turnsUntil(
-      "the message to be answered",
-      () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
-    )
+    await settled("the message to be answered", nats.settled("_INBOX.late"))
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
       expect.stringContaining("Envoy inbound restored"),
       expect.stringContaining("after the start"),
     ])
   } finally {
-    jest.useRealTimers()
     await session.shutdown()
   }
 })
@@ -965,43 +1028,32 @@ test("a start whose record file is damaged says so after a minute, and takes its
 test("a start whose store never answers says so after a minute, and takes its mail once it answers", async () => {
   const pod = await launcherPod()
   const opening = Promise.withResolvers<void>()
-  const keeper: ClaudeKeeper = {
-    ...pod.keeper,
-    async capability() {
-      await opening.promise
-      return await pod.keeper.capability()
-    },
-  }
   const stateDirectory = scratch()
-  const { hostRecords, step } = recordsBesideClock(pod.configDir, stateDirectory, keeper)
+  const { hostRecords } = recordsBesideClock(pod.configDir, stateDirectory, pod.keeper, opening.promise)
+  const clock = manualClock({ start: Date.now(), storeCall: () => storeContext.getStore()?.name })
   const nats = new FakeNats()
-  jest.useFakeTimers()
-  const startedAt = Date.now()
+  const startedAt = clock.now()
   const starting = startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), stateDirectory, {
       connection: nats,
       notifier: pod.notifier,
       hostRecords,
+      outageClock: clock.scope("s"),
     }),
   )
   try {
-    await turnsUntil("the line", () => outageLines(pod.shown).length > 0, OUTAGE_STEP)
-    const toldAt = Date.now()
-    expect(toldAt - startedAt).toBeGreaterThan(60_000)
-    await turnsUntil("ten more minutes", () => Date.now() - toldAt > TEN_MINUTES_MS, OUTAGE_STEP)
+    await tellOutageAtMinute(clock, startedAt, pod.shown)
+    await clock.advance(clock.now() + TEN_MINUTES_MS + 1)
+    await span(5_000, "the held opening exposes no acknowledgement of the next real silence report")
     expect(pod.shown).toEqual([
       { ...DOWN_LINE, content: expect.stringContaining("the store has not answered for") },
     ])
     expect(contents(pod.shown)[0]).toContain(claudeHostRecordsFile(pod.configDir, FIRST))
 
     opening.resolve()
-    await settledInRealTime("the session to start", starting)
+    await settled("the session to start", starting)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
-    await turnsUntil(
-      "the message to be answered",
-      () => answersOn(nats, "_INBOX.late").length > 0,
-      step,
-    )
+    await settled("the message to be answered", nats.settled("_INBOX.late"))
     expect(answersOn(nats, "_INBOX.late")).toEqual(["done"])
     expect(contents(pod.shown).slice(1)).toEqual([
       expect.stringContaining("Envoy inbound restored"),
@@ -1009,7 +1061,6 @@ test("a start whose store never answers says so after a minute, and takes its ma
     ])
   } finally {
     opening.resolve()
-    jest.useRealTimers()
     await (await starting).shutdown()
   }
 })
@@ -1081,15 +1132,17 @@ test("a person's message that comes before the terminal's mod connects waits for
   }
 })
 
-async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) {
+async function sessionWithHeldStore(clock: ManualClock, extra: Partial<ChannelSessionOptions> = {}) {
   const configDir = scratch()
   const release = Promise.withResolvers<void>()
+  const reading = Promise.withResolvers<void>()
   let runtime: ClaudeRecordRuntime | undefined
   let holding = false
   let running = 0
   const session = await startChannelSession(
     sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
       ...extra,
+      clock: clock.scope("s"),
       router: (_state, _reply, _taken, _tell, records) => {
         runtime = records
         return {
@@ -1113,6 +1166,7 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
                 async read(address) {
                   if (!holding) return await records.read(address)
                   running += 1
+                  reading.resolve()
                   await release.promise
                   running -= 1
                   return { kind: "absent" }
@@ -1126,38 +1180,48 @@ async function sessionWithHeldStore(extra: Partial<ChannelSessionOptions> = {}) 
   )
   if (runtime === undefined) throw new Error("the session opened no records")
   const opened = runtime
-  let left: { readonly running: number; readonly afterMs: number } | undefined
+  const closed = session.recordsClosed()
   return {
     runtime: opened,
     release: release.resolve,
-    left: () => left,
+    closed,
     stop() {
-      jest.useFakeTimers()
+      const began = clock.now()
       holding = true
-      let ended = false
-      void opened.read().catch(() => {
-        ended = true
+      const readEnded = opened.read().then(
+        () => false,
+        () => true,
+      )
+      let left: { readonly running: number; readonly afterMs: number } | undefined
+      const shutdown = session.shutdown().then(() => {
+        left = { running, afterMs: clock.now() - began }
+        return left
       })
-      const began = Date.now()
-      void session.shutdown().then(() => {
-        left = { running, afterMs: Date.now() - began }
-      })
-      return { recordsEnded: () => ended }
+      void shutdown.catch(() => undefined)
+      return {
+        began,
+        reading: reading.promise,
+        readEnded: readEnded.promise,
+        shutdown,
+        hasReturned: () => left !== undefined,
+      }
     },
   }
 }
-
-const eachMs = { each: () => jest.advanceTimersByTime(1) }
 
 test.each(["a delivery that cannot end", "a slow deregistration"] as const)(
   "a shutdown waits for the store call that still runs, also beside %s",
   async (beside) => {
     const slow = beside === "a slow deregistration"
+    const clock = manualClock({ start: Date.now() })
+    const removing = Promise.withResolvers<void>()
     const removed = Promise.withResolvers<void>()
-    const f = await sessionWithHeldStore({
+    const f = await sessionWithHeldStore(clock, {
       client: recordingClient([], {
         async unregisterSession() {
-          if (slow) await removed.promise
+          if (!slow) return
+          removing.resolve()
+          await removed.promise
         },
       }),
     })
@@ -1172,49 +1236,85 @@ test.each(["a delivery that cannot end", "a slow deregistration"] as const)(
           },
         })
         .effect.catch(() => undefined)
-      await handed.promise
+      await settled("the delivery to start and stay open", handed.promise)
     }
-    const { recordsEnded } = f.stop()
-    const removedAt = Date.now() + 2 * SHUTDOWN_SETTLE_MS
-    const each = () => {
-      jest.advanceTimersByTime(1)
-      if (Date.now() >= removedAt) removed.resolve()
+    const stop = f.stop()
+    let cancelRemoval: (() => void) | undefined
+    try {
+      await settled("the held store read to begin", stop.reading)
+      if (slow) {
+        await settled("deregistration to begin and wait", removing.promise)
+        cancelRemoval = clock.scope("s").setTimer(2 * SHUTDOWN_SETTLE_MS, removed.resolve, {
+          name: "release deregistration",
+          owner: "stop",
+        })
+      }
+      if (!slow) {
+        const settle = await clock.armed("records settle", { owner: STOP_OWNER })
+        await clock.advance(settle.due)
+      }
+      expect(await settled("the store read to be cut off", stop.readEnded)).toBe(true)
+      const close = await clock.armed("records close", { owner: STOP_OWNER })
+      await clock.advance(clock.now() + 10)
+      expect(clock.pending()).toContain(close)
+      expect(stop.hasReturned()).toBe(false)
+      f.release()
+      await settled("the released store call to let the records close", f.closed)
+      await clock.advanceUntil("the shutdown to return", stop.hasReturned, {
+        within: STOP_BUDGET,
+        owner: STOP_OWNER,
+      })
+      expect((await settled("the shutdown result", stop.shutdown)).running).toBe(0)
+    } finally {
+      cancelRemoval?.()
+      f.release()
+      removed.resolve()
     }
-    await turnsUntil("the session's records to end", recordsEnded, { each })
-    jest.advanceTimersByTime(10)
-    await turn()
-    f.release()
-    await turnsUntil("the shutdown to return", () => f.left() !== undefined, { each })
-    expect(f.left()?.running).toBe(0)
   },
 )
 
 test("a store call that never ends holds a shutdown no longer than its limit", async () => {
-  const f = await sessionWithHeldStore()
-  f.stop()
-  await turnsUntil("the shutdown to return", () => f.left() !== undefined, eachMs)
-  expect(f.left()?.running).toBe(1)
-  expect(f.left()?.afterMs).toBeLessThanOrEqual(SHUTDOWN_SETTLE_MS)
-  f.release()
+  const clock = manualClock({ start: Date.now() })
+  const f = await sessionWithHeldStore(clock)
+  const stop = f.stop()
+  try {
+    await settled("the held store read to begin", stop.reading)
+    expect(await settled("the store read to be cut off", stop.readEnded)).toBe(true)
+    await clock.armed("records close", { owner: STOP_OWNER, due: stop.began + SHUTDOWN_SETTLE_MS })
+    await clock.advance(stop.began + SHUTDOWN_SETTLE_MS - 1)
+    expect(stop.hasReturned()).toBe(false)
+    await clock.advance(stop.began + SHUTDOWN_SETTLE_MS)
+    const left = await settled("the shutdown to return with the read still held", stop.shutdown)
+    expect(left.running).toBe(1)
+    expect(left.afterMs).toBeLessThanOrEqual(SHUTDOWN_SETTLE_MS)
+  } finally {
+    f.release()
+  }
+  await settled("the store to close after the read is released", f.closed)
 })
 
-async function sessionWithShownMessage() {
+async function sessionWithShownMessage(clock?: NativeClock) {
   const pod = await launcherPod()
   const shown = Promise.withResolvers<string>()
-  const start = (nats: FakeNats, notifier: ChannelSessionOptions["notifier"]) =>
+  const start = (nats: FakeNats, notifier: ChannelSessionOptions["notifier"], timing?: NativeClock) =>
     startChannelSession(
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
         connection: nats,
         notifier,
+        ...(timing === undefined ? {} : { clock: timing }),
         hostRecords: { configDir: pod.configDir, requiresKeeper: false },
       }),
     )
   const nats = new FakeNats()
-  const session = await start(nats, {
-    async notification({ content }) {
-      shown.resolve(content)
+  const session = await start(
+    nats,
+    {
+      async notification({ content }) {
+        shown.resolve(content)
+      },
     },
-  })
+    clock,
+  )
   const mail = peerMail("evt-shown", "shown before the end")
   nats.emitRelay(FIRST, { ...mail, reply: "_INBOX.first" })
   const content = await shown.promise
@@ -1237,17 +1337,20 @@ async function sessionWithShownMessage() {
 }
 
 test("a shutdown waits for no row, neither of a shown message nor of one behind it", async () => {
-  const f = await sessionWithShownMessage()
+  const clock = manualClock({ start: Date.now() })
+  const f = await sessionWithShownMessage(clock.scope("s"))
+  const before = clock.mark()
   f.nats.emitRelay(FIRST, {
     ...peerMail("evt-behind", "behind it"),
     seq: 2,
     reply: "_INBOX.behind",
   })
-  await settled()
-  jest.useFakeTimers()
-  await settledInRealTime("a shutdown that needs no timer", f.session.shutdown())
-  jest.useRealTimers()
+  await until("the frame behind the shown message to be queued", () =>
+    clock.since(before).armed.some(({ name, owner }) => name === "relay progress" && owner === "s/relay"),
+  )
+  await settled("a shutdown that needs no timer", f.session.shutdown())
   expect(answersOn(f.nats, "_INBOX.first")).toEqual(["nak"])
+  expect(answersOn(f.nats, "_INBOX.behind")).toEqual(["nak"])
 })
 
 test.each([

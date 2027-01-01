@@ -17,11 +17,13 @@ import * as fs from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { HostRead, RowReference } from "@legion/envoy-client/host/records"
+import { wallClock } from "@legion/envoy-client/native/clock"
 import {
   recordsConformance,
   repeatLineConformance,
 } from "@legion/envoy-client/test/host-records-conformance"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import { fitArgument } from "../src/codex/codex-cli"
 import {
   type CodexHostRecords,
@@ -39,6 +41,7 @@ import {
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { ancestorRollout } from "../src/codex/codex-rollouts"
 import { type CodexSourceReads, codexSourceReads } from "../src/codex/codex-source-reads"
+import { closeRecordStores } from "../src/codex/codex-server"
 import { findTranscripts } from "../src/codex/codex-transcript"
 import { hostFileSteps, withHostFileLock } from "../src/host-file-records"
 import { blockedPaths } from "./blocked-paths"
@@ -169,6 +172,48 @@ test.each([1, 2])(
     }
   },
 )
+
+test("Codex stops waiting at the 250 ms rollout close bound even while a file is still closing", async () => {
+  const pending = Promise.withResolvers<void>()
+  const failure = Promise.withResolvers<void>()
+  const warned: string[] = []
+  const fired: number[] = []
+  let closed = false
+  let returned = false
+  const setTimer = wallClock.setTimer
+  const timer = spyOn(wallClock, "setTimer").mockImplementation((ms, callback, options) =>
+    setTimer(ms, () => {
+      fired.push(ms)
+      callback()
+    }, options),
+  )
+  try {
+    const closing = closeRecordStores([
+      { close: () => Promise.reject(new Error("the first file could not close")) },
+      { close: async () => {
+        await pending.promise
+        closed = true
+      } },
+    ], (line) => {
+      warned.push(line)
+      failure.resolve()
+    }).then(() => {
+      returned = true
+    })
+    await settled("the first close failure to be reported", failure.promise)
+    expect(warned).toEqual([expect.stringContaining("the first file could not close")])
+    expect(returned).toBe(false)
+    expect(fired).toEqual([])
+    await settled("the server to stop waiting for the second file", closing)
+    expect(fired).toEqual([250])
+    expect(closed).toBe(false)
+  } finally {
+    pending.resolve()
+    await pending.promise
+    timer.mockRestore()
+  }
+  expect(closed).toBe(true)
+})
 
 test("a found row that then changed is absent, and one whose rollout is gone is unavailable", async () => {
   const { home, open } = homes()

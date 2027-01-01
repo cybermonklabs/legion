@@ -166,6 +166,8 @@ const toolSession: ChannelSession = {
   capabilitiesChanged: () => undefined,
   observe: () => undefined,
   messageOf: () => undefined,
+  recordsClosed: async () => undefined,
+  answersInFlight: () => 0,
   shutdown: async () => undefined,
 }
 

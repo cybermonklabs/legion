@@ -8,6 +8,7 @@ import {
   type DeliveryWork,
   showsAgain,
 } from "@legion/envoy-client/host/records"
+import { clockDelay, type NativeClock } from "@legion/envoy-client/native/clock"
 import {
   acceptUserTurn,
   isUserTurnCandidate,
@@ -30,6 +31,7 @@ import type { CodexInboxItem } from "./codex-inbox"
 export interface CodexUserTurnOptions {
   readonly sessionId: () => string
   readonly runningSession: () => string
+  readonly clock?: NativeClock
   readonly records: ClaudeRecordRuntime
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
   readonly reply: UserTurnRouterOptions["reply"]
@@ -99,7 +101,10 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                   start()
                   return await answerOnce({ error: CODEX_BETWEEN_SESSIONS_REFUSAL })
                 }
-                await delay(MOVE_POLL_MS)
+                if (options.clock === undefined) await delay(MOVE_POLL_MS)
+                else await clockDelay(options.clock, MOVE_POLL_MS, {
+                  name: "Codex move poll", owner: `codex move:${delivery.id}`,
+                })
                 checked()
               }
               start()

@@ -91,6 +91,7 @@ export type CodexHeldInput = HostRecordPayloads["queued-input"] & {
 }
 
 export interface CodexHostRecords extends HostFileRecords {
+  close(report?: (error: unknown) => void): Promise<void>
   readonly sourceReads: CodexSourceReads
   nameThread(): Promise<HostRead<readonly string[]>>
   sourceThreads(): Promise<readonly string[]>

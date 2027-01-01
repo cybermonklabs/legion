@@ -1,4 +1,4 @@
-import { expect, it, jest, spyOn, test as testOnce } from "bun:test"
+import { expect, it, spyOn, test as testOnce } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -17,6 +17,7 @@ import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
+import { type ManualClock, manualClock } from "@legion/envoy-client/test/manual-clock"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { agentStreamCard } from "@legion/pi-shared/agent-stream"
 import {
@@ -24,12 +25,12 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js"
 import { nkeys } from "@nats-io/nats-core"
 import type { Server, Subprocess } from "bun"
@@ -55,6 +56,7 @@ import {
   postDispatchReply,
   sessionCapabilities,
   startChannelSession,
+  STOP_ANSWERS_WAIT_MS,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError } from "../src/mod-link"
@@ -394,6 +396,7 @@ async function paneSendHarness(
     readonly stateDirectory?: string
     readonly nats?: FakeNats
     readonly takeHold?: Promise<void>
+    readonly clock?: ManualClock
   } = {},
 ) {
   const stateDirectory = options.stateDirectory ?? scratchState()
@@ -520,6 +523,7 @@ async function paneSendHarness(
       warn: () => undefined,
     })
     const started: ChannelSessionOptions = optionsOn(identity, stateDirectory, {
+      ...(options.clock === undefined ? {} : { clock: options.clock.scope("pane") }),
       client: recordingClient(registrations, {
         unregisterSession: async ({ sessionID }) => {
           registrations.push(`unregister ${sessionID}`)
@@ -590,6 +594,7 @@ async function paneSendHarness(
       answerWaits,
       commentReplies,
       channel,
+      clock: options.clock,
       firstWrite,
       nextIdleOf: (index: number): Promise<void> => {
         const { promise, resolve } = Promise.withResolvers<void>()
@@ -924,15 +929,6 @@ for (const replaced of [false, true]) {
   })
 }
 
-async function withHeldClock<T>(body: () => Promise<T>): Promise<T> {
-  jest.useFakeTimers()
-  try {
-    return await body()
-  } finally {
-    jest.useRealTimers()
-  }
-}
-
 async function askedForAnswers(
   harness: { readonly answerWaits: readonly number[] },
   stopped: Promise<unknown>,
@@ -946,7 +942,7 @@ async function askedForAnswers(
       stop.failed = { error }
     },
   )
-  await turnsUntil(
+  await until(
     "the stop to wait for the answers or to end",
     () => stop.ended || stop.failed !== undefined || harness.answerWaits.length > 0,
   )
@@ -954,7 +950,7 @@ async function askedForAnswers(
 }
 
 async function stoppedOnceAnswered<T>(
-  harness: { readonly answerWaits: readonly number[]; readonly channel: ChannelSession },
+  harness: { readonly answerWaits: readonly number[]; readonly channel: ChannelSession; readonly clock: ManualClock | undefined },
   reply: PromiseWithResolvers<void>,
   read: () => Promise<T>,
   steps: {
@@ -962,30 +958,31 @@ async function stoppedOnceAnswered<T>(
     readonly beforeTheAnswer?: () => Promise<void>
   } = {},
 ): Promise<T> {
-  return await withHeldClock(async () => {
-    let ended = false
-    const stopped = harness.channel.shutdown().then(() => {
-      ended = true
-    })
-    const atStop = stopped.then(read)
-    await steps.toTheWait?.()
-    await askedForAnswers(harness, atStop)
-    await steps.beforeTheAnswer?.()
-    for (let reads = 0; reads < 5; reads += 1) await read()
-    expect(ended, "the stop ended before the answer was posted").toBe(false)
-    reply.resolve()
-    return await settledInRealTime("the stop to end once the answer is noted", atStop)
+  if (harness.clock === undefined) throw new Error("the fixture needs an injected stop clock")
+  let ended = false
+  const atStop = harness.channel.shutdown().then(() => {
+    ended = true
+    return read()
   })
+  void atStop.catch(() => undefined)
+  await steps.toTheWait?.()
+  await askedForAnswers(harness, atStop)
+  await steps.beforeTheAnswer?.()
+  for (let reads = 0; reads < 5; reads += 1) await read()
+  expect(ended, "the stop ended before the answer was posted").toBe(false)
+  reply.resolve()
+  return await settled("the stop to end once the answer is noted", atStop)
 }
 
 async function pastTheDeregistration(
   registrations: readonly string[],
   recipient: string,
+  clock: ManualClock,
 ): Promise<void> {
-  await turnsUntil("the stop to deregister the session", () =>
+  await until("the stop to deregister the session", () =>
     registrations.includes(`unregister ${recipient}`),
   )
-  jest.advanceTimersByTime(SHUTDOWN_SETTLE_MS)
+  await clock.advance(clock.now() + SHUTDOWN_SETTLE_MS)
 }
 
 async function sessionWithQueuedCommand(recipient: string) {
@@ -1009,6 +1006,7 @@ for (const { answer, options, mode } of [
     const reply = Promise.withResolvers<void>()
     const harness = await paneSendHarness(optionsWithoutRecords, {
       ...options,
+      clock: manualClock({ start: 0 }),
       replyGate: reply.promise,
     })
     const { nats, replies, stateDirectory } = harness
@@ -1033,16 +1031,18 @@ testOnce(
     const recipient = "ses_claude"
     const { file, key, stateDirectory } = await sessionWithQueuedCommand(recipient)
     const reply = Promise.withResolvers<void>()
+    const clock = manualClock({ start: 0 })
     const harness = await paneSendHarness(optionsWithoutRecords, {
       stateDirectory,
       replyGate: reply.promise,
+      clock,
     })
     const { nats, registrations, replies } = harness
     try {
       relayed(nats, 1, listenerSend("replay", { messageId: FIRST_SEND, recipient }), recipient, 2)
       await waitFor(async () => replies.length === 1, "the refusal to reach Dispatch")
       const state = await stoppedOnceAnswered(harness, reply, () => readUserTurnState(file), {
-        toTheWait: () => pastTheDeregistration(registrations, recipient),
+        toTheWait: () => pastTheDeregistration(registrations, recipient, clock),
       })
       expect(state.commands).toEqual([[key, "answered"]])
     } finally {
@@ -1061,18 +1061,19 @@ testOnce(
     const file = userTurnStateFile(stateDirectory, recipient)
     const accept = Promise.withResolvers<void>()
     const options = { acceptedBody: "/compact", stateDirectory }
+    const clock = manualClock({ start: 0 })
     const first = await paneSendHarness(optionsWithoutRecords, {
       ...options,
       acceptGate: { messageId: FIRST_SEND, waiting: accept.promise },
+      clock,
     })
     try {
       relayed(first.nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
       await waitFor(async () => first.accepts.length === 1, "the accept to reach Dispatch")
-      await withHeldClock(async () => {
-        const stopped = first.channel.shutdown()
-        await pastTheDeregistration(first.registrations, recipient)
-        await settledInRealTime("the stop to end while the accept is on its way", stopped)
-      })
+      const stopped = first.channel.shutdown()
+      void stopped.catch(() => undefined)
+      await pastTheDeregistration(first.registrations, recipient, clock)
+      await settled("the stop to end while the accept is on its way", stopped)
       accept.resolve()
       await waitFor(
         async () =>
@@ -1114,15 +1115,14 @@ testOnce(
     const harness = await paneSendHarness(optionsWithoutRecords, {
       acceptedBody: "/compact",
       runGate: run.promise,
+      clock: manualClock({ start: 0 }),
     })
     const { channel, modCalls, nats, replies, stateDirectory } = harness
     const recipient = "ses_claude"
     try {
       relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient }))
       await waitFor(async () => modCalls.length > 0, "the run to start")
-      await withHeldClock(() =>
-        settledInRealTime("the stop to end while the run goes on", channel.shutdown()),
-      )
+      await settled("the stop to end while the run goes on", channel.shutdown())
       expect(replies).toEqual([])
       run.resolve()
       await waitFor(
@@ -1146,6 +1146,7 @@ testOnce(
       acceptedBody: "/compact",
       replyGate: reply.promise,
       runGate: run.promise,
+      clock: manualClock({ start: 0 }),
     })
     const { modCalls, nats, replies, stateDirectory } = harness
     const recipient = "ses_claude"
@@ -1160,7 +1161,7 @@ testOnce(
         () => recordedTakes(stateDirectory, recipient),
         {
           beforeTheAnswer: async () => {
-            await turnsUntil("the error to reach Dispatch", () => replies.length === 1)
+            await until("the error to reach Dispatch", () => replies.length === 1)
             expect(JSON.stringify(replies[0]?.request)).toContain(closed)
           },
         },
@@ -1184,8 +1185,10 @@ for (const late of ["ses_claude", "ses_new"] as const) {
         ses_new: { send: SECOND_SEND, answered: Promise.withResolvers<void>() },
       }
       const inTime = late === "ses_claude" ? "ses_new" : "ses_claude"
+      const clock = manualClock({ start: 0 })
       const harness = await paneSendHarness(optionsWithoutRecords, {
         acceptedBody: "/compact",
+        clock,
         deregisterGate: (sessionId) => (sessionId === "ses_new" ? deregister.promise : undefined),
         replyGate: (messageId) =>
           Object.values(posts).find(({ send }) => send === messageId)?.answered.promise,
@@ -1211,28 +1214,22 @@ for (const late of ["ses_claude", "ses_new"] as const) {
           "the second session's answer to reach Dispatch",
         )
         let ended = false
-        await withHeldClock(async () => {
-          const stopped = channel.shutdown().then(() => {
-            ended = true
-          })
-          await turnsUntil("the stop to deregister the session", () =>
-            registrations.includes("unregister ses_new"),
-          )
-          jest.advanceTimersByTime(1_000)
-          deregister.resolve()
-          await turnsUntil(
-            "the stop to wait for both sessions' answers",
-            () => answerWaits.length === 2,
-          )
-          posts[inTime].answered.resolve()
-          while (!(await noted(inTime))) await turn()
-          expect(ended, "the stop ended at the first of two answers").toBe(false)
-          jest.advanceTimersByTime(1_999)
-          await turn()
-          expect(ended, "the stop ended before its limit").toBe(false)
-          jest.advanceTimersByTime(1)
-          await settledInRealTime("the stop to end at its limit", stopped)
-        })
+        const began = clock.now()
+        const stopped = channel.shutdown().then(() => { ended = true })
+        void stopped.catch(() => undefined)
+        await until("the stop to deregister the session", () =>
+          registrations.includes("unregister ses_new"),
+        )
+        await clock.advance(began + 1_000)
+        deregister.resolve()
+        await until("the stop to wait for both sessions' answers", () => answerWaits.length === 2)
+        posts[inTime].answered.resolve()
+        await until(`the note of ${inTime}'s answer`, () => noted(inTime))
+        expect(ended, "the stop ended at the first of two answers").toBe(false)
+        await clock.advance(began + STOP_ANSWERS_WAIT_MS - 1)
+        expect(ended, "the stop ended before its limit").toBe(false)
+        await clock.advance(began + STOP_ANSWERS_WAIT_MS)
+        await settled("the stop to end at its limit", stopped)
         posts[late].answered.resolve()
         await waitFor(() => noted(late), `the note of ${late}'s late answer`)
       } finally {

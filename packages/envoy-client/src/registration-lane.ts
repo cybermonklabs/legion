@@ -4,6 +4,7 @@ import {
   unreachedRetryDelayMs,
 } from "./envoy-settings";
 import { UNREACHED_RETRY_TEXT } from "./inbound-outage";
+import { type NativeClock, type TimerOptions, wallClock } from "./native/clock";
 import { RegistrationStoppingError } from "./relay-registration";
 import { EnvoyUnreachedError, mayHaveReachedListener } from "./transport";
 
@@ -40,6 +41,7 @@ export interface RegistrationLaneOptions<Result> {
   readonly serialize?: <T>(send: () => Promise<T>) => Promise<T>;
   readonly schedule: (run: () => void, delayMs: number) => (() => void) | undefined;
   readonly extraTick: () => void;
+  readonly clock?: NativeClock;
 }
 
 export interface RegistrationLane<Result> {
@@ -88,13 +90,26 @@ type Outcome<Result> =
 
 class SkippedRegistration extends Error {}
 
-export async function settledWithin(settling: Promise<unknown>, ms: number): Promise<void> {
+export async function settledWithin(
+  settling: Promise<unknown>,
+  ms: number,
+  clock: NativeClock = wallClock,
+  options?: TimerOptions & { readonly signal?: AbortSignal },
+): Promise<void> {
+  const signal = options?.signal;
+  if (signal?.aborted === true) {
+    void settling.catch(() => undefined);
+    return;
+  }
   const waited = Promise.withResolvers<void>();
-  const timer = setTimeout(waited.resolve, ms);
+  const cancel = clock.setTimer(ms, waited.resolve, options);
+  const stopWaiting = () => waited.resolve();
+  signal?.addEventListener("abort", stopWaiting, { once: true });
   try {
     await Promise.race([settling.catch(() => undefined), waited.promise]);
   } finally {
-    clearTimeout(timer);
+    cancel();
+    signal?.removeEventListener("abort", stopWaiting);
   }
 }
 
@@ -297,7 +312,11 @@ export function registrationLane<Result>(
       if (wire !== undefined) wire.fenced = true;
       const ended = wire?.started === true ? wire.ended : undefined;
       const removal = (async () => {
-        if (ended !== undefined) await settledWithin(ended, settleMs);
+        if (ended !== undefined)
+          await settledWithin(ended, settleMs, options.clock, {
+            name: "deregistration settle",
+            owner: "stop",
+          });
         return remove();
       })();
       const done = removal.then(
