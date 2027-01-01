@@ -110,9 +110,6 @@ type Config struct {
 	// it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
 
-	// EndsRest is how long the fill rests after a batch of the versions' ends, which took elapsed
-	// while the whole cluster wrote walBytes to its write-ahead log. A new event ends a rest for a
-	// fill pass, and what is left of the rest follows that pass. Nil rests as long as the batch took.
 	EndsRest func(elapsed time.Duration, walBytes int64) time.Duration
 
 	endsVersions int
@@ -285,11 +282,12 @@ func (r *runner) tryHold(ctx context.Context) (*duty.Hold, error) {
 // doubling to failRetryMax (failRetryBackoff), and the events do not hurry it. A pass that succeeds
 // starts the failure's doubling again from its base, and one that leaves the horizon held below
 // nothing the re-read's.
-// After each pass that caught up the spec vector pass runs (specVectors), on a state of this
+// After each pass that caught up runs the pass of the versions' ends (ends), until every version
+// has its end, and then the spec vector pass (specVectors), on a state of this
 // hold's own, whose first sweep's first batch forgets the keys the fill kept before it, an earlier
-// hold's among them (runner.specVectors): it yields to a fill pass once such a signal comes
-// or the read of the horizon again is due, and a batch of it that fails is tried again after the
-// next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
+// hold's among them (runner.specVectors). Each of the two yields to a fill pass once such a signal
+// comes or the read of the horizon again is due, and a batch of it that fails is tried again after
+// the next pass. Everything runs on a context the hold's loss ends, so a batch in flight as the hold
 // is lost rolls back, and a pause or a rest ends there.
 func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 	held, stop := context.WithCancel(ctx)
@@ -361,7 +359,7 @@ func (r *runner) fillUnder(ctx context.Context, hold *duty.Hold) {
 				}
 			}
 		}
-		if !r.await(held, safe, due, until, woken) {
+		if live, _ := r.await(held, safe, due, until, woken); !live {
 			return
 		}
 	}
@@ -395,7 +393,7 @@ func (r *runner) signalled(held context.Context, safe int64, until time.Time) bo
 	}
 }
 
-func (r *runner) await(held context.Context, safe int64, due time.Duration, until time.Time, woken bool) bool {
+func (r *runner) await(held context.Context, safe int64, due time.Duration, until time.Time, woken bool) (live, event bool) {
 	var timer <-chan time.Time
 	if due > 0 {
 		t := r.fill.clock.NewTimer(due)
@@ -410,12 +408,12 @@ func (r *runner) await(held context.Context, safe int64, due time.Duration, unti
 	for {
 		select {
 		case <-held.Done():
-			return false
+			return false, false
 		case <-timer:
-			return true
+			return true, false
 		case <-events:
 			if r.eventEnds(held, safe, until) {
-				return true
+				return true, true
 			}
 		}
 	}

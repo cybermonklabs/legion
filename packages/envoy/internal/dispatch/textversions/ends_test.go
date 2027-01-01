@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -441,15 +442,47 @@ func TestABatchThatRunsOutOfItsTimeGoesOnWithFewerVersions(t *testing.T) {
 	}
 }
 
-func TestTheFillsLoopWritesTheEndsOnce(t *testing.T) {
+func TestAWakeAtTheEndOfARestOfTheEndsStartsAFillPass(t *testing.T) {
 	t.Parallel()
+	const rest = 100 * time.Millisecond
 	database := storeWithoutEnds(t)
-	fill := startFill(t, database, nil, true)
-	fill.AwaitLine(t, wroteEndsMessage)
-	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
-		t.Errorf("%d versions have a wrong end once the fill has logged that it wrote them", wrong)
+	textversionstest.SeedIssue(t, database)
+	fake := clocktest.New(fakeStart)
+	var rested atomic.Int64
+	waits, goOn := make(chan struct{}), make(chan struct{})
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.Clock = clocktest.WithNow(fake, func() time.Time { return fake.Now().Add(time.Duration(rested.Load())) })
+		config.endsVersions = 5
+		config.EndsRest = func(time.Duration, int64) time.Duration { return rest }
+		config.Pause = func(context.Context) error { return nil }
+		setBeforeWait(t, config, func(time.Duration) {
+			select {
+			case waits <- struct{}{}:
+			case <-t.Context().Done():
+				return
+			}
+			select {
+			case <-goOn:
+			case <-t.Context().Done():
+			}
+		})
+	})
+	testwait.Receive(t, "the rest after the first batch of ends", waits)
+	comment := commitComment(t, database, events.NewBroker(), textversionstest.Project+"-1")
+	rested.Store(int64(rest))
+	fill.Wake()
+	goOn <- struct{}{}
+	testwait.Receive(t, "the rest after the next batch of ends", waits)
+	var written bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_text_versions where event_id = $1 and length(id) = 36)`, comment.id).Scan(&written); err != nil {
+		t.Fatal(err)
 	}
-	requireBothFormsAlike(t, database, false)
+	if !written {
+		t.Error("the fill wrote another batch of ends before the version of a comment whose only wake came as a rest ended")
+	}
+	if left := textversionstest.WrongEnds(t, database); left == 0 {
+		t.Fatal("every end is written at the second rest, so nothing shows which the fill wrote first")
+	}
 }
 
 func TestTheFillOfTheEndsRestsForItsLogAndGivesWayToEvents(t *testing.T) {
@@ -585,6 +618,28 @@ func TestABatchOfEventsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *test
 	requireShortLockWaits(t, database)
 	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
 		t.Errorf("%d versions have a wrong end after the batch gave way", wrong)
+	}
+}
+
+func TestAnInsertOfTheReleaseBeforeGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	noteLockWaits(t, database)
+	for seq := range 2 {
+		tx, _ := textversionstest.BeginTransaction(t, database)
+		if _, err := tx.Exec(t.Context(), batchBoundsQuery, statementTimeout(0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := insertVersion(t.Context(), tx, "comment", "edited once", seq+1, seq); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireShortLockWaits(t, database)
+	if wrong := textversionstest.WrongEnds(t, database); wrong != 0 {
+		t.Errorf("%d versions have a wrong end", wrong)
 	}
 }
 

@@ -13,6 +13,7 @@ go_library(
     srcs = [
         "exclusive.go",
         "fence.go",
+        "fill_pacing.go",
         "hold.go",
         "session_lock.go",
         "ticker.go",

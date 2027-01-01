@@ -54,9 +54,7 @@ const (
 	// more for each MB of text the batch holds.
 	batchStatementBase  = 10 * time.Second
 	batchStatementPerMB = time.Second
-	// maxGaveWay is how many batches in a row give way before the pass fails: with the server's
-	// default deadlock_timeout they wait 5 s in all, as long as a batch waits for its cursor row.
-	maxGaveWay = 20
+	maxGaveWay          = 20
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
 	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
@@ -283,9 +281,7 @@ type batchResult struct {
 	// oldHorizon one that found the horizon above the log's newest id, or read another log than
 	// the horizon's, one since reset, and wrote nothing.
 	reset, oldHorizon bool
-	// gaveWay is a batch that wrote nothing because another transaction held a stored version it
-	// writes to for longer than giveWaySQL waits.
-	gaveWay bool
+	gaveWay           bool
 	// reread is a re-read batch (rereadBatch): events is then how many events of the types it
 	// reads it read, from first, rows the versions it decided of those it read again, redone
 	// the rows it decided again and changed, and raised whether it read everything and raised the
@@ -302,25 +298,18 @@ const (
 	batchBoundsQuery = `select set_config('lock_timeout', '5s', true),
 	       set_config('idle_in_transaction_session_timeout', '10s', true),
 	       set_config('statement_timeout', $1, true)`
-	// batchStatementQuery sets each statement's time once the rules have decided the batch and
-	// counted its bytes ($1), before its insert, the statement that makes the vectors; a batch
-	// that holds no text keeps the time batchBoundsQuery set, which is the same.
+	// batchStatementQuery sets the time of each statement that follows ($1), by the bytes counted
+	// so far. Before a batch writes stored versions, batchWriteQuery sets it instead, with how
+	// long a statement waits for a lock.
 	batchStatementQuery = `select set_config('statement_timeout', $1, true)`
-	// giveWaySQL makes a statement wait for a lock for a quarter of deadlock_timeout at most. A save
-	// can hold a stored version that a batch writes the end of, and then wait for one the batch
-	// holds. The batch then gives way before the server looks for a deadlock, so the save is never
-	// the one it cancels.
-	giveWaySQL = `set_config('lock_timeout',
+	giveWaySQL          = `set_config('lock_timeout',
 		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
-	// batchWriteQuery is batchStatementQuery for the statements that write stored versions, under
-	// giveWaySQL.
 	batchWriteQuery = `select set_config('statement_timeout', $1, true), ` + giveWaySQL
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
 	// one after the other: the second reads the cursor the first moved. It reads the rules
 	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
-	// the row's token, which each mark of the pass carries, and whether every version has its end
-	// (lockedCursor).
-	lockCursorQuery = `select event_id, event_at, reach, rules, token, ends_written from public.search_text_versions_fill where id = 1 for update`
+	// and the row's token, which each mark of the pass carries (lockedCursor).
+	lockCursorQuery = `select event_id, event_at, reach, rules, token from public.search_text_versions_fill where id = 1 for update`
 	// createCursorQuery creates the cursor row where none is: no event written, no reach, the
 	// holder $1 and this build's rules version $2. It names its columns, as an earlier build's
 	// does, so the row's token is the column's default, a new one.
@@ -624,8 +613,6 @@ func versionReadsOf(form versions.Form) *versionReads {
 // (insertVersionsQuery), and writes nothing for none. Each row's body is its version's Body. A
 // batch's row is never written twice: a version whose (kind, id, event_seq) the table holds fails
 // the statement. A re-read batch's (again) writes nothing for such a version and keeps the row.
-// The rows go in newest first: the insert's trigger then finds the version after each one already
-// written and gives the row its end, where in the other order each row would be written once more.
 func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, versions []version, again bool) error {
 	if len(versions) == 0 {
 		return nil
@@ -674,7 +661,6 @@ type lockedCursor struct {
 	eventAt, reach *time.Time
 	rules          int
 	token          uuid.UUID
-	endsWritten    bool
 }
 
 // lockCursor locks the cursor row for tx, creating it at no event where none is, with the fill's
@@ -683,7 +669,7 @@ type lockedCursor struct {
 func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error) {
 	for attempt := 0; ; attempt++ {
 		var row lockedCursor
-		err := tx.QueryRow(ctx, lockCursorQuery).Scan(&row.event, &row.eventAt, &row.reach, &row.rules, &row.token, &row.endsWritten)
+		err := tx.QueryRow(ctx, lockCursorQuery).Scan(&row.event, &row.eventAt, &row.reach, &row.rules, &row.token)
 		switch {
 		case err == nil:
 			return row, nil

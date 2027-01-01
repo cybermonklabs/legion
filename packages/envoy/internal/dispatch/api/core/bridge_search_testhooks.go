@@ -613,6 +613,8 @@ const SearchStepBM25ReadForTest = searchStepBM25Read
 
 const SearchStepSecondConnForTest = searchStepSecondConn
 
+const SearchAsOfDocumentWordsForTest = searchAsOfDocumentWords
+
 const SearchStepWordsReadForTest = searchStepWordsRead
 
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding

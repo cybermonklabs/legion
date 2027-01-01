@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -28,7 +28,7 @@ import (
 
 const unkeyedHandoffs = 600
 
-var unpacedKeyFill = search.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}
+var unpacedKeyFill = duty.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}
 
 func startKeyFill(t *testing.T, database *store.Store, c clock.Clock) (returned <-chan struct{}, stop func()) {
 	t.Helper()
@@ -72,12 +72,12 @@ func setKeyFillPaused(t *testing.T, database *store.Store, paused bool) {
 	apitest.SeedExec(t, database, "the key fill's pause", `update key_fill_control set paused = $1`, paused)
 }
 
-func setKeyFillPace(t *testing.T, database *store.Store, pace search.FillPacing) {
+func setKeyFillPace(t *testing.T, database *store.Store, pace duty.FillPacing) {
 	t.Helper()
 	apitest.SeedExec(t, database, "the key fill's pace", `update key_fill_control set duty = $1, wal_bytes_per_second = $2`, pace.Duty, pace.WALBytesPerSecond)
 }
 
-var steppedKeyFill = search.FillPacing{Duty: 1, WALBytesPerSecond: 1 << 30}
+var steppedKeyFill = duty.FillPacing{Duty: 1, WALBytesPerSecond: 1 << 30}
 
 type handoffsPlace struct {
 	next, filled int64
@@ -322,12 +322,12 @@ func TestTheKeyFillLeavesTheRestOfTheTimeAfterEachBatch(t *testing.T) {
 	oneSecondBatches := clocktest.WithNow(fake, func() time.Time {
 		return fillClockStart.Add(time.Duration(readings.Add(1)) * time.Second)
 	})
-	setKeyFillPace(t, database, search.FillPacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
+	setKeyFillPace(t, database, duty.FillPacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
 	returned, _ := startKeyFill(t, database, oneSecondBatches)
 	if wait := keyFillsFirstWait(t, database, fake, returned); wait != 3*time.Second {
 		t.Fatalf("after a batch of one second the fill waits %s, want the three seconds that leave it a quarter of the time", wait)
 	}
-	setKeyFillPace(t, database, search.FillPacing{Duty: 0.5, WALBytesPerSecond: math.MaxInt64})
+	setKeyFillPace(t, database, duty.FillPacing{Duty: 0.5, WALBytesPerSecond: math.MaxInt64})
 	fake.Set(fake.Armed()[0])
 	second := testwait.Until(t, "the fill to wait after its second batch", func() (time.Duration, bool) {
 		armed := fake.Armed()
@@ -355,7 +355,7 @@ func TestTheKeyFillWaitsForTheWriteAheadLogItsBatchWrote(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(fillClockStart)
-	setKeyFillPace(t, database, search.FillPacing{Duty: 1, WALBytesPerSecond: 1})
+	setKeyFillPace(t, database, duty.FillPacing{Duty: 1, WALBytesPerSecond: 1})
 	returned, _ := startKeyFill(t, database, fake)
 	wait := keyFillsFirstWait(t, database, fake, returned)
 	written := time.Duration(apitest.CountRows(t, database, `select pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint`, start)) * time.Second
