@@ -109,6 +109,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_COMMON_WORDS": func(t *testing.T) {
+		for value, skips := range map[string]bool{"": false, "read": false, "skip": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_COMMON_WORDS": value})
+			if boot.SearchSkipsCommonWords != skips {
+				t.Errorf("DISPATCH_SEARCH_COMMON_WORDS=%q: SearchSkipsCommonWords = %v, want %v", value, boot.SearchSkipsCommonWords, skips)
+			}
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchSkipsCommonWords != skips {
+				t.Errorf("DISPATCH_SEARCH_COMMON_WORDS=%q: the router is handed SearchSkipsCommonWords = %v, want %v", value, options.SearchSkipsCommonWords, skips)
+			}
+		}
+		for _, value := range []string{"Skip", "READ", " skip", "on", "off", "2"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_COMMON_WORDS": value}, `DISPATCH_SEARCH_COMMON_WORDS="`+value+`" (expected read or skip)`)
+		}
+	},
 })
 
 // The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both

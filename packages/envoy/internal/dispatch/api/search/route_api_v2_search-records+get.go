@@ -46,7 +46,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the fallback_reason no_embedder, embed_timeout, embed_cancelled or embed_failed; null for any other mark and where it carried none. The vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran {name, us, outcome}, the bm25_read step with path besides (one-wide, " +
-			"the one keyword list read from the index over every kind, one-narrow, made of each kind's best " +
+			"the one keyword list read from the index over every kind, one-wide-rare, as one-wide but with its rows found by the rarer " +
+			"words of the search and scored by all, one-narrow, made of each kind's best " +
 			strconv.Itoa(contracts.SearchKindDepth) + " in the kind's own index, or one-author, as one-narrow but from the items of the author the search " +
 			"names for each kind of which at most " + strconv.Itoa(core.SearchKeywordListMatches) + " match, each row of the list by its exact score; where the " +
 			"server keeps a list for each kind, wide, each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +

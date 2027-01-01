@@ -54,7 +54,7 @@ func SearchKeywordListLengthSteps() string {
 	return searchKeywordListLengths + " as materialized (select '{" + strings.Join(steps, ",") + "}'::int[] as steps)"
 }
 
-func searchKeywordListLengthOf(words string) string {
+func SearchKeywordListLengthOf(words string) string {
 	const steps = "(select steps from " + searchKeywordListLengths + ")"
 	return "(" + steps + ")[width_bucket(" + words + ", " + steps + ")]"
 }
@@ -69,7 +69,7 @@ func SearchKeywordListCounted(text string) string {
     union all
     select tally.lexemes, tally.counts, tally.length
       from (%[1]s) whole cross join lateral search_items_bm25_terms_of(whole.text) tally
-     where octet_length(whole.text) > %[3]d`, text, searchKeywordListLengthOf("tally.words"), searchKeywordListOneChunk)
+     where octet_length(whole.text) > %[3]d`, text, SearchKeywordListLengthOf("tally.words"), searchKeywordListOneChunk)
 }
 
 const (

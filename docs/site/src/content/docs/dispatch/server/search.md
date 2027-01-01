@@ -175,6 +175,26 @@ Until then a search looks it up by its key and scores it itself, from its stored
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
 With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the index is chosen by the share of the rows that the projects hold.
 
+`DISPATCH_SEARCH_COMMON_WORDS=skip` lets the scan over every kind leave out the commonest words of a search (`searchRareWords`).
+`read`, the default, scans by each word.
+The scan reads the list of each word in the index, and most of what it reads belongs to words that stand in a large part of the rows and say little about them.
+A word weighs `ln(1 + (N - n + 0.5) / (n + 0.5))` for each time the search names it, where n of the N rows of the searched projects that the reader may read hold it.
+The search keeps the fewest of its rarest words for which three things hold:
+
+- the words left out together weigh at most an eighth of the words kept (`searchRareWordsShare`);
+- each word left out stands in more than 1,000 rows, so it gives the total by itself;
+- one of the words kept stands in at least 300 rows, so the list is as long as without the setting.
+
+Where no such choice exists, as for a search of common words alone, the search is read as with `read`.
+So is a search that names kinds, one with a filter, one with quotes, a minus or `OR`, also where no row meets these and the server reads by the words alone, one over projects of few rows, and one while a project's counts are being filled.
+The words kept find 501 rows (`searchRareWordsScan`), and each of them is scored by every word of the search, so the order is that of the exact scores.
+Where the last of the 501 has the score of rows before it, those rows go out together, and where fewer than 300 are then left, the scan reads on to the end of that score.
+A row that is best by the words left out can be missing from the list, and then it is most often one of its lower places.
+The counts are those of `search_word_counts` less each waiting row, deleted document and status comment that holds the word, so no row that the reader may not read chooses the words; one readable row more or less can.
+Where more than 1,000 such rows stand in the searched projects, the search is read whole.
+A comment, an ask or a message is scored from its `search` column by `ts_rank`, which gives how often each word stands there and the length, without a second reading of the text (`searchRankedScore`).
+A document or an issue is scored from its text, whose first words its column does not hold.
+
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold enough rows (`SearchKeywordListWideRows`, or with `kinds` the share `searchBM25WideShare`).
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
@@ -620,7 +640,7 @@ They are zero where no such read ran, and name no kind and no project, because a
 `statement_round_1` leaves out what the helper connections do before the search joins them: while its own connection runs the keyword read and the count, and while it waits for its embedding.
 Their time stands in `statement_helpers`: its `helpers` give how many connections the search `asked` the pool for and how many `opened`, and its `us` is the sum of the times that those were held.
 That sum can pass the search's own time, so leave the step out of a sum of steps.
-The step `bm25_read` names its `path`: `one-wide`, `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
+The step `bm25_read` names its `path`: `one-wide`, `one-wide-rare` (by the rarer words alone), `one-narrow` and `one-author` for the one keyword list, `wide`, `narrow` and `author` for a list of each kind, and `builtin` without pg_textsearch.
 A keyword search holds the page too, and the count where it sent one; a keyword fallback's own `bm25_read`, `statement_count` and `statement_page` stand between the failed `statement` and `keyword_fallback`, and can overlap a hedged meaning search.
 `SearchTrace` has no lock: a helper connection of the meaning queue leaves what it found on the queue, and only the search's own goroutine writes the record.
 Replace invalid UTF-8 and NUL in recorded text because PostgreSQL text cannot store them.
