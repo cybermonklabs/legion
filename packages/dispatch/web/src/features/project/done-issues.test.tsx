@@ -21,7 +21,7 @@ import { runningPage } from "../../__tests__/running-page";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { doneIssuesKey, issueCountQuery } from "../../api/done-issues";
-import { lostConnectionReads, eventRefreshTargets, readsAfterGap } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads, readsAfterGap } from "../../api/event-refresh";
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import {

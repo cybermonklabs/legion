@@ -51,7 +51,7 @@ import { answerAskAnswers, answerIssueStates } from "../../__tests__/send-answer
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, errorWorthRetry, NetworkError } from "../../api/client";
-import { lostConnectionReads, eventRefreshTargets } from "../../api/event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import {
   askThreadQuery,
   handoffQuery,
