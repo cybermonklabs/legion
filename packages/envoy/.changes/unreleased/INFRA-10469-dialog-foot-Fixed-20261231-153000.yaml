@@ -1,9 +1,8 @@
 kind: Fixed
 body: |-
-  With a dialog open, the notice "A new version is available" and the box "Pending changes" no longer
-  cover the dialog's text or its buttons, also on a phone held sideways. They no longer stand above a
-  bar that the dialog hides. A dialog that would reach under them ends above them and scrolls. On a
-  phone, the list in "Pending changes" is lower while such a dialog is open, and scrolls.
+  With a dialog open, the notice "A new version is available" no longer covers the dialog's text or its
+  buttons, also on a phone held sideways. A dialog that would reach under the notice ends above it and
+  scrolls. The notice and the box "Pending changes" no longer stand above a bar that the dialog hides.
 time: 2026-12-31T15:30:00Z
 custom:
   Issue: INFRA-10469
