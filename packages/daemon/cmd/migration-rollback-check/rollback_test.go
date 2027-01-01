@@ -2347,9 +2347,9 @@ func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
 	}
 }
 
-// The commits of the releases the task fence record's audit read: legion-v45.5.0, the newest published
-// Legion release on 2026-12-31, and legion-v46.0.0, whose tag then named the next one.
-var taskFenceAuditedReleases = []string{"c17e150292ed69ec65047984001a967a535c8553", "455f47731aee9c9fc04869f7570f4304b194dfd0"}
+// The commits of the releases the task fence record's audit read: legion-v47.3.0, the newest published
+// Legion release on 2027-01-01, and legion-v47.4.0, whose tag then named the next one.
+var taskFenceAuditedReleases = []string{"449952897e16e199f5dc5ea06790f256d186247c", "64bb9e74b18d6e52b5e54c3374b09b44f3a76cf4"}
 
 // TestTheShippedTaskFenceRecordAcceptsItsTwoFindingsOnce runs check on a candidate that adds the task
 // fence migration as this commit embeds it. With no record, both of its statements refuse and print
