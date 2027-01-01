@@ -1175,6 +1175,11 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			continue
 		}
 		nodes := explaintest.ExplainedNodes(t, raw)
+		legacy := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
+		if !reflect.DeepEqual(nodes, legacy) {
+			t.Fatalf("counted plan differs between decoders:\n%s", planWorkDifferences(legacy, nodes))
+		}
+		t.Logf("counted-plan decoder parity: %d nodes", len(nodes))
 		blocks := nodes[0].SharedHitBlocks + nodes[0].SharedReadBlocks
 		compared := slices.Clone(nodes)
 		for at := range compared {
