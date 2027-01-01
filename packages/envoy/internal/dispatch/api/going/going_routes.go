@@ -259,7 +259,7 @@ func (s *Server) GoingSearch(origin searchorigin.Origin, project string, author,
 		if err != nil {
 			return going.Found{}, err
 		}
-		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != ""}, nil
+		return going.Found{Hits: goingHits(found), Incomplete: found.Degraded != "" || found.Query.WordsLeftOut > 0}, nil
 	}
 }
 

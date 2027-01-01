@@ -20,7 +20,7 @@ import (
 // TestAQuestionOfManyWordsIsAnswered asks questions of 190, 250 and 400 different words of one
 // comment. The run sends its whole question as one search, and the route takes 2,000 characters.
 //
-// Control: in one of the four rounds, which each add one word of five characters, the index of the
+// Control: in one of at most four rounds, which each add one word of five characters, the index of the
 // comments refuses a read of 250 of the words (apitest.SearchIndexesThatRefuse).
 func TestAQuestionOfManyWordsIsAnswered(t *testing.T) {
 	t.Parallel()
@@ -35,10 +35,10 @@ func TestAQuestionOfManyWordsIsAnswered(t *testing.T) {
 	words := apitest.ManyWords(400)
 	apitest.SearchComment(t, handler, issue, "alice", strings.Join(words, " "))
 	refused := false
-	for round := range 4 {
+	for round := 0; round < 4 && !refused; round++ {
 		apitest.SearchComment(t, handler, issue, "alice", fmt.Sprintf("zqx%02d", round))
 		apitest.DrainSearchItems(t, t.Context(), database)
-		refused = apitest.SearchIndexesThatRefuse(t, database, words[:250])["search_items_bm25_comment"] || refused
+		refused = apitest.SearchIndexesThatRefuse(t, database, words[:250])["search_items_bm25_comment"]
 		for _, one := range []bool{false, true} {
 			served.Deps.SearchOneKeywordList = one
 			for _, count := range []int{190, 250, 400} {
