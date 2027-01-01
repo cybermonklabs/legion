@@ -1,0 +1,20 @@
+# service-end-red-ended-login-spends: a login of an ended pod spends the ceiling of its account.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedPodsLoginsLeaveTheCeilingOfItsAccount
+--- a/packages/envoy/internal/cipher/api/handlers_launcher.go
++++ b/packages/envoy/internal/cipher/api/handlers_launcher.go
+@@ -96,11 +96,11 @@
+ 	}
+ 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+ 	ended, unread := s.serviceEnded(r.Context(), serviceends.Origin{Pod: account.PodUID})
+-	if writeServiceEnded(w, ended, nil) {
+-		return
+-	}
+ 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
+ 	if refused {
++		return
++	}
++	if writeServiceEnded(w, ended, nil) {
+ 		return
+ 	}
+ 	if unread != nil {

@@ -1,0 +1,14 @@
+# service-end-red-half-an-end-answers: the end is answered once one of the two databases has it.
+# package: ./cmd/cipherd/
+# must fail: TestTheEndCallAnswersOnlyWhenBothAreStored
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -167,7 +167,7 @@
+ 	ctx := context.WithoutCancel(r.Context())
+ 	done, atBroker := s.endAtTheBroker(ctx, end)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+-	if atBroker != nil || atLogin != nil {
++	if atBroker != nil && atLogin != nil {
+ 		writeEndUnconfirmed(w, end, atBroker, atLogin)
+ 		return
+ 	}

@@ -1,0 +1,14 @@
+# service-end-red-project-held-before-the-end: a daemon's mint holds its project while it waits for an end.
+# package: ./internal/cipher/api/
+# must fail: TestADaemonsMintWaitsForAnEndBeforeItHoldsItsProject
+--- a/packages/envoy/internal/cipher/oauth/delegation.go
++++ b/packages/envoy/internal/cipher/oauth/delegation.go
+@@ -393,7 +393,7 @@
+ 		}
+ 	}()
+ 	actorSignature := p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))
+-	if err := p.store.HoldDelegationActor(txCtx, actorSignature); err != nil {
++	if err := error(nil); err != nil {
+ 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+ 		return
+ 	}

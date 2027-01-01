@@ -1,0 +1,18 @@
+# service-end-red-right-unlocked: a right is written beside an end that is being stored.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd
+# package: ./internal/cipher/oauthstore/
+# must fail: TestNoRightEscapesAnEnd
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAnEndAndARightWaitForEachOther
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -121,7 +121,7 @@
+ 		return nil
+ 	}
+ 	slices.Sort(keys)
+-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtextextended(lock.key, 0))
++	if _, err := tx.Exec(ctx, `select length(lock.key)
+ 		from unnest($1::text[]) with ordinality as lock (key, place) order by lock.place`, keys); err != nil {
+ 		return fmt.Errorf("serviceends: lock the ends of a right's pods and accounts: %w", err)
+ 	}

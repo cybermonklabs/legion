@@ -1,0 +1,15 @@
+# service-end-red-caller-unasked: no route asks whether its caller has ended.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndedServiceIsRefusedOnEveryRoute
+--- a/packages/envoy/internal/cipher/api/service_ended.go
++++ b/packages/envoy/internal/cipher/api/service_ended.go
+@@ -25,7 +25,8 @@
+ 
+ func (s *server) refuseServiceEnded(w http.ResponseWriter, r *http.Request, origin serviceends.Origin) (refused bool) {
+ 	ended, err := s.serviceEnded(r.Context(), origin)
+-	return writeServiceEnded(w, ended, err)
++	_, _ = ended, err
++	return false
+ }
+ 
+ func writeServiceEnded(w http.ResponseWriter, ended bool, err error) (refused bool) {

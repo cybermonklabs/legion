@@ -1,0 +1,14 @@
+# service-end-red-sessions-of-an-ended-account-go-on: the sessions of an ended account keep their enrollments until their leases end.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds/an_account
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -179,7 +179,7 @@
+ 	}
+ 	ids, err := s.ofEndedAccount(ctx, tx, end, at, `select e.id, c.subject, c.expires_at from enrollments e
+ 		join launcher_credentials c on c.id = e.launcher_credential_id
+-		where e.kind = 'session' and (e.revoked_at is null or e.dormant_since is not null) and c.subject is not null and c.pod_uid is null`)
++		where false and e.kind = 'session' and (e.revoked_at is null or e.dormant_since is not null) and c.subject is not null and c.pod_uid is null`)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}

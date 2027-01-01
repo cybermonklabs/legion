@@ -1,0 +1,17 @@
+# service-end-red-end-ends-nothing: the end is stored and ends nothing of its pod or account.
+# package: ./internal/cipher/enroll/
+# must fail: TestWhatAnEndEnds
+# package: ./internal/cipher/proxy/
+# must fail: TestOpenCallsOfAnEndedPodClose
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -103,6 +103,9 @@
+ 	if err != nil {
+ 		return Ended{}, err
+ 	}
++	if at.After(time.Time{}) {
++		return Ended{}, nil
++	}
+ 	logins, err := s.lockEndedLogins(ctx, tx, end, at)
+ 	if err != nil {
+ 		return Ended{}, fmt.Errorf("enroll: find the logins of an ended %s: %w", end.Kind, err)

@@ -1,0 +1,14 @@
+# service-end-red-hub-unasked: the hub does not ask for the end of the pod or account that a session comes from.
+# package: ./cmd/cipherd/
+# must fail: TestTheHubRefusesAnEndedOrigin
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -671,7 +671,7 @@
+ 		expires = longest
+ 	}
+ 	decision.Expires = expires
+-	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
++	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil && false {
+ 		return Decision{}, refused
+ 	}
+ 	decision, err = outsideTheHold(ctx, deps, decision)

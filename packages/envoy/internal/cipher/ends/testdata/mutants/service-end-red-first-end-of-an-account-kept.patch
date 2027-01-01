@@ -1,0 +1,14 @@
+# service-end-red-first-end-of-an-account-kept: an account keeps its first end.
+# package: ./internal/cipher/store/serviceends/
+# must fail: TestAPodKeepsItsFirstEndAndAnAccountItsLast
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -145,7 +145,7 @@
+ 	err = tx.QueryRow(ctx, `insert into service_ends as stored (kind, record, ended_at, reason, ended_by)
+ 		values ($1, $2, clock_timestamp(), $3, $4)
+ 		on conflict (kind, record) do update set ended_at = excluded.ended_at, reason = excluded.reason, ended_by = excluded.ended_by
+-			where stored.kind = '`+KindAccount+`' and excluded.ended_at > stored.ended_at
++			where stored.kind = '`+KindAccount+`' and excluded.ended_at < stored.ended_at
+ 		returning ended_at`, end.Kind, end.Record, end.Reason, end.By).Scan(&at)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		err = tx.QueryRow(ctx, `select ended_at from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&at)

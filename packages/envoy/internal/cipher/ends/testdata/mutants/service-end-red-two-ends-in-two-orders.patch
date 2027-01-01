@@ -1,0 +1,18 @@
+# service-end-red-two-ends-in-two-orders: an end locks the enrollments of its pod before the logins.
+# package: ./internal/cipher/enroll/
+# must fail: TestNoRightEscapesAnEnd/two_ends_at_once
+--- a/packages/envoy/internal/cipher/enroll/service_end.go
++++ b/packages/envoy/internal/cipher/enroll/service_end.go
+@@ -103,6 +103,12 @@
+ 	if err != nil {
+ 		return Ended{}, err
+ 	}
++	if _, err := tx.Exec(ctx, `select id from enrollments where kind = 'pod' and runtime_id = $1 order by id for update`, end.Record); err != nil {
++		return Ended{}, err
++	}
++	if _, err := tx.Exec(ctx, `select pg_sleep(1)`); err != nil {
++		return Ended{}, err
++	}
+ 	logins, err := s.lockEndedLogins(ctx, tx, end, at)
+ 	if err != nil {
+ 		return Ended{}, fmt.Errorf("enroll: find the logins of an ended %s: %w", end.Kind, err)

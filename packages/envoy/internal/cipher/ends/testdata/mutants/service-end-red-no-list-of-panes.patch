@@ -1,0 +1,14 @@
+# service-end-red-no-list-of-panes: the answer leaves an empty list of panes out.
+# package: ./internal/cipher/api/
+# must fail: TestTheOperatorEndsAPodOrAnAccount
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -63,7 +63,7 @@
+ 	EnrollmentsEnded int `json:"enrollments_ended"`
+ 	// The session of each pane that the ended account registered and whose registration goes on, for up to 24
+ 	// hours, and an empty list where there is none; absent for a pod.
+-	PanesThatGoOn []string `json:"panes_that_go_on,omitzero"`
++	PanesThatGoOn []string `json:"panes_that_go_on,omitempty"`
+ }
+ 
+ var kubernetesUID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)

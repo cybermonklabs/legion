@@ -1,0 +1,20 @@
+# service-end-red-token-outlives-its-origin: a stored token is live whatever became of its origin.
+# package: ./internal/cipher/api/
+# must fail: TestTokensEndWithTheirOrigin
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAReadTokenEndsWithTheTokenThatItWasTradedFrom
+# package: ./cmd/cipherd/
+# must fail: TestASessionOfAnEndedPodStaysOutWhereNothingIsCut
+--- a/packages/envoy/internal/cipher/oauthstore/origin.go
++++ b/packages/envoy/internal/cipher/oauthstore/origin.go
+@@ -93,8 +93,8 @@
+ // too, and is the person's own, which the machine in its claims tells. An origin that does not read
+ // is null and not live, and no value of it fails the statement, which can read many tokens.
+ func originSQL(request string) string {
+-	return `(select read.origin, read.origin is not null and not ` + serviceends.EndedSQL(`read.origin ->> 'pod'`, `read.origin ->> 'account'`,
+-		`to_timestamp((read.origin ->> 'issued')::float8)`) + ` as live
++	return `(select read.origin, read.origin is not null and not false and not (false and ` + serviceends.EndedSQL(`read.origin ->> 'pod'`, `read.origin ->> 'account'`,
++		`to_timestamp((read.origin ->> 'issued')::float8)`) + `) as live
+ 		from (select case
+ 			when stored.origin is null then case
+ 				when ` + textSQL(`stored.shown #> '{kubernetes.io,pod,uid}'`) + ` then jsonb_build_object('pod', stored.shown #> '{kubernetes.io,pod,uid}')

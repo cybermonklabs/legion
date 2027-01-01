@@ -1,0 +1,16 @@
+# service-end-red-cut-off-stores-nothing: an end stores nothing where this broker cuts no connection.
+# package: ./internal/cipher/api/
+# must fail: TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -165,6 +165,10 @@
+ 		end.Kind, end.Record = serviceends.KindAccount, account.Address
+ 	}
+ 	ctx := context.WithoutCancel(r.Context())
++	if !s.deps.NATSEnds.On {
++		writeHoldRefusal(w, http.StatusConflict, "cut_off", "this broker cuts no connection", nil)
++		return
++	}
+ 	done, atBroker := s.endAtTheBroker(ctx, end)
+ 	stored, atLogin := s.endAtTheLogin(ctx, end)
+ 	if atBroker != nil || atLogin != nil {
