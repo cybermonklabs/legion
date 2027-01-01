@@ -164,34 +164,38 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	client := filepath.Join(t.TempDir(), "client.xml")
 	require.NoError(t, os.WriteFile(client, []byte(eventstore.BackupClientXML(backupPassword)), 0o600))
 	backingUp := time.Now()
+	clock := time.Now().UTC().Truncate(time.Second)
+	nextSecond := func() time.Time {
+		at := clock
+		clock = clock.Add(time.Second)
+		return at
+	}
 	var names []string
 	for range 3 {
-		if len(names) != 0 {
-			afterTheSecondOf(t, names[len(names)-1])
-		}
 		before := bucket.names()
-		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
+		at := nextSecond()
+		out, err := runBackup(t, script, source, client, endpoint, bucket.URL, at)
 		require.NoError(t, err, "the backup script: %s", out)
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 		require.Len(t, made, 1, "each run writes one object")
 		require.Regexp(t, "^"+regexp.QuoteMeta(backupPrefix)+eventstore.BackupObjectPattern+"$", made[0])
+		require.Equal(t, backupPrefix+at.Format("20060102T150405Z")+".tar", made[0], "the run names its object by the UTC second date gives it")
 		names = append(names, made[0])
 	}
 	require.Equal(t, names[1:], bucket.names(), "the prefix keeps the newest two backups and deletes the oldest")
 	require.Equal(t, 1, bucket.deletes(), "the job deleted one object")
 
-	last := names[len(names)-1]
 	for _, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
-		afterTheSecondOf(t, last)
 		bucket.setLaterPage(page)
 		before := bucket.names()
-		out, err := runBackup(t, script, source, client, endpoint, bucket.URL)
+		at := nextSecond()
+		out, err := runBackup(t, script, source, client, endpoint, bucket.URL, at)
 		require.Error(t, err, "a later page %q fails the run: %s", page, out)
 		require.NotContains(t, out, "DELETE", "the run deletes nothing")
 		require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page %q", page)
 		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 		require.Len(t, made, 1, "the run wrote its backup before it read the listing: %s", out)
-		last = made[0]
+		require.Equal(t, backupPrefix+at.Format("20060102T150405Z")+".tar", made[0], "the run names its object by the UTC second date gives it")
 	}
 	bucket.clearLaterPage()
 	t.Logf("the seven runs of the backup script took %s", time.Since(backingUp))
@@ -288,13 +292,6 @@ func restoreFixture(t *testing.T, s *server, fixture string) {
 		s.name, time.Since(started), granted.Sub(started), restored.Sub(granted), time.Since(restored))
 }
 
-func afterTheSecondOf(t *testing.T, name string) {
-	t.Helper()
-	began, err := time.Parse("20060102T150405Z", strings.TrimSuffix(strings.TrimPrefix(name, backupPrefix), ".tar"))
-	require.NoError(t, err, "the object %s is named by the UTC second its run began in", name)
-	testwait.Pause(time.Until(began.Add(time.Second)))
-}
-
 func tableUUIDs(t *testing.T, s *server) map[string]string {
 	t.Helper()
 	ids := map[string]string{}
@@ -335,10 +332,13 @@ func insertRows(t *testing.T, s *server, password string) {
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"n\":', toString(number), '}') FROM numbers(1000)")
 }
 
-func runBackup(t *testing.T, script string, s *server, client, endpoint, api string) (string, error) {
+func runBackup(t *testing.T, script string, s *server, client, endpoint, api string, at time.Time) (string, error) {
 	t.Helper()
 	bin := t.TempDir()
 	require.NoError(t, os.Symlink(s.binary, filepath.Join(bin, "clickhouse")))
+	date, err := exec.LookPath("date")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "date"), []byte(fmt.Sprintf("#!/bin/sh\nexec %s -d @%d \"$@\"\n", date, at.Unix())), 0o755))
 	cmd := exec.CommandContext(t.Context(), "bash", script)
 	cmd.Env = append(os.Environ(),
 		"PATH="+bin+":"+os.Getenv("PATH"),
