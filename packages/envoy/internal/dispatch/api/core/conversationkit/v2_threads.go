@@ -91,7 +91,7 @@ func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, o
 			from comments c
 			where c.id = any(array(select id from comments where `+listed+` `+commentListOrderSQL+` limit $%d offset $%d))
 		) page on true
-		`+commentListOrderSQL, len(args)+1, len(args)+2), append(args, query.Limit, query.Offset)...)
+		order by page.created_at, page.id`, len(args)+1, len(args)+2), append(args, query.Limit, query.Offset)...)
 	if err != nil {
 		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}
