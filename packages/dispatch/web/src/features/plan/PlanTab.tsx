@@ -16,7 +16,6 @@ import { artifactBlocksQuery, heldIssueQuery, issueTimelineQuery } from "../../a
 import type {
   Artifact,
   IssueDetails,
-  IssueTimeline,
   ReferenceTarget,
   StepRecord,
   TimelineTask,
@@ -46,20 +45,13 @@ import {
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
 import { useChartPlaceHeld, useTextStaysUnder } from "./chart-above-text";
-import { ownDocumentRefs } from "./own-documents";
+import { ownDocumentRefs, showsWork } from "./own-documents";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 
 const Timeline = lazy(() =>
   import("../issue-page/timeline/Timeline").then((module) => ({ default: module.Timeline }))
 );
-
-function showsWork(read: IssueTimeline, own: ReadonlySet<string>): boolean {
-  return (
-    read.tasks.length > 0 ||
-    read.outputs.some((output) => output.kind !== "document" || !own.has(output.ref))
-  );
-}
 
 function BlockLink({
   reference,

@@ -58,7 +58,13 @@ import { ViewStage } from "../slots/stage";
 import { ViewPlanSlot } from "../slots/view-plan";
 import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
-import { pullRequest, timelineRead, timelineRun, timelineTask } from "../timeline/timeline-fixture";
+import {
+  pullRequest,
+  timelineDocument,
+  timelineRead,
+  timelineRun,
+  timelineTask,
+} from "../timeline/timeline-fixture";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
@@ -578,6 +584,33 @@ test("a row of the timeline under the empty line puts the issue's own facts back
     view.unmount();
   }
 });
+
+const OWN_SPEC = { ...timelineDocument("spec.md", -3), ref: `dispatch://${KEY}/spec` };
+
+test.each([
+  {
+    charts: false,
+    label: "only the issue's own spec and plan",
+    outputs: [OWN_SPEC, timelineDocument(PLAN, -2)],
+  },
+  {
+    charts: true,
+    label: "a document beside them",
+    outputs: [OWN_SPEC, timelineDocument("notes-md", -1)],
+  },
+])(
+  "an empty plan whose timeline holds $label draws a chart under the empty line: $charts",
+  async ({ charts, outputs }) => {
+    setViewport(1440);
+    const view = renderBody(issue([]), { timeline: timelineRead([], { outputs: [...outputs] }) });
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+      expect(view.container.querySelector("section[data-timeline]") !== null).toBe(charts);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("an address naming a step puts the focus on its row of the timeline", async () => {
   setViewport(1440);

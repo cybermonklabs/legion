@@ -18,6 +18,7 @@ import { artifactBlocksQuery, issueTimelineQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, TimelineTask } from "../../../api/types";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
+import { ownDocumentRefs, showsWork } from "../../plan/own-documents";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -211,10 +212,13 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  const timelineTasks = useQuery({
+  const timeline = useQuery({
     ...issueTimelineQuery(issue.key),
     enabled: empty && drawsRows && !filtered,
-  }).data?.tasks;
+  }).data;
+  const timelineTasks = timeline?.tasks;
+  const chartsWork =
+    timeline === undefined || showsWork(timeline, ownDocumentRefs(issue, undefined));
   const saysEmpty =
     empty &&
     drawsRows &&
@@ -291,7 +295,7 @@ export function PlanFilterBody({
               {emptyLine}
             </p>
           ) : null}
-          {drawsRows && !filtered ? (
+          {drawsRows && !filtered && chartsWork ? (
             <Timeline holdsEscape={tree.holdsEscape} issueKey={issue.key} onFocusRow={focusRow} />
           ) : null}
         </div>

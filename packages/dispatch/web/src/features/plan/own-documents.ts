@@ -1,4 +1,4 @@
-import type { Artifact, IssueDetails } from "../../api/types";
+import type { Artifact, IssueDetails, IssueTimeline } from "../../api/types";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 
 // The timeline read lists the issue's own spec, plan and verification at the issue level of every
@@ -25,5 +25,12 @@ export function ownDocumentRefs(
     [...own, ...(plan === undefined ? [] : [plan])].map((document) =>
       buildDispatchReference(documentRoute(document))
     )
+  );
+}
+
+export function showsWork(read: IssueTimeline, own: ReadonlySet<string>): boolean {
+  return (
+    read.tasks.length > 0 ||
+    read.outputs.some((output) => output.kind !== "document" || !own.has(output.ref))
   );
 }
