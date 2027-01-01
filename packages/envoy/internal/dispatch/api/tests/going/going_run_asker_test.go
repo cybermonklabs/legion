@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -95,7 +95,7 @@ func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorl
 		caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
 		says := apitest.LiveNamedToken(caller.Jkt)
 		says.Person, says.Session = apitest.ListedPerson, "ses-"+uuid.NewString()
-		says.ProjectScope, says.Projects = ciphertoken.ProjectScopePerson, list.projects
+		says.ProjectScope, says.Projects = cipheroauth.ProjectScopePerson, list.projects
 		rig.Broker.Says(token, says)
 		w.agents = append(w.agents, goingCaller{"the agent whose token lists " + list.name, func(t *testing.T, method, path string, body any) *http.Request {
 			t.Helper()
