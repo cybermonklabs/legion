@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// newTableDDL makes each table of copyNewTables as its migration does.
-var newTableDDL = map[string]string{
-	"document_scope_questions": `create table public.document_scope_questions (artifact_id uuid primary key references public.artifacts (id) on delete cascade, version integer not null, questions jsonb not null)`,
-	"search_items_unwritten":   `create table public.search_items_unwritten (kind text not null, id text not null, written xid8 not null, primary key (kind, id))`,
-}
-
 // loadedCopyTarget is a test's database as a target of the program holds it, which the copy opens by its DSN.
 type loadedCopyTarget struct {
 	storeTestCopyTarget
@@ -26,29 +20,35 @@ type loadedCopyTarget struct {
 func (t loadedCopyTarget) targetDSN() string           { return t.dsn }
 func (t loadedCopyTarget) existingStore() *store.Store { return nil }
 
-// TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused gives a source each table of copyNewTables, and then
-// begins copies of one that holds them all and that no restore recorded, as a dump loaded by hand, by the scrub
-// alone and up to a multiple, with the program's own migrations and without them. Each is refused by the
-// tables' names and writes nothing. The source is refused as a recorded dump too, and passes as a recorded
-// seed. A copy of the dump whose tables came after its census goes on.
+// TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused takes the tables of copyNewTables from a source, which
+// the server's migrations gave it, and gives each back alone. Then it begins copies of a source that holds them
+// all and that no restore recorded, as a dump loaded by hand, by the scrub alone and up to a multiple, with the
+// program's own migrations and without them. Each is refused by the tables' names and writes nothing. The
+// source is refused as a recorded dump too, and passes as a recorded seed. A copy of the dump whose tables came
+// after its census goes on.
 func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 	t.Parallel()
 	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table"}}
 	now := time.Now().UTC()
 	target := loadedCopyTarget{storeTestCopyTarget{database: c.database}, c.database.Pool.Config().ConnString()}
 	refused := func() error { return refuseNewTables(t.Context(), c.database.Pool, target) }
+	take := func(table string) { c.exec(`alter table ` + table + ` rename to taken_` + table) }
+	giveBack := func(table string) { c.exec(`alter table taken_` + table + ` rename to ` + table) }
+	for table := range copyNewTables {
+		take(table)
+	}
 	if err := refused(); err != nil {
 		t.Fatalf("a source without the tables is refused: %v", err)
 	}
 	for _, table := range slices.Sorted(maps.Keys(copyNewTables)) {
-		c.exec(newTableDDL[table])
+		giveBack(table)
 		if err := refused(); err == nil || !strings.Contains(err.Error(), table) {
 			t.Errorf("a source with the table %s: %v, want a refusal that names it", table, err)
 		}
-		c.exec(`drop table ` + table)
+		take(table)
 	}
-	for _, ddl := range newTableDDL {
-		c.exec(ddl)
+	for table := range copyNewTables {
+		giveBack(table)
 	}
 	c.exec(`insert into search_items_unwritten (kind, id, written) values ('issue', 'NEW-1', pg_current_xact_id())`)
 	for _, image := range []bool{false, true} {
@@ -87,21 +87,17 @@ func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen scrubs a seed with a row in each table of copyNewTables,
+// TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen scrubs a seed with rows in each table of copyNewTables,
 // opened as the program opens it, so that only the restore's record lets it pass. The databases of other tests
 // on the server can end the copy with an error once the scrub is done.
 func TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen(t *testing.T) {
 	t.Parallel()
 	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table-seed"}}
 	writeSmallCopySource(t, c.database, "NEW", 1)
-	for _, ddl := range newTableDDL {
-		c.exec(ddl)
-	}
-	c.exec(`insert into search_items_unwritten (kind, id, written) values ('issue', 'NEW-1', pg_current_xact_id())`)
 	c.exec(`insert into document_scope_questions (artifact_id, version, questions) select id, 1, '{"b1": "a question"}' from artifacts order by id limit 1`)
 	const rows = `select concat_ws(' ', (select count(*) from document_scope_questions), (select count(*) from search_items_unwritten))`
-	if held := c.read(rows); held != "1 1" {
-		t.Fatalf("premise: the seed's two tables hold %s rows, want 1 1", held)
+	if held := strings.Fields(c.read(rows)); slices.Contains(held, "0") {
+		t.Fatalf("premise: the seed's two tables hold %v rows, want some in each", held)
 	}
 	now := time.Now().UTC()
 	if err := writeRestoreSource(t.Context(), c.database.Pool, copySource{Kind: copySourceSeed, SnapshotTime: now, BuildStartedAt: now}); err != nil {
@@ -119,8 +115,8 @@ func TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen(t *testing.T) {
 	}
 }
 
-// TestANewTableFitsItsRule reads the rules against a schema without the new tables, with them, and with a text
-// column in each that its entry does not name.
+// TestANewTableFitsItsRule reads the rules against a schema with the new tables, as the server's migrations make
+// them, with a text column in each that its entry does not name, and without the tables.
 func TestANewTableFitsItsRule(t *testing.T) {
 	t.Parallel()
 	c := copyCase{t, storetest.Open(t), copyOptions{}}
@@ -135,12 +131,6 @@ func TestANewTableFitsItsRule(t *testing.T) {
 		})
 	}
 	if failures := named(); len(failures) > 0 {
-		t.Errorf("without the tables the rules fail: %v", failures)
-	}
-	for _, ddl := range newTableDDL {
-		c.exec(ddl)
-	}
-	if failures := named(); len(failures) > 0 {
 		t.Errorf("with the tables the rules fail: %v", failures)
 	}
 	for _, table := range slices.Sorted(maps.Keys(copyNewTables)) {
@@ -149,6 +139,12 @@ func TestANewTableFitsItsRule(t *testing.T) {
 			t.Errorf("with a text column of %s that its entry does not name the rules fail with %v, want one failure that names the column", table, failures)
 		}
 		c.exec(`alter table ` + table + ` drop column words`)
+	}
+	for table := range copyNewTables {
+		c.exec(`drop table ` + table)
+	}
+	if failures := named(); len(failures) > 0 {
+		t.Errorf("without the tables the rules fail: %v", failures)
 	}
 }
 

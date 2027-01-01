@@ -74,6 +74,11 @@ var scrubRulesMadeAnew = map[string]string{
 	"public.search_term_totals":          "a row holds the server's snapshot, which two copies share only by chance",
 }
 
+// scrubRulesNumber is the last column of search_items_unwritten, the number of the transaction that wrote the
+// row. A trigger writes the row when the copy writes the item to search_items, so each copy has the same kinds
+// and ids with numbers of its own.
+var scrubRulesNumber = regexp.MustCompile(`\t\d+$`)
+
 // TestACopyStoppedInItsScrubEndsAsOneThatWasNot copies one source three times: without a stop,
 // stopped between two tables of the scrub, and stopped when the names are replaced. Each copy moves
 // the source's times to its own start and keeps its own records, so neither is compared.
@@ -100,7 +105,11 @@ func TestACopyStoppedInItsScrubEndsAsOneThatWasNot(t *testing.T) {
 						table = strings.TrimSuffix(name, " FROM stdin;")
 						tables[table] = map[string]int{}
 					} else if table != "" && !strings.Contains(table, "loadtest_") {
-						tables[table][scrubRulesTime.ReplaceAllString(line, "T")]++
+						row := scrubRulesTime.ReplaceAllString(line, "T")
+						if table == "public.search_items_unwritten" {
+							row = scrubRulesNumber.ReplaceAllString(row, "")
+						}
+						tables[table][row]++
 					}
 				}
 				mu.Lock()
