@@ -346,6 +346,56 @@ test("a picture over the shown size goes out as its type and size", async () => 
   }
 })
 
+const NEAR = "QUJD".repeat(1_100_000)
+
+function posted(text: string, bytes: number): ModContentBlock[] {
+  return [
+    { text, type: "text" },
+    { source: { bytes, media_type: "image/png", type: "base64" }, type: "image" },
+  ]
+}
+
+test("a picture that the mod posted without its bytes goes out as its type and size, and its bytes come from the same picture in the record", async () => {
+  const { configDir, path } = await transcriptFile("")
+  const over = [{ text: "Too big", type: "text" }, picture(OVER)]
+  const near = [{ text: "Nearly too big", type: "text" }, picture(NEAR)]
+  const other = [{ text: "Another", type: "text" }, picture(SCREEN)]
+  const live = start(configDir)
+  try {
+    await watchedFirstRow(live, path)
+    live.mod.push(
+      promptEvent("over", posted("Too big", 3_750_003), 10),
+      promptEvent("near", posted("Nearly too big", 3_300_000), 20),
+      promptEvent("other", posted("Another", 3_300_000), 30),
+    )
+    await appendFile(
+      path,
+      promptLine("over", "ready", 10, over) +
+        promptLine("near", "over", 20, near) +
+        promptLine("other", "near", 30, other),
+    )
+    await until("the live rows", () =>
+      live
+        .frames(SESSION)
+        .some((frame) => frame.kind === "message" && frame.message.id === "u:other"),
+    )
+
+    expect(messageImages(live.frames(SESSION), "u:over")).toEqual(listed(3_750_003))
+    expect(messageImages(live.frames(SESSION), "u:near")).toEqual(listed(3_300_000))
+    expect(messageImages(live.frames(SESSION), "u:other")).toEqual(listed(3_300_000))
+    const mismatched = nextReply()
+    await live.control(
+      SESSION,
+      historyRequest(messageImages(live.frames(SESSION), "u:other")?.[0]?.cursor ?? ""),
+      mismatched,
+    )
+    expect(await bytesOf(live, messageImages(live.frames(SESSION), "u:near")?.[0])).toBe(NEAR)
+    expect(live.answered(mismatched)).toBeUndefined()
+  } finally {
+    stop(live)
+  }
+})
+
 const ENVOY_CARD =
   "The claude-envoy plugin sent a message:\nenvoy:\n  from: Alice\n  message: Look at the screen."
 

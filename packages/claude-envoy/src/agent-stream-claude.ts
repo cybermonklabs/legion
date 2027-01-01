@@ -64,6 +64,7 @@ interface ClaudeStreamPart {
   readonly arguments?: unknown
   readonly data?: string
   readonly mimeType?: string
+  readonly bytes?: number
 }
 
 export interface ClaudeStreamMessage {
@@ -187,10 +188,10 @@ function picturePart(block: unknown): ClaudeStreamPart | undefined {
   if (typeof block !== "object" || block === null) return undefined
   const { source, type } = block as { readonly source?: unknown; readonly type?: unknown }
   if (type !== "image" || typeof source !== "object" || source === null) return undefined
-  const { data, media_type: mimeType } = source as Readonly<Record<string, unknown>>
-  return typeof data === "string" && typeof mimeType === "string"
-    ? { data, mimeType, type: "image" }
-    : undefined
+  const { bytes, data, media_type: mimeType } = source as Readonly<Record<string, unknown>>
+  if (typeof mimeType !== "string") return undefined
+  if (typeof data === "string") return { data, mimeType, type: "image" }
+  return typeof bytes === "number" ? { bytes, mimeType, type: "image" } : undefined
 }
 
 function withPictures<Block>(
