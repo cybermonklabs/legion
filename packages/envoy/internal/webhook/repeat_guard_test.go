@@ -230,7 +230,12 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 			WithCISessionFollowers(alwaysFollowCI))
 	}
 	const oldSecret, newSecret = "before-rotation", "after-rotation"
-	body, delivery := pullRequestRun(t), uuid.NewString()
+	// The delivery is fixed so that the copy's ID is a literal under the old secret, made outside this
+	// code with Python's hmac module (openssl dgst -sha256 -hmac gives the same digest), as the vectors
+	// of TestTheCICopyIDIs22CharactersOfAnHMACKeyedByItsStoreKeyOverItsSubject are.
+	const delivery = "55555555-5555-4555-8555-555555555555"
+	const copySubject, copyID = "envoy.ci.copies.scrubbed-login-1.octo-repo.workflow_run.completed", "wGMNu_tDG7NZWDlZLd79iA"
+	body := pullRequestRun(t)
 	guard := NewRepeatGuard(open)
 	firstGuard := guard
 	if legacy {
@@ -274,7 +279,14 @@ func checkWebhookRepeatReusesPrivateCIIDs(t *testing.T, legacy bool) {
 			if contracts.IsGitHubCIReceiptSubject(message.Subject) {
 				key = "ci-receipt." + delivery
 			}
-			if want := bus.ForwardMsgID(ciWebhookStoreKey(oldSecret, key), message.Subject); id != want {
+			want := bus.ForwardMsgID(ciWebhookStoreKey(oldSecret, key), message.Subject)
+			if stream == cievidence.CopiesStream {
+				if message.Subject != copySubject {
+					t.Fatalf("the copy is on %s; the literal copy ID names %s", message.Subject, copySubject)
+				}
+				want = copyID
+			}
+			if id != want {
 				t.Errorf("%s ID = %q, want the original publication ID %q", message.Subject, id, want)
 			}
 			first[stream] = append(first[stream], id)

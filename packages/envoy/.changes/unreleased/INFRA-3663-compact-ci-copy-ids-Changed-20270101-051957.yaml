@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The webhook listener stores each CI copy on `ENVOY_CI_COPIES` under a `Nats-Msg-Id` of 22
+  characters: the first 128 bits of an HMAC-SHA256 over the copy's subject, keyed with the copy's
+  private key from the webhook secret, in base64url. The id was that key, a colon and the subject:
+  143 characters for the tests' `workflow_job` copy. The stream keeps each id for its duplicate
+  window, so the shorter id cuts the memory the hub needs for that window. A redelivery still stores
+  no second copy within the window. A client with a message id key stores the copy's id as it is,
+  not in its 81-character storage form. The reference and the receipt on `ENVOY_NOTIFICATIONS`
+  keep their id, and the receipts on `ENVOY_CI_RECEIPTS` still have none. During a rolling
+  deploy one delivery can be stored twice, once under each id; Dispatch applies it once and
+  counts the second copy in `envoy_dispatch_ci_intake_refused_total`.
+time: 2027-01-01T05:19:57Z
+custom:
+  Issue: INFRA-3663

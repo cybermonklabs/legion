@@ -156,6 +156,9 @@ Before publishing the copy, the listener stores a receipt with the copy stream's
 JetStream accepts the copy only when it still holds the listener's marker for that incarnation.
 After JetStream acknowledges the copy, the listener confirms the epoch and stores a second receipt with the exact accepted sequence.
 Neither receipt uses `Nats-Msg-Id`.
+The copy's `Nats-Msg-Id` is 22 characters: the first 128 bits of an HMAC-SHA256 over the copy's subject, keyed with a private key that the listener makes from the webhook secret and the delivery GUID, in base64url.
+So a redelivery stores no second copy within the stream's duplicate window, and only the holder of the secret can make the id.
+A listener of a build before this id stores its copy under the longer id it used before, so during a rolling deploy one delivery can be stored twice; Dispatch applies the delivery once and counts the second copy in `envoy_dispatch_ci_intake_refused_total` with `reason="duplicate"`.
 The listener finishes these stores and the CI lane's write before it writes its own CI records and before it notifies any session.
 So a delivery whose record write is refused with a 503, and that GitHub never sends again, is still whole in Dispatch.
 When a store fails or the epoch cannot be confirmed, the listener still writes its records and publishes the delivery's envelopes, and then answers with the error of the store.

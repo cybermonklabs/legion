@@ -199,6 +199,7 @@ go_test(
         "callers_loss_recovery_hooks_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
+        "ci_copy_id_test.go",
         "ci_copy_resend_test.go",
         "ci_publish_test.go",
         "ci_pull_test.go",

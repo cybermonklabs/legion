@@ -2,6 +2,9 @@ package bus
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,20 +51,32 @@ func (c *Client) requestStoreStep(ctx context.Context, subject string, data []by
 
 var errCICopyUnfenced = errors.New("a CI copy is published only fenced to an epoch of the copy stream, and none was given")
 
-// PublishCICopyWithin stores item on the CI copy stream under privateKey's message id, fenced to the
-// copy stream's incarnation epoch (StreamEpoch of its creation time): the stream refuses the copy
-// once it was deleted and made again after epoch. An epoch of 0 or less names no incarnation, so
-// the copy is refused with an error and nothing is sent. published is told of the stored copy as
-// PublishStoredEachWithin tells it. The fence's sequence check is on a marker subject that the
-// copy's store does not move, so a send whose acknowledgement was lost with the connection is sent
-// once more inside PublishBound, and the stream answers that send for a copy it already holds as a
-// duplicate of that copy's sequence.
+// PublishCICopyWithin stores item on the CI copy stream under ciCopyMsgID(privateKey, item.Topic),
+// fenced to the copy stream's incarnation epoch (StreamEpoch of its creation time): the stream
+// refuses the copy once it was deleted and made again after epoch. An epoch of 0 or less names no
+// incarnation, so the copy is refused with an error and nothing is sent. published is told of the
+// stored copy as PublishStoredEachWithin tells it. The fence's sequence check is on a marker subject
+// that the copy's store does not move, so a send whose acknowledgement was lost with the connection
+// is sent once more inside PublishBound, and the stream answers that send for a copy it already
+// holds as a duplicate of that copy's sequence.
 func (c *Client) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, privateKey string, epoch int64, published func(string, bool, bool, int)) (uint64, error) {
 	if epoch <= 0 {
 		return 0, fmt.Errorf("bus: publish %s on %s: %w", item.Topic, ciCopyStream, errCICopyUnfenced)
 	}
-	ack, err := c.publishFencedCICopy(ctx, item, ForwardMsgID(privateKey, item.Topic), epoch)
+	ack, err := c.publishFencedCICopy(ctx, item, physicalMessageID(ciCopyMsgID(privateKey, item.Topic)), epoch)
 	return toldStored(item.Topic, ack, err, published)
+}
+
+// ciCopyMsgID is the Nats-Msg-Id of a CI copy on subject: the first 128 bits of an HMAC-SHA256 over
+// envoy-ci-copy-id, a NUL and the subject, keyed with the copy's private key, as 22 base64url
+// characters. The webhook listener makes that key from the webhook secret. The copy's id was the key,
+// a colon and the subject, so the new id names the same copies, and only a holder of the key can make
+// it. The copy stream keeps each id in memory for its duplicate window, so the id is stored as it is:
+// a message id key's storage form would make it 81 characters and hide nothing more.
+func ciCopyMsgID(privateKey, subject string) string {
+	mac := hmac.New(sha256.New, []byte(privateKey))
+	_, _ = mac.Write([]byte("envoy-ci-copy-id\x00" + subject))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func ciCopyFenced(header nats.Header) bool {
@@ -177,10 +192,16 @@ func (c *Client) ciCopyFenceStored(ctx context.Context, data []byte, subject str
 	return StreamEpoch(info.Created) == epoch && info.State.Subjects[subject] == 1, nil
 }
 
-func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelope, msgID string, epoch int64) (StoredAck, error) {
+func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelope, msgID physicalMessageID, epoch int64) (StoredAck, error) {
 	// The sequence check uses a subject observed in this stream, so the publish
 	// can omit Nats-Expected-Stream and fit within the original relay limit.
 	header := nats.Header{}
+	send := func() (StoredAck, error) {
+		if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+			return StoredAck{}, subjectNotDeployed(item.Topic)
+		}
+		return c.publishJetStreamAs(ctx, item.Topic, item, header, msgID)
+	}
 	for attempt := 0; ; attempt++ {
 		pool, marker, err := c.checkoutCICopyFence(ctx, epoch, attempt > 0)
 		if err != nil {
@@ -188,12 +209,12 @@ func (c *Client) publishFencedCICopy(ctx context.Context, item contracts.Envelop
 		}
 		header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(marker.sequence, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, marker.subject)
-		ack, err := c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
+		ack, err := send()
 		if ciCopyFenceErrorCode(err) == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
 			if pause := c.ownClock().Sleep(ctx, time.Millisecond); pause != nil {
 				return StoredAck{}, err
 			}
-			ack, err = c.publishAckOnAs(ctx, item.Topic, item, true, header, msgID)
+			ack, err = send()
 		}
 		switch ciCopyFenceErrorCode(err) {
 		case jetstream.JSErrCodeStreamWrongLastSequence, jetstream.JSErrCodeStreamWrongLastSequenceConstant:
