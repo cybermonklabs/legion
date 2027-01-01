@@ -1088,15 +1088,78 @@ func TestTaskWorkflowTellsOfAStaleContinuationAtARetryTheQueueScheduled(t *testi
 	})
 }
 
+// Dispatch refuses the kept continuation as stale while the tester's pass, an input of the run,
+// waits for its checks. Dispatch itself tells the architect of a tester's report that still waits
+// 10 minutes after Dispatch received it. A refusal before then marks nothing and tells nothing, so
+// the notice comes at the second refusal after the input is decided. A report that has waited 10
+// minutes, a report that Dispatch sends with no receipt time and a decided input hold nothing. Each
+// try is a retry the queue scheduled.
+func TestTaskWorkflowHoldsAStaleContinuationWhileItsInputWaitsForItsChecks(t *testing.T) {
+	t.Parallel()
+	type try struct {
+		decision report.TaskDecision
+		ago      time.Duration
+		heard    int
+	}
+	const untimed = -1
+	waiting, passed := report.TaskWaiting, report.TaskPass
+	for _, tc := range []struct {
+		name  string
+		tries []try
+	}{
+		{name: "a report that waits less than 10 minutes, then its pass", tries: []try{{waiting, 9*time.Minute + 59*time.Second, 0},
+			{waiting, 9*time.Minute + 59*time.Second, 0}, {waiting, 9*time.Minute + 59*time.Second, 0}, {passed, 10 * time.Minute, 0}, {passed, 10 * time.Minute, 1}}},
+		{name: "a report that has waited 10 minutes", tries: []try{{waiting, 10 * time.Minute, 0}, {waiting, 10 * time.Minute, 1}}},
+		{name: "a waiting report with no receipt time", tries: []try{{waiting, untimed, 0}, {waiting, untimed, 1}, {waiting, untimed, 1}}},
+		{name: "a pass Dispatch received a minute before", tries: []try{{passed, time.Minute, 0}, {passed, time.Minute, 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStaleContinuationQueue(t)
+			stage, next := r.keptWithAnInput()
+			refused := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT",
+				Message: "the task's saved authority or readiness is no longer current"}
+			for i, try := range tc.tries {
+				input := staleInput{decision: try.decision}
+				if try.ago != untimed {
+					received := r.now().Add(-try.ago)
+					input.received = &received
+				}
+				r.mu.Lock()
+				r.input = &input
+				r.mu.Unlock()
+				if err := r.w.tellOfStaleContinuation(withScheduledRetry(t.Context()), staleQueueIssue, stage, next, refused); err != nil {
+					t.Fatalf("refusal %d of the continuation %s of %s: %v", i+1, stage.PendingRun, staleQueueIssue, err)
+				}
+				when := fmt.Sprintf("after refusal %d, with the input %s decided %q", i+1, staleQueueInput, try.decision)
+				if try.ago != untimed {
+					when += fmt.Sprintf(" and received %s before", try.ago)
+				}
+				r.heard(try.heard, when)
+			}
+		})
+	}
+}
+
 const staleQueueIssue = "LEGION-208"
+
+const staleQueueInput = "5d0c1e2a-7b3f-4a8e-9c61-0f2d4b6a8e13"
+
+type staleInput struct {
+	decision report.TaskDecision
+	received *time.Time
+}
 
 type staleContinuationQueue struct {
 	t             *testing.T
 	st            *store.Store
+	w             *workflowRuntime
 	queue         *taskIssueQueue
 	mu            sync.Mutex
 	at            time.Time
 	continuations int
+	unavailable   bool
+	input         *staleInput
 	hold, held    chan struct{}
 }
 
@@ -1117,17 +1180,35 @@ func newStaleContinuationQueue(t *testing.T) *staleContinuationQueue {
 	r := &staleContinuationQueue{t: t, st: st, at: time.Date(2027, 1, 1, 10, 9, 42, 0, time.UTC)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if req.URL.Path != "/api/v2/issues/"+staleQueueIssue+"/workflow/import/continuation" {
+		r.mu.Lock()
+		unavailable, input := r.unavailable, r.input
+		r.mu.Unlock()
+		switch {
+		case req.URL.Path == "/api/v2/issues/"+staleQueueIssue+"/workflow/import/continuation":
+			r.mu.Lock()
+			r.continuations++
+			r.mu.Unlock()
+			if unavailable {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "RUN_REPORT_CONFLICT",
+				"error": "the task's saved authority or readiness is no longer current"})
+		case req.URL.Path == "/api/v2/issues/"+staleQueueIssue+"/workflow" && input != nil:
+			receipt := map[string]any{"id": "8e1f0a3b-2c4d-4e6f-8a0b-1c2d3e4f5a6b", "issue": staleQueueIssue, "run": staleQueueInput,
+				"launch": 1, "session": "session-fedcba9876543210", "status": report.Accepted, "summary": "Tested the parser.",
+				"verdict": "pass", "commit": head, "body": "{}"}
+			if input.received != nil {
+				receipt["received_at"] = input.received.Format(time.RFC3339Nano)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"issue": staleQueueIssue, "project": "LEGION", "revision": 1,
+				"attempts": []map[string]any{{"id": staleQueueInput, "task": "build", "current": true,
+					"decision": string(input.decision), "report": receipt}}})
+		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": "NOT_FOUND", "error": "this test's Dispatch answers only the continuation"})
-			return
 		}
-		r.mu.Lock()
-		r.continuations++
-		r.mu.Unlock()
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]string{"code": "RUN_REPORT_CONFLICT",
-			"error": "the task's saved authority or readiness is no longer current"})
 	}))
 	t.Cleanup(server.Close)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), engine: new(workflow.Engine),
@@ -1149,7 +1230,7 @@ func newStaleContinuationQueue(t *testing.T) *staleContinuationQueue {
 		}
 		return w.prepareTaskWorkflow(ctx, issue)
 	}
-	w.taskIssues, r.queue = queue, queue
+	w.taskIssues, r.queue, r.w = queue, queue, w
 	return r
 }
 
@@ -1214,6 +1295,31 @@ func (r *staleContinuationQueue) refusedAgain(asked int, what string) {
 		r.t.Fatalf("%s of %s was not refused and owed again within %s: Dispatch was asked %d times", what, staleQueueIssue,
 			4*formerAgentRetry, r.asked())
 	}
+}
+
+func (r *staleContinuationQueue) keptWithAnInput() (store.TaskWorkflowImportStage, dispatch.TaskImportContinuation) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	r.mu.Lock()
+	r.unavailable = true
+	r.mu.Unlock()
+	if err := r.w.prepareTaskWorkflow(ctx, staleQueueIssue); err == nil {
+		r.t.Fatalf("the first read of %s went on with no answer from Dispatch to the continuation", staleQueueIssue)
+	}
+	r.mu.Lock()
+	r.unavailable = false
+	r.mu.Unlock()
+	stage, err := store.ReadTaskWorkflowImport(ctx, r.st.Pool(), staleQueueIssue)
+	if err != nil || stage.PendingRun == "" || stage.PendingRequest == nil {
+		r.t.Fatalf("the first read of %s kept no continuation: run %q, request %s: %v", staleQueueIssue, stage.PendingRun, stage.PendingRequest, err)
+	}
+	var next dispatch.TaskImportContinuation
+	if err := json.Unmarshal(stage.PendingRequest, &next); err != nil {
+		r.t.Fatal(err)
+	}
+	next.Attempt.Inputs = append(next.Attempt.Inputs, dispatch.WorkflowInput{Attempt: staleQueueInput, Attests: true})
+	r.heard(0, "after the first read, which Dispatch did not answer")
+	return stage, next
 }
 
 func (r *staleContinuationQueue) heard(want int, when string) {
