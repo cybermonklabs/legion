@@ -1,3 +1,4 @@
+# café
 # The packages whose tests the template replay builds and runs (replayPackages in replay.go), one
 # directory of the daemon's module on each line. Blank lines and lines that start with # name none.
 # .github/scripts/ci-daemon-rollback.py reads this file too, to run the replay for a change to what
