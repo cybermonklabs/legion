@@ -448,6 +448,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Two changed neighbours can each stand in the other's place, so such readings never agree, and past its bound the comparison decides nothing for the blocks that are left.
   Where a comment's mark lies inside one block and no block stands for that one, for whatever reason, a second comparison looks for it by its words, and no block id moves with what it finds.
   The one uploaded block left that holds the comment's quote stands in if the two share more than half of their words and neither has another block as alike that can hold the mark.
+  A live block that is as alike and has its own block in the upload refuses nothing where the comment's block keeps its position: in both texts the next unchanged block above it is the same one, with as many blocks between, and so is the next one below.
   An old block that has its own uploaded block, unchanged or with more than half of the words in common, is in the way only if it also shares at least three quarters as many words with the block that would stand in as the commented one does.
   A second such block that holds the quote leaves the comment an orphan, and so does the end of that comparison's own budget.
   A changed block that stands by its place alone, with half of the words or less, keeps the comment only if no other uploaded block with the quote shares more than half of them; a block that stands unchanged for another live one, or reads exactly as one, does not count.
@@ -463,7 +464,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An unfinished comparison can orphan a comment whose place is not certain and that a complete comparison would keep; each upload logs that count separately from anchors whose text it deleted.
 
 - A peer can write a copy of marked text with its mark, so one mark can cover several places.
-  `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote and the block that the row names.
+  `pmdoc.PlaceFinder` gives the one place of a comment, a suggestion or an ask, or none, from the marked text, the row's quote, the block that the row names and the row's record of torn words.
   Where only other blocks hold the quote, the marked text of the named block is the place if it and the quote share more than half of the words of each.
   A comment's own words can also stand in several places, as after a paragraph is written between two commented ones, and a stored quote can hold the first of them alone.
   So only marked text that is the quote, letter by letter, is a copy: a mark taken off wrongly does not come back, and one left on a copy can still be taken off later.
@@ -479,6 +480,7 @@ The four share one module, which pins their dependency versions, and one image; 
   No answer of the API and no event shows it, and a change of the record alone is told in no event.
   A comment can stand on several table cells, and then it names the block that holds them all, the row or the table.
   A stretch of text never crosses the border of a table cell and holds nothing of the front matter.
+  A mark on front matter counts for no comment, since no page and no write of the API puts one there.
   A stretch over several paragraphs begins and ends in one that holds marked words of the comment.
   Where its last word has no mark, nothing but closing punctuation stands between that word and the next white space, before a first word nothing but opening punctuation, and no hard line break stands between such a word and the marked ones.
   Otherwise the "sky" of "skyline" or "sky-high", or one on the next line, would be read for the deleted "sky" of a comment on "blue sky", and an accept would remove it.
@@ -487,10 +489,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - A settlement, an upload, an accept, an issue's close and the backfills of block ids all ask `pmdoc.PlaceFinder`, so they agree on the place of a comment.
   An upload asks it for all but an inserted suggestion, which has no single place.
   It takes a marked piece of the quote for the whole quote around it, because the browser editor takes the mark off words that are cut and pasted back into a comment.
-  A settlement decides once, on the text before it repairs the block ids: it takes the mark off each copy, and where there is no place it takes off every mark and the row becomes an orphan.
+  A settlement decides on the text before it repairs the block ids: it takes the mark off each copy, and where there is no place it takes off every mark and the row becomes an orphan.
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
+  A resolved comment or an answered ask becomes an orphan only where no mark of it is left and the block that its row names is gone or no longer holds its quote, because an upload takes the marks of closed rows off text that still stands.
+  No event tells that where nothing but the flag changes: else the first settlement of each old document would write a line of activity for each of its closed rows.
+  So an answer for a past time leaves the flag of such a comment out until the comment's next event, and gives an ask as no orphan.
   A direct call of the API can put two rows on one mark.
+  A row whose own words are gone takes no words of another row of the mark, also where its quote holds them or is a part of them, so each row ends on its own words or as an orphan.
   While one of them has no place, a settlement takes that mark off no text, and an accept leaves the places of all of its rows undecided, so neither moves a row to the other's paragraph.
   The accept of a replace or a delete is always refused where something stands between the marked words that no quote shows: a picture, a footnote reference, HTML, a divider or a typed block without text.
   Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
@@ -499,21 +505,22 @@ The four share one module, which pins their dependency versions, and one image; 
   The text that an accept writes takes each other mark that stands on all the words with the suggestion's mark, so a word of the quote that lost its marks drops no comment.
   The reject of an insert leaves the same things in the document.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
-  An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
+  The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
+  A refusal and the answer of an edit that changes nothing name tokens of that same document, because both put the marks back, and any other token would refuse the next edit.
+  A read, and a page that only opens the document, changes nothing.
+  Where an agent's open write keeps that settlement from a page's edit, the page's next edit asks for it again.
+
+- An upload asks `pmdoc.PlaceFinder` once for the place of each row, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   Words without the mark that stand inside the place get none, unless they are in the quote too: an accept would else remove words that the suggestion never showed.
   An upload looks for the text beside the place by the words of that text alone.
   Where the whole place is not found, and unmarked words stand inside it or text beside it, it looks for each marked piece of it in its own block, so a comment around a code block keeps the pieces that the upload left alone.
   Where no piece of the place stands any more, the text beside it loses the mark too, unless it is the quote: the comment would else move to its far words, and an accept would replace those alone.
   A suggestion to replace or to delete loses every mark where the first run of its marked words does not stand whole, for the same reason: the next settlement would make the rest its quote.
   Where the text to mark again stands in several textblocks, or is not the live text, the upload leaves the mark off each textblock that cannot carry it, as a question's mark in a code block.
-  An upload that makes such a block of the live text of one textblock is refused.
+  An upload that makes such a block of the live text of one textblock is refused, also where text beside the place has the mark.
   For an inserted suggestion it never looks for the quote.
   In each paragraph that it changes, it looks for all the text from the first marked piece to the last, and where that text has no certain place, the pieces lose their mark: a mark on words of somebody else would let a reject remove them.
-
-- A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
-  The tokens that a caller names are compared with the document as the caller could read it, before those marks come off.
-  A refusal names tokens of that same document, because it puts the marks back, and any other token would refuse the next try as well.
-  A read, and a page that only opens the document, changes nothing.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.
   Their bounded queues keep separate accounting, so diagnostic loss cannot appear as a lost access line.
@@ -639,6 +646,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Who follows an ask, and whom it waits on, are read from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it.
   `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
+  `asks.RefreshAnchors` hands out none for a refresh that changes only the record of an ask's torn words, which no page shows.
   Asks know no document: `docs` calls them for the asks a document holds, and what touches an ask and a document at once is a use case.
   `docs` decides what a new version leaves of an ask's anchor; `asks` writes the row and hands out the event.
 
@@ -706,8 +714,16 @@ The four share one module, which pins their dependency versions, and one image; 
   The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
   A settlement learns its issue from one short read, and these reads run one at a time in the process too.
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
-  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one after the last browser leaves a document, and those of a shutdown.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
+- Before an accept or a reject of a suggestion opens its transaction, the API runs the settlement that the document owes (`Service.SettleDocument`).
+  It does so before the step that a block schema install repeats, because a repeat keeps its place in the line of writers, and an edit that the settlement waits for would stand behind that place.
+  The text that the decision takes out then stands in a version by those who typed it, with its event and its approval, as if the person had decided after the document's timer.
+  A version written inside the decision's transaction could not do this: a transaction carries one document's approval at most once.
+  It tries once, because each attempt while somebody types can save one more version.
+  Where it fails, the log says so and the decision goes on, so an edit that no settlement can store blocks no decision.
+  An edit stored between this settlement and the decision stands in no version of its own.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
@@ -991,6 +1007,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It still writes the block of a row whose block id stood twice, and makes a closed row in doubt an orphan: its stamp took the marks off all other places, so no later run can tell them.
 
 - A settlement decides the places of the comments before the decided words come back, so the refresh of the rows looks once more for a comment that was in doubt, with the block that its row names: its mark can be back with its option.
+  The write that brings the words back decides once more on the text it leaves: a changed word that somebody moved out of an option has no place once the option holds the quote again, and loses its mark in the same settlement.
 
 - A page that holds part of a document gets everything it missed in one message, however long, and a page that holds nothing gets the document in messages of about 64 KiB.
   An editor reads the document after each message: with a change cut in two it deletes a block whose content is still to come, and the deletion is stored as the reader's edit.

@@ -350,12 +350,12 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 
 		rig.Edit(t, "delete the resolved comment's block", map[string]any{"op": "delete", "block": held})
 		rig.RequireComment(t, "after the resolved comment's block was deleted", comment.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 
 		rig.Edit(t, "write a callout under the deleted block's id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		rig.RequireComment(t, "after a callout was written under the resolved comment's block id", comment.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 	})
 
 	t.Run("an accept that replaces the suggestion's block, then a callout under its id", func(t *testing.T) {
@@ -419,7 +419,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		rig.SettlePeerUpdates(t)
 
 		rig.RequireComment(t, "after a peer deleted the block, the comment was resolved and a peer wrote the id again",
-			comment.ID, apitest.Placement{Quote: "beta"})
+			comment.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after a peer deleted the block and the comment was resolved",
 			"comments", comment.ID, held)
 	})
@@ -813,7 +813,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 				mark.take(t, rig)
 
-				after := apitest.Placement{Quote: "beta", Block: new("")}
+				after := apitest.Placement{Quote: "beta", Orphaned: true, Block: new("")}
 				if mark.name == "its mark standing" {
 					after = apitest.Placement{Quote: "beta", Block: new(held), AnchorBlock: held}
 				}
@@ -1095,7 +1095,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 			t.Fatalf("the uploaded Alpha holds the id %q, want %q, the paragraph's own", kept, held)
 		}
 		rig.RequireComment(t, "after an upload that deleted the half holding the resolved comment's mark",
-			comment.ID, apitest.Placement{Quote: "beta", Block: new(held), AnchorBlock: held})
+			comment.ID, apitest.Placement{Quote: "beta", Orphaned: true, Block: new(held), AnchorBlock: held})
 		rig.RequireCleared(t, "after an upload that deleted the half holding the resolved comment's mark",
 			"comments", comment.ID, "")
 	})
@@ -1197,13 +1197,13 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig.Post(t, "accept the suggestion over the whole of the first half",
 			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
 
-		if later := rig.BlockID(t, "beta."); later != held {
-			t.Fatalf("the later half holds %q after the accept, want the id %q the peer's split left on it", later, held)
+		if later := rig.BlockID(t, "beta."); later == held {
+			t.Fatalf("the later half still holds the first half's id %q after the accept, want the id that the settlement before it gave", held)
 		}
-		stood := apitest.Placement{Quote: "Alpha", Orphaned: true, Block: new(held), AnchorBlock: held}
+		stood := apitest.Placement{Quote: "Alpha", Orphaned: true}
 		rig.RequireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
 		rig.RequireCleared(t, "at once after an accept replaced the half holding the mark",
-			"comments", comment.ID, "")
+			"comments", comment.ID, held)
 		rig.SettleNow(t)
 		rig.RequireComment(t, "after the settlement that followed the accept", comment.ID, stood)
 		rig.RequireOrphanStaysPut(t, comment.ID, stood)
@@ -1223,8 +1223,9 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
-		rig.RequireCleared(t, "at once after an accept replaced the half holding the mark",
-			"comments", comment.ID, held)
+		if cleared := rig.ClearedBlockID(t, "comments", comment.ID); cleared == "" || cleared == held {
+			t.Errorf("the comment records cleared_block_id %q, want the id that the settlement before the accept gave the later half, not the first half's %q", cleared, held)
+		}
 		rig.SettleNow(t)
 		rig.RequireComment(t, "after the settlement that followed the accept", comment.ID, stood)
 		rig.RequireOrphanStaysPut(t, comment.ID, stood)
@@ -1309,7 +1310,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 					t.Fatalf("the first half holds %q, want the paragraph's own id %q", first, held)
 				}
 				const when = "after one batch split the paragraph and deleted the closed row's marked words"
-				closed.read(t, rig, id, when, apitest.Placement{Quote: "gamma", Block: new(held), AnchorBlock: held})
+				closed.read(t, rig, id, when, apitest.Placement{Quote: "gamma", Orphaned: true, Block: new(held), AnchorBlock: held})
 				rig.RequireCleared(t, when, closed.table, id, "")
 			})
 		}
@@ -1482,13 +1483,13 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
 
 		rig.Edit(t, "delete the resolved ask's block", map[string]any{"op": "delete", "block": held})
-		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta"})
+		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after the resolved ask's block was deleted", "asks", ask.ID, held)
 
 		rig.Edit(t, "write a callout under the deleted block's id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		rig.RequireAsk(t, "after a callout was written under the resolved ask's block id", ask.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 	})
 }
 

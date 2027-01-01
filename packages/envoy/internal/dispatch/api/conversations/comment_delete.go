@@ -120,7 +120,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	comment.Body = ""
 	comment.Suggestion = nil
 	if quoteIsBody {
-		comment.Anchor.Quote = ""
+		comment.Anchor.Quote, comment.Anchor.TornParts = "", ""
 	}
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
