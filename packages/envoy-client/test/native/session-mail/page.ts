@@ -1,20 +1,19 @@
-import { AGENT_TOPIC_PREFIX, ROLE_TOPIC_PREFIX } from "@legion/contracts";
-import {
-  type CanonicalScope,
-  DISPATCH_AGENT_PREFIX,
-  GITHUB_MERGE_STATE_PREFIX,
-  type SessionGivenCopy,
-  type SessionHandledElsewhere,
-  type SessionMailCopy,
-  type SessionMailPage,
-  type SessionMailPageGap,
-  type SessionMailRequest,
-  type SessionPlace,
+import { AGENT_TOPIC_PREFIX } from "@legion/contracts";
+import type {
+  CanonicalScope,
+  SessionGivenCopy,
+  SessionHandledElsewhere,
+  SessionMailCopy,
+  SessionMailPage,
+  SessionMailPageGap,
+  SessionMailRequest,
+  SessionPlace,
 } from "@legion/contracts/envoy-native";
 import { maySee } from "./copies";
 import { givenOf } from "./given-again";
 import { inheritedBy } from "./handover-view";
 import type { Ledger } from "./ledger";
+import { isClosedLane } from "./topics";
 import type { CopyEntry, Entry, SessionRecord } from "./types";
 
 const bytes = new TextEncoder();
@@ -29,16 +28,6 @@ const MOST_INHERITED = 64;
 export const PAGE_WAIT_MS = 5_000;
 
 /** @internal Why the reading of a mailbox stopped: at its end, where the page is full, or before a copy that nobody can judge yet. */
-const OPEN_LANE = "notifications.envoy.github_rate.";
-const LANES_OF_ONE = [
-  AGENT_TOPIC_PREFIX,
-  ROLE_TOPIC_PREFIX,
-  DISPATCH_AGENT_PREFIX,
-  GITHUB_MERGE_STATE_PREFIX,
-  "notifications.legion.",
-  "notifications.envoy.",
-];
-
 type Stop = "end" | "full" | { readonly retry: number };
 
 function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): number {
@@ -50,8 +39,8 @@ function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): numb
 
 const cameByTopic = ({ copy, message }: CopyEntry): boolean =>
   !message.mentions.includes(copy.session) &&
-  (message.origin_subject.startsWith(OPEN_LANE) ||
-    !LANES_OF_ONE.some((lane) => message.origin_subject.startsWith(lane)));
+  !message.origin_subject.startsWith(AGENT_TOPIC_PREFIX) &&
+  !isClosedLane(message.origin_subject);
 
 function elsewhere(
   { woke, others_place, maybe_up_to = 0n, former_handled }: SessionRecord,

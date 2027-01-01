@@ -178,11 +178,12 @@ function afterSlowSave(second: (b: Bench) => { readonly whole?: true } = () => (
     const last = { last_write: list.write, came_by: null };
     return b.send({ verb: "list", request: whole ? { ...request, ...last, whole } : request });
   };
-  const hearsStored = (topic: string, how?: { readonly whole?: true }): void => {
+  const hearsStored = (topic: string, saveMs: number, how?: { readonly whole?: true }): void => {
     const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
     const topics = [...b.host.topics, topic];
     const stored = { ...list, list_seq, topics };
     b.answer(sends(topic, how), { status: "stored", list: stored, added: [topic], refused: [] });
+    b.now += saveMs;
     const at = { logId: "log-1", listSeq: list_seq, write: list.write };
     const left = b.host.changes.filter(({ id }) => id !== topic);
     const after = { ...b.host, at, topics, changes: left };
@@ -190,9 +191,8 @@ function afterSlowSave(second: (b: Bench) => { readonly whole?: true } = () => (
     b.judge.saved({ ...news, list: { topics, leavesOut: [], at } }, b.host, after);
     b.host = after;
   };
-  hearsStored("T");
-  b.now += 5_000;
-  hearsStored("U", second(b));
+  hearsStored("T", 5_000);
+  hearsStored("U", 0, second(b));
   hearsChanged(b, sends("V"));
   return b;
 }
