@@ -302,15 +302,34 @@ func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	return false
 }
 
+func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {
+	repo, number := a.Definition.Repository, a.Definition.PullRequest
+	producer := w.MergeProducer(repo, number)
+	return (producer == nil || producer.PassStands) && !w.producerTakenAgain(repo, number)
+}
+
 // ConvertedMergerHeadApproved reports whether the present head of the pull request at place holds
 // the report of the producer whose result binds that pull request (MergeProducer): the head is the
-// reported commit, or a merge of main that carries the report. The producer's pass must stand, as
-// MergeEvidence asks: a stale pass offers the producer's task again, and two writers must not work
-// on one branch. With no such producer, a producer whose pass does not stand, or a producer with
-// no report, no head is approved.
+// reported commit, or a merge of main that carries the report. A converted merger launches at a
+// head other than its latest launch's only when this holds. With no producer, or with more than
+// one, no moved head is approved; the merger's first launch, and a launch at the head that its
+// latest launch had, need no approval.
 func (w *TaskWorkflow) ConvertedMergerHeadApproved(place *report.Placement) bool {
 	producer := w.MergeProducer(place.Repository, place.PullRequest)
-	return producer != nil && producer.PassStands && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+	return producer != nil && w.pullHoldsReport(w.Pull(place.Repository, place.PullRequest), producer.Report)
+}
+
+func (w *TaskWorkflow) producerTakenAgain(repo string, number int) bool {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
+		if !w.resultBindsPull(a, repo, number) {
+			continue
+		}
+		if result := w.TaskResultAttempt(w.Slot(a.TaskKey)); result == nil || result.ID != a.ID && !result.PassStands {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) pullHoldsReport(pull *TaskPull, receipt *report.Receipt) bool {
