@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,5 +48,38 @@ func TestEachWorkloadRefusalAtTheListener(t *testing.T) {
 					recorder.Header().Get("Retry-After"), row.status, row.code, row.retryAfter)
 			}
 		})
+	}
+}
+
+func TestTheListenerRefusesWorkloadSettingsWithoutWhatTheyNeed(t *testing.T) {
+	t.Parallel()
+	const database = "postgres://login@db.internal.example:5432/login"
+	broker := listenerBrokerConfig{BrokerURL: "https://broker.example"}
+	issuers := map[string]string{
+		EnvWorkloadIssuers:  "actors=https://actors.example=https://envoy.example=/actor.example/space=/actor.example/uid",
+		EnvWorkloadAccounts: "oidc:actors:team-a=person:ada=system:serviceaccount:watch:watch",
+	}
+	withDatabase := maps.Clone(issuers)
+	withDatabase[EnvLoginDatabaseURL] = database
+	for _, row := range []struct {
+		name    string
+		env     map[string]string
+		brokers listenerBrokerConfig
+		missing string
+	}{
+		{"a login database with no issuer", map[string]string{EnvLoginDatabaseURL: database}, broker, EnvWorkloadIssuers},
+		{"issuers with no login database", issuers, broker, EnvLoginDatabaseURL},
+		{"issuers with no broker-token settings", withDatabase, listenerBrokerConfig{}, EnvBrokerURL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			workloads, err := resolveListenerWorkloads(t.Context(), func(name string) string { return row.env[name] }, row.brokers)
+			if workloads != nil || err == nil || !strings.Contains(err.Error(), row.missing) {
+				t.Fatalf("resolveListenerWorkloads = %v, %v; want a refusal that names %s", workloads, err, row.missing)
+			}
+		})
+	}
+	if workloads, err := resolveListenerWorkloads(t.Context(), func(string) string { return "" }, listenerBrokerConfig{}); workloads != nil || err != nil {
+		t.Fatalf("resolveListenerWorkloads(nothing set) = %v, %v; want the path off", workloads, err)
 	}
 }
