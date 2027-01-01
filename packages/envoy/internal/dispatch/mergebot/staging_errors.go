@@ -75,8 +75,8 @@ func buildStallReason(s Staging, now time.Time) string {
 // that push has one. It is counted only from the push's stored send. A bound GitHub run that GitHub
 // has not ended has StagingStallAfter to bind and StagingRunWait to end. A build has, for the plan
 // Job and then for the part Jobs, the admission limit, the deadline and two end graces, and then
-// StagingStallAfter for the verdict. A build staging with no build tester has no test limit: its test
-// cannot start, so the start limit in stagingStallReason ends it.
+// StagingStallAfter for the verdict. A bot with no build tester counts that limit from the default
+// limits: the build may have started on a bot that had one, and then no bot reads it to its end.
 func (b *Bot) testLimit(s Staging) (time.Time, bool) {
 	if s.SHA == "" || len(s.Pushes) == 0 {
 		return time.Time{}, false
@@ -88,16 +88,17 @@ func (b *Bot) testLimit(s Staging) (time.Time, bool) {
 	if s.Tester != TesterBuild {
 		return push.SentAt.Add(StagingStallAfter + StagingRunWait), push.Run != 0 && push.CompletedAt.IsZero()
 	}
-	if b.BuildTester == nil {
-		return time.Time{}, false
+	settings := BuildSettings{}.WithDefaults()
+	if b.BuildTester != nil {
+		settings = b.BuildTester.Settings.WithDefaults()
 	}
-	settings := b.BuildTester.Settings.WithDefaults()
 	return push.SentAt.Add(2*(settings.AdmitLimit+settings.Deadline+2*settings.EndGrace) + StagingStallAfter), true
 }
 
 // loseUnendedTest ends the started test of s's last push, which has no result at its test limit, as
 // lost work with no result, and the push runs again, up to CancelLimit runs. The bot then reads the
-// lost run no more.
+// lost run no more. A bot with no build tester records the lost build's result in the journal of its
+// store and deletes no Job: each stops at its own deadline (activeDeadlineSeconds).
 func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (bool, error) {
 	push := s.Pushes[len(s.Pushes)-1]
 	b.log().Warn("dispatch: merge bot: started staging test had no result within its limit",
@@ -105,8 +106,14 @@ func (b *Bot) loseUnendedTest(ctx context.Context, s Staging, dbNow time.Time) (
 	if s.Tester != TesterBuild {
 		return b.cancelStaging(ctx, s, push, []string{UnendedRunWork}, []int{}, PushOutsideCancel)
 	}
-	if err := b.BuildTester.loseUnended(ctx, s, push, dbNow); err != nil {
-		return false, err
+	if b.BuildTester != nil {
+		if err := b.BuildTester.loseUnended(ctx, s, push, dbNow); err != nil {
+			return false, err
+		}
+	} else if journal, ok := b.Stagings.(BuildJournal); ok {
+		if err := recordUnendedBuild(ctx, journal, s, push, dbNow); err != nil {
+			return false, err
+		}
 	}
 	return b.cancelStaging(ctx, s, push, []string{BuildServiceWork}, []int{}, PushRunsAgain)
 }

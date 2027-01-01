@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A merge-bot test that started and whose reads then keep failing no longer holds its staging for ever. A started GitHub run that GitHub has not ended runs again 6 hours 30 minutes after its push's send. A started build runs again at its test limit, twice the admission limit, the deadline and two end graces, and then 30 minutes, 9 hours 30 minutes at the default limits: the bot deletes the run's Jobs that the manager still runs, records a result of none, and reads the lost run no more. A bot with no build tester counts that limit from the default limits and records the result of none in its store; each Job then stops at its own deadline. The third run with no result ends the staging `cancelled_three_times`.
+time: 2027-01-01T21:38:10Z
+custom:
+  Issue: INFRA-7964

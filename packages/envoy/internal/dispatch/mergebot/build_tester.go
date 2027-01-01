@@ -575,12 +575,28 @@ func (t *BuildTester) loseUnended(ctx context.Context, s Staging, push StagingPu
 		return nil
 	}
 	run := foldBuildEvents(events)
-	read, err := t.abandon(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...), "the build had no result within its test limit")
+	read, err := t.abandon(ctx, s, push.N, append([]*buildJobState{run.plan()}, run.parts()...), unendedBuildReason)
 	if err != nil {
 		t.log().Warn("merge bot: a build run lost at its test limit kept Jobs that the bot could not delete",
 			"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
 	}
 	return t.recordBuildResult(ctx, s, push.N, read, dbNow, false)
+}
+
+// unendedBuildReason is the reason of the result of none of a build lost at its test limit.
+const unendedBuildReason = "the build had no result within its test limit"
+
+// recordUnendedBuild records a result of none for the run of push, which a bot with no build tester
+// lost at its test limit, in journal. A run whose result the journal holds keeps that result.
+func recordUnendedBuild(ctx context.Context, journal BuildJournal, s Staging, push StagingPush, dbNow time.Time) error {
+	events, err := journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
+	if err != nil {
+		return err
+	}
+	if _, ok := replayResult(events); ok {
+		return nil
+	}
+	return journal.AppendBuildEvent(ctx, BuildEvent{Repo: s.Repo, Staging: s.ID, Push: push.N, Kind: BuildResult, Result: "none", Reason: unendedBuildReason, At: dbNow})
 }
 
 func (read BuildRead) forDecision() BuildRead {

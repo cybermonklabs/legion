@@ -754,8 +754,9 @@ goes whose reads fail at every pass, ends as lost work with no result, and the p
 at once. The lost work is `workflow (no result within its limit)` for a GitHub run and
 `build-service` for a build. A lost build deletes its running Jobs where the manager answers and
 records a result of none. The bot reads the lost run no more, and the third run with no result ends
-the staging `cancelled_three_times`. A build staging whose bot has no build tester has no test
-limit, as its test never starts: the start budget ends it.
+the staging `cancelled_three_times`. A bot with no build tester counts a build's test limit from
+the default limits, as the build may have started on a bot that had one: it records the result of
+none in its store and deletes no Job, so each Job stops at its own deadline (`activeDeadlineSeconds`).
 
 The stalled writer compares the evaluated [StagingProgress](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_progress.go):
 SHA, push number, run, send time, completion time, the last good read of its build, and the number
