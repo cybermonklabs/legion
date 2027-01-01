@@ -1207,8 +1207,10 @@ func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
 // rollback past 20261228153458_task_workflow_imports: a refusal of <PROJECT> alone would let the
 // operator run it by hand. So must a migration that only a restore of the database takes back,
 // 20261105231916_production_check_role_and_wake (waysback.NoWayBack says Restore): the restore
-// changes every project. The control selects 20261117023932_outbox_kinds_with_the_plan_record,
-// whose way back deletes only the rows of the project it runs for, and stays with LEGION alone.
+// changes every project. So must 20261117023932_outbox_kinds_with_the_plan_record, whose way back
+// deletes by its text only the queued rows of the project it runs for: the foreign keys of
+// parked_decisions and readmitted_approvals set to null the claim of each row, of any project,
+// that names a deleted row, so the runner reads it as shared and says why.
 //
 // A queued row of a kind the target does not decode, whose issue is empty and so of no project
 // (outbox.issue has no check), goes too where the shared schema changes: the earlier release then
@@ -1219,7 +1221,7 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 	const (
 		issuePlans        = 20261117034837 // its way back holds <PROJECT> and drops what every project shares
 		planTasksParent   = 20261124022547 // the way back of issue_plans deletes its schema_version row too
-		planRecordOutbox  = 20261117023932 // its way back deletes the rows of one project alone
+		planRecordOutbox  = 20261117023932 // its way back deletes outbox rows of one project, which foreign keys clear with SET NULL
 		checkRoleAndWake  = 20261105231916 // a restore of the database takes it back
 		placeholder       = "holds <PROJECT>"
 		hardStop          = "project OTHER cannot go back past 20261228153458_task_workflow_imports"
@@ -1231,12 +1233,14 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 	before := databaseState(t, st)
 	for _, tc := range []struct {
 		name, refused string
-		omit          []int
-		shared        bool
+		// why is the reason the runner gives that the step, run for one project, changes others.
+		why  string
+		omit []int
 	}{
-		{name: "a way back left for the hand that drops what every project shares", refused: placeholder, omit: []int{issuePlans, planTasksParent, taskWorkflowImportsVersion}, shared: true},
-		{name: "a way back left for the hand that deletes the rows of one project", refused: placeholder, omit: []int{planRecordOutbox, taskWorkflowImportsVersion}},
-		{name: "a migration that only a restore takes back", refused: "waysback.NoWayBack says Restore", omit: []int{checkRoleAndWake, taskWorkflowImportsVersion}, shared: true},
+		{name: "a way back left for the hand that drops what every project shares", refused: placeholder, omit: []int{issuePlans, planTasksParent, taskWorkflowImportsVersion}},
+		{name: "a way back left for the hand that deletes queued rows that another table's foreign key clears", refused: placeholder, omit: []int{planRecordOutbox, taskWorkflowImportsVersion},
+			why: "run for one project, it also changes the rows of other projects: the foreign key parked_decisions_claimed_by_fkey of parked_decisions sets to null the key of each row that references a row of outbox that the way back deletes"},
+		{name: "a migration that only a restore takes back", refused: "waysback.NoWayBack says Restore", omit: []int{checkRoleAndWake, taskWorkflowImportsVersion}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			target := runnerManifest(runnerVersions(t, func(v int) bool { return !slices.Contains(tc.omit, v) }))
@@ -1246,17 +1250,8 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackLeftForTheHandChangesTheSharedSc
 				if result.Code != waysback.ExitRefused || !slices.Contains(names, "20261228153458_task_workflow_imports") || !strings.Contains(out, tc.refused) {
 					t.Fatalf("UNKNOWN: plan %t exited %d and selected %q, want 3, the refusal %q and 20261228153458_task_workflow_imports selected: the test's premise does not hold", plan, result.Code, names, tc.refused)
 				}
-				if !tc.shared {
-					if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") {
-						t.Errorf("plan %t: the projects %q, and the output names OTHER or refuses --project; want LEGION alone, as the way back changes the rows of the project it runs for alone", plan, result.Projects)
-					}
-					if result.Deleted["gateway_class"] != 0 {
-						t.Errorf("plan %t: the run counts %v queued rows to delete, want none: the gateway_class row of no project is not LEGION's", plan, result.Deleted)
-					}
-					continue
-				}
-				if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") {
-					t.Errorf("plan %t: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q); the refusal %q alone sends the operator to a restore or a way back by hand that changes what OTHER shares", plan, result.Projects, hardStop, importedByReceipt, tc.refused)
+				if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") || !strings.Contains(out, tc.why) {
+					t.Errorf("plan %t: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q), or does not say %q; the refusal %q alone sends the operator to a restore or a way back by hand that changes what OTHER shares\n%s", plan, result.Projects, hardStop, importedByReceipt, tc.why, tc.refused, out)
 				}
 				if result.Deleted["gateway_class"] != 1 {
 					t.Errorf("plan %t: the run counts %v queued rows to delete, want the gateway_class row of no project: the earlier release reads every row of the outbox", plan, result.Deleted)
@@ -1372,6 +1367,225 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOnlyMentionsTheProject(t *testin
 			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
 				t.Fatalf("the runs changed the store: %q added, %q gone", extra, missing)
 			}
+		})
+	}
+}
+
+// TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsReachesAnother plants a table of
+// parents, one of LEGION and one of OTHER, a table of their children, all of OTHER, and ways back
+// whose text holds each statement to the rows of the project it runs for. PostgreSQL shows first
+// what each, run for LEGION, changes: a foreign key that cascades or sets to null, a trigger or a
+// rule of the parents carries the change to a child of OTHER, so the way back, run by hand for
+// LEGION alone, changes OTHER's rows. So every project rolls back, the import of OTHER stops the
+// rollback, and the refusal says why, in the plan and in the run. A foreign key with no action
+// changes no row of OTHER, and that way back stays with LEGION.
+func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsReachesAnother(t *testing.T) {
+	t.Parallel()
+	const (
+		hardStop          = "project OTHER cannot go back past 20261228153458_task_workflow_imports"
+		importedByReceipt = "issues imported with Dispatch's receipt: 1"
+		deleteLegion      = `delete from review_scope_parent where project = '<PROJECT>';`
+		parents           = "create table review_scope_parent (id integer primary key, project text not null);\n" +
+			"insert into review_scope_parent values (1, 'LEGION'), (2, 'OTHER');\n"
+		child = "create table review_scope_child (id integer primary key, project text not null, parent integer references review_scope_parent (id)"
+		// bothChildren are a child of OTHER of LEGION's parent (3) and one of OTHER's parent (4);
+		// othersChild is the second alone, so that a delete of LEGION's parent meets no foreign key.
+		bothChildren = "insert into review_scope_child values (3, 'OTHER', 1), (4, 'OTHER', 2);\n"
+		othersChild  = "insert into review_scope_child values (4, 'OTHER', 2);\n"
+		moved        = `select count(*) from review_scope_child where id = 4 and project = 'OTHER'`
+	)
+	for _, tc := range []struct {
+		name, wayBack string
+		// schema creates the children and what acts on them, and inserts them.
+		schema string
+		// changed counts 1 before the way back runs for LEGION and 0 after.
+		changed string
+		// why is the reason the runner gives that the way back changes the rows of other projects;
+		// "" for one that stays with LEGION.
+		why string
+	}{
+		{name: "a delete that a foreign key cascades", wayBack: deleteLegion,
+			schema:  child + " on delete cascade);\n" + bothChildren,
+			changed: `select count(*) from review_scope_child where id = 3 and project = 'OTHER'`,
+			why:     "the foreign key review_scope_child_parent_fkey of review_scope_child deletes each row that references a row of review_scope_parent that the way back deletes"},
+		{name: "a delete that a foreign key sets to null", wayBack: deleteLegion,
+			schema:  child + " on delete set null);\n" + bothChildren,
+			changed: `select count(*) from review_scope_child where id = 3 and project = 'OTHER' and parent is not null`,
+			why:     "the foreign key review_scope_child_parent_fkey of review_scope_child sets to null the key of each row that references a row of review_scope_parent that the way back deletes"},
+		{name: "an update of a key that a foreign key cascades", wayBack: `update review_scope_parent set id = id + 10 where project = '<PROJECT>';`,
+			schema:  child + " on update cascade);\n" + bothChildren,
+			changed: `select count(*) from review_scope_child where id = 3 and project = 'OTHER' and parent = 1`,
+			why:     "the foreign key review_scope_child_parent_fkey of review_scope_child updates each row that references a row of review_scope_parent that the way back updates"},
+		{name: "a delete that a trigger carries to another project", wayBack: deleteLegion,
+			schema: child + ");\n" + othersChild +
+				"create function review_scope_moves() returns trigger language plpgsql as $f$ begin update review_scope_child set project = 'MOVED' where id = 4; return null; end $f$;\n" +
+				"create trigger review_scope_moves after delete on review_scope_parent for each row execute function review_scope_moves();\n",
+			changed: moved,
+			why:     "the trigger review_scope_moves of review_scope_parent runs on each delete, and the runner cannot tell what its function review_scope_moves() writes"},
+		{name: "a delete that a rule carries to another project", wayBack: deleteLegion,
+			schema:  child + ");\n" + othersChild + "create rule review_scope_moves as on delete to review_scope_parent do also update review_scope_child set project = 'MOVED' where id = 4;\n",
+			changed: moved,
+			why:     "the rule review_scope_moves of review_scope_parent rewrites each delete"},
+		{name: "a delete whose foreign key has no action", wayBack: deleteLegion,
+			schema:  child + ");\n" + othersChild,
+			changed: `select count(*) from review_scope_parent where project = 'LEGION'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			migration := plantedMigration(plantedVersion+1, "one_projects_rows_reach_another", tc.wayBack)
+			migration.SQL += parents + tc.schema
+			set := plantMigrations(t, st, migration)
+			stageImportOfOther(t, st)
+			untouched := `select count(*) from review_scope_child where id = 4 and project = 'OTHER' and parent = 2`
+			if got := rowsAsText(t, st, tc.changed); !slices.Equal(got, []string{"1"}) {
+				t.Fatalf("UNKNOWN: %q counts %q before the way back, want 1", tc.changed, got)
+			}
+			tx, err := sideSession(t, st, "the way back by hand").Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err = tx.Exec(t.Context(), strings.ReplaceAll(tc.wayBack, "<PROJECT>", "LEGION")); err != nil {
+				t.Fatalf("UNKNOWN: run the way back for LEGION: %v", err)
+			}
+			var changed int
+			if err = tx.QueryRow(t.Context(), tc.changed).Scan(&changed); err != nil || changed != 0 {
+				t.Fatalf("UNKNOWN: %q counts %d after the way back for LEGION, want 0: %v", tc.changed, changed, err)
+			}
+			if tc.why == "" {
+				var others int
+				if err = tx.QueryRow(t.Context(), untouched).Scan(&others); err != nil || others != 1 {
+					t.Fatalf("UNKNOWN: the way back for LEGION left %d untouched rows of OTHER, want 1: %v", others, err)
+				}
+			}
+			if err = tx.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			before := databaseState(t, st)
+			target := runnerManifest(runnerVersions(t, func(v int) bool { return v != taskWorkflowImportsVersion }))
+			says := "run for one project, it also changes the rows of other projects: " + tc.why
+			for _, projects := range [][]string{nil, {"LEGION"}} {
+				for _, plan := range []bool{true, false} {
+					result, out := runTheRunner(t, st, waysback.Options{Manifest: target, Migrations: set, Projects: projects, Plan: plan})
+					names := selectedNames(result)
+					if result.Code != waysback.ExitRefused || !strings.Contains(out, "holds <PROJECT>") || !slices.Contains(names, "20261228153458_task_workflow_imports") {
+						t.Fatalf("UNKNOWN: plan %t, --project %q exited %d and selected %q, want 3, a refusal of <PROJECT> and 20261228153458_task_workflow_imports selected: the test's premise does not hold", plan, projects, result.Code, names)
+					}
+					switch {
+					case projects == nil:
+						// Every project rolls back, whatever the way back changes.
+						if !strings.Contains(out, hardStop) || tc.why != "" && !strings.Contains(out, says) {
+							t.Errorf("plan %t, every project: the output does not refuse the rollback of OTHER past its import (%q), or does not say %q\n%s", plan, hardStop, tc.why, out)
+						}
+					case tc.why != "":
+						if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, hardStop) || !strings.Contains(out, importedByReceipt) || !strings.Contains(out, "--project names LEGION") || !strings.Contains(out, says) {
+							t.Errorf("plan %t, --project LEGION: the projects %q, and the output does not refuse --project LEGION or the rollback of OTHER past its import (%q, %q), or does not say %q; run by hand for LEGION, the way back changes OTHER's rows\n%s", plan, result.Projects, hardStop, importedByReceipt, tc.why, out)
+						}
+					default:
+						if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") {
+							t.Errorf("plan %t, --project LEGION: the projects %q, and the output names OTHER or refuses --project; want LEGION alone, as the way back deletes LEGION's row alone\n%s", plan, result.Projects, out)
+						}
+					}
+				}
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("the runs changed the store: %q added, %q gone", extra, missing)
+			}
+		})
+	}
+}
+
+// TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase plans, with --project LEGION,
+// the rollback of each migration of the release whose way back the runner reads, by its text, as a
+// change of one project's rows. The ways back of 20261117023932, 20261120144241 and 20261127171352
+// delete queued rows, which the foreign keys of parked_decisions and readmitted_approvals clear with
+// SET NULL, and that of 20261201135504 updates issues, whose triggers run on each update: each is
+// shared, and the plan says why. The other three update rows of outbox or design_gates, whose only
+// trigger on the change is the tree fence of 20261222035058_tree_fence, which reads and raises
+// LGT01 and writes no row: they stay with LEGION. The fence is exempt only as the release creates
+// it: a legion_tree_fence with an edited body or that runs as its owner, an edited
+// legion_fence_cascades, or a second trigger on outbox makes 20261207052802 shared.
+func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *testing.T) {
+	t.Parallel()
+	const (
+		statusWriteIDs = 20261207052802
+		clearsClaims   = "the foreign key parked_decisions_claimed_by_fkey of parked_decisions sets to null the key of each row that references a row of outbox that the way back deletes"
+		notTheFence    = "the trigger outbox_tree_fence of outbox runs on each update, and its legion_tree_fence or legion_fence_cascades is not the one that 20261222035058_tree_fence creates"
+	)
+	plan := func(t *testing.T, st *Store, version int) (waysback.Result, string) {
+		t.Helper()
+		target := runnerManifest(runnerVersions(t, func(v int) bool { return v != version && v != taskWorkflowImportsVersion }))
+		result, out := runTheRunner(t, st, waysback.Options{Manifest: target, Projects: []string{"LEGION"}, Plan: true})
+		if result.Code != waysback.ExitRefused || !strings.Contains(out, "holds <PROJECT>") || !slices.Contains(selectedNames(result), "20261228153458_task_workflow_imports") {
+			t.Fatalf("UNKNOWN: the plan past %d exited %d and selected %q, want 3, a refusal of <PROJECT> and 20261228153458_task_workflow_imports selected: the test's premise does not hold\n%s", version, result.Code, selectedNames(result), out)
+		}
+		return result, out
+	}
+	shared := func(t *testing.T, version int, result waysback.Result, out, why string) {
+		t.Helper()
+		if !slices.Equal(result.Projects, []string{"LEGION", "OTHER"}) || !strings.Contains(out, "--project names LEGION") || !strings.Contains(out, "run for one project, it also changes the rows of other projects: "+why) {
+			t.Errorf("the plan past %d: the projects %q, and the output does not refuse --project LEGION or does not say %q\n%s", version, result.Projects, why, out)
+		}
+	}
+	st := migratedStore(t)
+	stageImportOfOther(t, st)
+	queueOutbox(t, st, "gateway_class", "", `{}`)
+	before := databaseState(t, st)
+	// Each subtest plans on st and writes nothing, so they run one after another.
+	for _, tc := range []struct {
+		name    string
+		version int
+		// why is the reason the plan gives that the way back changes the rows of other projects: it
+		// names the table the way back changes and the foreign key or trigger that carries the change.
+		// "" for one that stays with LEGION.
+		why string
+	}{
+		{"20261117023932 deletes from outbox, which parked_decisions_claimed_by_fkey references", 20261117023932, clearsClaims},
+		{"20261120144241 deletes from outbox, which parked_decisions_claimed_by_fkey references", 20261120144241, clearsClaims},
+		{"20261127171352 deletes from outbox, which parked_decisions_claimed_by_fkey references", 20261127171352, clearsClaims},
+		{"20261201135504 updates issues, on which issues_hold_reason_follows_hold runs", 20261201135504,
+			"the trigger issues_hold_reason_follows_hold of issues runs on each update, and the runner cannot tell what its function issues_hold_reason_follows_hold() writes"},
+		{"20261120012547 updates outbox, whose only trigger is the fence", 20261120012547, ""},
+		{"20261127204213 updates design_gates, whose only trigger is the fence", 20261127204213, ""},
+		{"20261207052802 updates outbox, whose only trigger is the fence", statusWriteIDs, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, out := plan(t, st, tc.version)
+			if tc.why != "" {
+				shared(t, tc.version, result, out, tc.why)
+				return
+			}
+			if !slices.Equal(result.Projects, []string{"LEGION"}) || strings.Contains(out, "OTHER") || strings.Contains(out, "--project names") || result.Deleted["gateway_class"] != 0 {
+				t.Errorf("the plan past %d: the projects %q, deleted %v, and the output names OTHER or refuses --project; want LEGION alone and no row of no project: the only trigger on what its way back changes is the tree fence\n%s", tc.version, result.Projects, result.Deleted, out)
+			}
+		})
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("the plans changed the store: %q added, %q gone", extra, missing)
+	}
+	// Each edit makes the function a trigger runs on outbox other than the release's fence.
+	const edited = "|| e'\\n-- edited\\n'"
+	for _, tc := range []struct{ name, edit, why string }{
+		{"a fence function with an edited body",
+			`do $e$ begin execute (select format('create or replace function legion_tree_fence() returns trigger language plpgsql as %L', prosrc ` + edited + `) from pg_proc where proname = 'legion_tree_fence'); end $e$`,
+			notTheFence},
+		{"a fence function that runs as its owner", `alter function legion_tree_fence() security definer`, notTheFence},
+		{"an edited legion_fence_cascades",
+			`do $e$ begin execute (select format('create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default ''{}'') returns boolean language plpgsql stable as %L', prosrc ` + edited + `) from pg_proc where proname = 'legion_fence_cascades'); end $e$`,
+			notTheFence},
+		{"a second trigger on outbox",
+			`create function review_outbox_note() returns trigger language plpgsql as $f$ begin return null; end $f$;
+			create trigger review_outbox_note after update on outbox for each row execute function review_outbox_note();`,
+			"the trigger review_outbox_note of outbox runs on each update, and the runner cannot tell what its function review_outbox_note() writes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			stageImportOfOther(t, st)
+			execAll(t, st, tc.edit)
+			result, out := plan(t, st, statusWriteIDs)
+			shared(t, statusWriteIDs, result, out, tc.why)
 		})
 	}
 }
