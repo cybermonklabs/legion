@@ -84,7 +84,7 @@ func (r *filterLostRig) losesTheTopic(t *testing.T, before string) {
 	if _, err := r.consumers.UpdateFilter(testwait.Context(t), filterLostSession, sessionConsumerFilter(filterLostSession, older)); err != nil {
 		t.Fatalf("write an older list on another listener's behalf: %v", err)
 	}
-	r.storeEvent(t, heldAddedMessage)
+	_, lost := r.storeEvent(t, heldAddedMessage)
 	if before == filterLostDelivered {
 		if r.hearsOfAGap(t, "") {
 			t.Fatal("the plant did not take: the session heard of a gap before anyone found the lost topic")
@@ -102,13 +102,15 @@ func (r *filterLostRig) losesTheTopic(t *testing.T, before string) {
 	if err != nil || answer.Header.Get("Status") != "408" {
 		t.Fatalf("the plant did not take: a short pull was answered %+v (%v), want the 408 that the server sends after it has looked for a message", answer, err)
 	}
+	if before == filterLostRemoved {
+		for seq := streamFirstSeq(t, r.harness.client); seq <= lost; seq++ {
+			if err := r.harness.client.JS().DeleteMsg(bus.Stream, seq, natsgo.Context(testwait.Context(t))); err != nil {
+				t.Fatalf("remove message %d from the stream: %v", seq, err)
+			}
+		}
+	}
 	if info := stands(); info.Delivered.Stream >= info.Config.OptStartSeq {
 		t.Fatalf("the plant did not take: the consumer that starts at %d shows itself at %d, want nothing that says how far it looked", info.Config.OptStartSeq, info.Delivered.Stream)
-	}
-	if before == filterLostRemoved {
-		if err := r.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
-			t.Fatalf("remove what the stream holds: %v", err)
-		}
 	}
 }
 
