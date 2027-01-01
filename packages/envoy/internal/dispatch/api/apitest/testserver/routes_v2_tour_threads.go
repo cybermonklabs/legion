@@ -30,7 +30,7 @@ func threadsTourSteps() []TourStep {
 		}
 	}
 	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
-	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.CommentIssue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
 	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
@@ -63,13 +63,13 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Status: http.StatusOK,
-			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.EditedComment(t, tour.Issue(t)) }, nil, nil, alice),
+			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.EditedComment(t, tour.CommentIssue(t)) }, nil, nil, alice),
 			Missing: commentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Name: "a deleted comment's, from an after", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				id := tour.EditedComment(t, tour.Issue(t))
+				id := tour.EditedComment(t, tour.CommentIssue(t))
 				if deleted := apitest.DispatchRequest(t, tour.Handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
 					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
 				}
@@ -120,7 +120,7 @@ func threadsTourSteps() []TourStep {
 			Missing: commentMissing,
 		},
 		commentState("resolved", comment, map[string]any{"state": "resolved"}),
-		commentState("open", func(t *testing.T, tour *RouteTour) string { return tour.ResolvedComment(t, tour.Issue(t)) },
+		commentState("open", func(t *testing.T, tour *RouteTour) string { return tour.ResolvedComment(t, tour.CommentIssue(t)) },
 			map[string]any{"state": "open"}),
 		commentState("accepted", func(t *testing.T, tour *RouteTour) string { return tour.Suggestion(t, tour.Issue(t), true) },
 			map[string]any{"state": "accepted"}),
