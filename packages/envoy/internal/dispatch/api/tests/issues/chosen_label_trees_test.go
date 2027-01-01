@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -186,4 +188,139 @@ func requireChosenLabelEventTrees(t *testing.T, what string, trees, want map[str
 			t.Errorf("%s: trees[%s] is the tree of a label no draw reads from the payload", what, path)
 		}
 	}
+}
+
+const withdrawnAnswerText = "Use both to **verify** the reading."
+
+func answeredAskWithChosenLabels(t *testing.T, project string) (http.Handler, string, string, model.AskAnswer) {
+	t.Helper()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, project, "Navigation instruments", "# Spec\n\nThe plan.\n")
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
+		"actor":    apitest.SessionActor(),
+		"question": "Which navigation instruments take the altitude?",
+		"asked_of": "alice",
+		"under":    "dispatch://" + issue.Key,
+		"multiple": true,
+		"options":  []map[string]string{{"label": chosenBrass}, {"label": chosenCopper}, {"label": chosenBronze}},
+	})
+	apitest.RequireTaken(t, "create the placed ask", created, http.StatusCreated)
+	askID := apitest.DecodeBody[model.Ask](t, created).ID
+	answer := apitest.AnswerSearchAsk(t, handler, askID, map[string]any{
+		"selected": []string{chosenBrass, chosenCopper},
+		"text":     withdrawnAnswerText,
+	})
+	return handler, issue.Key, askID, answer
+}
+
+func withdrawChosenLabelAnswer(t *testing.T, handler http.Handler, askID string, answer model.AskAnswer) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state":              "open",
+		"expected_answer_at": apiform.Timestamp(answer.At),
+	}, "alice")
+	apitest.RequireTaken(t, "take back the answer", response, http.StatusOK)
+}
+
+func chosenLabelWithdrawalEvent(t *testing.T, handler http.Handler, target, askID string, trees bool) model.Event {
+	t.Helper()
+	events := apitest.DecodeBody[[]model.Event](t, apitest.TreesRequest(t, handler, target, trees))
+	var withdrawals []model.Event
+	for _, event := range events {
+		if event.Type != "ask.opened" {
+			continue
+		}
+		var payload model.AskEventPayload
+		if err := json.Unmarshal(core.EventPayloadJSONForTest(event), &payload); err != nil {
+			t.Fatalf("decode ask.opened event %d: %v", event.ID, err)
+		}
+		if payload.ID == askID && payload.WithdrawnAnswer != nil {
+			withdrawals = append(withdrawals, event)
+		}
+	}
+	if len(withdrawals) != 1 {
+		t.Fatalf("GET %s carries %d ask.opened events with withdrawn_answer for ask %s, want 1", target, len(withdrawals), askID)
+	}
+	return withdrawals[0]
+}
+
+func TestAWithdrawnAnswersEventCarriesItsDisplayTrees(t *testing.T) {
+	t.Parallel()
+	handler, issueKey, askID, answer := answeredAskWithChosenLabels(t, "CHWD")
+	withdrawChosenLabelAnswer(t, handler, askID, answer)
+
+	target := "/api/v1/issues/" + issueKey + "/events"
+	if bare := apitest.TreesRequest(t, handler, target, false); strings.Contains(bare.Body.String(), `"trees"`) {
+		t.Errorf("GET %s without the header carries trees: %s", target, bare.Body.String())
+	}
+	event := chosenLabelWithdrawalEvent(t, handler, target, askID, true)
+	requireChosenLabelEventTrees(t, "the withdrawal event", event.Trees, map[string]json.RawMessage{
+		"payload.withdrawn_answer.text":       pmdoc.DisplayJSONWithout(withdrawnAnswerText, pmdoc.DisplayLatest, nil),
+		"payload.withdrawn_answer.selected.0": pmdoc.DisplayJSONWithout(chosenBrass, pmdoc.DisplayLatest, nil),
+		"payload.withdrawn_answer.selected.1": pmdoc.DisplayJSONWithout(chosenCopper, pmdoc.DisplayLatest, nil),
+	})
+}
+
+func TestConversationCarriesTheAnswerThatWasWithdrawn(t *testing.T) {
+	t.Parallel()
+	handler, issueKey, askID, answer := answeredAskWithChosenLabels(t, "CHCV")
+	target := "/api/v2/issues/" + issueKey + "/tree?view=conversation"
+	type askNode struct {
+		ID              string          `json:"id"`
+		Kind            string          `json:"kind"`
+		Answer          json.RawMessage `json:"answer"`
+		WithdrawnAnswer json.RawMessage `json:"withdrawn_answer"`
+	}
+	readAsk := func() (askNode, string) {
+		t.Helper()
+		page := apitest.DecodeBody[struct {
+			Nodes []askNode `json:"nodes"`
+		}](t, apitest.TreesRequest(t, handler, target, true))
+		for index, node := range page.Nodes {
+			if node.Kind == "ask" && node.ID == askID {
+				return node, "nodes." + strconv.Itoa(index)
+			}
+		}
+		t.Fatalf("GET %s carries no node for ask %s", target, askID)
+		return askNode{}, ""
+	}
+
+	before, _ := readAsk()
+	if before.Answer == nil || bytes.Equal(before.Answer, []byte("null")) || before.WithdrawnAnswer != nil {
+		t.Fatalf("before take-back, ask %s has answer %s and withdrawn_answer %s, want only answer", askID, before.Answer, before.WithdrawnAnswer)
+	}
+	withdrawChosenLabelAnswer(t, handler, askID, answer)
+	after, path := readAsk()
+	if after.Answer != nil {
+		t.Errorf("after take-back, ask %s still carries answer %s", askID, after.Answer)
+	}
+	if after.WithdrawnAnswer == nil || bytes.Equal(after.WithdrawnAnswer, []byte("null")) {
+		t.Fatalf("after take-back, ask %s carries no withdrawn_answer", askID)
+	}
+	var withdrawn struct {
+		By          model.Actor `json:"by"`
+		At          time.Time   `json:"at"`
+		Selected    []string    `json:"selected"`
+		Text        *string     `json:"text"`
+		WithdrawnAt time.Time   `json:"withdrawn_at"`
+	}
+	if err := json.Unmarshal(after.WithdrawnAnswer, &withdrawn); err != nil {
+		t.Fatalf("decode withdrawn_answer for ask %s: %v", askID, err)
+	}
+	if withdrawn.By.Kind != "user" || withdrawn.By.ID != "alice" || !withdrawn.At.Equal(answer.At) {
+		t.Errorf("withdrawn_answer.by = %+v and at = %v, want user alice at %v", withdrawn.By, withdrawn.At, answer.At)
+	}
+	if want := []string{chosenBrass, chosenCopper}; !slices.Equal(withdrawn.Selected, want) {
+		t.Errorf("withdrawn_answer.selected = %q, want %q", withdrawn.Selected, want)
+	}
+	if withdrawn.Text == nil || *withdrawn.Text != withdrawnAnswerText {
+		t.Errorf("withdrawn_answer = %s, want text %q", after.WithdrawnAnswer, withdrawnAnswerText)
+	}
+	event := chosenLabelWithdrawalEvent(t, handler, "/api/v1/issues/"+issueKey+"/events", askID, false)
+	if !withdrawn.WithdrawnAt.Equal(event.CreatedAt) {
+		t.Errorf("withdrawn_answer.withdrawn_at = %v, want the withdrawal event's created_at %v", withdrawn.WithdrawnAt, event.CreatedAt)
+	}
+	path += ".withdrawn_answer"
+	apitest.RequireDisplayTree(t, handler, target, path+".text", path+".text_tree")
+	requireChosenLabelTrees(t, handler, target, path)
 }
