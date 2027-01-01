@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -102,7 +104,13 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 // a newer version of each text of every project.
 func TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	var built cutReadsCorpus
+	if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("DISPATCH_TEST_BAZEL_FILLED") == "1" {
+		database := openNearestReader(t, searchcorpus.NearestFilled(searchcorpus.WaitClock{}), true, false)
+		built = readCutReadsCorpus(t, database)
+	} else {
+		built = newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	}
 	at := store.TextVersions{Cut: built.cut.Time()}
 	_, vocabulary := asOfSyntheticItems()
 	text := strings.Join(vocabulary[:100], " OR ")
