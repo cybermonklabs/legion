@@ -6,9 +6,12 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func deployCommit(head string, runID int64) string {
@@ -18,6 +21,17 @@ func deployCommit(head string, runID int64) string {
 	return fmt.Sprintf("%040x", runID)
 }
 
+func deployRuns(ctx context.Context, pool *store.Pool, repo string) ([]delivery.DeliveryRun, error) {
+	rows, err := pool.Query(ctx, `
+		select `+delivery.RunColumns+` from delivery_runs
+		where repo = $1 and kind = 'deploy' and head_branch = 'main'
+		order by coalesce(created_at, started_at), run_id`, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (delivery.DeliveryRun, error) { return delivery.ScanRun(row) })
+}
+
 type Shipping struct {
 	Applies []delivery.Apply
 	Shipped map[int]int64
@@ -25,21 +39,22 @@ type Shipping struct {
 
 func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.DeliverySettings) (Shipping, error) {
 	repo := settings.DeployRepo
-	rows, err := delivery.ReadApplyRows(ctx, pool, settings, time.Unix(0, 0))
+	runs, err := deployRuns(ctx, pool, repo)
 	if err != nil {
 		return Shipping{}, fmt.Errorf("read the deploy runs of %s: %w", repo, err)
 	}
-	if rows.ReachedBound() {
-		return Shipping{}, fmt.Errorf("the deploy runs of %s reach the bound of one read (%d runs): a linear history this large is refused, not attributed in part", repo, len(rows.Runs))
+	ids, heads := make([]int64, len(runs)), make(map[int64]string, len(runs))
+	for i, run := range runs {
+		ids[i], heads[run.RunID] = run.RunID, run.HeadSHA
 	}
-	shipping := Shipping{Applies: delivery.ProductionApplies(rows.Runs, rows.Jobs, settings.Production()).Applies, Shipped: map[int]int64{}}
-	heads := make(map[int64]string, len(rows.Runs))
-	for _, run := range rows.Runs {
-		heads[run.RunID] = run.HeadSHA
+	jobs, err := delivery.ListRunJobsForRuns(ctx, pool, repo, ids, settings.Production().JudgedJobNames())
+	if err != nil {
+		return Shipping{}, fmt.Errorf("read the deploy runs' jobs of %s: %w", repo, err)
 	}
-	runs, commits, at := make([]int64, len(shipping.Applies)), make([]string, len(shipping.Applies)), make([]time.Time, len(shipping.Applies))
+	shipping := Shipping{Applies: delivery.ProductionApplies(runs, jobs, settings.Production()).Applies, Shipped: map[int]int64{}}
+	applied, commits, at := make([]int64, len(shipping.Applies)), make([]string, len(shipping.Applies)), make([]time.Time, len(shipping.Applies))
 	for i, apply := range shipping.Applies {
-		runs[i], commits[i], at[i] = apply.RunID, deployCommit(heads[apply.RunID], apply.RunID), apply.CompletedAt
+		applied[i], commits[i], at[i] = apply.RunID, deployCommit(heads[apply.RunID], apply.RunID), apply.CompletedAt
 	}
 	actor := fmt.Sprintf(`{"kind":%q,"id":%q}`, delivery.DeployedEventActor.Kind, delivery.DeployedEventActor.ID)
 	if _, err := pool.Exec(ctx, `
@@ -48,7 +63,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 		from unnest($2::bigint[], $3::text[], $4::timestamptz[]) with ordinality as applied(run, commit, at, i)
 		order by applied.i
 		on conflict (source, run_id) where run_id is not null do nothing`,
-		repo, runs, commits, at, actor); err != nil {
+		repo, applied, commits, at, actor); err != nil {
 		return Shipping{}, fmt.Errorf("record the deploys of %s: %w", repo, err)
 	}
 	prs, err := pool.Query(ctx, `
@@ -93,7 +108,7 @@ func ShipLinearly(ctx context.Context, pool *store.Pool, settings delivery.Deliv
 			from shipped join deploys d on d.source = 'delivery_run' and d.run_id = shipped.run
 			returning number
 		)
-		select delivery_change_log('pull_request', null::text, $1::text, shipped.number::text, shipped.merged, shipped.merged)
+		select `+advisorystore.DeliveryChangeLogCall(`'pull_request'`, "null::text", "$1::text", "shipped.number::text", "shipped.merged", "shipped.merged")+`
 		from attributed join shipped on shipped.number = attributed.number
 		order by shipped.i`,
 		repo, numbers, merges, merged, shippedBy); err != nil {

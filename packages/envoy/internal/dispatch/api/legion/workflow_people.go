@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -37,7 +38,7 @@ func (a *workflowAskRead) shape(ask workflowstore.WorkflowAsk, reader *texttrees
 		return texttrees.AskWordingTreeField(&a.QuestionTree, a.Options, text)
 	})
 	a.Answer = texttrees.NewAskAnswer(ask.Answer, reader)
-	a.Resolution = core.NewAskResolutionWithTree(ask.Resolution, reader)
+	a.Resolution = documentkit.NewAskResolutionWithTree(ask.Resolution, reader)
 }
 
 type workflowIssueAskRead struct {
@@ -46,8 +47,8 @@ type workflowIssueAskRead struct {
 }
 
 type workflowIssueWaitRead struct {
-	apiMoveCore.WorkflowIssueWait `dispatch:"private"`
-	Answer                        *displaymodel.AskAnswerWithTree `json:"answer"`
+	legionkit.WorkflowIssueWait `dispatch:"private"`
+	Answer                      *displaymodel.AskAnswerWithTree `json:"answer"`
 }
 
 type workflowPeopleRead struct {
@@ -59,7 +60,7 @@ type workflowPeopleRead struct {
 
 type workflowApprovalRead struct {
 	workflowstore.WorkflowApproval
-	Review *core.ArtifactReviewRead `json:"review"`
+	Review *documentkit.ArtifactReviewRead `json:"review"`
 }
 
 type workflowWaitRead struct {
@@ -79,7 +80,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 		line := &read.Approvals[index]
 		line.WorkflowApproval = approval
 		if review := approval.Review; review != nil {
-			line.Review = &core.ArtifactReviewRead{ArtifactReview: *review}
+			line.Review = &documentkit.ArtifactReviewRead{ArtifactReview: *review}
 			line.Review.Shape(reader)
 		}
 	}
@@ -90,7 +91,7 @@ func newWorkflowPeopleRead(people workflowstore.WorkflowPeople, reader *texttree
 		read.Waits[index] = workflowWaitRead{
 			WorkflowWait: wait,
 			Answer:       texttrees.NewAskAnswer(wait.Answer, reader),
-			Resolution:   core.NewAskResolutionWithTree(wait.Resolution, reader),
+			Resolution:   documentkit.NewAskResolutionWithTree(wait.Resolution, reader),
 		}
 	}
 	return read
@@ -145,7 +146,7 @@ func (s *Server) writeWorkflowWait(w http.ResponseWriter, r *http.Request, write
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	role, err := core.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
+	role, err := legionkit.ReadIssueActorRole(ctx, tx, issue, writer.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -214,6 +215,9 @@ func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if writer.status == "done" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueClosed, "a closed issue takes no new wait")
 	}
+	if err := requireUnstoppedWaitSession(ctx, tx, writer.issue, core.SessionOf(writer.actor)); err != nil {
+		return workflowstore.WorkflowWait{}, nil, err
+	}
 	ask, err := readWorkflowAsk(ctx, tx, writer.issue, input.AskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = askroutes.NoAsk(input.AskID)
@@ -227,7 +231,7 @@ func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if ask.State == "resolved" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.AskNotOpen, "the ask was closed before the declaration")
 	}
-	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor,
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(writer.issue).Event(writer.actor), writer.actor,
 		model.WorkflowWaitDeclaredEventPayload{WaitID: writer.id, AskID: input.AskID, AskRevision: input.AskRevision, Deadline: deadline}))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
@@ -247,6 +251,38 @@ func (s *Server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.AskNotOpen, "this ask is neither with a person nor answered by a person at the declared revision")
 	}
 	return held, &event, nil
+}
+
+func requireUnstoppedWaitSession(ctx context.Context, tx pgx.Tx, issue, session string) error {
+	type sessionLaunch struct {
+		run    string
+		launch int64
+		team   string
+	}
+	rows, err := tx.Query(ctx, `
+		select l.run_id::text, l.launch, coalesce(nullif(a.task->>'team_issue', ''), l.issue_key)
+		from workflow_run_launches l
+		left join workflow_task_attempts a on a.issue_key = l.issue_key and a.id = l.run_id
+		where l.issue_key = $1 and l.session = $2`, issue, session)
+	if err != nil {
+		return err
+	}
+	launches, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sessionLaunch, error) {
+		var launch sessionLaunch
+		return launch, row.Scan(&launch.run, &launch.launch, &launch.team)
+	})
+	if err != nil {
+		return err
+	}
+	if len(launches) == 0 {
+		launches = []sessionLaunch{{run: uuid.Nil.String(), team: issue}}
+	}
+	for _, launch := range launches {
+		if err := legionkit.RequireUnstoppedTaskLaunch(ctx, tx, core.RunReportTarget{Issue: issue, Run: launch.run}, launch.launch, launch.team); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) putWorkflowWaitAcknowledgement(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +334,7 @@ func (s *Server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if !held.Current && input.Disposition != "superseded" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the declaration is no longer current")
 	}
-	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitAcknowledged.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor, payload))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitAcknowledged.New(core.IssueOwner(writer.issue).Event(writer.actor), writer.actor, payload))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}

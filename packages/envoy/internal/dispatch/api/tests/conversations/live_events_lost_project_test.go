@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -167,12 +169,12 @@ func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTes
 
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiMoveAccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	rig.fake.Set(due)
 	testwait.Receive(t, "the end of the readers from before the check", readers)
-	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(api.SocketAccessRefreshIntervalForTest))
+	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(apiMoveAccess.SocketAccessRefreshIntervalForTest))
 }
 
 func (rig *lostProjectRig) write(t *testing.T, what string, change func(tx pgx.Tx, broker *events.Broker, by model.Actor) error) {
@@ -418,6 +420,36 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			t.Errorf("the subscription ended %d times and named VAULT: %t, want once and never: %s", page.ends, page.names("VAULT"), page.frames)
 		}
 	})
+	t.Run("a change whose payload does not decode", func(t *testing.T) {
+		t.Parallel()
+		logs := &logtest.Recorder{}
+		rig := newLostProjectRigOn(t, storetest.Open(t), false, testserver.TestServerOptions{Logger: slog.New(logs)}, nil)
+		rig.hideVault(t)
+		hold, resume := rig.holdRelay(t)
+		page := rig.open(t, bob)
+		page.subscribe(t, nil)
+		hold()
+		listed(access.PrincipalPerson, carol)(t, rig)
+		change := apitest.EventHead(t, rig.Database)
+		apitest.SeedExec(t, rig.Database, "the access change of VAULT does not decode",
+			`update events set payload = '{"project":"OPEN","change":7,"visibility":"private"}' where id = $1 and type = 'project.access_changed'`, change)
+		resume()
+		last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+		if got := page.through(t, last); slices.Contains(got, change) || page.ends != 0 {
+			t.Errorf("the page got the events %v and %d ends, want no event %d and no end", got, page.ends, change)
+		}
+		logged := 0
+		for _, record := range logs.Records() {
+			fields := map[string]any{}
+			record.Attrs(func(attr slog.Attr) bool { fields[attr.Key] = attr.Value.Any(); return true })
+			if record.Message == "dispatch: decode event payload" && fields["event_id"] == change && fields["event_type"] == "project.access_changed" {
+				logged++
+			}
+		}
+		if logged == 0 {
+			t.Errorf("no line of the log names the change %d that does not decode", change)
+		}
+	})
 	t.Run("a page opened before the relay reaches the loss", func(t *testing.T) {
 		t.Parallel()
 		rig := newLostProjectRig(t, false)
@@ -578,8 +610,8 @@ func TestARemovedMembersFeedNamesNothingOfTheProject(t *testing.T) {
 				return err
 			})
 			apitest.RenameIssue(t, rig.Handler, rig.vault, "A title after the removal")
-			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPut,
-				"/api/v1/projects/VAULT/default-repository", map[string]any{"repo": "acme/works"}, "alice"), http.StatusOK)
+			apitest.RequireTaken(t, "give VAULT a repository", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch,
+				"/api/v2/projects/VAULT", map[string]any{"default_repository": "acme/works"}, "alice"), http.StatusOK)
 			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 			if tc.away {
 				open(&since)

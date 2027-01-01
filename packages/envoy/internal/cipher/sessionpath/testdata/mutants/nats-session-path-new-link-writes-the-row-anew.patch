@@ -4,9 +4,9 @@
 # must fail: TestANewLinkChangesNothingButTheLink/on-native-after-a-move
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -355,7 +355,7 @@
- 	if !found {
- 		return s.setPath(ctx, tx, session, newest.To, link, newest.At)
+@@ -428,7 +428,7 @@
+ 	if _, err := s.endPath(ctx, tx, session, link); err != nil {
+ 		return err
  	}
 -	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set link = $2 where session = $1`, session, link); err != nil {
 +	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` set link = $2, set_at = now(), used_at = now(), holder = null, programs = null, actor = false where session = $1`, session, link); err != nil {

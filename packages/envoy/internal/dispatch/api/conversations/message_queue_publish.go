@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -21,15 +23,15 @@ func (s *Server) mayQueueForUnknownSession(
 	if s.Deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
 		return false
 	}
-	route, err := model.ParseRoute(core.MessageTarget(message.Target))
+	route, err := model.ParseRoute(conversationkit.MessageTarget(message.Target))
 	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
 }
 
 func (s *Server) QueueForUnknownSession(
 	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
-	wanted contracts.ExpectsReply, failure string,
+	wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.sessionAudienceFrame(ctx, pending.frame, "")
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate)
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
@@ -49,6 +51,13 @@ func (s *Server) QueueForUnknownSession(
 	envelope.Topic = placed.Topic
 	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID)
 	if errors.Is(err, bus.ErrTooLarge) {
+		now, clockErr := s.relayNow(ctx)
+		if clockErr != nil {
+			return SendOutcome{sendMade: true}, clockErr
+		}
+		if !now.Before(limit) {
+			return SendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
+		}
 		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
 			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
 		envelope.Payload = model.StandInFrame(envelope.Payload)

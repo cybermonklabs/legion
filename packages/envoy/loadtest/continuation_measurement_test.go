@@ -296,6 +296,10 @@ func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
 		{"every priority of fewer than the list", untimed("count-filtered-project-status-priority-every", fakeAnswer{total: 549, issues: 250}), nil, "count-filtered-project-status-priority-every: the page at place 0 answered 250 issues of a total of 549, not 250 of 550", nil},
 		{"both kinds of advances of fewer than the list", untimed("count-filtered-issues-status-advances-every", fakeAnswer{total: 1449, issues: 250}), nil, "count-filtered-issues-status-advances-every: the page at place 0 answered 250 issues of a total of 1449, not 250 of 1450", nil},
 		{"a short page of a group's plain total", untimed("total-filtered-issues-status-closed50", fakeAnswer{total: 1450, issues: 1}), nil, "total-filtered-issues-status-closed50: the page at place 0 answered 1 issues of a total of 1450, not 250 of 1450", nil},
+		{"a wrong filtered group with a short page of its plain total", map[string]fakeAnswer{
+			"filtered-issues-status-closed50":       {total: 1450, issues: 1},
+			"total-filtered-issues-status-closed50": {total: 1450, issues: 1},
+		}, nil, "total-filtered-issues-status-closed50: the page at place 0 answered 1 issues of a total of 1450, not 250 of 1450", []string{"filtered-issues-status-closed50"}},
 		{"a measured second page with no issue", untimed("measure-second-issues", fakeAnswer{total: 1450}), nil, "measure-second-issues: the page at place 250 answered 0 issues of a total of 1450, not 250 of 1450", nil},
 		{"a measured last page of another total", untimed("measure-last-project", fakeAnswer{total: 549, issues: 50}), nil, "measure-last-project: the page at place 500 answered 50 issues of a total of 549, not 50 of 550", nil},
 		{"a measured page that breaks", untimed("measure-last-issues", fakeAnswer{status: http.StatusInternalServerError}), nil, "the measured request measure-last-issues answered 500", nil},
@@ -316,7 +320,11 @@ func TestTheContinuationRunFailsAListThatIsWrongOnEachPage(t *testing.T) {
 				t.Fatalf("the verdict fails %q, want first %q and then %d groups", failures, c.why, len(c.wrong))
 			}
 			for i, group := range c.wrong {
-				if !strings.HasPrefix(failures[i+1], group+": 200 of its pages") || summary.WrongPages[i].Form != group {
+				sent := continuationRequests
+				if strings.HasPrefix(group, "filtered-") {
+					sent = continuationFilteredRequests
+				}
+				if !strings.HasPrefix(failures[i+1], group+": "+strconv.Itoa(sent)+" of its pages") || summary.WrongPages[i].Form != group {
 					t.Errorf("the verdict names %q and wrong_pages %+v, want the group %s", failures[i+1], summary.WrongPages[i], group)
 				}
 			}

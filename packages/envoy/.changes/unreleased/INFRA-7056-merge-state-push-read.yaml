@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  A push checks only open pull requests whose base is the branch pushed or is still unknown, once the listener's copy of the merge-state bucket has caught up.
+custom:
+  Issue: INFRA-7056

@@ -15,6 +15,7 @@ interface Serving {
   readonly pid: number;
   readonly port: number;
   readonly key: string;
+  readonly bus: string;
 }
 
 function serverBinary(root: string, settings: readonly string[]): string {
@@ -47,6 +48,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "pid": os.getpid(),
             "port": port,
             "key": os.environ.get("DISPATCH_DEV_SIGNIN_SHARED_KEY", ""),
+            "bus": os.environ.get("NATS_URLS", ""),
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -77,6 +79,22 @@ exec python3 -S "$root/server.py"
     { mode: 0o755 }
   );
   return binary;
+}
+
+const busUrl = "nats://127.0.0.1:4222";
+
+function busDirectory(root: string): string {
+  mkdirSync(root);
+  writeFileSync(
+    join(root, "natsd"),
+    `#!/bin/bash
+echo "Listening for client connections on ${busUrl.slice("nats://".length)}"
+echo "natsd: provisioned ENVOY_NOTIFICATIONS"
+exec sleep infinity
+`,
+    { mode: 0o755 }
+  );
+  return root;
 }
 
 async function runHarness(mode: "hookless" | "two-server" | "mismatch", scenario: string) {
@@ -138,6 +156,7 @@ try {
         TMPDIR: tmp,
         DATABASE_URL: "postgres://127.0.0.1:1/unused_launcher_fixture",
         DISPATCH_E2E_AGENT_SECRETS_URL: "",
+        DISPATCH_E2E_BROKER_BIN_DIR: busDirectory(join(root, "bus")),
         DISPATCH_E2E_EMBEDDER: "1",
         DISPATCH_E2E_PROCESSES: mode === "two-server" ? "2" : "1",
         DISPATCH_E2E_REAL_BROKER: "0",
@@ -249,6 +268,7 @@ test("two-server B replacement and restore keep A running and preserve B's held 
   expect(record.a.binary).toBe(result.original);
   expect(record.b.binary).toBe(result.original);
   expect(record.a.pid).not.toBe(record.b.pid);
+  expect([record.a.bus, record.b.bus]).toEqual([busUrl, busUrl]);
   expect(record.b.key).not.toBe("");
   expect(record.replaced.pid).not.toBe(record.b.pid);
   expect(record.replaced).toEqual({

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -39,7 +40,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if err != nil {
 		return err
 	}
-	ctx := core.TaskDependencyContext(request.Context(), write.writer.CallerProject)
+	ctx := legionkit.TaskDependencyContext(request.Context(), write.writer.CallerProject)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -47,7 +48,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	var comparison *report.ReviewComparison
 	var reviewPlacement *report.Placement
 	var identity *workflowstore.ReviewPullIdentity
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		var role, roleType, project string
 		err := tx.QueryRow(ctx, `select coalesce(task->>'role', ''), coalesce(task->>'type', ''), team_project
 			from workflow_task_attempts where issue_key = $1 and id = $2 and team_run = $3`, write.Issue, write.Run, team).
@@ -79,14 +80,17 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if slot == nil || slot.ReadinessRevision != input.ReadinessRevision {
 			return nil
 		}
-		if err := core.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, a); err != nil {
+		if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, a); err != nil {
 			return err
 		}
-		if err := core.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, a); err != nil {
+		if err := legionkit.RequireTaskLaunchSourceApproval(ctx, tx, workflow, slot, a); err != nil {
 			return err
 		}
 		opening := taskLaunchOpeningPull(workflow, a)
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead)
+		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead,
+			func(repository string, pull int) (workflowstore.TaskPullHead, error) {
+				return workflowstore.ReadTaskPullHead(ctx, tx, repository, pull)
+			})
 		if err != nil {
 			return err
 		}
@@ -131,6 +135,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	repositoryID := identity.Observed.RepositoryID
 	var token string
 	if compare {
+		write.readGitHub = true
 		fetchToken, contentsID, err := client.RepositoryContentsAccess(ctx, owner, repo)
 		if err == nil {
 			if repositoryID > 0 && contentsID != repositoryID {
@@ -142,6 +147,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, write *runReportWrite, p
 	if repositoryID <= 0 {
 		return
 	}
+	write.readGitHub = true
 	currentBase, err := client.ReadReviewPullBase(ctx, owner, repo, repositoryID, identity.Observed.PullID,
 		comparison.PullRequest, comparison.Head)
 	if err != nil {

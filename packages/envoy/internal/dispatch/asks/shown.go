@@ -69,7 +69,7 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 
 // Snapshot runs read over one snapshot of the database, which its first statement takes.
 func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error { return read(tx) })
+	return r.pool.InSnapshot(ctx, read)
 }
 
 // SnapshotTime is the statement that QueueSnapshotTime queues.
@@ -88,7 +88,7 @@ func QueueSnapshotTime(b *pgx.Batch, at *time.Time) {
 // Pool is what Reads runs its statements on outside a transaction.
 type Pool interface {
 	refs.BatchQueryer
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
+	InSnapshot(ctx context.Context, read func(pgx.Tx) error) error
 	SendBatchInOneTrip(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, b *pgx.Batch) pgx.BatchResults
 }
@@ -195,7 +195,11 @@ func (c Case) Planned() Case {
 }
 
 // Written is One for the answer to a write of the ask.
-func Written(id string) Case { return Case{write: byID(id), hangs: parted, unscoped: true} }
+func Written(id string) Case {
+	written := One(id)
+	written.one, written.hangs, written.unscoped = false, parted, true
+	return written
+}
 
 func byID(id string) func(*statement) {
 	return func(s *statement) {

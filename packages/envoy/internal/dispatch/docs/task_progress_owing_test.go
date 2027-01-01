@@ -206,7 +206,7 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 	service, fake := newTaskProgressServiceOn(t, database)
 	var owed atomic.Int64
 	waits := make(chan loopWait, 1024)
-	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}}
 	hub := hubtest.New(t, database)
 	listen := hub.HoldDial()
 	owedWake, membershipWake := taskProgressWakes(hub)
@@ -280,8 +280,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 	var mu sync.Mutex
 	var owedAfter []int
 	var failures []error
-	service.taskProgressTest = &taskProgressTest{
-		oweBatch: batch,
+	service.taskProgressTest = &taskProgressTest{oweBatch: batch, taskProgressSeams: taskProgressSeams{
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase != "owe" {
 				return
@@ -296,7 +295,7 @@ func TestTheStampsOfAnotherRuleAreOwedInBatchesUntilNoneIsLeft(t *testing.T) {
 			}
 			owedAfter = append(owedAfter, owed)
 		},
-	}
+	}}
 	loop := runTaskProgressLoop(t, service)
 	loop.awaitRounds(t, 1, "the boot round to end")
 	mu.Lock()
@@ -349,7 +348,7 @@ func TestAMissedNotifyIsCaughtByTheHubsReconnectWake(t *testing.T) {
 		_ = service.Shutdown(context.Background())
 	})
 	waits := make(chan loopWait, 64)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
+	service.taskProgressTest = &taskProgressTest{taskProgressSeams: taskProgressSeams{waiting: recordWaits(service, waits)}}
 	runServedTaskProgress(t, service, owed, membership)
 	if rested := awaitRest(t, waits, "the loop to rest after its boot round"); rested.rounds != 1 {
 		t.Fatalf("the loop first rested after %d rounds, want its boot round alone", rested.rounds)
@@ -487,7 +486,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	parkBefore, parkAfter := rig.parkUntilIdleEnds(t, beforeWrite), rig.parkUntilIdleEnds(t, afterWrite)
 	var publishing *pgconn.PgConn
 	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) {
-		publishing = tx.Conn().PgConn()
+		publishing = store.ConnForTest(tx).PgConn()
 		parkBefore(publishing)
 	}
 	rig.test.publishWritten = func(context.Context, uint32) { parkAfter(publishing) }

@@ -138,6 +138,18 @@ export function afterPress(page: Page): Promise<void> {
   });
 }
 
+export async function holdEnter(page: Page, control: Locator): Promise<void> {
+  await control.focus();
+  await page.keyboard.down("Enter");
+  await expect(control, "the press takes its button away").toHaveCount(0);
+  await afterPress(page);
+  for (let repeat = 1; repeat <= 10; repeat += 1) {
+    await page.keyboard.down("Enter");
+    await afterPress(page);
+  }
+  await page.keyboard.up("Enter");
+}
+
 export async function expectHeld(
   control: ElementHandle,
   label: string,

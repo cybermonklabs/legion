@@ -117,8 +117,9 @@ func TestReadErrCountsATimedOutWaitWhoseStreamCheckFails(t *testing.T) {
 	_, kv := bucket(t, testnats.URL(t))
 	clock := newClock()
 	unread, failed := &atomic.Bool{}, &atomic.Int64{}
+	logger, records := jsonLogger(t)
 	r := startHeldRead(t, kv, heldReadSetup{
-		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe()},
+		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger)},
 		streams: unreadStreams{JetStream: kv.Streams(), unread: unread, failed: failed},
 	})
 
@@ -136,6 +137,10 @@ func TestReadErrCountsATimedOutWaitWhoseStreamCheckFails(t *testing.T) {
 	if done := len(r.into.completions()); done != 0 {
 		t.Fatalf("%d reads completed, want none", done)
 	}
+
+	r.timers.last(t, readAgainAfter).fire()
+	const failedAgain = "test cache re-read of a read whose stream could not be confirmed failed; it is tried again"
+	eventually(t, "the WARN of the re-read that failed, naming its cause", func() bool { return len(matching(records(), "WARN", failedAgain)) == 1 })
 }
 
 // A read whose scan times out never reaches its newest record: it is read again and counts for

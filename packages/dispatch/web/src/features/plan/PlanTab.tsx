@@ -2,23 +2,21 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 
-import { artifactBlocksQuery, referenceTargetsQuery } from "../../api/queries";
+import { artifactBlocksQuery } from "../../api/queries";
 import type { Artifact, ReferenceTarget, StepRecord } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { blockPointers } from "../doc/block-pointers";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { addAskedReference } from "../refs/asked-references";
-import { withBlock } from "../refs/block-reference";
+import { plainHeadlineText } from "../refs/markdown-engine";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { EVENT_FRESH, useReferenceHeadline, useReferenceLabel } from "../refs/reference-target";
-import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
+import { parseNodeReference } from "../refs/routes";
 import {
   StepHistory,
   StepReadNotice,
@@ -28,6 +26,7 @@ import {
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
 import { newestRun, planRuns } from "./plan-runs";
+import { type PlanTask, planTaskNamesQuery, planTasks } from "./plan-tasks";
 
 function BlockLink({
   reference,
@@ -52,7 +51,7 @@ function BlockLink({
       edited: target?.edited_at ?? null,
       missing: target?.gone ?? false,
       refused: false,
-      title: headline?.text,
+      title: plainHeadlineText(headline),
     },
     true
   );
@@ -159,6 +158,7 @@ function RunDisclosure({
   }, [addressPosition, addressedTask, expanded, openedBy, placement]);
   return (
     <details
+      // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above the steps, such as the task's name, when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
       open={expanded}
       onToggle={({ currentTarget }) => {
@@ -178,14 +178,14 @@ function RunDisclosure({
 }
 
 function Task({
+  children,
   recordedNeeds,
   task,
-  runs,
   targets,
 }: {
+  children: ReactNode;
   recordedNeeds: boolean;
   task: PlanTask;
-  runs: ReactNode;
   targets: ReadonlyMap<string, ReferenceTarget>;
 }): ReactNode {
   return (
@@ -210,16 +210,9 @@ function Task({
         />
       ) : null}
       <BlockReferences reference={task.reference} />
-      {runs}
+      {children}
     </li>
   );
-}
-
-interface PlanTask {
-  readonly id: string;
-  readonly reference: string;
-  readonly serves: readonly string[];
-  readonly needs: readonly string[];
 }
 
 function Tasks({
@@ -252,36 +245,8 @@ function Tasks({
     enabled: artifact !== undefined,
   });
   const data = blocks.isError ? undefined : blocks.data;
-  const tasks = useMemo<readonly PlanTask[]>(() => {
-    if (data === undefined || artifact === undefined) {
-      return [];
-    }
-    const document = documentRoute(artifact);
-    return data
-      .filter((block) => block.type === "plan_task")
-      .flatMap((block) => {
-        const route = withBlock(document, block.id);
-        return route === undefined
-          ? []
-          : [
-              {
-                id: block.id,
-                reference: buildDispatchReference(route),
-                serves: blockPointers(block, "serves"),
-                needs: blockPointers(block, "needs"),
-              },
-            ];
-      });
-  }, [artifact, data]);
-  const names = useMemo(() => {
-    const asked = new Set<string>();
-    for (const task of tasks) {
-      for (const reference of [task.reference, ...task.serves, ...task.needs]) {
-        addAskedReference(asked, reference);
-      }
-    }
-    return referenceTargetsQuery([...asked]);
-  }, [tasks]);
+  const tasks = useMemo(() => planTasks(artifact, data), [artifact, data]);
+  const names = useMemo(() => planTaskNamesQuery(tasks), [tasks]);
   const named = useQuery({ ...names, ...EVENT_FRESH }).data;
   const targets = useMemo(
     () => new Map(named?.targets.map((target) => [target.ref, target])),
@@ -388,25 +353,24 @@ function Tasks({
             <Task
               key={task.id}
               recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
-              runs={
-                <RunDisclosure
-                  addressPosition={cardAddressed ? addressPosition : undefined}
-                  addressReplaced={otherTarget === task.id}
-                  label="Steps and runs"
-                  onOpen={receiveRuns}
-                  placement={placement(cardAddressed)}
-                >
-                  {disclosureNotice}
-                  {query.data === undefined ? null : (
-                    <TaskSection
-                      task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
-                    />
-                  )}
-                </RunDisclosure>
-              }
               task={task}
               targets={targets}
-            />
+            >
+              <RunDisclosure
+                addressPosition={cardAddressed ? addressPosition : undefined}
+                addressReplaced={otherTarget === task.id}
+                label="Steps and runs"
+                onOpen={receiveRuns}
+                placement={placement(cardAddressed)}
+              >
+                {disclosureNotice}
+                {query.data === undefined ? null : (
+                  <TaskSection
+                    task={runs ?? { needs: null, planned: [], rows: [], task: task.id }}
+                  />
+                )}
+              </RunDisclosure>
+            </Task>
           );
         })}
       </ul>
@@ -449,15 +413,12 @@ export function PlanTab({
       <div data-testid="plan-empty">
         <EmptyState
           elementTiming="issue-panel-empty"
-          action={
-            <>
-              <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
-              <ReplacingUploadNote />
-            </>
-          }
           label="Plan empty state"
           message={`${issueKey} has no plan document. Make one with:`}
-        />
+        >
+          <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
+          <ReplacingUploadNote />
+        </EmptyState>
         <Tasks
           active={active}
           addressed={addressed}

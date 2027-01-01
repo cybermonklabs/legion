@@ -9,6 +9,13 @@ import {
   psql,
 } from "./lib/dispatch-results-rig";
 
+const factsOfHandWrittenRows = await Bun.file(
+  new URL(
+    "../../packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql",
+    import.meta.url
+  )
+).text();
+
 const [dispatchUrl, serverLog] = process.argv.slice(2);
 const agentToken = process.env.ANSWERS_CURSOR_E2E_AGENT_TOKEN ?? "";
 const databaseUrl = process.env.ANSWERS_CURSOR_E2E_DATABASE_URL ?? "";
@@ -247,21 +254,21 @@ function requireOnlyChanged(changes: Changes, listed: SessionAnswer): void {
 }
 
 async function retractSecondAnswer(ask: string): Promise<string> {
+  await psql(databaseUrl, factsOfHandWrittenRows);
   const printed = await psql(
     databaseUrl,
     `select pg_advisory_xact_lock(${ownerLockNamespace}, hashtext('issue:${issue}'));
      select project_key, pg_current_xact_id() from issues where key = '${issue}' for no key update;
+     select by_hand.settle(id, 'resolved', null, jsonb_build_object(
+         'kind', 'retracted',
+         'reason', 'removed from the document in version ' || (
+           select coalesce(max(v.number), 0) + 1 from artifact_versions v
+           join artifacts a on a.id = v.artifact_id where a.issue_key = '${issue}' and a.is_primary),
+         'actor', '${JSON.stringify(settlementActor)}'::jsonb,
+         'at', now()))
+       from asks where id = '${ask}' and state = 'answered';
      with retracted as (
-       update asks set node_kind = null, node_address = null, state = 'resolved', answer = null,
-         resolution = jsonb_build_object(
-           'kind', 'retracted',
-           'reason', 'removed from the document in version ' || (
-             select coalesce(max(v.number), 0) + 1 from artifact_versions v
-             join artifacts a on a.id = v.artifact_id where a.issue_key = '${issue}' and a.is_primary),
-           'actor', '${JSON.stringify(settlementActor)}'::jsonb,
-           'at', now())
-       where id = '${ask}' and state = 'answered'
-       returning resolution
+       select resolution from asks where id = '${ask}' and resolution ->> 'kind' = 'retracted'
      ), answered as (
        select e.payload from events e
        where e.type = 'ask.answered' and e.payload ->> 'id' = '${ask}' order by e.id desc limit 1
@@ -341,7 +348,7 @@ function createdID(created: unknown, what: string): string {
 }
 
 console.log("== setup");
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {

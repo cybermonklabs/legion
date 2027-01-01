@@ -49,21 +49,25 @@ func Read(data []byte) (Frame, error) {
 	topic, topicErr := FieldText("topic", frame.Topic)
 	mark, markErr := FieldText("role", frame.Mark)
 	frame.TopicText, frame.MarkText = topic, mark
-	if role, ok := RoleOfTopic(topic); ok {
-		frame.Role = role
+	if frame.Role = roleOf(topic, mark); frame.Role != "" {
 		return frame, nil
-	}
-	if mark != "" {
-		claim, _ := contracts.RoleClaimOf(mark)
-		frame.Role = claim.Key
-		if frame.Role != "" {
-			return frame, nil
-		}
 	}
 	if err := errors.Join(topicErr, markErr); err != nil {
 		return Frame{}, fmt.Errorf("%w: %w", ErrUnreadable, err)
 	}
 	return frame, nil
+}
+
+// RoleOf returns the canonical key of the role that item names, or "" where it names none. A role
+// topic takes precedence over an explicit role mark.
+func RoleOf(item contracts.Envelope) string { return roleOf(item.Topic, item.Role) }
+
+func roleOf(topic, mark string) string {
+	if role, ok := RoleOfTopic(topic); ok {
+		return role
+	}
+	claim, _ := contracts.RoleClaimOf(mark)
+	return claim.Key
 }
 
 // RoleOfTopic reads the canonical role key from a role-lane topic.
@@ -228,7 +232,8 @@ func hexDigit(digit byte) (rune, bool) {
 	return 0, false
 }
 
-func jsonKey(token []byte) string {
+// JSONKey decodes a validated JSON key token.
+func JSONKey(token []byte) string {
 	if bytes.IndexByte(token, '\\') < 0 {
 		return string(token[1 : len(token)-1])
 	}
@@ -335,7 +340,7 @@ func jsonType(raw json.RawMessage) string {
 // Fields that do not decode retain their zero values.
 func (f Frame) Envelope() contracts.Envelope {
 	fields := map[string]json.RawMessage{}
-	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[jsonKey(key)] = value })
+	_ = EachTopLevelField(f.Data, func(key, value []byte) { fields[JSONKey(key)] = value })
 	var item contracts.Envelope
 	value := reflect.ValueOf(&item).Elem()
 	for i := range value.NumField() {

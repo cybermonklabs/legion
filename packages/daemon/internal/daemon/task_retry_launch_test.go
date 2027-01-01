@@ -198,6 +198,20 @@ func taskRetryWorkflowRead(issue string) func(*http.Request) bool {
 	}
 }
 
+func taskRetryReconcileRead(issue string) func(*http.Request) bool {
+	read, retryRead := taskRetryWorkflowRead(issue), false
+	return func(r *http.Request) bool {
+		if !read(r) {
+			return false
+		}
+		if !retryRead {
+			retryRead = true
+			return false
+		}
+		return true
+	}
+}
+
 func taskRetryLaunchBind(launch uint64) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/launches/%d", launch))
@@ -594,7 +608,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 				older, refusedRow(), r.say("after the older retry ran"), r.binding)
 		}
 
-		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
 		r.retry("the retry before the second stop")
 		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
 		second := r.stop("the second stop marks the worker stopped again")
@@ -901,7 +915,7 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 			t.Fatalf("the premise does not stand: the phase start row %d of agent %s, let on after the stop mark %d, did not reach the record of its start in %s. %s; "+
 				"want it to read its stopped claim and go on", early, other, stopped.StoppedStartRow, taskRetryStart, r.say("after the stop"))
 		}
-		heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+		heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
 		r.retryPastRow(early)
 		testwait.Receive(t, "the read the retry queued of the workflow of "+r.issue, heldRead)
 		if waiting := r.claim(r.token); waiting.State != supervise.StateQueued || waiting.StopHolds() || waiting.LastStartRow <= early {
@@ -1264,7 +1278,7 @@ func TestAFreshSessionRetryOfATaskWorkerQueuedForItsNextLaunchStartsThatLaunchIn
 	t.Parallel()
 	r := newTaskRetryRig(t)
 	stopped := r.stop("the operator's stop ends its session and keeps its task")
-	heldRead, releaseRead := r.front.hold(taskRetryWorkflowRead(r.issue))
+	heldRead, releaseRead := r.front.hold(taskRetryReconcileRead(r.issue))
 	r.retry("the plain retry")
 	testwait.Receive(t, "the read the plain retry queued of the workflow of "+r.issue, heldRead)
 	waiting := r.claim(r.token)

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -174,7 +173,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 			seedIssueAt(t, r.h, issue, phase.Testing)
 			tester := newLiveClaim(t, r.h, issue, claim.RoleTester)
 			r.runs(t, issue, testingPlace, tester.token)
-			seedCheck(t, r.h, issue, claim.RoleTester, false, false)
+			seedCheck(t, r.h, issue, claim.RoleTester, false)
 			return []agentRequest{{tester.token, func() *httptest.ResponseRecorder {
 				return r.h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "production check passed",
 					Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID})
@@ -236,17 +235,9 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 					"grantId": architect.grant(t), "issue": "LEGION-208", "artifactId": artifact, "version": 7}, nil)
 			}}}
 		}},
-		"POST /legion/v1/plans/register": {none: "it selects the plan in Dispatch; " + noFact},
-		"POST /legion/v1/tasks/take":     {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
-		"POST /legion/v1/tasks/stop": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedTree(t, r.h, "LEGION-208")
-			setIssue(t, r.h, "LEGION-208", func(issue *record.Issue) { issue.Phase = phase.Accepting })
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-208", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return stopTask(r.h, architect.grant(t), "LEGION-208", plan.DefaultTask)
-			}}}
-		}},
+		"POST /legion/v1/plans/register":                         {none: "it selects the plan in Dispatch; " + noFact},
+		"POST /legion/v1/tasks/take":                             {none: "it asks Dispatch to grant a task and queues a read of the original source; " + noFact},
+		"POST /legion/v1/tasks/stop":                             {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/operator/claims":                        {none: noRequester},
 		"GET /legion/v1/operator/claims":                         {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/deliver":        {none: noRequester},

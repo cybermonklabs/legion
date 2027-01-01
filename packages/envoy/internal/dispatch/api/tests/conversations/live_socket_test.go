@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,19 +91,21 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 }
 
 // A delivery subscribe answers a fresh read's snapshot, and a merge after it reaches the page as
-// a delta that lands on a fresh read's body, even when the initial event feed arrives after the
-// merge's change mark. passQuiet settles that feed and every mark before the one clock move, so no
-// feed mark can postpone the recompute past it. The hub shares the server's fake through
-// fakeHubClock, whose arm and move take the same lock, so the move cannot split a timer's read and arm.
+// a delta that lands on a fresh read's body, while another write holds the event horizon. The hub
+// shares the server's fake through fakeHubClock, whose arm and move take the same lock, so the move
+// cannot split a timer's read and arm.
 func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	fake := clocktest.New(now)
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: fake}, nil)
+	database := storetest.Open(t)
+	notices := apitest.NewNoticeHub(database)
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: fake, Store: database, Notices: notices.Hub}, nil)
+	notices.Run(t)
 	hub := rig.HubOnClock(fake)
 	apitest.SeedHubSettings(t, rig.Database)
 	apitest.UpsertPR(t, rig.Database, apitest.HubPR(1, now.Add(-3*time.Hour)))
-	release := apitest.HoldEventWrite(t, rig.Database)
+	apitest.HoldEventWrite(t, rig.Database)
 	testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Ship widgets"})
 
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
@@ -119,10 +122,6 @@ func TestTheDeliverySocketAnswersASubscribeWithASnapshot(t *testing.T) {
 		t.Fatalf("read the newest delivery change after the merge: %v", err)
 	}
 	hub.WaitChangeCursor(t, head.Seq)
-	if hub.Count(0, testserver.NoteIs("events seeded")) != 0 {
-		t.Fatal("the initial event feed was seeded while the event write was held. The hold did not outlast the merge's change mark")
-	}
-	release()
 	hub.PassQuiet(t)
 	delta := client.Delta(t, "t")
 	if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
@@ -179,7 +178,7 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 
 // A bearer revoked while its socket is open loses the socket at the next check's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
-// resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
+// resolutions run on the server's clock (WhileCallerResolves), a fake the row moves to each one
 // once the socket has armed it, so a resolution comes when the row moves there and at no other
 // moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
 // runner holds back ends the socket before the revocation. The revoke runs on the socket's own
@@ -400,15 +399,14 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 			t.Errorf("%s socket closed with %d, want 1012", name, code)
 		}
 	}
-	testwait.Returns(t, "every live socket's handler, and the subscriptions it ran, to return once the server stopped", core.LiveSocketSetWaitFuncForTest(api.ServerLiveSocketsForTest(rig.Served)))
-	testwait.Returns(t, "the delivery hub's generation to return once the server stopped", core.DeliveryHubWaitFuncForTest(api.ServerDeliveryHubForTest(rig.Served)))
+	testwait.Returns(t, "every live socket's handler, the subscriptions it ran and the delivery hub's generation to return once the server stopped", testserver.JoinOf(rig.Served))
 	if held := hubConnCount(api.ServerDeliveryHubForTest(rig.Served)); held != 0 {
 		t.Fatalf("the hub holds subscriptions of %d closed sockets", held)
 	}
 	select {
 	case <-running.Done:
 	default:
-		t.Fatal("the socket's wait returned with its events subscription still running")
+		t.Fatal("the server's join returned with the socket's events subscription still running")
 	}
 	if stops := running.Stops.Load(); stops != 1 {
 		t.Fatalf("the events subscription was stopped %d times, want once", stops)
