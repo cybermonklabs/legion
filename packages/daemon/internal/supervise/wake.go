@@ -446,11 +446,17 @@ func (m *Machine) dropOutlivedRelaunch() {
 	m.disarm(TimerPause)
 	m.wake = nil
 	m.spendStart()
+	// The death's launch failure is still pending where the death charged one, and the death is over, so that launch
+	// failure goes. The claim keeps the launch failures it counted before the death, as ready keeps them
+	// (forgiveLaunchFailures).
+	charged := m.claim.PendingCause == CauseDied && Charges(m.processOutcome(runtime.OutcomeProcessDied))
 	if !slices.Contains(unready, m.claim.State) {
-		m.claim.Budgets.LaunchFailures = 0
+		if charged {
+			m.claim.Budgets.LaunchFailures = max(m.claim.Budgets.LaunchFailures-1, 0)
+		}
 		m.clearLaunchFailures()
 	}
-	if m.claim.PendingCause == CauseDied && Charges(m.processOutcome(runtime.OutcomeProcessDied)) {
+	if charged {
 		m.claim.PendingCause = ""
 	}
 	m.watchAgain()
