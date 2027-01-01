@@ -1625,8 +1625,17 @@ export class DispatchApiClient {
     );
   }
 
-  async listIssues(query: Query<"/api/v1/issues", "get"> = {}) {
-    const answer = await this.read("/api/v1/issues", {}, query);
+  async listIssues(
+    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
+  ) {
+    const answer = await this.read(
+      "/api/v1/issues",
+      {},
+      {
+        ...query,
+        project: query.project === undefined ? undefined : [query.project],
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
   async listIssuePage(
