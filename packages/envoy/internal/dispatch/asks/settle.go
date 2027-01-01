@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -23,8 +24,6 @@ const (
 	StateAnswered = rows.StateAnswered
 	StateResolved = rows.StateResolved
 )
-
-var States = []string{StateOpen, StateAnswered, StateResolved}
 
 var errStateMoved = errors.New("the ask is no longer in the state this write answers from")
 
@@ -66,26 +65,26 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 // Settle is how the server changes a state.
 //
 // kept for one release: decisions-step
-func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (model.Ask, error) {
+func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (Ask, error) {
 	held, err := readHeldAnswer(ctx, tx, askID, true)
 	if err != nil {
-		return model.Ask{}, err
+		return Ask{}, err
 	}
 	if change.From != "" && held.state != change.From {
-		return model.Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, errStateMoved)
+		return Ask{}, fmt.Errorf("settle ask %s from %s: it is %s: %w", askID, change.From, held.state, errStateMoved)
 	}
 	settled, err := planSettle(askID, change, held)
 	if err != nil {
-		return model.Ask{}, err
+		return Ask{}, err
 	}
 	if err := store.RunWrite(ctx, tx, settled.queue); err != nil {
-		return model.Ask{}, err
+		return Ask{}, err
 	}
 	return settled.Ask, nil
 }
 
 type settlement struct {
-	Ask        model.Ask
+	Ask        Ask
 	Held       graphstore.Uncaused
 	askID      string
 	change     Change
@@ -127,7 +126,7 @@ func (r *heldAnswerRead) planSettle(change Change) (settlement, error) {
 
 func planSettle(askID string, change Change, held heldAnswer) (settlement, error) {
 	settled := settlement{
-		Ask:    model.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
+		Ask:    Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution},
 		askID:  askID,
 		change: change,
 	}
@@ -167,7 +166,7 @@ func planSettle(askID string, change Change, held heldAnswer) (settlement, error
 	return settled, nil
 }
 
-func leftBy(held heldAnswer, ask model.Ask, tuples []graphstore.Tuple) heldAnswer {
+func leftBy(held heldAnswer, ask Ask, tuples []graphstore.Tuple) heldAnswer {
 	left := heldAnswer{
 		marked: held.marked, state: ask.State, answer: ask.Answer, resolution: ask.Resolution,
 		values:    make(map[string]string, len(held.values)),
@@ -350,6 +349,15 @@ func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Nod
 			}
 			value(graphstore.TupleSelected, SelectedValue(answer.Selected))
 			value(graphstore.TupleAnsweredAt, AnsweredAtValue(answer.At))
+			if answer.Act != nil {
+				act, err := json.Marshal(answer.Act)
+				if err != nil {
+					return nil, nil, fmt.Errorf("encode who acted for the answerer of ask %s: %w", askID, err)
+				}
+				value(graphstore.TupleAnswerAct, string(act))
+			} else {
+				retract(graphstore.TupleAnswerAct)
+			}
 			login := AnswererOf(*answer)
 			if login != "" {
 				nodes = append(nodes, graphstore.PersonNode(login, change.Who, change.At, change.Event))
@@ -360,6 +368,7 @@ func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Nod
 			retract(graphstore.TupleAnswer)
 			retract(graphstore.TupleSelected)
 			retract(graphstore.TupleAnsweredAt)
+			retract(graphstore.TupleAnswerAct)
 			relate(graphstore.TupleAnsweredBy, "")
 			relate(graphstore.TupleDecidedBy, "")
 		}
@@ -413,6 +422,7 @@ type NodeAnswer struct {
 	Selected   []string
 	AnsweredAt *time.Time
 	AnsweredBy string
+	Act        *model.ActorAct
 	Resolution *model.AskResolution
 }
 
@@ -428,7 +438,7 @@ func StatedState(held *string) string {
 func (n *NodeAnswer) Read(kind, value string) error {
 	switch kind {
 	case graphstore.TupleAnswerState:
-		if !slices.Contains(States, value) {
+		if !slices.Contains(pmdoc.AskStateChoices, value) {
 			return fmt.Errorf("%w: answer_state holds %q, which is none of open, answered and resolved", ErrNodeAnswerUnreadable, value)
 		}
 		n.State = value
@@ -446,6 +456,12 @@ func (n *NodeAnswer) Read(kind, value string) error {
 			return fmt.Errorf("%w: answered_at holds %q, which is no time: %w", ErrNodeAnswerUnreadable, value, err)
 		}
 		n.AnsweredAt = &at
+	case graphstore.TupleAnswerAct:
+		var act model.ActorAct
+		if err := json.Unmarshal([]byte(value), &act); err != nil {
+			return fmt.Errorf("%w: answer_act holds %q, which is no act: %w", ErrNodeAnswerUnreadable, value, err)
+		}
+		n.Act = &act
 	case graphstore.TupleAnsweredBy:
 		n.AnsweredBy = value
 	case graphstore.TupleResolution:
@@ -458,7 +474,7 @@ func (n *NodeAnswer) Read(kind, value string) error {
 	return nil
 }
 
-func (n NodeAnswer) ApplyTo(ask *model.Ask) {
+func (n NodeAnswer) ApplyTo(ask *Ask) {
 	if !n.Named {
 		return
 	}

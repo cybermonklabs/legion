@@ -441,6 +441,22 @@ func TestSplitAndJoin(t *testing.T) {
 	compiles(t, want)
 }
 
+func TestEachPartKeepsTheBuildConstraintOfItsFile(t *testing.T) {
+	const constraint = "//go:build !plan9 && !js\n\n"
+	src := constraint + model
+	var want []record
+	for _, r := range splitOf(t, table, shared, model) {
+		want = append(want, record{r.path, constraint + r.content})
+	}
+	records := splitOf(t, table, shared, src)
+	if !slices.Equal(records, want) {
+		t.Fatalf("split.go wrote\n%q\nwant\n%q", records, want)
+	}
+	if whole, _ := joinOf(t, table, shared, records); whole != src {
+		t.Fatalf("join.go wrote\n%s\nwant the fixture\n%s", whole, src)
+	}
+}
+
 func TestSplitAndJoinBlocks(t *testing.T) {
 	asks, tasks, notes := "pkg/model/model_asks.go", "pkg/model/model_tasks.go", "pkg/model/model_notes.go"
 	records := splitOf(t, blocksTable, shared, blocks)
@@ -518,13 +534,42 @@ func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start
 }
 
 func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
-	const src = "package model\n\n// The codes.\nvar (\n\tA = 1\n\tB = 2\n\n" +
+	const src = "package model\n\n// The codes.\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n\n" +
 		"\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"
 	splitsAndJoins(t, "a.go A\nb.go C\n", src, []record{
-		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n"},
+		{"pkg/model/a.go", "package model\n\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n)\n"},
 		{"pkg/model/b.go", "package model\n\nvar (\n\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"},
 		{shared, "package model\n\n// The codes.\nvar (\n//carry:part a.go\n\n//carry:part b.go\n)\n"},
-	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 8}})
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 10}})
+}
+
+func TestACommentThatStartsBesideTheParenthesisStaysThere(t *testing.T) {
+	const src = "package model\n\nvar ( /* The codes\n\tof two parts. */ // They stand alone.\n\tA = 1\n\tB = 2\n)\n"
+	splitsAndJoins(t, "a.go A\nb.go B\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n"},
+		{shared, "package model\n\nvar ( /* The codes\nof two parts. */ // They stand alone.\n//carry:part a.go\n//carry:part b.go\n)\n"},
+	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 6}})
+}
+
+func TestTheSkeletonKeepsADeclarationBesideTheCommentOfItsParenthesis(t *testing.T) {
+	const src = "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\tB                 = 2\n)\n"
+	splitsAndJoins(t, "- A\nb.go B\n", src, []record{
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n"},
+		{shared, "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\t//carry:part b.go\n)\n"},
+	}, []start{{"pkg/model/b.go", 5}})
+}
+
+func TestAnImportOfTwoFilesKeepsItsCommentsOnce(t *testing.T) {
+	const (
+		imports = "package model\n\nimport (\n\t\"fmt\"     /* Prints. */   // A is one.\n\t\"strings\" /* Trims it. */ // Keep is one.\n)\n\n" +
+			"// Keep stays in the skeleton.\nfunc Keep() string { return strings.TrimSpace(fmt.Sprint(1)) }\n\n"
+		run = "// A is a.\nfunc A() { fmt.Println() }\n"
+	)
+	splitsAndJoins(t, "a.go A\n", imports+run, []record{
+		{"pkg/model/a.go", "package model\n\nimport (\n\t\"fmt\" /* Prints. */ // A is one.\n)\n\n" + run},
+		{shared, imports + "//carry:part a.go\n"},
+	}, []start{{"pkg/model/a.go", 11}})
 }
 
 func TestARunEndsAtItsBlock(t *testing.T) {
@@ -569,6 +614,15 @@ func TestDoclessWholeConstKeepsIota(t *testing.T) {
 		{"pkg/model/b.go", "package model\n\nconst (\n\tB = 2\n)\n"},
 		{shared, "package model\n\nconst (\n//carry:part a.go\n//carry:part b.go\n)\n\nconst (\n//carry:part a.go\n)\n"},
 	}, []start{{"pkg/model/a.go", 4}, {"pkg/model/a.go", 9}, {"pkg/model/b.go", 5}})
+}
+
+func TestAnEmptyBlockBesideACutRun(t *testing.T) {
+	const src = "package model\n\nvar (\n\tA = 1\n\tB = 2\n)\n\nvar ()\n\n// F is f.\nfunc F() {}\n"
+	splitsAndJoins(t, "a.go A\nb.go B\n", src, []record{
+		{"pkg/model/a.go", "package model\n\nvar (\n\tA = 1\n)\n"},
+		{"pkg/model/b.go", "package model\n\nvar (\n\tB = 2\n)\n\nvar ()\n\n// F is f.\nfunc F() {}\n"},
+		{shared, "package model\n\nvar (\n//carry:part a.go\n//carry:part b.go\n)\n\n//carry:part b.go\n"},
+	}, []start{{"pkg/model/a.go", 4}, {"pkg/model/b.go", 5}, {"pkg/model/b.go", 8}})
 }
 
 func TestDoclessWholeBlockTakesItsImports(t *testing.T) {
@@ -712,6 +766,18 @@ func TestAnEmbeddedVarTakesTheEmbedImport(t *testing.T) {
 			starts: []start{{"pkg/model/v.go", 13}},
 		},
 		{
+			name: "the skeleton keeps an embedded var below a blank line",
+			tab:  "v.go Version\n- Last\n",
+			src: head + "//go:embed version.txt\nvar Version string\n\n// Last stays in the skeleton.\nfunc Last() {}\n\n" +
+				"//go:embed notes.txt\n\n// Notes are the embedded notes.\nvar Notes string\n",
+			want: []record{
+				{"pkg/model/v.go", "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\nvar Version string\n"},
+				{shared, head + "//carry:part v.go\n\n// Last stays in the skeleton.\nfunc Last() {}\n\n" +
+					"//go:embed notes.txt\n\n// Notes are the embedded notes.\nvar Notes string\n"},
+			},
+			starts: []start{{"pkg/model/v.go", 11}},
+		},
+		{
 			name: "a part selects from embed imported by name",
 			tab:  "v.go Notes\n",
 			src:  "package model\n\nimport (\n\t\"embed\"\n)\n\n// Keep stays in the skeleton.\nfunc Keep() {}\n\n// Notes are the embedded notes.\n//\n//go:embed notes.txt\nvar Notes embed.FS\n",
@@ -754,8 +820,8 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:1: the file is not as go/format writes it from this line on"}},
 		{name: "a run after a declaration on the first line of a file go/format would change", src: "package model; var A = 1; var B = 2\n", table: "- A\nb.go B",
 			says: []string{"pkg/model/model.go:1: the file is not as go/format writes it from this line on"}},
-		{name: "a build constraint", src: "//go:build linux\n\n" + small, table: "a.go A",
-			says: []string{"pkg/model/model.go:1: a build constraint"}},
+		{name: "a // +build line", src: "//go:build linux\n// +build linux\n\n" + small, table: "a.go A",
+			says: []string{"pkg/model/model.go:2: a // +build line"}},
 		{name: "a file name only some systems build", shared: "pkg/model/model_linux.go", src: small, table: "a.go A",
 			says: []string{"pkg/model/model_linux.go: a file name only some systems build"}},
 		{name: "cgo", src: "package model\n\nimport (\n\t\"C\"\n)\n\n// A is a.\nfunc A() {}\n", table: "a.go A",
@@ -767,6 +833,18 @@ func TestSplitRefuses(t *testing.T) {
 		{name: "a //go:embed var that the skeleton keeps where the file imports embed by name and a part takes its only use", src: namedEmbed,
 			table: "v.go Files\n- Version",
 			says:  []string{`pkg/model/model.go:14: a //go:embed directive that the skeleton keeps, where the file imports embed by name, not blank: a file of the split that selects nothing from embed needs _ "embed"`}},
+		{name: "a //go:embed line that the split would write to another file than its variable", src: "package model\n\nimport (\n\t_ \"embed\"\n)\n\n//go:embed version.txt\n\n// Version is the version file's text.\nvar Version string\n", table: "v.go Version",
+			says: []string{"pkg/model/model.go:7: a //go:embed directive that the split would write to another file than its variable"}},
+		{name: "a //go:embed line with no variable below it", src: "package model\n\n// A is a.\nvar A = 1\n\n//go:embed version.txt\n\n// F is f.\nfunc F() {}\n\n// B is b.\nvar B = 2\n", table: "a.go A\n- F",
+			says: []string{"pkg/model/model.go:6: a //go:embed directive with no variable right below it"}},
+		{name: "a //go:embed line at the end of a block", src: "package model\n\nvar (\n\tA = 1\n\t//go:embed version.txt\n)\n\n// B is b.\nvar B = 2\n", table: "- A\nb.go B",
+			says: []string{"pkg/model/model.go:5: a //go:embed directive with no variable right below it"}},
+		{name: "a declaration beside the comment of its block's parenthesis", src: "package model\n\nvar ( /* The codes\n\tof two parts. */A = 1\n\tC                 = 3\n\tB                 = 2\n)\n", table: "a.go A\nb.go B",
+			says: []string{"pkg/model/model.go:4: a declaration on the last line of the comment beside its block's parenthesis"}},
+		{name: "a carriage return in an import's comment", src: "package model\n\nimport (\n\t\"fmt\" /* Prints.\r */\n)\n\n// A is a.\nfunc A() { fmt.Println() }\n", table: "a.go A",
+			says: []string{"pkg/model/model.go:4: the file is not as go/format writes it from this line on"}},
+		{name: "a blank line that go/format adds to the skeleton", src: "package model\n\n// The codes.\nvar (\n\tA = 1\n//line codes.y:1\n\n\tB = 2\n)\n", table: "- A\nb.go B",
+			says: []string{"pkg/model/model.go: go/format adds or drops a blank line at line 6 of the file it would write at pkg/model/model.go"}},
 		{name: "imports out of order", src: "package model\n\nimport (\n\t\"os\"\n\t\"fmt\"\n)\n\nvar _ = fmt.Sprint(os.Args)\n", table: "a.go A",
 			says: []string{`pkg/model/model.go: the import declaration is not the canonical one (-local "example.com/m"): line 4 holds "\t\"os\"", and the canonical form holds "\t\"fmt\"" there`}},
 		{name: "an import with no parentheses", src: "package model\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint()\n", table: "a.go A",
@@ -804,8 +882,8 @@ func TestSplitRefuses(t *testing.T) {
 			says: []string{"pkg/model/model.go:13: a //carry:part line"}},
 		{name: "a //carry:part line in a block of a file it splits", src: "package model\n\n// The codes.\nvar (\n\t//carry:part c.go\n\tA = 1\n)\n", table: "a.go A",
 			says: []string{"pkg/model/model.go:5: a //carry:part line"}},
-		{name: "every problem at once", src: "//go:build linux\n\npackage model\n\nimport (\n\t. \"fmt\"\n)\n\n// A is a.\nfunc A() { Println() }\n", table: "a.go A\nb.go A",
-			says: []string{"pkg/model/model.go:1: a build constraint", "pkg/model/model.go:6: a dot import", "table line 2: start A again"}},
+		{name: "every problem at once", src: "//go:build linux\n// +build linux\n\npackage model\n\nimport (\n\t. \"fmt\"\n)\n\n// A is a.\nfunc A() { Println() }\n", table: "a.go A\nb.go A",
+			says: []string{"pkg/model/model.go:2: a // +build line", "pkg/model/model.go:7: a dot import", "table line 2: start A again"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := cmp.Or(tc.shared, shared)
@@ -852,6 +930,10 @@ func TestJoinFails(t *testing.T) {
 			says: "part pkg/model/model_text.go: line 2 is not the blank line after its package clause"},
 		{name: "a part of another package", records: edit(text, replace("package model\n", "package other\n")),
 			says: `part pkg/model/model_text.go: line 1 is not "package model"`},
+		{name: "a part with a build constraint that the skeleton has not", records: edit(text, func(s string) string { return "//go:build linux\n\n" + s }),
+			says: `part pkg/model/model_text.go: line 1 is not "package model"`},
+		{name: "a part without the skeleton's build constraint", records: edit(shared, func(s string) string { return "//go:build linux\n\n" + s }),
+			says: `part pkg/model/model_text.go: line 1 is not "//go:build linux"`},
 		{name: "a part whose import declaration is not the canonical one", records: edit(tasks, replace("\t\"errors\"\n\n", "\t\"errors\"\n")),
 			says: `part pkg/model/model_tasks.go: the import declaration is not the canonical one (-local "example.com/m"): line 5 holds "\t\"example.org/other\"", and the canonical form holds "" there`},
 		{name: "a part with no blank line after its import declaration", records: edit(text, replace(")\n\n", ")\n")),

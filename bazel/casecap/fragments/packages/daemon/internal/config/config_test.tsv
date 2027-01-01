@@ -69,6 +69,7 @@
 ["TestClaimFirstTurnBoundGolden"]	300
 ["TestConfigCheckAndTheBootLoadRefuseAWriterAudienceWithoutTheAccountOrOfAnotherForm"]	300
 ["TestConfigCheckTakesAWriterAudienceThatNoRoleReadableTokenCarries"]	300
+["TestConsumerNamesFixedOrAbsentAreAccepted"]	300
 ["TestControllerP0IsOffUnlessTheFileTurnsItOn"]	300
 ["TestDaemonKeyFilesNamesEachKeyTheDaemonRead"]	300
 ["TestDecodePrivateKey"]	300
@@ -218,7 +219,6 @@
 ["TestSettledRequestFallsBackToTheDefaultsRequest"]	300
 ["TestTestPostgresSettlesFromTheFile"]	300
 ["TestTheCheckAcrossKeysSeesEveryKeyItJudges"]	300
-["TestTheConsumerNamingModeIsTheFilesConsumerNames"]	300
 ["TestTheControllerKeyIsRefusedWhereTheDaemonCannotLaunchOne"]	300
 ["TestTheControllersPodIsSizedOnlyWhereTheDaemonLaunchesIt"]	300
 ["TestTheControllersServiceAccountIsReadOnlyWhereTheDaemonLaunchesIt"]	300

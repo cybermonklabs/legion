@@ -3,11 +3,6 @@
 package core
 
 import (
-	"context"
-
-	pgx "github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -20,26 +15,9 @@ const EventPayloadPrefixForTest = eventPayloadPrefix
 
 var FailedAttemptTimesQueryForTest = failedAttemptTimesQuery
 
-type GoingRouteMutationFieldsForTest struct {
-	Following *bool
-	Item      string
-	Keep      func(context.Context, pgx.Tx, *goingplan.Effect, int) error
-	Session   string
-}
-
-var IncludedPageDefaultForTest = includedPageDefault
-
-func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{following: f.Following, Item: f.Item, Keep: f.Keep, session: f.Session}
-}
-
 func NewReasoningPointerForTest(f ReasoningPointerFieldsForTest) *ReasoningPointer {
 	return &ReasoningPointer{Action: f.Action, Issue: f.Issue, Pointer: f.Pointer}
 }
-
-const PlanHolderIssueLockWaitForTest = planHolderIssueLockWait
-
-type PlanTaskCancellationForTest = PlanTaskCancellation
 
 var QueueApprovalGatesForTest = QueueApprovalGates
 

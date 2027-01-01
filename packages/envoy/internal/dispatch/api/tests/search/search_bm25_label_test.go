@@ -55,15 +55,28 @@ func bm25ReadRows(read core.SearchBM25ReadForTest) []string {
 
 func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T) {
 	t.Parallel()
+	theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t, kindLists)
+}
+
+// TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbesOnTheOneKeywordList counts the same probes with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbesOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t, oneList)
+}
+
+func theBM25ReadRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	for path := range core.SearchBM25PathsForTest {
+		parameters := authorOnItsPath(parameters, path, "alice")
 		probes := func(read string) float64 {
 			var loops float64
 			for _, node := range explaintest.Nodes(t, testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, format json) ", read, path, parameters)) {
-				if node.Relation == "issues" && node.Alias == "i" {
+				if node.Relation == "issues" && (node.Alias == "i" || lists == oneList && strings.HasPrefix(node.Alias, "i_")) {
 					loops += node.Loops
 				}
 			}
@@ -82,6 +95,18 @@ func TestTheBM25ReadOfAProjectRejectsAnotherProjectsRowsBeforeItsOwnerProbes(t *
 // If this test fails because it is brittle, delete it.
 func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	t.Parallel()
+	theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t, kindLists)
+}
+
+// TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList compares the same reads with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithoutOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t, oneList)
+}
+
+func theBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	for _, row := range []struct {
@@ -98,8 +123,8 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 	} {
 		for path := range core.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", row.name, path), func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
-					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+				parameters := onLists(t, database, authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: row.text, Project: row.project, Projects: row.projects, Limit: core.SearchDefaultLimitForTest,
+					Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), path, "alice"), lists)
 				read := testserver.Bm25ReadOn(parameters, path)
 				got := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
 				want := bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters)
@@ -117,6 +142,18 @@ func TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 	t.Parallel()
+	theBM25ReadComparisonSeesAStaleLabel(t, kindLists)
+}
+
+// TestTheBM25ReadComparisonSeesAStaleLabelOnTheOneKeywordList is the control of the comparison
+// with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheBM25ReadComparisonSeesAStaleLabelOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theBM25ReadComparisonSeesAStaleLabel(t, oneList)
+}
+
+func theBM25ReadComparisonSeesAStaleLabel(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	database := newLabelWorld(t)
 	ctx := context.Background()
 	var stale string
@@ -126,11 +163,12 @@ func TestTheBM25ReadComparisonSeesAStaleLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Project: "SCOPE", Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	holds := func(answer core.SearchBM25ReadForTest) bool {
 		return slices.ContainsFunc(bm25ReadRows(answer), func(row string) bool { return strings.HasSuffix(row, " issue "+stale) })
 	}
 	for path := range core.SearchBM25PathsForTest {
+		parameters := authorOnItsPath(parameters, path, "alice")
 		read := testserver.Bm25ReadOn(parameters, path)
 		if got, want := bm25ReadAnswerOf(t, ctx, database, read, path, parameters), bm25ReadAnswerOf(t, ctx, database, withoutLabel(t, read, parameters), path, parameters); holds(got) || !holds(want) {
 			t.Errorf("on path %d, with %s relabelled OTHER, the read with the label holds it: %t, and without it: %t; want false and true", path, stale, holds(got), holds(want))

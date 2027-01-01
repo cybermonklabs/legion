@@ -16,7 +16,9 @@ const searchBuiltinWords = `builtin_words as materialized (
   select array_agg(('''' || replace(replace(word, '\', '\\'), '''', '''''') || '''')::tsquery) as each
     from unnest(tsvector_to_array(to_tsvector('english', $1))) word)`
 
-const searchBuiltinNameFits = `pg_column_size(w.search) + pg_column_size(w.name) - 3 * (length(w.search) + length(w.name)) < %d`
+func searchNameFits(search, name string) string {
+	return fmt.Sprintf(`pg_column_size(%[1]s) + pg_column_size(%[2]s) - 3 * (length(%[1]s) + length(%[2]s)) < %[3]d`, search, name, searchVectorByteLimit)
+}
 
 func searchBuiltinScore(vector string) string {
 	return `-(select count(*) from unnest((select each from builtin_words)) word where ` + vector + ` @@ word)::float8 as first,
@@ -28,22 +30,39 @@ const (
 	searchBuiltinReadOrder = searchBM25ReadOrder
 )
 
-func searchBuiltinMatched(projects searchProjectScope, kinds SearchKinds, p searchBM25Params, titled string) string {
-	return fmt.Sprintf(`matched as materialized (
-  select s.kind, s.id, s.written_at, scored.first, scored.second, scored.titled
+func searchBuiltinMatched(projects searchProjectScope, kinds SearchKinds, p searchBM25Params, everyWord string, named []string) string {
+	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
+	titled := "false"
+	if everyWord != "" {
+		titled = `numnode(` + everyWord + `) > 0 and v.name @@ ` + everyWord
+	}
+	arm := func(body, matches string) string {
+		return fmt.Sprintf(`select s.kind, s.id, s.written_at, scored.first, scored.second, scored.titled, %[1]s as body
     from search_items s
    cross join lateral (
-     select %[1]s,
-            %[2]s as titled
-       from (select w.name, case when s.kind = 'document' and %[3]s
+     select %[2]s,
+            %[3]s as titled
+       from (select w.name, case when s.kind = 'document' and %[4]s
                                  then setweight(w.name, 'A') || w.search else w.search end as search
                from (select setweight(s.search, 'D', '{}'::text[]) as search, to_tsvector('english', s.name) as name offset 0) w
              offset 0) v
      offset 0) scored
-   where %[4]s and numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ %[5]s%[6]s
-     and not %[7]s)`,
-		searchBuiltinScore("v.search"), titled, fmt.Sprintf(searchBuiltinNameFits, searchVectorByteLimit), searchBM25Label(projects), searchBM25AnyWord("$1"),
-		searchBM25Filters(projects, kinds, p), searchBM25StatusItem(p))
+   where %[5]s and %[6]s%[7]s
+     and not %[8]s`,
+			body, searchBuiltinScore("v.search"), titled, searchNameFits("w.search", "w.name"), searchBM25Label(projects), matches,
+			searchBM25Filters(projects, kinds, p), searchBM25StatusItem(p))
+	}
+	matched := arm("true", anyWord)
+	if everyWord != "" && len(named) > 0 {
+		quoted := make([]string, len(named))
+		for i, kind := range named {
+			quoted[i] = store.QuoteLiteral(kind)
+		}
+		matched += "\n  union all\n  " + arm("false", `s.kind in (`+strings.Join(quoted, ", ")+`) and s.name <> ''
+     and numnode(`+everyWord+`) > 0
+     and case when to_tsvector('english', s.name) @@ `+everyWord+` then not (`+anyWord+`) else false end`)
+	}
+	return "matched as materialized (\n  " + matched + ")"
 }
 
 func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Params) string {
@@ -53,28 +72,30 @@ func searchBuiltinProjectedComments(projects searchProjectScope, p searchBM25Par
   where projected.search @@ %[4]s%[5]s
   %[6]s
   limit %[7]d)`, store.QuoteLiteral(searchListKeyword), searchBuiltinScore("projected.search"),
-		searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`),
+		searchBM25ProjectedComments(projects, p, `numnode(plainto_tsquery('english', $1)) > 0`, searchBM25FiltersOn(projects, 0, p, "")),
 		searchBM25AnyWord("$1"), searchBM25ProjectedCondition(p), searchBuiltinOrder, contracts.SearchKindDepth)
 }
 
 func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet) (read string, names bool) {
 	p := searchBM25ReadParams(window)
 	var lists []string
-	listed := func(list, kind, titled string) {
+	listed := func(list, kind, which string) {
 		lists = append(lists, fmt.Sprintf(`(select %[1]s as list, kind, id, written_at, first, second
-   from matched where kind = %[2]s%[3]s
-  %[4]s limit %[5]d)`, store.QuoteLiteral(list), store.QuoteLiteral(kind), titled, searchBuiltinOrder, contracts.SearchKindDepth))
+   from matched where kind = %[2]s and %[3]s
+  %[4]s limit %[5]d)`, store.QuoteLiteral(list), store.QuoteLiteral(kind), which, searchBuiltinOrder, contracts.SearchKindDepth))
 	}
+	var named []string
 	for index, kind := range SearchIndexedKinds {
 		if kinds&(1<<index) != 0 {
 			continue
 		}
-		listed(searchListKeyword, kind, "")
+		listed(searchListKeyword, kind, "body")
 		if searchBM25Named(kind) {
-			names = true
-			listed(searchListTitle, kind, " and titled")
+			named = append(named, kind)
+			listed(searchListTitle, kind, "titled")
 		}
 	}
+	names = len(named) > 0
 	if len(lists) == 0 {
 		return "", false
 	}
@@ -85,13 +106,12 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 		lists = append(lists, searchBM25NewestSQL(kinds, searchBM25Label(projects), searchBM25Filters(projects, kinds, p),
 			searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(searchParam(p.viewer)))))
 	}
-	titled := "false"
+	everyWord := ""
 	if names {
-		everyWord := `plainto_tsquery('english', ` + searchBM25NameQuery(p) + `)`
-		titled = `numnode(` + everyWord + `) > 0 and v.name @@ ` + everyWord
+		everyWord = `plainto_tsquery('english', ` + searchBM25NameQuery(p) + `)`
 	}
 	return `with ` + searchBuiltinWords + `,
-     ` + searchBuiltinMatched(projects, kinds, p, titled) + `
+     ` + searchBuiltinMatched(projects, kinds, p, everyWord, named) + `
 select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  ` + searchBuiltinReadOrder, names

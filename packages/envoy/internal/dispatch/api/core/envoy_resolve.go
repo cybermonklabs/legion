@@ -29,6 +29,34 @@ func ResolveThenLock[R, T any](
 	return zero, stale
 }
 
+func WithClaimHolders[T any](
+	ctx context.Context,
+	s *Server,
+	write func(context.Context, map[string]PlanHolder) (T, error),
+	contended error,
+) (T, error) {
+	holders := make(map[string]PlanHolder)
+	for attempt := range 3 {
+		result, err := write(ctx, holders)
+		var pending PlanClaimsUnjudged
+		if !errors.As(err, &pending) {
+			return result, err
+		}
+		if attempt == 2 {
+			break
+		}
+		for _, claim := range pending.Claims {
+			live, err := s.FetchHolderLiveness(ctx, s.Database(), claim.holder, claim.viewer)
+			holders[claim.issue] = PlanHolder{judged: Judgement{Holder: &claim.holder, Live: live}, err: err}
+			if err != nil {
+				break
+			}
+		}
+	}
+	var zero T
+	return zero, contended
+}
+
 func HasCapability(capabilities []string, value string) bool {
 	for _, capability := range capabilities {
 		if capability == value {

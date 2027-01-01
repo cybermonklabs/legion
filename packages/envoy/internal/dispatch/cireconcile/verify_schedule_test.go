@@ -429,7 +429,9 @@ func (w simWriter) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest,
 		close(w.preparation.reads)
 	}
 	if w.preparation != nil && w.preparation.requests {
-		_, _ = testwait.Within(w.preparation.places, 250*time.Millisecond)
+		if _, err := testwait.ReceiveInHelper("simWriter.ReadRequests", "the placement refresh to start beside the read listing", w.preparation.places); err != nil {
+			return nil, err
+		}
 	}
 	reads, err := w.Writer.ReadRequests(context.WithValue(ctx, simReadListing{}, true))
 	now := w.answers.clock.Now()
@@ -578,6 +580,7 @@ type verifySim struct {
 	readListingFailure error
 	storage            *simStorage
 	placementFailure   error
+	recordFirst        bool
 }
 
 type slowReadWatches struct {
@@ -666,7 +669,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	writerClock := clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now))
 	options := []cirecord.WriterOption{cirecord.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
-	options = append(options, cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+	options = append(options, bucketWrappedBy(h.t, func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 		if s.storage != nil {
 			legacy := simStorageLegacy{KeyValue: kv.Legacy(), kv: kv, storage: s.storage}
 			watch := simStorageWatch{KeyValue: kv.WatchHandle(), storage: s.storage}
@@ -764,7 +767,8 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
 		r.VerifyLeases, r.Limits = leases, nil
 		r.passClock, r.now, r.VerifyPace = sim, sim.Now, VerifyRequestPace
-		r.hooks = &passHooks{answersWait: sim.answersWait, takenUp: sim.takenUp}
+		setBeforeAnswerWait(t, r, sim.answersWait)
+		setAfterTakenUp(t, r, sim.takenUp)
 		s.processes = append(s.processes, r)
 	}
 	return s
@@ -813,6 +817,9 @@ func (s *verifySim) askAt(at time.Time, kind simKind, pulls ...fakePull) []simRe
 	asked := make([]simRequest, len(pulls))
 	for i, pull := range pulls {
 		head := ciHeadOf(pull)
+		if s.recordFirst {
+			s.h.putRecordAt(gitHubOwner, gitHubName, pull, cirecord.State{})
+		}
 		s.answers.mu.Lock()
 		s.answers.asked[head] = at
 		s.answers.mu.Unlock()
@@ -1324,6 +1331,11 @@ func (s *verifySim) overThirtyMinutes(between func()) {
 		}
 	}
 	s.longestWaits()
+	for _, request := range s.tested {
+		if request.kind == openKind {
+			s.verifiedRecord(request)
+		}
+	}
 }
 
 func (s *verifySim) owed() int {
@@ -1342,6 +1354,7 @@ func (s *verifySim) owed() int {
 func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiting(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordFirst = true
 	s.heldThroughout(10000, 10, "open", openHeldKind)
 	s.heldThroughout(11000, 10, "closed", closedHeldKind)
 	s.opened(12000, 100, "closed", closedKind)
@@ -1357,6 +1370,7 @@ func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesWithEveryKindWaiti
 func TestEveryRequestIsAnsweredWithinItsBoundOverThirtyMinutesBehindHeldOpenHeads(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordFirst = true
 	s.heldThroughout(10000, 40, "open", openHeldKind)
 	s.opened(13000, 450, "open", openKind)
 	s.arriving(20000, 63)
@@ -1531,6 +1545,7 @@ func (s *verifySim) noFailedAttemptHolds(faulty []simFaulty) {
 func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFifteen(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordFirst = true
 	until := s.start.Add(15 * time.Minute)
 	faulty := slices.Concat(
 		s.faulty(50000, 10, false, hangs, false),
@@ -1608,6 +1623,7 @@ func TestHealthyRequestsAreAnsweredWithinTheBoundWhileReadsHangUntilMinuteFiftee
 func TestEveryRequestIsAnsweredWithinTheBoundAfterAThreeMinuteQuickOutage(t *testing.T) {
 	t.Parallel()
 	s := newVerifySim(t, 2)
+	s.recordFirst = true
 	for process, r := range s.processes {
 		if _, _, err := r.GitHub.RepositoryTokenWithStatuses(s.h.ctx, gitHubOwner, gitHubName); err != nil {
 			t.Fatalf("mint the installation token process %d's answers share: %v", process, err)

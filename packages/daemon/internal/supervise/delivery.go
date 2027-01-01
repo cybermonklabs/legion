@@ -296,7 +296,8 @@ func MergingTask(task, issue string, comment bool) string {
 
 func mergingTask(task, issue string, comment, native bool) string {
 	names := "the pull request, the head and any review that a base merge of yours asked for"
-	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it. "
+	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it or the pull request holds changes that the earlier review did not cover. " +
+		"If you resolved a conflict by hand, give the architect the pull request and the head, and wait for a passing review of that resolution before you enqueue or submit the head. "
 	if comment {
 		names = "the pull request and the head"
 		freshReview = ""
@@ -322,9 +323,10 @@ func mergingTask(task, issue string, comment, native bool) string {
 		"For an open pull request, read its head, base rules, checks and queue. " +
 		"Apply the repository's and deployment's routing instructions before choosing a merge route. Follow their checks and refusals before any native GitHub operation. " +
 		"Tell the architect if the change cannot build or run without another change or if only a person can give a required review.\n\n" +
-		"If the base requires `merge-window`, read its newest run from the required App, or any App if none is named. " +
-		"If the read fails or the check has not passed, wait to merge. An advisory check adds no gate. " +
-		"`merge-window`, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
+		"If the base requires the merge window's check, `Legion merge order` or `merge-window`, read the latest `Legion merge order` run for the head from the required App, or any App if none is named. " +
+		"Only where that read succeeds and finds no `Legion merge order` run, read the latest `merge-window` run the same way. " +
+		"If the read fails or the check has not passed, wait to merge. Only a completed run whose conclusion is `success` has passed. A head with no run of either name has not passed, so it waits. An advisory check adds no gate. " +
+		"The window's check, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
 		"Diagnose genuine required CI failures even while a merge check holds the head. " +
 		queued +
 		"Leave queued entries in place. If an entry stays `UNMERGEABLE` on a merge group, tell the architect once with its pull request, head, base commit and state. " +
@@ -339,6 +341,7 @@ func mergingTask(task, issue string, comment, native bool) string {
 		"Record each removal you act on in a `dispatch comment` on the issue that names its `RemovedFromMergeQueueEvent` id, so a second notice of that removal enters nothing.\n\n" +
 		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
 		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
+		"Where the base also requires the window's check, a read of it that has not passed holds the head on this route too: keep the wait, and return nothing for it. " +
 		"End that wait to diagnose a genuine required CI failure or a staging failure the bot attributes to this head. " +
 		"Read the bot's issue comment or the failed CI job's log.\n\n" +
 		"If no repository or deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
@@ -359,7 +362,7 @@ func mergingTask(task, issue string, comment, native bool) string {
 		freshReview +
 		"If a required CI check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
 		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
-		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
+		"If a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) repeats after the one allowed retry, send both logs to the architect."
 }
 
 func MergerRulesApply(role claim.Role, at phase.Phase) bool {
@@ -379,6 +382,9 @@ func pendingID(p *Delivery) string {
 }
 
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
+	if request.TaskLaunch == nil && m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
+		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrTaskByCommand}
+	}
 	id := request.ID
 	if request.PhaseAssignment && len(m.workAdvance.IDs) != 0 {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
@@ -619,6 +625,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return nil
 	}
+	if m.waitsForProviderError(p.ID) {
+		return nil
+	}
 	if p.TaskLaunch != nil {
 		if _, awaiting := m.timers[TimerTurn]; awaiting {
 			return nil
@@ -648,9 +657,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if _, awaiting := m.timers[TimerTurn]; awaiting {
-		return nil
-	}
-	if m.waitsForProviderError(p.ID) {
 		return nil
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
@@ -786,7 +792,7 @@ const (
 )
 
 func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
-	if _, asks := updateRoundOf(p.ID); asks {
+	if p.UpdateAsk() {
 		return dropUpdateAsk, nil
 	}
 	if p.Relaunch() && !m.claim.EndedWork.Tells() {
@@ -993,7 +999,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	defer m.unlock()
 	p := m.claim.Pending
 	if askerMoved(m.claim, asker) || p == nil || p.ID != id || p.TaskLaunch == nil || *p.TaskLaunch != launch ||
-		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || askerGone() ||
+		!p.ConfirmedAt.IsZero() || m.send != nil || m.awaitsResult() || m.waitsForProviderError(id) || askerGone() ||
 		(m.claim.State != StateReady && m.claim.State != StateIdle) {
 		return AskedTask{}
 	}
@@ -1001,7 +1007,7 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
+func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
@@ -1018,6 +1024,9 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	}
 	if sent {
 		return ErrDeliveryPending
+	}
+	if byCommand {
+		return m.retirePending(ctx)
 	}
 	launch := *request.TaskLaunch
 	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
@@ -1053,6 +1062,28 @@ func (m *Machine) dropTaskDelivery(ctx context.Context, launch claim.TaskLaunch,
 		settled && m.resultPending() {
 		return nil
 	}
+	return m.dropHeldTask(ctx)
+}
+
+// DropImportedTaskDelivery drops the pending delivery id where it names no task launch. The import of an
+// issue's tasks names a delivery's launch in the store alone, so a claim loaded before the import holds the
+// delivery without it, and DropTaskDelivery finds none. An agent that was sent the delivery keeps it until its
+// turn ends, so it is not told the same task a second time. The end of that turn then reports the claim idle,
+// since a retired delivery that names no launch otherwise tells the daemon nothing.
+func (m *Machine) DropImportedTaskDelivery(ctx context.Context, id string) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if p := m.claim.Pending; p == nil || p.ID != id || p.TaskLaunch != nil {
+		return nil
+	}
+	if m.claim.State == StateWorking || m.resultPending() {
+		m.passedTask = id
+		return nil
+	}
+	return m.dropHeldTask(ctx)
+}
+
+func (m *Machine) dropHeldTask(ctx context.Context) error {
 	m.forgetSend()
 	m.forgetOutstanding()
 	m.asked = askedTask{}
@@ -1304,7 +1335,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 }
 
 func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
-	m.rowState = state
+	m.rowWritten(state)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}
@@ -1591,6 +1622,32 @@ func (m *Machine) confirmInDoubt(ctx context.Context, news []byte, event string)
 }
 
 func (m *Machine) settle(ctx context.Context) error {
+	if p := m.claim.Pending; m.endUnreported && p != nil && (p.TaskLaunch != nil || p.Relaunch() || p.ID == m.passedTask) {
+		m.endWakes = true
+	}
+	if err := m.retireEndedDelivery(ctx); err != nil {
+		return err
+	}
+	m.reportEnd()
+	return nil
+}
+
+func (m *Machine) reportEnd() {
+	if !m.endUnreported || m.claim.State != StateIdle || m.resultPending() || m.owedWrite != nil && m.owedWrite.retire != "" {
+		return
+	}
+	wakes := m.endWakes || m.agentRun()
+	if m.claim.Pending != nil && m.claim.Pending.TaskLaunch == nil && !m.agentRun() {
+		return
+	}
+	m.endUnreported, m.endWakes = false, false
+	if wakes {
+		m.publish()
+		m.report(m.current(), StateIdle)
+	}
+}
+
+func (m *Machine) retireEndedDelivery(ctx context.Context) error {
 	p := m.claim.Pending
 	if p == nil {
 		return nil
@@ -1610,7 +1667,7 @@ func (m *Machine) settle(ctx context.Context) error {
 	ended := m.endRetires != "" && p.ID == m.endRetires
 	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
-			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
+			(m.claim.State != StateQueued && !IsGone(m.claim.State)) {
 			return nil
 		}
 		holds, err := m.lookHolds(ctx, *p)
@@ -1622,16 +1679,12 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
+		!IsGone(m.claim.State) && !m.claim.answeredOpenRound()
 	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended); err != nil {
 		return err
 	}
 	if ended {
 		m.endRetires = ""
-	}
-	if p.Relaunch() && m.claim.State == StateIdle {
-		m.publish()
-		m.report(m.current(), StateIdle)
 	}
 	return nil
 }

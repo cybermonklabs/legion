@@ -100,10 +100,8 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // access again, and leaves the snapshot open for the reads that depend on what it found. An item
 // the reader may no longer read keeps what the page had and gets nothing newer.
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
-	if display && s.BeforeSearchAskStates != nil {
-		if err := s.BeforeSearchAskStates(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.Hooks.beforeSearchAskStates(ctx, display); err != nil {
+		return nil, err
 	}
 	items := pageItemsOf(results)
 	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
@@ -117,17 +115,17 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 	batch := &pgx.Batch{}
 	err = snapshot.queueBound(batch)
 	if err == nil {
-		credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 		if posts {
+			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
+			if display {
+				batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
+			}
 		}
 		if asked {
 			asks.QueueEndings(batch, items.asks, parameters.Who, viewer, func(found asks.Ended) {
 				items.attachAskState(found, trees)
 			})
-		}
-		if posts && display {
-			batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
 		}
 		err = snapshot.tx.SendBatch(ctx, batch).Close()
 	}

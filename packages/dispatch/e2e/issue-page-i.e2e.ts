@@ -35,6 +35,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   createProjectDocument,
@@ -55,16 +56,27 @@ import {
   resolveComment,
   retractCheckResult,
 } from "./api";
-import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import { PRESS_SQUARE } from "./design-audits";
+import {
+  barAction,
+  composer,
+  countDocumentSockets,
+  cursorLabel,
+  holdFirstRequest,
+  selectEditorText,
+} from "./editor";
 import {
   expectStillOnBody,
   nextFrames,
   openAt,
+  paintedBox,
   scrollOffsets,
   settledPageHeight,
   settledScrollTop,
 } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
+import { afterPress, holdEnter } from "./held-press";
+import { asSession } from "./inbox-threads";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -78,6 +90,7 @@ import {
 } from "./issue-layout-seed";
 import { asPlanner, HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
 import {
+  CITATION_BLOCK_ID,
   decisionClosingWords,
   OPEN_QUESTION_BLOCK_ID,
   planTaskBlockId,
@@ -107,6 +120,7 @@ import {
   expectViewDrawn,
   focusRow,
   focusThePage,
+  longWords,
   nodeRow,
   nodeRows,
   PHONE,
@@ -159,6 +173,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { actionsControl, actionsMenu } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
@@ -186,12 +201,16 @@ interface OpenedTree {
   readonly seeded: WholeIssueSeed;
 }
 
-async function openTree(browser: Browser): Promise<OpenedTree> {
+async function openTree(
+  browser: Browser,
+  beforeLoad?: (page: Page) => Promise<unknown>
+): Promise<OpenedTree> {
   const seeded = await seedWholeIssue();
   const context = await asUser(browser, "alice");
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width: 1280 });
+  await beforeLoad?.(page);
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
   await expectOpeningLanded(page);
   await focusThePage(page);
@@ -214,11 +233,25 @@ async function focusedRow(page: Page): Promise<string | null> {
   return (await focusedNodeId(page)) ?? (await treeActiveDescendant(page));
 }
 
+const holdNamesUntil = (names: Promise<void>) => (page: Page) =>
+  page.route("**/api/v1/reference-targets?**", async (route) => {
+    await names;
+    await route.continue();
+  });
+
+async function stepWithJTo(page: Page, id: string): Promise<void> {
+  await page.keyboard.press("Tab");
+  const above = (await visibleIds(page)).indexOf(id);
+  expect(above, `the tree draws no row ${id} under its first`).toBeGreaterThan(0);
+  for (let step = 0; step < above; step += 1) await page.keyboard.press("j");
+  expect(await focusedRow(page), `${above} moves with j did not reach ${id}`).toBe(id);
+  await expectFocusedRowClear(page, `${above} moves with j`);
+}
+
 async function expectFocusedRowClear(page: Page, after: string): Promise<void> {
   const id = await focusedRow(page);
   expect(id, `${after} left the focus on no row`).not.toBeNull();
-  const row = (await drawnRows(page)).find((candidate) => candidate.id === id);
-  const box = row?.box ?? null;
+  const box = await paintedBox(nodeRow(page, id ?? "").first());
   expect(box, `${after} left the focus on a row with no box`).not.toBeNull();
   const header = (await identityBlockBottom(page)) ?? 0;
   expect(
@@ -255,7 +288,8 @@ function zoomMisplaced(page: Page): Promise<string[]> {
       const wrong: string[] = [];
       const line = element.parentElement
         ?.querySelector("[data-crumb]")
-        ?.parentElement?.getBoundingClientRect();
+        ?.closest("p")
+        ?.getBoundingClientRect();
       if (line === undefined) wrong.push("no crumb line is drawn");
       else if (line.top < top - 1) {
         wrong.push(
@@ -791,7 +825,7 @@ test("with no filter the page is the conversation, each node edited once, folded
 const ONE_LINE_WIDTHS = [320, 390, 760, 761, 768] as const;
 
 function branchMoreIndent(width: number): { readonly inset: number; readonly step: number } {
-  return width <= 760 ? { inset: 22, step: 17 } : { inset: 26, step: 23 };
+  return width <= 760 ? { inset: 40, step: 16 } : { inset: 44, step: 24 };
 }
 
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
@@ -1149,6 +1183,125 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
       level: String(Number(opened[parent]?.level) + 1),
       more: null,
     });
+  });
+});
+
+async function seedBranchUnder(length: "long" | "short"): Promise<{ away: string; key: string }> {
+  await createProject({ key: "BRANCH", name: "Deep branches" });
+  const { key } = await createIssue({ project: "BRANCH", title: "Replies to replies" });
+  let above: string | undefined;
+  for (let level = 1; level <= 4; level += 1) {
+    const agents = level % 2 === 1;
+    const made = await createComment(
+      key,
+      {
+        body: agents && length === "long" ? longWords(`level${level}word`, 400) : `Level ${level}.`,
+        ...(above === undefined ? {} : { reply_to: above }),
+      },
+      agents ? asSession() : {}
+    );
+    above = made.id;
+  }
+  return { away: (await createComment(key, { body: "Another thread." })).id, key };
+}
+
+for (const length of ["short", "long"] as const) {
+  // SLOW(>=2s): a thread of four levels seeded, then a load for each way to press its line at two sizes.
+  test(`the line that counts a deeper branch under a ${length} row gives its focus to the first row it opens, which is in the window`, async ({
+    browser,
+  }) => {
+    await phase(
+      browser,
+      () => seedBranchUnder(length),
+      async (page, { away, key }) => {
+        const more = branchMoreRows(page);
+        const button = more.getByRole("button");
+        for (const size of [
+          { height: 844, width: 390 },
+          { height: 720, width: 1280 },
+        ]) {
+          await page.setViewportSize(size);
+          for (const by of ["f and Enter", "pointer"] as const) {
+            const at = `${by} at ${size.width} px`;
+            await gotoIssue(page, `/issues/${key}/conversation`);
+            await expectOpeningLanded(page);
+            const folds = nodeRows(page).getByRole("button", {
+              exact: true,
+              name: CONTROL_LABELS.unfold,
+            });
+            while ((await folds.count()) > 0) await folds.first().click();
+            await expect(button).toHaveCount(1);
+            await focusRow(page, away);
+            const above = await more.evaluate((line) =>
+              line.previousElementSibling?.getAttribute("data-node-id")
+            );
+            const opened = page.locator(`[data-node-id="${above}"] + [data-node-row]`);
+            if (by === "pointer") await button.click();
+            else {
+              await more.focus();
+              await page.keyboard.press("f");
+              await expect(button, `${at}: f reaches the line's button`).toBeFocused();
+              await page.keyboard.press("Enter");
+            }
+            await expect(button, `${at}: the line goes as its branch opens`).toHaveCount(0);
+            await afterPress(page);
+            await expect(opened, `${at}: the first new row has the focus itself`).toBeFocused();
+            await expect(opened, `${at}: the first new row is in the window`).toBeInViewport({
+              ratio: 1,
+            });
+          }
+        }
+      }
+    );
+  });
+}
+
+async function seedServedStatement() {
+  await createProject({ key: "SERVED", name: "Served statements" });
+  const { key } = await createIssue({
+    project: "SERVED",
+    spec: ":::requirement{#r1}\nThe rows are read.\n:::\n",
+    title: "A statement a task serves",
+  });
+  const { artifact } = await createIssueArtifact(key, {
+    content: `:::plan_task{#t1 serves="${specBlockRef(key, "r1")}"}\nRead the rows.\n:::\n`,
+    name: "plan.md",
+  });
+  return {
+    key,
+    plan: artifact.id,
+    statement: blockNodeId(await primarySlug(key), "r1"),
+    task: blockNodeId((await getArtifact(artifact.id)).slug, "t1"),
+  };
+}
+
+// SLOW(>=2s): a spec and a plan seeded, then one load of Conversation and an editor opened in a row.
+test("Enter held on the line that counts a deeper branch opens the branch and does not edit its first row", async ({
+  browser,
+}) => {
+  await phase(browser, seedServedStatement, async (page, { key, plan, statement, task }) => {
+    await page.setViewportSize({ height: 844, width: 390 });
+    await gotoIssue(page, `/issues/${key}/conversation`);
+    await expectOpeningLanded(page);
+    await nodeRow(page, statement)
+      .first()
+      .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
+      .click();
+    const before = await storedMarkdown(plan);
+    await branchMoreRows(page).focus();
+    await page.keyboard.press("f");
+    const button = branchMoreRows(page).getByRole("button");
+    await expect(button, "f reaches the line's button").toBeFocused();
+    await holdEnter(page, button);
+    await expect(
+      nodeRow(page, task).first(),
+      "the task's row has the focus itself, with no caret in its text"
+    ).toBeFocused();
+    expect(await storedMarkdown(plan), "the held key wrote in the plan").toBe(before);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => caretInNode(page), { message: "a new Enter did not put the caret in the task" })
+      .toBe(true);
   });
 });
 
@@ -1556,6 +1709,66 @@ test("a row that edits a statement is no taller than the window, and the page ar
       )
       .toBeLessThanOrEqual(DESKTOP.height);
   });
+});
+
+// SLOW(>=2s): a spec written, one load of the issue, and its row's editor opened.
+test("the keys of priority and pin stay with a focused checkbox of a question about the spec", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ["## Requirements", "", ":::requirement{#r-fox}", "The quick brown fox.", ":::", ""].join(
+      "\n"
+    ),
+    title: "A question about the spec",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const statement = blockNodeId(await primarySlug(issue.key), "r-fox");
+    await enterNode(page, issue.key, statement, "the statement", { enter: true });
+    await selectEditorText(page, "brown");
+    await barAction(page, "Ask");
+    const multiple = composer(page).getByRole("checkbox", { name: "Allow multiple" });
+    await multiple.focus();
+    await expect(multiple).toBeFocused();
+
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() === "PATCH" && pathname === `/api/v1/issues/${issue.key}`) {
+        writes.push("priority");
+      }
+      if (
+        request.method() === "PUT" &&
+        pathname === `/api/v1/me/issues/${issue.key}/state` &&
+        request.postDataJSON().pinned !== undefined
+      ) {
+        writes.push("pin");
+      }
+    });
+    await page.keyboard.press("1");
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
+    expect(writes, "a key pressed on the checkbox wrote to the issue").toEqual([]);
+
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press("1");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => writes).toEqual(["priority", "pin"]);
+    await actionsControl(page).click();
+    await expect(actionsMenu(page).locator('[data-issue-action="pin"]')).toHaveText(
+      CONTROL_LABELS.unpin_issue
+    );
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
@@ -2732,13 +2945,12 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(0);
     const drawn = await crumbs.evaluateAll((all) => {
       const [first] = all;
-      const line = first?.parentElement?.getBoundingClientRect();
-      const style = first === undefined ? null : getComputedStyle(first);
+      const line = first?.closest("p");
       const crumbBox = first?.getBoundingClientRect();
       return {
         heights: all.map((crumb) => crumb.getBoundingClientRect().height),
-        line: line?.height ?? Number.NaN,
-        oneLine: [...(first?.parentElement?.children ?? [])].every((element) => {
+        line: line?.getBoundingClientRect().height ?? Number.NaN,
+        oneLine: [...(line?.children ?? [])].every((element) => {
           const box = element.getBoundingClientRect();
           return (
             crumbBox !== undefined &&
@@ -2746,23 +2958,13 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
             box.bottom <= crumbBox.bottom + 1
           );
         }),
-        oneLineTall:
-          style === null
-            ? Number.NaN
-            : Number.parseFloat(style.lineHeight) +
-              Number.parseFloat(style.paddingTop) +
-              Number.parseFloat(style.paddingBottom),
       };
     });
     for (const [index, height] of drawn.heights.entries()) {
       expect(
         height,
-        `crumb ${index + 1} is a 44 px control box, not a word in a line of text`
-      ).toBeLessThan(44);
-      expect(
-        height,
-        `crumb ${index + 1} is shorter than WCAG 2.2's 24 px target`
-      ).toBeGreaterThanOrEqual(24);
+        `crumb ${index + 1} is shorter than a finger's ${PRESS_SQUARE} px target`
+      ).toBeGreaterThanOrEqual(PRESS_SQUARE);
     }
     expect(
       drawn.oneLine,
@@ -2770,8 +2972,8 @@ test("a crumb draws its node's first line, cut at a word @phone @phone-only", as
     ).toBe(true);
     expect(
       drawn.line,
-      `the crumb line is taller than one line of a crumb's words and its padding, ${drawn.oneLineTall} px`
-    ).toBeLessThanOrEqual(drawn.oneLineTall + 1);
+      "the crumb line is taller than the press square of one line of crumbs"
+    ).toBeLessThanOrEqual(PRESS_SQUARE + 1);
     await assertPageFits(page);
 
     await page.setViewportSize({ height: 664, width: 390 });
@@ -3319,6 +3521,92 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
     await expectZoomPlaced(page, traffic, ". on a row taller than the window at 390x664");
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a read that lands after j and grows the rows above leaves the focused row on screen", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  let opened: OpenedTree | undefined;
+  try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
+    const cites = blockNodeId((await getArtifact(seeded.specArtifactId)).slug, CITATION_BLOCK_ID);
+    await stepWithJTo(page, cites);
+
+    const floor = await page.evaluate(
+      (property) =>
+        window.scrollY +
+        window.innerHeight -
+        (Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property)) ||
+          0),
+      FOOT_HEIGHT_PROPERTY
+    );
+    names.resolve();
+    await expect
+      .poll(
+        () =>
+          nodeRow(page, cites)
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().bottom + window.scrollY),
+        { message: "the read grew the rows above too little to push the focused row off screen" }
+      )
+      .toBeGreaterThan(floor);
+    await expectFocusedRowClear(page, "the read");
+    expect(await focusedRow(page), "the read moved the focus").toBe(cites);
+  } finally {
+    names.resolve();
+    await opened?.context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a script's scroll that takes the row j moved to off screen stands when a late read grows the rows", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  let opened: OpenedTree | undefined;
+  try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
+    const moved = blockNodeId(
+      (await getArtifact(seeded.specArtifactId)).slug,
+      requirementBlockId(1)
+    );
+    await stepWithJTo(page, moved);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await nextFrames(page);
+    expect(await onScreen(nodeRow(page, moved).first()), "the script left the row on screen").toBe(
+      false
+    );
+    const header = (await identityBlockBottom(page)) ?? 0;
+    const height = await settledPageHeight(page);
+    const topRow = await nodeRows(page).evaluateAll((rows, under) => {
+      const row = rows.find((one) => one.getBoundingClientRect().top >= under);
+      return { id: row?.getAttribute("data-node-id") ?? "", top: row?.getBoundingClientRect().top };
+    }, header);
+
+    names.resolve();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight), {
+        message: "the read grew no row",
+      })
+      .toBeGreaterThan(height);
+    await nextFrames(page);
+    const now = await paintedBox(nodeRow(page, topRow.id).first());
+    expect(
+      Math.abs((now?.y ?? Number.NaN) - (topRow.top ?? Number.NaN)),
+      "the read moved the rows the script had scrolled to"
+    ).toBeLessThanOrEqual(1);
+    expect(await focusedRow(page), "the read moved the focus").toBe(moved);
+  } finally {
+    names.resolve();
+    await opened?.context.close();
   }
 });
 
@@ -4587,7 +4875,7 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 });
 
 // SLOW(>=2s): the whole issue seeded and loaded, then the row's editor opened twice, each waited
-test("Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
+test("Control+M and Tab from a row's editor passes over the controls of an ask another block draws, Shift+Tab goes to the row, and each ends the editing", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4634,6 +4922,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     };
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Tab");
     const afterTab = await focusAt();
     expect(
@@ -4649,6 +4938,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
     expect(await caretInNode(page), "a caret stayed in a row after Tab").toBe(false);
 
     await enter();
+    await page.keyboard.press("Control+m");
     await page.keyboard.press("Shift+Tab");
     await expect(row, "Shift+Tab from the row's editor did not go to the row").toBeFocused();
     await expect(editable, "Shift+Tab from the row's editor did not end the editing").toHaveCount(
@@ -4665,7 +4955,7 @@ test("Tab from a row's editor passes over the controls of an ask another block d
 });
 
 // SLOW(>=2s): the whole issue seeded with two more anchored comments and loaded, then the row's
-test("Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
+test("Control+M and Tab from a row's editor stops at the references button of the node's own block, and at no other block's", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -4706,6 +4996,7 @@ test("Tab from a row's editor stops at the references button of the node's own b
           message: "the row's editor draws no references button for each statement commented on",
         })
         .toBeGreaterThanOrEqual(3);
+      await page.keyboard.press("Control+m");
       await page.keyboard.press("Tab");
       const reached = await page.evaluate((block) => {
         const active = document.activeElement;

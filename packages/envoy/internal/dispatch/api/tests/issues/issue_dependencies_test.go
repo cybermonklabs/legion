@@ -28,7 +28,7 @@ import (
 func TestIssueBlockedByRoundTrip(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
@@ -129,7 +129,7 @@ func TestIssueBlockedByRefusesDependencyCycles(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	for _, project := range []string{"CORE", "SIDE"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
@@ -191,7 +191,7 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 	for _, scenario := range []string{"reciprocal blockers", "blocker and reparent", "old parent and reparent"} {
 		t.Run(scenario, func(t *testing.T) {
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 				"key": "CORE", "name": "Core",
 			}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create project: %d %s", response.Code, response.Body.String())
@@ -274,7 +274,7 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 func TestIssueBlockedByCountLimitOnCreateAndPatch(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", response.Code, response.Body.String())
@@ -329,7 +329,7 @@ func TestIssueBlockedByCountLimitOnCreateAndPatch(t *testing.T) {
 func TestIssueBlockedByIgnoresIndirectRowActivity(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "CORE", "name": "Core",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: %d %s", response.Code, response.Body.String())
@@ -928,7 +928,7 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := core.LockProjectIssueDependenciesForTest(context.Background(), gate, "CORE"); err != nil {
+	if err := core.LockIssueTreeForTest(context.Background(), gate, keys[1]); err != nil {
 		t.Fatal(err)
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)

@@ -1477,7 +1477,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           },
           "pass": 0
         }
@@ -1523,7 +1527,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           }
         }
       },
@@ -1531,7 +1539,7 @@
         "index": 5,
         "admittedAt": "2126-09-22T07:52:18Z",
         "state": "working",
-        "since": "2126-09-22T09:17:40Z"
+        "since": "2126-09-22T09:17:21Z"
       },
       "memoryGroup": "memory",
       "memoryDrawMode": "random",
@@ -1779,7 +1787,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 1,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -2184,7 +2192,7 @@
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -2292,14 +2300,14 @@
       {
         "id": 1,
         "consumer": "legion-go-LEGION-dispatch",
-        "subject": "notifications.dispatch.issue.LEGION-213.issue.updated",
+        "subject": "notifications.dispatch.issue.LEGION-209.issue.updated",
         "streamSeq": 6044801,
         "storedAt": "2126-09-22T06:30:00Z",
         "eventId": "dispatch-6044801",
         "deliveries": 21,
         "gaveUpAt": "2126-09-22T07:31:04Z",
         "reason": "bound",
-        "lastError": "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
+        "lastError": "apply the issue event: read LEGION-209 from Dispatch: context deadline exceeded"
       }
     ]
   }

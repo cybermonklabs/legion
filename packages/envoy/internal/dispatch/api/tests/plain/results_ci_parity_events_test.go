@@ -17,7 +17,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,11 +25,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bodybudget"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -39,18 +38,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/webhooktest"
 )
 
 const ciParityBase = "0cb51caa9c835e36e984a9a15346735c097a3951"
-
-const ciParityURLBase = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865"
-
-// This refresh adds only ci.url to the existing golden. Run
-// DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865
-// go test -count=1 -v -run '^TestRecordTheResultsCIParityURLs$' ./internal/dispatch/api/
-// from packages/envoy on that base with this recorder. Copy only the recorded
-// ci.url of each case and route; the other fields come from ciParityBase.
 
 const ciParityGoldenPath = "../../testdata/results_ci_parity.json"
 
@@ -76,61 +67,6 @@ var ciParityChecks = map[string][]string{"test / test": {"go / unit", "go / race
 const ciParityStartedAt = "2026-12-18T09:55:00Z"
 
 const ciParityCompletedAt = "2026-12-18T10:00:00Z"
-
-func TestRecordTheResultsCIParityURLs(t *testing.T) {
-	if os.Getenv("DISPATCH_RECORD_GOLDENS") != "1" {
-		t.Skip("record the legacy GitHub results fixture only on request")
-	}
-	if base := os.Getenv("DISPATCH_RECORD_BASE"); base != ciParityURLBase {
-		t.Fatalf("URL recording base = %q, want %s", base, ciParityURLBase)
-	}
-	// The legacy reader this records is the one at ciParityURLBase; main's reader takes each
-	// GitHub Actions suite's facts from the listener's CI record, which this scene does not build
-	// (#6932), so every case would read unread for read_failed there.
-	head, err := exec.CommandContext(t.Context(), "git", "rev-parse", "HEAD").Output()
-	if got := strings.TrimSpace(string(head)); err != nil || got != ciParityURLBase {
-		t.Fatalf("this checkout is at %q (git: %v), and the recorder records only at %s: copy it into a checkout of that commit and run it there, as the comment above it says", got, err, ciParityURLBase)
-	}
-	ctx := t.Context()
-	runsByHead := map[string][]map[string]any{}
-	for _, c := range ciParityCases() {
-		runsByHead[apitest.CiRecordSHA(c.number)] = c.runs
-	}
-	options := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
-		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: func(w http.ResponseWriter, r *http.Request) {
-			runs := runsByHead[r.PathValue("sha")]
-			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs), "check_runs": runs})
-		}})
-	options.StagedCI = true
-	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
-	testserver.IssueInRepository(t, handler, ciParityProject, "acme/widgets", "Today's CI answers")
-	apitest.StoreCIChecksMap(t, database, "acme/widgets", ciParityMapCommit, nil, ciParityApps, ciParityChecks)
-	var served bool
-	if err := database.Pool.QueryRow(ctx, "select exists (select from ci_lane_controls where serving)").Scan(&served); err != nil || served {
-		t.Fatalf("the recorder must use legacy GitHub results: serving=%t, err=%v", served, err)
-	}
-	bodiesByCase := map[string]map[string]string{}
-	for _, c := range ciParityCases() {
-		// Only a single deciding run has a URL. The old golden still covers
-		// mapped results, which the current legacy reader cannot derive.
-		if c.result == "" || len(c.runs) != 1 {
-			continue
-		}
-		key := apitest.IssueOfProject(t, handler, ciParityProject, c.name, ciParityVerification(c.ciCheck))
-		apitest.WriteHead(t, database, "acme/widgets", c.number, apitest.CiRecordSHA(c.number), "open", key)
-		bodies := ciParityBodies(t, handler, key)
-		for route, body := range bodies {
-			c.requireMeaning(t, route, body)
-		}
-		bodiesByCase[c.name] = bodies
-	}
-	raw, err := json.MarshalIndent(bodiesByCase, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Printf("BEGIN-RESULTS-CI-PARITY\n%s\nEND-RESULTS-CI-PARITY\n", raw)
-}
 
 type ciParityCase struct {
 	name    string
@@ -344,20 +280,18 @@ func ciParityReadGolden(t *testing.T, golden *ciParityGolden) {
 }
 
 // TestAResultDerivedFromTheRecordEqualsTodaysAnswer: for each case of ciParityCases, both results
-// routes answer c1 byte for byte as the base answered it (ciParityGoldenPath),
-// with single-job URLs refreshed from the legacy reader at ciParityURLBase.
-// The same runs reach Dispatch's CI record as GitHub deliveries (deliverCIRuns)
-// in place of GitHub's listing: a pass, a fail with its output, an
-// output past the 2,000 runes a result shows, neutral, skipped, cancelled, a run in progress, a name
-// the head holds no run of, timed_out, a conclusion GitHub's list does not name, a run of another
-// App that the CI checks map gives the name, and a result made of two mapped runs. Only the
-// Verification document's id and each basis's learned_at.at are masked (ciParityCheckOf); actor.id
-// is compared as answered, the App's slug. The golden's answer of each case must also mean what the
-// case says by hand (requireMeaning), so a golden that recorded another answer fails by name, and
-// its runs and CI checks map must be the ones this test writes, so the two tables cannot drift.
-// GitHub is asked for no CI. Mutants: actor.id the numeric App id (each derived result differs;
-// fails); the run's output left out of the record (the fail with its output differs; fails); the
-// output cut by the record to another bound (the output past the bound differs; fails).
+// routes answer c1 byte for byte as the base answered it (ciParityGoldenPath). The same runs reach
+// Dispatch's CI record as GitHub deliveries (deliverCIRuns) in place of GitHub's listing: a pass, a
+// fail with its output, an output past the 2,000 runes a result shows, neutral, skipped, cancelled, a
+// run in progress, a name the head holds no run of, timed_out, a conclusion GitHub's list does not
+// name, a run of another App that the CI checks map gives the name, and a result made of two mapped
+// runs. Only the Verification document's id and each basis's learned_at.at are masked
+// (ciParityCheckOf); actor.id is compared as answered, the App's slug. The golden's answer of each
+// case must also mean what the case says by hand (requireMeaning), so a golden that recorded another
+// answer fails by name, and its runs and CI checks map must be the ones this test writes, so the two
+// tables cannot drift. GitHub is asked for no CI. Mutants: actor.id the numeric App id (each derived
+// result differs; fails); the run's output left out of the record (the fail with its output differs;
+// fails); the output cut by the record to another bound (the output past the bound differs; fails).
 func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 	t.Parallel()
 	var golden ciParityGolden
@@ -423,7 +357,7 @@ var ciParitySeq atomic.Uint64
 
 type ciParityListener struct {
 	handler http.HandlerFunc
-	reader  *cistore.Reader
+	reader  *cirecord.Reader
 	mu      sync.Mutex
 	copies  []contracts.Envelope
 }
@@ -433,7 +367,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	_, uri := testnats.Start(t)
 	conn := testnats.Connect(t, uri)
 	testcleanup.Add(t, conn.Close)
-	ciStore, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	ciStore, err := cirecordtest.Open(t.Context(), envoybustest.Fixture(conn), logging.New("listener"), cirecordtest.WithReplicas(1), cirecordtest.WithTTL(time.Hour), cirecordtest.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the listener's CI store: %v", err)
 	}
@@ -445,14 +379,13 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cistore.OpenReader(conn, js)
+	reader, err := cirecord.OpenReader(conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the listener's CI record: %v", err)
 	}
 	listener := &ciParityListener{reader: reader}
-	listener.handler = webhook.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-		webhook.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }))
+	listener.handler = webhooktest.GitHubHandler(ciParitySecret, "@legion", "", listener, ciStore,
+		webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }))
 	return listener
 }
 
@@ -640,7 +573,7 @@ func TestOneCheckNameInTwoWorkflowsReadsAmbiguousNeverTheNewerPass(t *testing.T)
 					t.Fatalf("the listener's record holds suite %d of %q, want %s", suite.suite, facts.Path, suite.path)
 				}
 			}
-			if summary := cistore.SummaryOf(record); !slices.Contains(summary.Passed.Checks, "test") || slices.Contains(summary.FailedChecks(), "test") {
+			if summary := cirecord.SummaryOf(record); !slices.Contains(summary.Passed.Checks, "test") || slices.Contains(summary.FailedChecks(), "test") {
 				t.Fatalf("the listener's settlement of #%d passes %v and fails %v, want test passed", row.number, summary.Passed.Checks, summary.FailedChecks())
 			}
 		})

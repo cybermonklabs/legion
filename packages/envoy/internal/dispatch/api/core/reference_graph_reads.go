@@ -25,9 +25,9 @@ func (n *GraphNodeRead) Shape(reader *texttrees.Reader, footnotes graphFootnotes
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
-		RegisterGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, withoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
+		RegisterGraphText(reader, n.GraphNode, "", &n.Pin.TextTree, WithoutPrefix(pin.Text, prefixes.pin), footnotes.pin)
 	}
-	RegisterGraphText(reader, n.GraphNode, "", &n.TextTree, withoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
+	RegisterGraphText(reader, n.GraphNode, "", &n.TextTree, WithoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
 	if reader != nil {
 		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
 	}
@@ -42,12 +42,12 @@ func GraphTextMode(node model.GraphNode) pmdoc.DisplayMode {
 }
 
 func RegisterGraphText(reader *texttrees.Reader, node model.GraphNode, blockID string, field *displaymodel.DisplayTree, markdown string, source BlockTreeSource) {
-	source.piece = GraphTextPiece(node, blockID)
+	source.Piece = GraphTextPiece(node, blockID)
 	RegisterBlockTree(reader, GraphTextMode(node), field, markdown, source)
 }
 
 func GraphTextPiece(node model.GraphNode, blockID string) bool {
-	_, ofDocument := GraphDocumentBlock(node, blockID)
+	_, ofDocument := refs.GraphDocumentBlock(node, blockID)
 	return ofDocument || node.Kind == "block" && node.Parent != nil && refs.ItemBodyBlock(refs.ItemKind(node.Parent.Kind))
 }
 

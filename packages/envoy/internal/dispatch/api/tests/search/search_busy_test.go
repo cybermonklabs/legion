@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -123,10 +125,10 @@ const busySlotWait = 50 * time.Millisecond
 func holdEverySlot(t *testing.T, srv *api.ServerForTest) (release func()) {
 	t.Helper()
 	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
-	if err := slots.Acquire(t.Context(), core.MeaningSearchLimitForTest); err != nil {
+	if err := slots.Acquire(t.Context(), core.DefaultMeaningSlots); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
-	release = sync.OnceFunc(func() { slots.Release(core.MeaningSearchLimitForTest) })
+	release = sync.OnceFunc(func() { slots.Release(core.DefaultMeaningSlots) })
 	testcleanup.Add(t, release)
 	return release
 }
@@ -313,7 +315,7 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	apitest.CreateInteractionIssue(t, handler, "FREE", "Sextant calibration", "The sextant drifts by a degree.")
 	testserver.AwaitBackgroundWrites(t, srv)
 	slots := core.MeaningSlotsSharedOfForTest(api.ServerMeaningSearchSlotsForTest(srv))
-	if err := slots.Acquire(t.Context(), core.MeaningSearchLimitForTest); err != nil {
+	if err := slots.Acquire(t.Context(), core.DefaultMeaningSlots); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -337,8 +339,69 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
 			record.Steps, record.Shape, core.SearchShapeMeaningEveryForTest)
 	}
-	slots.Release(core.MeaningSearchLimitForTest - 1)
+	slots.Release(core.DefaultMeaningSlots - 1)
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
+}
+
+func TestTheConfiguredMeaningSlotsAreSharedAndOneIsLeftToSearches(t *testing.T) {
+	t.Parallel()
+	for _, slots := range []int{core.MinMeaningSlots, core.DefaultMeaningSlots + 2} {
+		t.Run(strconv.Itoa(slots), func(t *testing.T) {
+			t.Parallel()
+			e := newPassingSearchEmbedder()
+			hold := make(chan struct{})
+			e.gates = map[string]chan struct{}{"astrolabe": hold}
+			handler, _, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: e, MeaningSlots: slots, SlotWait: busySlotWait})
+			apitest.CreateInteractionIssue(t, handler, "CONF", "Sextant calibration", "The sextant drifts by a degree.")
+			testserver.AwaitBackgroundWrites(t, srv)
+			release := sync.OnceFunc(func() { close(hold) })
+			testcleanup.Add(t, release)
+			take := func(within time.Duration) (core.RelatedMeaningSlotForTest, error) {
+				ctx, cancel := context.WithTimeout(t.Context(), within)
+				defer cancel()
+				check := *core.NewRelatedMeaningSlotForTest(core.RelatedMeaningSlotFieldsForTest{Slots: api.ServerMeaningSearchSlotsForTest(srv)})
+				return check, core.RelatedMeaningSlotTakeForTest(&check, ctx)
+			}
+			for n := range slots - 1 {
+				if _, err := take(5 * time.Second); err != nil {
+					t.Fatalf("with %d slots, related check %d took none: %v", slots, n+1, err)
+				}
+			}
+			if _, err := take(busySlotWait); !errors.Is(err, core.ErrMeaningSlotWaitForTest) {
+				t.Fatalf("with %d slots, related check %d answered %v, want it to wait: the last slot is the searches'", slots, slots, err)
+			}
+			held := make(chan *httptest.ResponseRecorder, 1)
+			go func() { held <- apitest.SearchRequest(t, handler, "q=astrolabe") }()
+			requireEmbedded(t, e, "the search on the last slot", "astrolabe")
+			if answer := apitest.SearchResponse(t, handler, "q=sextant"); answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+				t.Errorf("with all %d slots held, a search answered degraded %q, want %q", slots, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+			}
+			requireNoEmbedding(t, e, "a search with every slot held", "sextant")
+			release()
+			if response := testwait.Receive(t, "the search on the last slot", held); response.Code != http.StatusOK {
+				t.Errorf("the search on the last slot answered %d %s, want 200", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+func TestTheSearchRouteDescribesTheConfiguredMeaningSlots(t *testing.T) {
+	t.Parallel()
+	described := func(slots int) string {
+		served := &api.ServerForTest{Server: &core.Server{}}
+		(*api.ServerDepsForTest(served)).MeaningSlots = slots
+		at := slices.IndexFunc(api.ServerRoutesForTest(served), func(route core.ApiRoute) bool {
+			return route.Method == http.MethodGet && route.Pattern == "/api/v1/search"
+		})
+		return api.ServerRoutesForTest(served)[at].Description
+	}
+	unset := described(0)
+	if described(core.DefaultMeaningSlots) != unset {
+		t.Errorf("GET /api/v1/search describes %d configured slots otherwise than the default", core.DefaultMeaningSlots)
+	}
+	if described(core.DefaultMeaningSlots+3) == unset {
+		t.Errorf("GET /api/v1/search describes %d configured slots as it describes the default %d", core.DefaultMeaningSlots+3, core.DefaultMeaningSlots)
+	}
 }
 
 // A search whose client goes away while it waits in line for a slot leaves the line holding
@@ -412,7 +475,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		if len(answered) > 0 {
 			return true
 		}
-		return !allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.MeaningSearchLimitForTest-1)
+		return !allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.DefaultMeaningSlots-1)
 	})
 	select {
 	case stage := <-answered:
@@ -560,15 +623,15 @@ func allPlacesFree(places *semaphore.Weighted, capacity int64) bool {
 func requireMeaningSlotsFree(t *testing.T, srv *api.ServerForTest, after string) {
 	t.Helper()
 	slots := api.ServerMeaningSearchSlotsForTest(srv)
-	if !allPlacesFree(core.MeaningSlotsSharedForTest(&slots), core.MeaningSearchLimitForTest) {
+	if !allPlacesFree(core.MeaningSlotsSharedForTest(&slots), core.DefaultMeaningSlots) {
 		t.Fatalf("a meaning slot was still held once %s", after)
 	}
-	if !allPlacesFree(core.MeaningSlotsRelatedWorkForTest(&slots), core.MeaningSearchLimitForTest-1) {
+	if !allPlacesFree(core.MeaningSlotsRelatedWorkForTest(&slots), core.DefaultMeaningSlots-1) {
 		t.Fatalf("a related place was still held once %s", after)
 	}
 }
 
-func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome core.CrossProjectOutcomeForTest, wantReason string) {
+func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome *asks.CrossProject, wantReason string) {
 	t.Helper()
 	source := apitest.SeedRelatedTitles(t, database, project, []string{"Ledger close checklist"})[0]
 	core.ServerRecordRelatedCheckForTest(srv.Server, t.Context(),
@@ -666,7 +729,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 			core.RelatedStageReasonForTest(&stage), core.RelatedStageCrossForTest(&stage) != nil)
 	}
 	testwait.Receive(t, "the leg to come to its read", reading)
-	if allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.MeaningSearchLimitForTest-1) {
+	if allPlacesFree(core.MeaningSlotsRelatedWorkOfForTest(api.ServerMeaningSearchSlotsForTest(srv)), core.DefaultMeaningSlots-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}
 	results, outcome := api.ServerAwaitCrossProjectForTest(srv, meaning, core.RelatedStageCrossForTest(&stage), core.RelatedStageLegForTest(&stage))

@@ -1,8 +1,6 @@
 package record
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -125,17 +123,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Claim != "" {
 			return fmt.Errorf("a %s controller notice names a claim; no controller notice speaks for one claim", value.Kind)
 		}
-		if value.Kind == ParkedDecisionNotice {
-			if !validDecisionKind(value.Decision) || value.Root == "" || value.Ref == "" || !PersonActor(value.Actor) {
-				return fmt.Errorf("a parked-decision notice needs a known decision, its tree's root, the decision's Dispatch reference and the person who made it")
-			}
-		} else if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
-			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; only a parked-decision does", value.Kind)
+		if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
+			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; no controller notice does", value.Kind)
 		}
-		if carriesReview(Notice(value)) && (value.Kind != ParkedDecisionNotice || !designReview(value.Decision)) {
-			return fmt.Errorf("a %s controller notice carries a review's mark or document; only a "+
-				"parked-decision notice relaying a design approval or changes request does",
-				value.Kind)
+		if carriesReview(Notice(value)) {
+			return fmt.Errorf("a %s controller notice carries a review's mark or document; no controller notice does", value.Kind)
 		}
 		if (value.Kind == UpdateStalledNotice) != (value.Update != nil) {
 			return fmt.Errorf("a %s notice carries an update round only when it is one", value.Kind)
@@ -148,18 +140,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Kind != TickNotice && value.Slots != nil {
 			return fmt.Errorf("a %s notice carries a slots reading only when it is a tick", value.Kind)
-		}
-		pauseKind := value.Kind == ProjectPausedNotice || value.Kind == ProjectResumedNotice
-		if pauseKind != (value.Pause != nil) {
-			return fmt.Errorf("a %s notice carries a project pause only when it is a project-paused or a project-resumed notice", value.Kind)
-		}
-		if pause := value.Pause; pause != nil {
-			if value.Reason != "" {
-				return fmt.Errorf("a %s notice carries its reason in its pause, not beside it", value.Kind)
-			}
-			if err := pause.validate(value.Kind); err != nil {
-				return err
-			}
 		}
 		if value.Volume != nil {
 			return fmt.Errorf("a %s controller notice carries a volume sweep; a filling issue pod's volume is its own architect's to read", value.Kind)
@@ -175,9 +155,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
 			return fmt.Errorf("an architect-stalled notice carries the reason that names its arm, the root and what the record says")
-		}
-		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
-			return err
 		}
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
@@ -446,7 +423,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
 		}
-		if value.Session == "" || value.Text == "" {
+		if value.Start && (value.Session != "" || value.Decision != nil) {
+			return fmt.Errorf("the words of a start go to the session its claim runs when they are sent, and carry no session and no decision of their own")
+		}
+		if value.Session == "" && !value.Start || value.Text == "" {
 			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
 		}
 		if value.Decision != nil && value.Decision.ID == "" {
@@ -558,7 +538,7 @@ func validateNotice(issue string, value Notice) error {
 			"only a design-approved or design-changes-requested notice does, and a basis-changes-requested one", value.Kind)
 	}
 	if value.Decision != "" || value.Root != "" {
-		return fmt.Errorf("a %s notice carries a decision or a root; only a parked-decision controller notice does", value.Kind)
+		return fmt.Errorf("a %s notice carries a decision or a root; no notice does", value.Kind)
 	}
 	if catchUp := value.CatchUp; catchUp != nil && catchUp.Kept != nil {
 		if err := catchUp.Kept.validate(); err != nil {
@@ -567,9 +547,6 @@ func validateNotice(issue string, value Notice) error {
 	}
 	if value.Update != nil {
 		return fmt.Errorf("a %s notice carries an update round; only the controller's update-stalled notice does", value.Kind)
-	}
-	if value.Pause != nil {
-		return fmt.Errorf("a %s notice carries a project pause; only the controller's project-paused and project-resumed notices do", value.Kind)
 	}
 	if value.Slots != nil {
 		return fmt.Errorf("a %s notice carries a slots reading; only the controller's tick notice does", value.Kind)
@@ -587,9 +564,6 @@ func validateNotice(issue string, value Notice) error {
 		return err
 	}
 	if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
-		return err
-	}
-	if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
 		return err
 	}
 	if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
@@ -631,30 +605,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	}
 	if kind != "held" || reason != string(HoldEscalated) {
 		return fmt.Errorf("a %s notice with reason %q carries the architect's words for an escalation; only a held notice of an escalation does", kind, reason)
-	}
-	return nil
-}
-
-func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
-	if kind != IntakeGaveUpNotice {
-		if count != 0 || len(giveUps) > 0 {
-			return fmt.Errorf("a %s notice carries a count or names give-ups; only an intake-gave-up notice does", kind)
-		}
-		return nil
-	}
-	if count < 1 {
-		return fmt.Errorf("an intake-gave-up notice counts one give-up or more, not %d", count)
-	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
-		return fmt.Errorf("an intake-gave-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
-	}
-	for _, giveUp := range giveUps {
-		if giveUp.ID <= 0 {
-			return fmt.Errorf("an intake-gave-up notice names each give-up by its positive record id, not %d", giveUp.ID)
-		}
-	}
-	if role != "" {
-		return fmt.Errorf("an intake-gave-up notice carries no role, not %q: it is the controller's alone", role)
 	}
 	return nil
 }
@@ -713,18 +663,4 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 
 func worksCheck(role claim.Role) bool {
 	return role == claim.RoleImplementer || role == claim.RoleTester
-}
-
-// DecodePublishedNotice reads the notice a publish to an architect carried (Notice.Published) back
-// from a listener's exception: the fields of Notice and no other, of any kind. A closed-check-failed
-// notice is published plain though no plain notice row takes its kind (validNoticeKind), so its
-// exception is read here and held to the notice kept with its published key.
-func DecodePublishedNotice(payload []byte) (Notice, error) {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	var notice Notice
-	if err := decoder.Decode(&notice); err != nil {
-		return Notice{}, fmt.Errorf("decode a published notice: %w", err)
-	}
-	return notice, nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const PoolPing = "-- ping"
@@ -83,16 +84,6 @@ type SentStatement struct {
 // connection a pool opens and none of a read's own.
 func (s SentStatement) ConnectHook() bool {
 	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
-}
-
-// ArgumentBytes is the size of s's arguments on the wire. It holds those of a batch that the store
-// encodes itself at a cut (store.SendBatchInOneTrip), which reach no tracer.
-func (s SentStatement) ArgumentBytes() int {
-	size := 0
-	for _, value := range s.values {
-		size += len(value)
-	}
-	return size
 }
 
 func (s SentStatement) Text(index int) (string, bool) {
@@ -264,14 +255,7 @@ func SentStore(t testing.TB, database *store.Store, sent *SentStatements, option
 		for _, option := range options {
 			option(config)
 		}
-		config.ConnConfig.TLSConfig = nil
-		for _, fallback := range config.ConnConfig.Fallbacks {
-			fallback.TLSConfig = nil
-		}
-		dial := config.ConnConfig.DialFunc
-		if dial == nil {
-			dial = (&net.Dialer{}).DialContext
-		}
+		dial := testdb.PlaintextObserverDial(&config.ConnConfig.Config)
 		config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
 			if err != nil {

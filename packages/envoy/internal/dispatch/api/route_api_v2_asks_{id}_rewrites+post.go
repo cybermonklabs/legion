@@ -10,9 +10,11 @@ import (
 
 var plainRewriteBodyRefusal = apicode.Refusal{Condition: apicode.RewriteBodyGiven, Code: apicode.InvalidJSON}
 
+var rewriteAskIDRefusal = apicode.Refusal{Condition: apicode.RewriteAskIDNotUUID, Code: apicode.AskIDInput}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
@@ -38,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
-			"TEST_MODEL_REFUSED but on a server with its test hooks that lists the model it names (DISPATCH_TEST_MODELS).",
+			"TEST_MODEL_REFUSED: a deployment serves no test model.",
 		Handler:     func(w http.ResponseWriter, r *http.Request) { (&server{Server: s}).askRoutes().Rewrite(w, r) },
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "rewrites", Kind: core.KindCollectionForAPI,
@@ -46,8 +48,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI,
 		IDs: &core.IdRoute{Kind: "ask", NotFound: apicode.NotFound},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, rewriteModelRefusal,
 			rewriteNotOpenRefusal, rewriteApprovalRefusal, core.DocumentDeletedRefusal, plainRewriteBodyRefusal,
+			rewriteAskIDRefusal, {Condition: apicode.RewrittenAskMissing, Code: apicode.NotFound},
 		},
 	}
 })

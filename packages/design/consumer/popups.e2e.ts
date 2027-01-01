@@ -58,6 +58,61 @@ async function expectTooltipLink(trigger: Locator, tooltip: Locator) {
   );
 }
 
+for (const key of ["Space", "Enter"]) {
+  test(`${key} held down on a menu item acts once and leaves the menu shut`, async ({ page }) => {
+    await open(page, 1440);
+    const trigger = button(page, "Actions");
+    const menu = page.getByRole("menu", { name: "Actions" });
+    await activate(trigger);
+    await expect(menu.getByRole("menuitem", { name: "Assign" })).toBeFocused();
+    await page.keyboard.down(key);
+    await expect(page.getByLabel("Last action")).toHaveText("Assign");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.down("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await nextFrames(page);
+    await expect(menu).toBeHidden();
+    await page.keyboard.press(key);
+    await expect(menu, "a new press opens it").toBeVisible();
+  });
+}
+
+test("the row of a menu with the focus is the highlighted row after the rows change", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const menu = page.getByRole("menu", { name: "Rows" });
+  const change = async (...rows: string[]) => {
+    await page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent("menu-rows", { detail })),
+      rows
+    );
+    await nextFrames(page);
+  };
+  const expectRow = async (name: string) => {
+    await expect(menu.getByRole("menuitem", { exact: true, name })).toBeFocused();
+    await expect(menu.locator("[data-highlighted]")).toHaveText([name]);
+  };
+  await activate(button(page, "Rows"));
+  await expectRow("Read");
+  await change("View", "Done", "Read", "Mute", "Last");
+  await expectRow("Read");
+  await page.keyboard.press("ArrowDown");
+  await expectRow("Mute");
+  await change("Mute", "Last");
+  await expectRow("Mute");
+  await page.keyboard.press("ArrowDown");
+  await expectRow("Last");
+  await change("View", "Last", "Done");
+  await expectRow("Last");
+  await page.keyboard.press("Home");
+  await expectRow("View");
+});
+
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
     test("menu keys", async ({ page }) => {
@@ -120,8 +175,8 @@ for (const width of [1440, 390]) {
       });
     }
 
-    for (const surface of ["Menu", "Select", "Combobox"]) {
-      test(`a letter typed in an open menu runs no page shortcut: ${surface}`, async ({ page }) => {
+    for (const surface of ["Menu", "Select", "Combobox", "AlertDialog"]) {
+      test(`a letter in an open popup runs no page shortcut: ${surface}`, async ({ page }) => {
         await open(page, width);
         const presses = page.getByTestId("page-shortcuts");
         await button(page, "Page target").focus();
@@ -135,11 +190,16 @@ for (const width of [1440, 390]) {
           await activate(page.getByRole("combobox", { name: "Priority" }));
           await nextFrames(page);
           await expect(page.getByRole("option", { name: "Normal" })).toBeFocused();
-        } else {
+        } else if (surface === "Combobox") {
           const input = page.getByRole("combobox", { name: "Search labels" });
           await input.press("ArrowDown");
           await expect(page.getByRole("listbox")).toBeVisible();
           await expect(input).toBeFocused();
+        } else {
+          await activate(button(page, "Remove project"));
+          const alert = page.getByRole("alertdialog", { name: "Remove project?" });
+          await nextFrames(page);
+          await expect(button(alert, "Cancel")).toBeFocused();
         }
         await page.keyboard.press("j");
         await expect(presses, `${surface} leaked j to the document shortcut`).toHaveText("1");

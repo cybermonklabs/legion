@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -236,10 +236,10 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		return stored(t, "the "+name+" of "+kind+" "+id,
 			`select coalesce(attributes->>$3::text, '') from graph_nodes where kind = $1 and id = $2`, kind, id, name)
 	}
-	lens := func(t *testing.T, body map[string]any) api.LensInvokedForTest {
+	lens := func(t *testing.T, body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"] = rig.Spec
-		return apitest.DecodeBody[api.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
 	}
 	findingText := func(t *testing.T, id string) string {
 		t.Helper()
@@ -313,7 +313,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"ask"`
 		}](t, request(http.StatusCreated, "request approval")).Ask.ID
-		summary, err := asks.ApprovalSummary(testserver.ReadBlockAsk(t, handler, askID))
+		summary, err := asks.ApprovalSummary(asks.Ask(testserver.ReadBlockAsk(t, handler, askID)))
 		if err != nil {
 			t.Fatalf("read the summary of approval request %s: %v", askID, err)
 		}
@@ -435,27 +435,27 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		}
 		requireLineFeeds(t, "the lens's finding", findingText(t, invoked.Findings[0].ID), again)
 	}
-	addFinding := func(t *testing.T, _ string) {
+	addFinding := func(t *testing.T, prefix string) {
 		invoked := lens(t, map[string]any{"kind": "trade-off"})
-		added := apitest.DecodeBody[api.LensFindingForTest](t, post(t, "/api/v1/issues/"+rig.Issue+apitest.NodePath("lens/"+invoked.ID, "findings"),
+		added := apitest.DecodeBody[issues.LensFindingForTest](t, post(t, prefix+"/issues/"+rig.Issue+apitest.NodePath("lens/"+invoked.ID, "findings"),
 			map[string]any{"text": sent}, "add a finding"))
 		requireLineFeeds(t, "the added finding", findingText(t, added.ID), sent)
 	}
-	riskHeading := func(t *testing.T, _ string) {
+	riskHeading := func(t *testing.T, prefix string) {
 		premortem := lens(t, map[string]any{"kind": graphstore.LensKindPreMortem})
-		risk := apitest.DecodeBody[api.RiskWrittenForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/risks", map[string]any{
+		risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/risks", map[string]any{
 			"lens": premortem.Address, "heading": sent, "early_warning": "Writes queue.", "prevention": "Build it concurrently.",
 		}, "write the risk"))
 		requireLineFeeds(t, "the risk's heading", attribute(t, graphstore.KindRisk, risk.ID, graphstore.AttributeHeading), sent)
 	}
-	constraintStandard := func(t *testing.T, _ string) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
+	constraintStandard := func(t *testing.T, prefix string) {
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/constraints", map[string]any{
 			"standard": sent, "reference": "section 1",
 		}, "write the standard"))
 		requireLineFeeds(t, "the constraint's standard", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeStandard), sent)
 	}
-	constraintMeasurement := func(t *testing.T, _ string) {
-		constraint := apitest.DecodeBody[api.ConstraintReadForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/constraints", map[string]any{
+	constraintMeasurement := func(t *testing.T, prefix string) {
+		constraint := apitest.DecodeBody[issues.ConstraintReadForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/constraints", map[string]any{
 			"measurement": sent, "value": "41 ms", "taken_where": "the staging pod",
 		}, "write the measurement"))
 		requireLineFeeds(t, "the constraint's measurement", attribute(t, graphstore.KindConstraint, constraint.ID, graphstore.AttributeMeasurement), sent)
@@ -490,9 +490,13 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v2/issues and PATCH /api/v2/issues/{key}: components.reason", "/api/v2", componentsReason},
 		{"POST /api/v1/issues/{key}/lenses: verdict and findings", "/api/v1", lensTexts},
 		{"POST /api/v1/issues/{key}/nodes/{id}/findings: text", "/api/v1", addFinding},
+		{"POST /api/v2/issues/{key}/nodes/{id}/findings: text", "/api/v2", addFinding},
 		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},
+		{"POST /api/v2/issues/{key}/risks: heading", "/api/v2", riskHeading},
 		{"POST /api/v1/issues/{key}/constraints: standard", "/api/v1", constraintStandard},
+		{"POST /api/v2/issues/{key}/constraints: standard", "/api/v2", constraintStandard},
 		{"POST /api/v1/issues/{key}/constraints: measurement", "/api/v1", constraintMeasurement},
+		{"POST /api/v2/issues/{key}/constraints: measurement", "/api/v2", constraintMeasurement},
 		{"POST /api/v2/going-requests: words", "/api/v2/going-requests", goingWords},
 	} {
 		t.Run(entry.name, func(t *testing.T) { entry.write(t, entry.at) })

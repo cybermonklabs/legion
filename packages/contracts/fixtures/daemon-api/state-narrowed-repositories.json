@@ -830,7 +830,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           },
           "pass": 0,
           "rounds": 0
@@ -965,7 +969,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 1,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -1371,7 +1375,7 @@
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

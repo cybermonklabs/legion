@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -209,18 +210,18 @@ func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Dur
 	return id
 }
 
-// registryRows reports in one read whether the process and each registration table hold id.
-func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, forms bool) {
+func registryRows(t *testing.T, q store.Queryer, id string) (process, excerpt, keyword, upkeep, forms bool) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select exists (select from server_processes where instance = $1),
 			exists (select from server_process_excerpts_owed_by_document where instance = $1),
 			exists (select from server_process_keyword_spec_vectors where instance = $1),
+			exists (select from server_process_search_upkeep where instance = $1),
 			exists (select from server_process_version_forms where instance = $1)`,
-		id).Scan(&process, &excerpt, &keyword, &forms); err != nil {
+		id).Scan(&process, &excerpt, &keyword, &upkeep, &forms); err != nil {
 		t.Fatalf("read process %s's registry rows: %v", id, err)
 	}
-	return process, excerpt, keyword, forms
+	return process, excerpt, keyword, upkeep, forms
 }
 
 // rolledBack runs change in a transaction of database's pool and rolls the transaction back, also
@@ -352,15 +353,16 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			}
 			requireRows := func(q store.Queryer, id, what string, want bool) {
 				t.Helper()
-				process, excerpt, keyword, forms := registryRows(t, q, id)
-				if process != want || excerpt != want || keyword != want || forms != want {
-					t.Fatalf("%s: process=%t excerpt=%t keyword=%t forms=%t, want all %t", what, process, excerpt, keyword, forms, want)
+				process, excerpt, keyword, upkeep, forms := registryRows(t, q, id)
+				if process != want || excerpt != want || keyword != want || upkeep != want || forms != want {
+					t.Fatalf("%s: process=%t excerpt=%t keyword=%t upkeep=%t forms=%t, want all %t",
+						what, process, excerpt, keyword, upkeep, forms, want)
 				}
 			}
 
 			rolledBackID := uuid.NewString()
 			rolledBack(t, database, func(tx pgx.Tx) {
-				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
+				if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, advisorystore.ProcessRegistryKey); err != nil {
 					t.Fatalf("lock registry in admit rollback tx: %v", err)
 				}
 				refusal, err := admit(ctx, tx, rolledBackID, instanceHolding(t, "rolled-back", processestest.MainProcessSigningKey, nil))

@@ -135,8 +135,8 @@ func ghGuardRead(env map[string]string, relays *ghRelays, onRead func(ghrepo.Rep
 func (c *ghCallRecord) guardReads(repo ghrepo.Repository, childEnv []string) {
 	c.mu.Lock()
 	c.kind = ghKindGuardRead
-	c.mu.Unlock()
 	c.command = "api"
+	c.mu.Unlock()
 	c.guardRepository(repo, childEnv)
 }
 

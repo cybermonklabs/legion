@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,12 +15,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -94,135 +92,12 @@ const (
 	beforeArmsArc        = "2"
 	beforeArmsUnreached  = 900
 	beforeArmsSmallAlone = "carol@example.com"
-	beforeArmsReader     = "bob"
-	beforeArmsColumns    = "kind, list, issue_key, owner_artifact_id, artifact_id, id, block_id, window_id, covers, issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at, own, r"
 )
 
 var (
 	beforeArmsBase      = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	beforeArmsExactRead = []string{"set local enable_indexscan = off", "set local enable_seqscan = on", "set local enable_sort = on"}
 )
-
-type beforeArmsEmbedder struct{}
-
-func (beforeArmsEmbedder) Embed(_ context.Context, texts []string, _ embed.InputType) ([][]float32, error) {
-	out := make([][]float32, len(texts))
-	for index := range texts {
-		out[index] = apitest.QueryVector()
-	}
-	return out, nil
-}
-
-func (beforeArmsEmbedder) Identity() string     { return embed.BedrockModel }
-func (beforeArmsEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
-
-type beforeArmsTracer struct {
-	mu    sync.Mutex
-	sent  []beforeArmsSentRow
-	taken int
-}
-
-type beforeArmsSentRow struct {
-	pid   uint32
-	sql   string
-	args  []any
-	state string
-	ended time.Time
-}
-
-type beforeArmsTraceKey struct{}
-
-func (r *beforeArmsTracer) add(sent beforeArmsSentRow) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, sent)
-	return r.taken + len(r.sent) - 1
-}
-
-func (r *beforeArmsTracer) end(at int, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	at -= r.taken
-	if at < 0 {
-		return
-	}
-	r.sent[at].ended = time.Now()
-	if err != nil {
-		r.sent[at].state = "error"
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) {
-			r.sent[at].state = pgErr.Code
-		}
-	}
-}
-
-func (r *beforeArmsTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	return context.WithValue(ctx, beforeArmsTraceKey{}, r.add(beforeArmsSentRow{pid: conn.PgConn().PID(), sql: data.SQL, args: slices.Clone(data.Args)}))
-}
-
-func (r *beforeArmsTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
-	if at, ok := ctx.Value(beforeArmsTraceKey{}).(int); ok {
-		r.end(at, data.Err)
-	}
-}
-
-func (r *beforeArmsTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return ctx
-}
-
-func (r *beforeArmsTracer) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
-	r.end(r.add(beforeArmsSentRow{pid: conn.PgConn().PID(), sql: data.SQL, args: slices.Clone(data.Args)}), data.Err)
-}
-
-func (r *beforeArmsTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
-func (r *beforeArmsTracer) take() []beforeArmsSentRow {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	sent := r.sent
-	r.sent, r.taken = nil, r.taken+len(sent)
-	return sent
-}
-
-func beforeArmsArgs(arguments []any) []any {
-	return slices.DeleteFunc(slices.Clone(arguments), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-}
-
-func beforeArmsUnreadParams(text string, last int) []int {
-	named := make([]bool, last+1)
-	for at := 0; at < len(text); at++ {
-		if text[at] != '$' {
-			continue
-		}
-		end, number := at+1, 0
-		for end < len(text) && '0' <= text[end] && text[end] <= '9' {
-			number = number*10 + int(text[end]-'0')
-			end++
-		}
-		if end > at+1 && number <= last {
-			named[number] = true
-		}
-		at = end - 1
-	}
-	var unread []int
-	for number := 1; number <= last; number++ {
-		if !named[number] {
-			unread = append(unread, number)
-		}
-	}
-	return unread
-}
-
-func beforeArmsUnreadSQL(unread []int) string {
-	names := []string{"true"}
-	for _, number := range unread {
-		names = append(names, core.SearchParamForTest(number)+"::text")
-	}
-	return "meaning_arms_unread as (select " + strings.Join(names, ", ") + ")\n"
-}
 
 type beforeArmsRows struct {
 	project              string
@@ -250,7 +125,7 @@ func (r beforeArmsRows) write(t *testing.T, database *store.Store) {
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, beforeArmsBase)
 	similarity := `$5::float8 - $6::float8 * ((i.number - $3) * $4 + w)::float8 / (($7 - $3 + 1) * $4)`
 	vector := apitest.PairVectorSQL("1", r.axis, similarity)
-	identity := beforeArmsEmbedder{}.Identity()
+	identity := walkTwinEmbedder{}.Identity()
 	apitest.SeedExec(t, database, "the vectors of "+r.project+"'s issues", `
 		update embeddings e set embedded_hash = e.content_hash, model = $2, embedded_at = now(), embedding = `+vector+`
 		  from issues i cross join (values (1)) as one(w)
@@ -274,7 +149,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 		Key: "a large, a small and a hidden project whose nearest readable windows no walk of embeddings reaches",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			options := hiddenRowsServerOptions(t, database)
-			options.Embedder, options.SearchItemsWorkerRuns = beforeArmsEmbedder{}, false
+			options.Embedder, options.SearchItemsWorkerRuns = walkTwinEmbedder{}, false
 			handler, deps, served, stop := testserver.NewStoppableTestServer(t, options)
 			defer func() {
 				stop()
@@ -295,7 +170,8 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				}
 			})
 			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
-			apitest.SeedExec(t, database, "each question answered", `update asks set kind = 'question', state = 'answered', answer = '{"text":"Settled."}'`)
+			apitest.SeedExec(t, database, "each ask a question", `update asks set kind = 'question'`)
+			apitest.SeedExec(t, database, "each question answered", `select by_hand.settle(id, 'answered', '{"text":"Settled."}') from asks`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
 				select key, '{"kind":"user","id":"alice"}', 'Meridian remark on ' || key from issues where number <= 5`)
 			apitest.SeedExec(t, database, "a few documents", `insert into artifacts (project_key, issue_key, slug, name, kind, created_by)
@@ -307,7 +183,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				select w.kind, w.id, 'a window', md5(w.id), md5(w.id), $1, `+apitest.PairVectorSQL("1", "3 + w.n::int", "0.4 + 0.001 * w.n")+`, now(), array['b1']
 				  from (select o.*, row_number() over (order by o.id) as n from (
 				          select 'comment_block' as kind, 'comment/' || id || '#b1' as id from comments
-				          union all select 'document_block', id::text || '#b1' from artifacts where slug like 'chart-%') o) w`, beforeArmsEmbedder{}.Identity())
+				          union all select 'document_block', id::text || '#b1' from artifacts where slug like 'chart-%') o) w`, walkTwinEmbedder{}.Identity())
 			apitest.SeedExec(t, database, "each item's event, from which the fill makes its text at a past time", `
 				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 				select p.issue_key, p.seq, p.type, p.author, p.payload - 'search', false, p.created_at
@@ -317,7 +193,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				        union all select issue_key, 4, 'comment.created', author, to_jsonb(comments), created_at from comments) p
 				 order by p.seq, p.issue_key`)
 			testserver.MakeProjectPrivate(t, database, deps, beforeArmsHidden)
-			testserver.SeedMember(t, database, deps, beforeArmsReader, "full", "")
+			testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
 			testserver.SeedMember(t, database, deps, beforeArmsSmallAlone, "restricted", beforeArmsSmall)
 			testserver.AwaitBackgroundWrites(t, served)
 			apitest.DrainThenAnalyze(t, ctx, database, "analyze")
@@ -329,7 +205,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 type beforeArmsMode struct {
 	handler http.Handler
 	served  *api.ServerForTest
-	tracer  *beforeArmsTracer
+	tracer  *forcedWalkTracer
 }
 
 func openBeforeArms(t *testing.T) *store.Store {
@@ -342,13 +218,29 @@ func openBeforeArms(t *testing.T) *store.Store {
 	return database
 }
 
-func newBeforeArmsMode(t *testing.T, database *store.Store) *beforeArmsMode {
+func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArmsMode {
 	t.Helper()
+	apitest.SeedExec(t, database, "whether the meaning vector fill is done", `update meaning_vectors_fill set done = $1`, off)
 	options := hiddenRowsServerOptions(t, database)
-	mode := &beforeArmsMode{tracer: &beforeArmsTracer{}}
-	options.Embedder, options.Tracer = beforeArmsEmbedder{}, mode.tracer
+	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}}
+	options.Embedder, options.Tracer = walkTwinEmbedder{}, mode.tracer
+	options.MeaningVectorArms = !off
 	mode.handler, _, _, mode.served = testserver.NewRegisteredTestServer(t, options)
 	return mode
+}
+
+func beforeArmsEachMode(t *testing.T, hold func(t *testing.T, database *store.Store, mode *beforeArmsMode)) {
+	t.Helper()
+	for _, row := range []struct {
+		name string
+		off  bool
+	}{{"the switch off", true}, {"the switch on and the fill not done", false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := openBeforeArms(t)
+			hold(t, database, newBeforeArmsMode(t, database, row.off))
+		})
+	}
 }
 
 func beforeArmsCut(t *testing.T, database *store.Store, served *api.ServerForTest) asof.Cut {
@@ -360,7 +252,7 @@ func beforeArmsCut(t *testing.T, database *store.Store, served *api.ServerForTes
 	return cut
 }
 
-func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, reader string) (string, []beforeArmsSentRow) {
+func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, reader string) (string, []forcedWalkSent) {
 	t.Helper()
 	api.ServerDetachedForTest(m.served).Wait()
 	m.tracer.take()
@@ -369,6 +261,9 @@ func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, rea
 	sent := m.tracer.take()
 	pids := map[uint32]bool{}
 	for _, statement := range sent {
+		if statement.sql == core.MeaningArmsExportSQLForTest {
+			t.Errorf("%s %s exported its snapshot", method, target)
+		}
 		if beforeArmsRanks(statement.sql) {
 			pids[statement.pid] = true
 		}
@@ -382,12 +277,12 @@ func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, rea
 const beforeArmsPage = "kinds as (select * from ("
 
 func beforeArmsRanks(statement string) bool {
-	return strings.Contains(statement, beforeArmsPage)
+	return strings.Contains(statement, beforeArmsPage) || strings.HasPrefix(statement, "/* meaning ")
 }
 
-func beforeArmsSent(t *testing.T, what string, sent []beforeArmsSentRow, holds string) beforeArmsSentRow {
+func beforeArmsSent(t *testing.T, what string, sent []forcedWalkSent, holds string) forcedWalkSent {
 	t.Helper()
-	var found []beforeArmsSentRow
+	var found []forcedWalkSent
 	for _, statement := range sent {
 		if strings.Contains(statement.sql, holds) {
 			found = append(found, statement)
@@ -414,7 +309,7 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		var page api.SearchResultsV2ForTest
+		var page apiMoveSearch.SearchResultsV2ForTest
 		if err := json.Unmarshal([]byte(body), &page); err != nil {
 			t.Fatalf("decode the answer of %s: %v", target, err)
 		}
@@ -519,9 +414,9 @@ func (f beforeArmsForm) words(t *testing.T) string {
 }
 
 func beforeArmsForms() []beforeArmsForm {
-	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, api.SearchMaxLimitForTest)
+	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apiMoveSearch.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
-	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, api.SearchMaxLimitForTest)
+	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apiMoveSearch.SearchMaxLimitForTest)
 	large, small := "&project="+beforeArmsLarge, "&project="+beforeArmsSmall
 	from := "&from=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	window := from + "&to=" + url.QueryEscape(beforeArmsBase.Add(110*time.Minute+30*time.Second).Format(time.RFC3339))
@@ -564,13 +459,13 @@ func beforeArmsArmRows(t *testing.T, database *store.Store, what, statement stri
 	t.Helper()
 	head, _, _ := strings.Cut(statement, beforeArmsPage)
 	bound := slices.Clone(beforeArmsBound(head, arguments))
-	unread := beforeArmsUnreadParams(head, len(bound))
+	unread := core.SearchParamsUnreadForTest(head, len(bound))
 	for _, number := range unread {
 		bound[number-1] = nil
 	}
 	arms := "select * from meaning_issue union all select * from meaning_ask union all select * from meaning_message"
-	return beforeArmsQuery(t, database, what, head+beforeArmsUnreadSQL(unread)+
-		"select * from ("+arms+") a("+beforeArmsColumns+") order by a.kind, a.r desc, a.id", bound, settings,
+	return beforeArmsQuery(t, database, what, head+core.MeaningArmsUnreadSQLForTest(unread)+
+		"select * from ("+arms+") a("+core.MeaningArmColumnNamesForTest+") order by a.kind, a.r desc, a.id", bound, settings,
 		func(rows pgx.Rows) ([]string, error) {
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
 				values, err := row.Values()
@@ -582,42 +477,47 @@ func beforeArmsArmRows(t *testing.T, database *store.Store, what, statement stri
 func requireMainsSearches(t *testing.T, past bool) {
 	t.Helper()
 	main := readMainMeaningStatements(t)
-	database := openBeforeArms(t)
-	mode := newBeforeArmsMode(t, database)
-	var cut asof.Cut
-	if past {
-		cut = beforeArmsCut(t, database, mode.served)
-	}
-	for _, form := range beforeArmsForms() {
-		if form.past != past {
-			continue
+	beforeArmsEachMode(t, func(t *testing.T, database *store.Store, mode *beforeArmsMode) {
+		var cut asof.Cut
+		if past {
+			cut = beforeArmsCut(t, database, mode.served)
 		}
-		t.Run(form.name, func(t *testing.T) {
-			target, statement := form.target, main.statement(t, form.main)
-			if past {
-				target, statement = testserver.WithAsOf(t, target, cut), main.statementAt(t, form.main, cut)
+		for _, form := range beforeArmsForms() {
+			if form.past != past {
+				continue
 			}
-			body, sent := mode.send(t, http.MethodGet, target, nil, beforeArmsReader)
-			got, _ := beforeArmsAnswer(t, target, body)
-			arguments := beforeArmsBound(statement, beforeArmsArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
-			read := func(settings []string) []string {
-				found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
-					return core.ScanSearchRowsForTest(rows, form.words(t), api.SearchMaxLimitForTest, 0, false)
-				})
-				return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
-			}
-			want := read(main.Settings)
-			beforeArmsRequireSame(t, form.name, got, want)
-			beforeArmsRequireControl(t, form.name, want, read(slices.Concat(main.Settings, beforeArmsExactRead)), form.approximate)
-			if shape := beforeArmsShape(t, database, body); shape != form.shape {
-				t.Errorf("%s: the search's record names the shape %q, want main's %q", form.name, shape, form.shape)
-			}
-		})
-	}
+			t.Run(form.name, func(t *testing.T) {
+				target, statement := form.target, main.statement(t, form.main)
+				if past {
+					target, statement = testserver.WithAsOf(t, target, cut), main.statementAt(t, form.main, cut)
+				}
+				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
+				got, _ := beforeArmsAnswer(t, target, body)
+				arguments := beforeArmsBound(statement, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
+				read := func(settings []string) []string {
+					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
+						return core.ScanSearchRowsForTest(rows, form.words(t), apiMoveSearch.SearchMaxLimitForTest, 0, false)
+					})
+					return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
+				}
+				walked, exact := read(main.Settings), read(slices.Concat(main.Settings, beforeArmsExactRead))
+				want := walked
+				if past {
+					want = exact
+				}
+				beforeArmsRequireSame(t, form.name, got, want)
+				beforeArmsRequireControl(t, form.name, walked, exact, form.approximate)
+				if shape := beforeArmsShape(t, database, body); shape != form.shape {
+					t.Errorf("%s: the search's record names the shape %q, want main's %q", form.name, shape, form.shape)
+				}
+			})
+		}
+	})
 }
 
-// TestASearchBeforeTheVectorArmsRunAnswersMainsRows holds the meaning half of a search of the
-// present to the statements of main at c5904af7a3be728937e9398c1401ee722404fd7e:
+// TestASearchBeforeTheVectorArmsRunAnswersMainsRows holds a search of the present by a server with
+// DISPATCH_MEANING_VECTOR_ARMS off, and by one with it on whose meaning_vectors fill is not recorded
+// done, to the statements of main at c5904af7a3be728937e9398c1401ee722404fd7e:
 // testdata/search-meaning-main.json.gz is what a program built from that commit's own package
 // printed (the search's forms at the present and at a past time, the related-item check's opener
 // and arms, its leg to other projects and the settings their transactions open with). Each is run
@@ -638,9 +538,9 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	requireMainsSearches(t, false)
 }
 
-// TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds what
-// TestASearchBeforeTheVectorArmsRunAnswersMainsRows does, for a search at a past time, whose arms
-// keep the rows their walk found however few.
+// TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds a search at a past time to
+// main's statement with its arms read exactly: such a search compares every text, so it finds the
+// nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)
@@ -654,48 +554,48 @@ func TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	main := readMainMeaningStatements(t)
 	exactly := slices.Concat(main.Settings, beforeArmsExactRead)
-	database := openBeforeArms(t)
-	mode := newBeforeArmsMode(t, database)
-	for _, project := range []struct {
-		key         string
-		approximate bool
-	}{{beforeArmsLarge, true}, {beforeArmsSmall, false}} {
-		t.Run("the check of "+project.key, func(t *testing.T) {
-			_, sent := mode.send(t, http.MethodPost, "/api/v1/projects/"+project.key+"/related",
-				map[string]any{"title": "Meridian ledger", "text": "Meridian ledger."}, beforeArmsReader)
-			check := beforeArmsSent(t, "the check", sent, "union all select * from meaning_issue")
-			arguments, statement := beforeArmsArgs(check.args), main.statement(t, "related scoped")
-			what := "the check of " + project.key
-			got := beforeArmsArmRows(t, database, what, check.sql, arguments, main.Settings)
-			want := beforeArmsArmRows(t, database, what, statement, arguments, main.Settings)
-			beforeArmsRequireSame(t, what, got, want)
-			beforeArmsRequireControl(t, what, want, beforeArmsArmRows(t, database, what, statement, arguments, exactly), project.approximate)
-		})
-		t.Run("the leg to projects other than "+project.key, func(t *testing.T) {
-			caller, identity := model.BrowserActor(beforeArmsReader), beforeArmsEmbedder{}.Identity()
-			viewer, err := access.Resolve(t.Context(), database.Pool, caller)
-			if err != nil {
-				t.Fatal(err)
-			}
-			offered, err := api.ServerRelatedOtherProjectsForTest(mode.served, core.WithRequestViewerForTest(t.Context(), caller), apitest.QueryVector(), project.key, identity, viewer, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			arguments := []any{embed.Literal(apitest.QueryVector()), project.key, identity, core.SearchMeaningFloorForTest, contracts.SearchKindDepth,
-				refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
-			what := "the leg to projects other than " + project.key
-			read := func(settings []string) []string {
-				return beforeArmsQuery(t, database, what, main.statement(t, "related other projects"), arguments, settings, beforeArmsLegRows)
-			}
-			got := make([]string, len(offered))
-			for index, result := range offered {
-				got[index] = fmt.Sprintf("%s %s %s %.12f", result.ID, result.Owner.Key, result.Owner.Project, result.Rank)
-			}
-			want := read(main.Settings)
-			beforeArmsRequireSame(t, what, got, want)
-			beforeArmsRequireControl(t, what, want, read(exactly), project.key == beforeArmsSmall)
-		})
-	}
+	beforeArmsEachMode(t, func(t *testing.T, database *store.Store, mode *beforeArmsMode) {
+		for _, project := range []struct {
+			key         string
+			approximate bool
+		}{{beforeArmsLarge, true}, {beforeArmsSmall, false}} {
+			t.Run("the check of "+project.key, func(t *testing.T) {
+				_, sent := mode.send(t, http.MethodPost, "/api/v1/projects/"+project.key+"/related",
+					map[string]any{"title": "Meridian ledger", "text": "Meridian ledger."}, walkTwinReader)
+				check := beforeArmsSent(t, "the check", sent, "union all select * from meaning_issue")
+				arguments, statement := forcedWalkArgs(check.args), main.statement(t, "related scoped")
+				what := "the check of " + project.key
+				got := beforeArmsArmRows(t, database, what, check.sql, arguments, main.Settings)
+				want := beforeArmsArmRows(t, database, what, statement, arguments, main.Settings)
+				beforeArmsRequireSame(t, what, got, want)
+				beforeArmsRequireControl(t, what, want, beforeArmsArmRows(t, database, what, statement, arguments, exactly), project.approximate)
+			})
+			t.Run("the leg to projects other than "+project.key, func(t *testing.T) {
+				caller, identity := model.BrowserActor(walkTwinReader), walkTwinEmbedder{}.Identity()
+				viewer, err := access.Resolve(t.Context(), database.Pool, caller)
+				if err != nil {
+					t.Fatal(err)
+				}
+				offered, err := api.ServerRelatedOtherProjectsForTest(mode.served, core.WithRequestViewer(t.Context(), caller), apitest.QueryVector(), project.key, identity, viewer, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				arguments := []any{embed.Literal(apitest.QueryVector()), project.key, identity, core.SearchMeaningFloorForTest, contracts.SearchKindDepth,
+					refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
+				what := "the leg to projects other than " + project.key
+				read := func(settings []string) []string {
+					return beforeArmsQuery(t, database, what, main.statement(t, "related other projects"), arguments, settings, beforeArmsLegRows)
+				}
+				got := make([]string, len(offered))
+				for index, result := range offered {
+					got[index] = fmt.Sprintf("%s %s %s %.12f", result.ID, result.Owner.Key, result.Owner.Project, result.Rank)
+				}
+				want := read(main.Settings)
+				beforeArmsRequireSame(t, what, got, want)
+				beforeArmsRequireControl(t, what, want, read(exactly), project.key == beforeArmsSmall)
+			})
+		}
+	})
 }
 
 func beforeArmsLegRows(rows pgx.Rows) ([]string, error) {
@@ -720,8 +620,8 @@ func beforeArmsShape(t *testing.T, database *store.Store, body string) string {
 	return oneSearchRecord(t, database, "id = $1::uuid", recorded.SearchID).Shape
 }
 
-// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what a search by meaning
-// owes a reader. Windows of the hidden project are nearer the query than every readable one and lie
+// TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow holds what the arms on their old graphs still
+// owe a reader. Windows of the hidden project are nearer the query than every readable one and lie
 // in the same graphs, so a walk passes over them, and which readable items it finds can depend on
 // them; none of them is returned, offered or counted.
 //
@@ -749,86 +649,90 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 		}
 		return items
 	}
-	database := openBeforeArms(t)
-	mode := newBeforeArmsMode(t, database)
-	small, hidden := itemsOf(t, database, beforeArmsSmall), itemsOf(t, database, beforeArmsHidden)
-	among := func(items, of []string) bool {
-		return slices.ContainsFunc(items, func(item string) bool { return slices.Contains(of, item) })
-	}
-	cut := beforeArmsCut(t, database, mode.served)
-	for _, kind := range []string{"issue", "ask", "message"} {
-		present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, api.SearchMaxLimitForTest)
-		for _, search := range []struct {
-			name, target string
-			whole        bool
-		}{{kind, present, true}, {kind + " at a past time", testserver.WithAsOf(t, present, cut), false}} {
-			t.Run(search.name, func(t *testing.T) {
-				read := func(reader string) (string, []string) {
-					body, _ := mode.send(t, http.MethodGet, search.target, nil, reader)
-					lines, items := beforeArmsAnswer(t, search.target, body)
-					return lines[0], items
-				}
-				counted, items := read(beforeArmsSmallAlone)
-				want := fmt.Sprintf("total=%[1]d reachable=%[1]d capped=false", len(items))
-				if counted != want || len(items) == 0 || slices.ContainsFunc(items, func(item string) bool { return !slices.Contains(small[kind], item) }) {
-					t.Errorf("the reader of %s alone was answered %s and %v; want %s and no %s but its own", beforeArmsSmall, counted, items, want, kind)
-				}
-				if search.whole && len(items) != len(small[kind]) {
-					t.Errorf("the reader of %s alone was answered %d of its %d %ss: %v", beforeArmsSmall, len(items), len(small[kind]), kind, items)
-				}
-				if _, items := read(beforeArmsReader); among(items, hidden[kind]) {
-					t.Errorf("the reader of %s and %s was answered a %s of %s: %v", beforeArmsLarge, beforeArmsSmall, kind, beforeArmsHidden, items)
-				}
-				if owned, items := read("alice"); owned == want || !among(items, hidden[kind]) {
-					t.Errorf("control: the owner of %s was answered %s and %v, want more, with a %s of it", beforeArmsHidden, owned, items, kind)
-				}
-			})
+	beforeArmsEachMode(t, func(t *testing.T, database *store.Store, mode *beforeArmsMode) {
+		small, hidden := itemsOf(t, database, beforeArmsSmall), itemsOf(t, database, beforeArmsHidden)
+		among := func(items, of []string) bool {
+			return slices.ContainsFunc(items, func(item string) bool { return slices.Contains(of, item) })
 		}
-	}
-	t.Run("the check of "+beforeArmsSmall, func(t *testing.T) {
-		offered := func(reader string) []string {
-			body, _ := mode.send(t, http.MethodPost, "/api/v1/projects/"+beforeArmsSmall+"/related",
-				map[string]any{"title": "Meridian ledger", "text": "Meridian ledger."}, reader)
-			var made displaymodel.Suggestions
-			if err := json.Unmarshal([]byte(body), &made); err != nil {
-				t.Fatal(err)
-			}
-			var items []string
-			for _, item := range slices.Concat(made.Related, made.OtherProjects) {
-				items = append(items, item.Kind+" "+item.ID)
-			}
-			if len(made.Related) == 0 || made.Search != core.RelatedMeaningAndKeywordsForTest {
-				t.Errorf("the check as %s offers %v, searched by %s; want related items by meaning and keywords", reader, items, made.Search)
-			}
-			return items
-		}
-		every := slices.Concat(hidden["issue"], hidden["ask"], hidden["message"])
-		for _, reader := range []string{beforeArmsSmallAlone, beforeArmsReader} {
-			if items := offered(reader); among(items, every) {
-				t.Errorf("the check offers %s, who may not read %s, an item of it: %v", reader, beforeArmsHidden, items)
+		cut := beforeArmsCut(t, database, mode.served)
+		for _, kind := range []string{"issue", "ask", "message"} {
+			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apiMoveSearch.SearchMaxLimitForTest)
+			for _, search := range []struct {
+				name, target string
+				whole        bool
+			}{{kind, present, true}, {kind + " at a past time", testserver.WithAsOf(t, present, cut), false}} {
+				t.Run(search.name, func(t *testing.T) {
+					read := func(reader string) (string, []string) {
+						body, _ := mode.send(t, http.MethodGet, search.target, nil, reader)
+						lines, items := beforeArmsAnswer(t, search.target, body)
+						return lines[0], items
+					}
+					counted, items := read(beforeArmsSmallAlone)
+					want := fmt.Sprintf("total=%[1]d reachable=%[1]d capped=false", len(items))
+					if counted != want || len(items) == 0 || slices.ContainsFunc(items, func(item string) bool { return !slices.Contains(small[kind], item) }) {
+						t.Errorf("the reader of %s alone was answered %s and %v; want %s and no %s but its own", beforeArmsSmall, counted, items, want, kind)
+					}
+					if search.whole && len(items) != len(small[kind]) {
+						t.Errorf("the reader of %s alone was answered %d of its %d %ss: %v", beforeArmsSmall, len(items), len(small[kind]), kind, items)
+					}
+					if _, items := read(walkTwinReader); among(items, hidden[kind]) {
+						t.Errorf("the reader of %s and %s was answered a %s of %s: %v", beforeArmsLarge, beforeArmsSmall, kind, beforeArmsHidden, items)
+					}
+					if owned, items := read("alice"); owned == want || !among(items, hidden[kind]) {
+						t.Errorf("control: the owner of %s was answered %s and %v, want more, with a %s of it", beforeArmsHidden, owned, items, kind)
+					}
+				})
 			}
 		}
-		if items := offered("alice"); !among(items, every) {
-			t.Errorf("control: the check offers the owner of %s %v, want an item of it", beforeArmsHidden, items)
-		}
+		t.Run("the check of "+beforeArmsSmall, func(t *testing.T) {
+			offered := func(reader string) []string {
+				body, _ := mode.send(t, http.MethodPost, "/api/v1/projects/"+beforeArmsSmall+"/related",
+					map[string]any{"title": "Meridian ledger", "text": "Meridian ledger."}, reader)
+				var made displaymodel.Suggestions
+				if err := json.Unmarshal([]byte(body), &made); err != nil {
+					t.Fatal(err)
+				}
+				var items []string
+				for _, item := range slices.Concat(made.Related, made.OtherProjects) {
+					items = append(items, item.Kind+" "+item.ID)
+				}
+				if len(made.Related) == 0 || made.Search != core.RelatedMeaningAndKeywords {
+					t.Errorf("the check as %s offers %v, searched by %s; want related items by meaning and keywords", reader, items, made.Search)
+				}
+				return items
+			}
+			every := slices.Concat(hidden["issue"], hidden["ask"], hidden["message"])
+			for _, reader := range []string{beforeArmsSmallAlone, walkTwinReader} {
+				if items := offered(reader); among(items, every) {
+					t.Errorf("the check offers %s, who may not read %s, an item of it: %v", reader, beforeArmsHidden, items)
+				}
+			}
+			if items := offered("alice"); !among(items, every) {
+				t.Errorf("control: the check offers the owner of %s %v, want an item of it", beforeArmsHidden, items)
+			}
+		})
 	})
 }
 
-// A search that runs its meaning statement draws a plan's snippet from the text that its reader may
-// read, as a search by keywords alone does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding),
-// and so does a related check whose meaning stage answered: a need of an issue in a project made
-// private is gone from the snippet and its tree for a reader outside that project, and stays for a
-// reader inside. Control: the same answer holds an issue that shares no word with the query, so the
-// meaning statement drew the page.
-//
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
-func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
+func TestASearchByMeaningKeepsANowPrivatePlanBinding(t *testing.T) {
 	t.Cleanup(pmdoc.CreateStagedForTest())
-	const query, meant = "orrery", "Lantern keeping"
+	for _, row := range []struct {
+		name string
+		arms bool
+	}{{"the switch off", false}, {"the switch on", true}} {
+		t.Run(row.name, func(t *testing.T) { requireNowPrivatePlanBindingKept(t, row.arms) })
+	}
+}
+
+func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
+	t.Helper()
+	const query, unshared, meant = "orrery", "planetarium", "Lantern keeping"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
-		query: apitest.QueryVector(), apitest.IssueEmbeddingText(meant, ""): apitest.AngledVector(0.9, 2),
+		query: apitest.QueryVector(), unshared: apitest.QueryVector(), apitest.IssueEmbeddingText(meant, ""): apitest.AngledVector(0.9, 2),
 	}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder, MeaningVectorArms: arms})
+	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "Second producer", nil)
 	consumer := rig.Issue(t, apitest.BrokerTestProject, "Assembly plan", nil)
@@ -843,8 +747,15 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 	plan := testserver.CreateIssueDocument(t, rig.Handler, consumer, "plan.md",
 		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\nRecord the orrery "+prose+"\n:::\n")
 	testserver.SettleServed(t, rig.Served)
+	testserver.WindowOwedOwners(t, rig.Deps)
+	apitest.EmbedWindowsAs(t, rig.Database, embedder, "document_block", plan.ID, apitest.AngledVector(0.95, 3))
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	testserver.RefreshTermStats(t, rig.Database, apitest.BrokerTestProject)
+	if arms {
+		graphs(t, rig.Database)
+	}
+	cut := apitest.DatabaseCut(t, rig.Database)
+	apitest.FillTextVersionsPast(t, rig.Database, cut)
 
 	get := func(t *testing.T, token, path string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -854,43 +765,65 @@ func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
 		apitest.RequireTaken(t, "read "+path, response, http.StatusOK)
 		return response
 	}
-	check := func(t *testing.T, token string, seesPrivate bool) {
+	check := func(t *testing.T, token string) {
 		t.Helper()
 		requireSnippet := func(name, snippet, tree string) {
 			t.Helper()
 			for part, text := range map[string]string{"snippet": snippet, "snippet tree": tree} {
-				if !strings.Contains(text, prose) || !strings.Contains(text, publicRef) {
-					t.Errorf("%s: the %s lost the plan's prose or its visible need %q: %s", name, part, publicRef, text)
-				}
-				if seesPrivate && !strings.Contains(text, privateRef) {
-					t.Errorf("%s: the %s lost the need %q that its reader may read: %s", name, part, privateRef, text)
-				}
-				if !seesPrivate && (strings.Contains(text, producer) || strings.Contains(text, "hidden-input")) {
-					t.Errorf("%s: the %s names the need of a now private issue, %q: %s", name, part, privateRef, text)
+				for _, typed := range []string{prose, publicRef, privateRef} {
+					if !strings.Contains(text, typed) {
+						t.Errorf("%s: the %s lost %q, which the plan's author typed: %s", name, part, typed, text)
+					}
 				}
 			}
 		}
-		response := get(t, token, "/api/v1/search/results?q="+query)
-		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+		searched := func(path string) (*httptest.ResponseRecorder, displaymodel.SearchResponse) {
+			t.Helper()
+			response := get(t, token, path)
+			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
+			api.ServerDetachedForTest(rig.Served).Wait()
+			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != arms {
+				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
+			}
+			return response, found
+		}
+		const results = "/api/v1/search/results?q="
+		response, found := searched(results + query)
 		hit := apitest.SearchResultOf(found, "document", plan.ID)
 		if hit == nil || apitest.SearchResultOf(found, "issue", byMeaning) == nil || found.Degraded != "" {
 			t.Fatalf("the search answered no plan %s beside the issue %s found by meaning: %s", plan.ID, byMeaning, response.Body)
 		}
 		requireSnippet("the search", hit.Snippet, string(hit.SnippetTree))
 
+		response, found = searched(testserver.WithAsOf(t, results+query, cut))
+		hit = apitest.SearchResultOf(found, "document", plan.ID)
+		if hit == nil || apitest.SearchResultOf(found, "issue", byMeaning) == nil || found.Degraded != "" {
+			t.Fatalf("the search at the cut answered no plan %s beside the issue %s found by meaning: %s", plan.ID, byMeaning, response.Body)
+		}
+		requireSnippet("the search at the cut", hit.Snippet, string(hit.SnippetTree))
+
+		response, found = searched(results + unshared)
+		hit = apitest.SearchResultOf(found, "document", plan.ID)
+		if (hit != nil) != arms || found.Degraded != "" {
+			t.Fatalf("the search that shares no word with the plan %s finds it: %t, want %t: %s", plan.ID, hit != nil, arms, response.Body)
+		}
+		if hit != nil {
+			requireSnippet("the search by meaning alone", hit.Snippet, string(hit.SnippetTree))
+		}
+
 		response = get(t, token, "/api/v1/projects/"+apitest.BrokerTestProject+"/related?title="+query)
 		related := apitest.DecodeBody[displaymodel.Suggestions](t, response)
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID
 		})
-		if at < 0 || related.Search != core.RelatedMeaningAndKeywordsForTest {
+		if at < 0 || related.Search != core.RelatedMeaningAndKeywords {
 			t.Fatalf("the related check did not find the plan %s with its meaning stage: %s", plan.ID, response.Body)
 		}
 		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))
 	}
-	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, true) })
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 	rig.MakePrivate(t)
 	testserver.SettleServed(t, rig.Served)
-	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken, true) })
-	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken, false) })
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, apitest.NamingToken) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, apitest.ScopedToken) })
 }

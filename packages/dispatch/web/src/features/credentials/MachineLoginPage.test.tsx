@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -76,7 +76,7 @@ async function lookUpBoxApprove(check: (user: UserEvent, client: QueryClient) =>
       thumbprint: boxThumbprint,
     })
   );
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   try {
     const queryClient = renderPage();
     await user.click(screen.getByLabelText("Code shown on the machine"));
@@ -159,8 +159,10 @@ test("pressing Approve with approve unticked sends no scope and shows the broker
   }
 });
 
-test("Deny on a box-approve request posts the code", async () => {
-  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+test("Deny on a box-approve request sends the code", async () => {
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+    machineRecord({ state: "denied" })
+  );
   try {
     await lookUpBoxApprove(async (user, queryClient) => {
       const invalidate = spyOn(queryClient, "invalidateQueries");
@@ -205,7 +207,7 @@ test("Look up keeps the focus while the lookup runs", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(answer.promise);
-  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   try {
     renderPage();
     const code = screen.getByLabelText("Code shown on the machine");
@@ -214,6 +216,7 @@ test("Look up keeps the focus while the lookup runs", async () => {
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(button).toHaveAttribute("title", reason);
     expect(button).toHaveAccessibleDescription(reason);
+    expect(await tabComesBackTo(user, button)).toBe(false);
     await user.click(code);
     await user.keyboard("{Enter}");
     expect(lookup).not.toHaveBeenCalled();
@@ -229,6 +232,7 @@ test("Look up keeps the focus while the lookup runs", async () => {
     expect(button).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Enter}");
     expect(lookup).toHaveBeenCalledTimes(1);
+    expect(await tabComesBackTo(user, button)).toBe(true);
     expect(button).not.toHaveAttribute("disabled");
   } finally {
     await act(async () => answer.resolve(machineRecord()));
@@ -248,9 +252,9 @@ test.each([
 ])("$title", async ({ busy, name }) => {
   const user = userEvent.setup();
   const approval = Promise.withResolvers<DecisionResponse>();
-  const denial = Promise.withResolvers<{ state: "denied" }>();
+  const denial = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
-  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(approval.promise);
   const deny = spyOn(api, "denyCredentialRecord").mockReturnValue(denial.promise);
   try {
@@ -272,7 +276,7 @@ test.each([
   } finally {
     await act(async () => {
       approval.resolve({ credential_id: "cred-9", state: "approved" });
-      denial.resolve({ state: "denied" });
+      denial.resolve(machineRecord({ state: "denied" }));
     });
     cleanup();
     lookup.mockRestore();
@@ -285,12 +289,14 @@ test.each([
 test.each(["Approve", "Deny"])("%s hands the focus on once its decision lands", async (name) => {
   const user = userEvent.setup();
   const lookup = spyOn(api, "lookupMachineCredential").mockResolvedValue(machineRecord());
-  const logins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const logins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approve = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
   });
-  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue({ state: "denied" });
+  const deny = spyOn(api, "denyCredentialRecord").mockResolvedValue(
+    machineRecord({ state: "denied" })
+  );
   const stopFixup = emulateChromiumFocusFixup();
   try {
     renderPage();
@@ -317,7 +323,7 @@ test("code -> lookup -> Approve posts the looked-up code", async () => {
   const user = userEvent.setup();
   const record = machineRecord();
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -372,10 +378,10 @@ test.each([
     const user = userEvent.setup();
     const out = Promise.withResolvers<Response>();
     const fetched = spyOn(globalThis, "fetch").mockImplementation(((input: RequestInfo | URL) =>
-      press !== undefined && String(input).endsWith("/machine-lookup")
+      press !== undefined && String(input).endsWith("/machine-login-lookups")
         ? Promise.resolve(Response.json(machineRecord()))
         : out.promise) as typeof fetch);
-    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+    const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
     let queryClient: QueryClient | undefined;
     try {
       queryClient = renderPage();
@@ -407,7 +413,7 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -450,7 +456,7 @@ test("a Dispatch sign-in requesting only issue-create offers and approves only C
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(
     machineRecord({ dispatch_scopes: ["issue-create"] })
   );
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -486,7 +492,7 @@ test("an approved Dispatch sign-in names the scopes Approve sent, not the ones i
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -517,7 +523,7 @@ test("an approved Dispatch sign-in with a reason names it beside its host", asyn
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"], reason: "the release tool" });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -547,7 +553,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const decided = Promise.withResolvers<DecisionResponse>();
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockReturnValue(
     decided.promise
@@ -591,7 +597,7 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person", "triage"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -636,7 +642,7 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -681,7 +687,7 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["p0", "person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
     credential_id: "cred-9",
     state: "approved",
@@ -722,7 +728,7 @@ test("a Dispatch sign-in that asks for no scope says so, and only what approving
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: [] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
 
   try {
     renderPage();
@@ -754,7 +760,7 @@ test("a Dispatch sign-in looked up once approved names what it asked for, not wh
     state: "approved",
   });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
 
   try {
     renderPage();
@@ -779,7 +785,7 @@ test("a NO_SUCH_CODE lookup failure renders inline under the input and describes
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockRejectedValue(
     new ApiError(404, { code: "NO_SUCH_CODE", error: "No pending request matches that code." })
   );
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
 
   try {
     renderPage();
@@ -831,7 +837,7 @@ async function stoppedPage(
 test("a lookup the reader stopped says it may have been made, not that it failed", async () => {
   jest.useFakeTimers();
   const lookup = spyOn(api, "lookupMachineCredential").mockRejectedValue(dropped());
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     await stoppedPage(queryClient);
@@ -856,7 +862,7 @@ test("an approval the reader stopped says it may have been made, not that it fai
   jest.useFakeTimers();
   const lookedUp = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const approve = spyOn(api, "approveCredentialRecord").mockRejectedValue(dropped());
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
@@ -884,12 +890,13 @@ test("a denial the reader stopped says it may have been made, not that it failed
   jest.useFakeTimers();
   const lookedUp = Promise.withResolvers<RecordResponse>();
   const lookup = spyOn(api, "lookupMachineCredential").mockReturnValue(lookedUp.promise);
-  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue([]);
   const deny = spyOn(api, "denyCredentialRecord").mockRejectedValue(dropped());
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     const user = await stoppedPage(queryClient, lookedUp.resolve);
     await user.click(screen.getByRole("button", { name: "Deny" }));
+    expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
     await stopTheLateWrite(queryClient);
     expect(
       screen.getByText(

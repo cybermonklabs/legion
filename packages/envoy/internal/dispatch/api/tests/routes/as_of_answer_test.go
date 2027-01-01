@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,19 +11,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-//nolint:paralleltest // it saves, sets and restores misnamedAbsentPanics, which the whole test binary shares.
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T) {
-	saved := (*api.MisnamedAbsentPanicsForTest)
-	(*api.MisnamedAbsentPanicsForTest) = false
-	defer func() { (*api.MisnamedAbsentPanicsForTest) = saved }()
+	logs := &logtest.Recorder{}
+	logtest.SetDefault(t, logs)
 
 	const (
 		route    = "GET /api/v1/issues/{key}"
@@ -38,7 +38,11 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 				t.Fatalf("server mode panicked: %v", panicked)
 			}
 		}()
-		api.ServeAtCutForTest(response, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+		answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{
+			ResponseWriter: response, Route: route, Absent: testserver.DeclaredAbsent(route), Cut: cut,
+			Misnamed: func(route, problem string) { api.ReportMisnamedAbsentForTest(route, problem) },
+		})
+		core.PastAnswerServeForTest(answer, request, func(w http.ResponseWriter, r *http.Request) {
 			asof.LeaveOut(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
@@ -54,6 +58,25 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 		if value := response.Header().Get(header); value != "" {
 			t.Errorf("the 500 carries %s %q, which describes the refused answer", header, value)
 		}
+	}
+
+	var logged []slog.Record
+	for _, record := range logs.Records() {
+		if strings.Contains(record.Message, "a past-time answer names what it may not leave out") {
+			logged = append(logged, record)
+		}
+	}
+	if len(logged) != 1 || logged[0].Level != slog.LevelError {
+		t.Fatalf("logged %d records of the misnamed member (%+v), want one at ERROR", len(logged), logged)
+	}
+	attributes := map[string]string{}
+	logged[0].Attrs(func(attribute slog.Attr) bool {
+		attributes[attribute.Key] = attribute.Value.String()
+		return true
+	})
+	if attributes["route"] != route || !strings.Contains(attributes["problem"], "/title") {
+		t.Errorf("the record names route %q and problem %q, want %q and a problem naming /title",
+			attributes["route"], attributes["problem"], route)
 	}
 }
 
@@ -157,7 +180,7 @@ func TestAPastTimeReadStoresNoDisplayTrees(t *testing.T) {
 	t.Parallel()
 	logs, logger := apitest.ServerLog()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: logger})
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "ASTR", "name": "Trees at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASTR", "title": "A thread read with its trees"})
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment whose **tree** no read stored."}, "alice")
 	testserver.SettleServed(t, served)

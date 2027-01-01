@@ -1,0 +1,16 @@
+# nats-store-identity-replaced-at-the-next-run: each run gives the store another identity, so its readers take a store that stands for a new one.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
+# must fail: TestAStoresIdentity/IsTheLastOneWhereTwoAppliesGiveItAtOnce
+# must fail: TestAStoresIdentity/ComesBackWithARestoredSnapshot
+--- a/packages/envoy/internal/topology/identity.go
++++ b/packages/envoy/internal/topology/identity.go
+@@ -21,7 +21,7 @@
+ 	}
+ 	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
+ 	for key, value := range deployed.Metadata {
+-		if key == bus.StreamIDMetadataKey || strings.HasPrefix(key, topology.RecoveryMetadataPrefix) {
++		if strings.HasPrefix(key, topology.RecoveryMetadataPrefix) {
+ 			config.Metadata[key] = value
+ 		}
+ 	}

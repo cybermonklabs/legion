@@ -31,7 +31,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Until` and `Context`, and Envoy's `UntilPolling` and `UntilChanged`, use the test binary's deadline less `Margin`.
   The daemon's `Until` and `Context` also end at their span when it comes first.
   A step that is only slow on a loaded machine fails nothing.
-  `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
 - The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to `Margin` before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).
   Every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.
@@ -42,6 +41,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A collateral line names waits alone, never a test that spent the time on work and passed.
   So where several tests of a run give up together, read the durations of its `--- PASS` lines too, first those of the tests with no `t.Parallel()`, which all run before the parallel ones.
   The repair is less work in such a test, not a longer limit for the tests that gave up.
+  Where the work of such a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own instead, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip three such tests, which run as `delivery_window_reads_test`, `delivery_window_census_test` and `delivery_unique_strings_test`.
   A loop that is not a wait-for keeps its body:
   one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
   In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
@@ -133,6 +133,16 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   Each build is made once per test process and shared by every test that asks for the same one, in a directory `cmdtest.Main` makes and removes, so a package that builds a command runs its tests through it: `func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }`, or `cmdtest.Run` around another harness's `Main`.
   Under Bazel a target hands its tests the commands it declares through `ENVOY_TEST_BINARIES`: one `{command, binaries}` object or an array of them, each command once.
   A configured manifest refuses a command or flags it does not name, and an `Env` or overlay, and never runs the host go, so the target stays in the sandbox and Bazel can reuse its result.
+  The build gets the environment without `DISPATCH_*`, `CMD_DISPATCH_*` and `ENVOY_*`, so of those only `ENVOY_TEST_GO_OVERLAY` makes a second build, and with `PWD` set to the build's directory.
+  A build by another go command than before is a second build too.
+  A caller that starts a process for each test can build the commands once and name them in `ENVOY_TEST_SHARED_BINARIES`, a list of `{name, dir, target, flags, env, unread, path}` with absolute paths.
+  `env` is the whole environment of the caller's build as an object, and `unread` lists the variables whose value may differ because no build depends on it, such as `TMPDIR`.
+  The caller runs `go build -o <path> <flags> <target>` in `dir`, with `PWD` set to `dir` and with the `PATH` that its tests will have: `go test` puts `$GOROOT/bin` first, and only the go of the first directory counts as the same.
+  `flags`, there and in the entry, are what `packages/envoy/scripts/nats-server-stamp.sh <linker flags>` prints, one flag to a line, and then the other flags of the command, so a program built without the NATS server's commit is never taken.
+  A build that differs from the entry in anything else runs go.
+  An entry without `flags` or `env` fails every build that reads the list, and a build named twice or a path that is no file fails that build.
+  Nothing compares such a program with its sources, or with the files that the environment points to, such as the toolchain and the file of `go env -w`.
+  So the caller builds it anew before each run, and changes none of those while the tests run.
   A `go build` that produces no binary, such as a compile check of a generated module, is not a build of this kind, but it still runs go through `testgo.Output`.
 
 - A Bun or Node test or test helper that starts go takes `goOutput`, `goOutputSync` or `goSpawnSync` from `@legion/test-fixtures/go-command`: go's standard error reaches the test's output as go writes it, stdout stays separate, and a failure names the command and carries both streams.
@@ -147,9 +157,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `quiet` fits a caller whose own standard error is part of what it answers, such as the skill-scenario rig's panes, and gives up what this rule is for: a download that stalls shows nothing until go exits.
 
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
-  No listener creates a bucket it copies, so `Start` first gives the server every one (`Provision`, as `envoy-infra buckets` does before a deployment's first listener), and `Options.Unprovisioned` starts the listener on the server as the test left it.
+  `Start` provisions the operator-managed buckets with `Provision`, as `envoy-infra buckets` does before a deployment's first listener.
+  `Options.Unprovisioned` starts the listener on the server as the test left it.
   `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
-  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer, and closes the socket `/v1` is served on.
+  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
   `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
@@ -198,7 +209,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - Three listeners keep their own addresses, each for its own reason.
   Outside Bazel, `internal/smoke`'s NATS and listener containers run on a Docker network of the test's own and publish no port:
-  the listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) before the listener starts, to provision the buckets the listener copies (`startSmokeNATS`).
+  The listener reaches NATS by its alias, and the test process dials NATS at its address on that network (`testbridge.Address`) to provision the operator-managed buckets with `bustest.ProvisionURL` before `startSmoke` starts the listener.
   The Bazel suite takes its address from the declared JetStream service on loopback.
   `infra/core`'s `nats_monitor_test.go` server keeps the address its start script binds, which is what that test checks.
   `infra/host/heldportwrapper`'s test address accepts no connection, so a stranger changes nothing it checks.
@@ -229,6 +240,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
 - A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
+  It gives that server another configuration with `ReloadOptions` or `ReloadFile`, not with nats-server's own `Reload`: a reload reads the flags that nats-server keeps of the last command line it read, and `testnats` reads one for each server of `Start`.
   A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
 
 - A test that a command line keeps the rules of a cobra command line takes `packages/envoy/clitest`, one body for both modules: `packages/daemon` can import it through its `replace` of `packages/envoy`.
@@ -254,6 +266,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
-  `packages/daemon/internal/daemon/RIG.md` says which checkout, binary and database it takes.
+  It runs in the checkout `scratchDispatchOptions.root` names, else the one `LEGION_E2E_REPO_ROOT` (`testbuild.RootEnv`) names, else four directories above the working directory, and by default serves that checkout's web files.
+  `docs/testing/a-database-a-go-test-creates.md` says which binary and database it takes: `testbuild.EnvoyBinary`'s `./cmd/dispatch` on a copy of the template database, or an explicit `scratchDispatchOptions.binary` on an empty one.
   It does not configure daemon overrides or arrange a test's events.
   The caller controls those.

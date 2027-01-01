@@ -169,7 +169,7 @@ func TestATreeWithoutATaskFormCommentIsTheDisplayTreeLessThatNode(t *testing.T) 
 				t.Fatalf("DisplayJSONWithout is\n\t%s\nwant the display tree less the comment's node\n\t%s", got, wanted)
 			}
 			for _, hidden := range [][]int{nil, {reading.Comments[0].Start + 1}} {
-				if got, whole := DisplayJSONWithout(row.markdown, row.mode, hidden), DisplayJSON(row.markdown, row.mode); !bytes.Equal(got, whole) {
+				if got, whole := DisplayJSONWithout(row.markdown, row.mode, hidden), DisplayJSONOf(TextSum(row.markdown), row.markdown, row.mode); !bytes.Equal(got, whole) {
 					t.Fatalf("DisplayJSONWithout(%v) is\n\t%s\nwant the display tree\n\t%s", hidden, got, whole)
 				}
 			}

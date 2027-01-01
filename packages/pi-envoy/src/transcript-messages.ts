@@ -1,6 +1,8 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import {
   type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  type AgentStreamFailure,
   readAgentStreamBackgroundJob,
 } from "@legion/contracts/agent-stream";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
@@ -628,12 +630,21 @@ const asyncResultJobs = readOnce((stored: object): AgentStreamBackgroundJob[] =>
   });
 });
 
+const CARD_CUSTOM_TYPES = new Set([
+  "advisor",
+  "async-result",
+  "collab-prompt",
+  "irc:incoming",
+  "live-delegation",
+]);
+
 function transcriptEvent(
   entry: Record<string, unknown>,
   message: Record<string, unknown> | undefined
 ): AgentStreamEvent | undefined {
   let origin: string;
   let readContent: () => ConversationContent;
+  let eventKind: AgentStreamEventKind | undefined = "notice";
   switch (entry.type) {
     case "message": {
       if (message === undefined) return undefined;
@@ -651,11 +662,13 @@ function transcriptEvent(
           if (source === undefined) return undefined;
           origin = source;
           readContent = () => customMessageContent(message);
+          if (CARD_CUSTOM_TYPES.has(String(message.customType))) eventKind = undefined;
           break;
         }
         case "user":
           origin = "Oh My Pi generated input";
           readContent = () => conversationContent(message.content);
+          eventKind = undefined;
           break;
         case "bashExecution":
         case "pythonExecution":
@@ -665,6 +678,7 @@ function transcriptEvent(
               ? "Oh My Pi shell execution"
               : "Oh My Pi Python execution";
           readContent = () => executionContent(message);
+          eventKind = undefined;
           break;
         case "fileMention":
           origin = "Oh My Pi file mention";
@@ -680,6 +694,7 @@ function transcriptEvent(
       if (source === undefined) return undefined;
       origin = source;
       readContent = () => customMessageContent(entry);
+      if (CARD_CUSTOM_TYPES.has(String(entry.customType))) eventKind = undefined;
       break;
     }
     case "branch_summary":
@@ -690,6 +705,7 @@ function transcriptEvent(
     case "compaction":
       origin = "Oh My Pi compaction summary";
       readContent = () => text(entry.summary);
+      eventKind = "compaction";
       break;
     case "custom":
       switch (entry.customType) {
@@ -737,6 +753,7 @@ function transcriptEvent(
     origin,
     role: "event",
     timestamp,
+    ...(eventKind !== undefined && { eventKind }),
   } as const;
   const custom =
     entry.type === "custom_message" ? entry : message?.role === "custom" ? message : undefined;
@@ -805,6 +822,16 @@ function projectEntry(
     return card;
   }
   return transcriptEvent(entry, fields(message));
+}
+
+export function replyFailure(raw: unknown): AgentStreamFailure | undefined {
+  const reply = fields(raw);
+  if (reply?.role !== "assistant" || reply.stopReason !== "error") return undefined;
+  const words = text(reply.errorDisplayMessage) ?? text(reply.errorMessage);
+  return {
+    title: "Oh My Pi reply failed",
+    ...(words !== undefined && { words: capAgentStreamText(words, AGENT_STREAM_LIMITS.partChars) }),
+  };
 }
 
 export function placedByWholeBranch(entry: unknown): boolean {

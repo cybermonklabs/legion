@@ -62,7 +62,7 @@ type legionIssueRead struct {
 }
 
 func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.Issue) (LegionIssueResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return LegionIssueResponse{}, err
 	}
@@ -87,7 +87,12 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		return LegionIssueResponse{}, err
 	default:
 		answer.Configured = true
-		read, err := readDaemonRead(ctx, tx, answer.Project)
+		misses, err := CallerMissesProject(ctx, tx)
+		if err != nil {
+			return LegionIssueResponse{}, err
+		}
+		viewer, _ := ViewerFrom(ctx)
+		read, err := readDaemonRead(ctx, tx, answer.Project, viewer, misses)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
@@ -195,37 +200,34 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 			state.WaitingLine = &legionIssueWaitingLine{Place: place + 1, Length: len(line)}
 		}
 	}
-	if state.WaitingOn != nil && state.WaitingOn.Ask != "" {
-		sees, err := askSeen(ctx, q, state.WaitingOn.Ask)
+	if state.WaitingOn != nil {
+		viewer, _ := ViewerFrom(ctx)
+		wait := &legion.WaitDetail{Ask: state.WaitingOn.Ask, ArtifactID: state.WaitingOn.ArtifactID}
+		waitSeen, err := LegionWaitsSeen(ctx, q, viewer, []*legion.WaitDetail{wait})
 		if err != nil {
 			return err
 		}
-		if !sees {
+		if !waitSeen(wait) {
 			state.WaitingOn = nil
 		}
 	}
 	return nil
 }
 
-type DaemonWait struct {
-	Kind        string     `json:"kind"`
-	Ask         string     `json:"ask,omitempty"`
-	ArtifactID  string     `json:"artifactId,omitempty"`
-	GateVersion *int       `json:"gateVersion,omitempty"`
-	Since       *time.Time `json:"since,omitempty"`
-	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
-	AnsweredBy  string     `json:"answeredBy,omitempty"`
-}
-
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
-	return (*legionIssueWaitingOn)(DaemonWaitOf(key, stored))
+	wait := DaemonWaitOf(key, stored)
+	if wait == nil {
+		return nil
+	}
+	return &legionIssueWaitingOn{Kind: wait.Kind, Ask: wait.Ask, ArtifactID: wait.ArtifactID,
+		GateVersion: wait.GateVersion, Since: wait.Since, AnsweredAt: wait.AnsweredAt, AnsweredBy: wait.AnsweredBy}
 }
 
-func DaemonWaitOf(key string, stored json.RawMessage) *DaemonWait {
+func DaemonWaitOf(key string, stored json.RawMessage) *legion.WaitDetail {
 	if stored == nil {
 		return nil
 	}
-	var daemon DaemonWait
+	var daemon legion.WaitDetail
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {

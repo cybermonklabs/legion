@@ -5,6 +5,7 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -65,15 +66,15 @@ func requirePathRefusal(t *testing.T, err error, session, label string) *Refusal
 func TestASessionOffNativeHasTodaysRights(t *testing.T) {
 	t.Parallel()
 	today := natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames"},
-		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control"},
+		Publish:   []string{"_INBOX.*.ses_a.>", "agentstream.ses_a.frames", "envoy.acp.ses_a.up.*"},
+		Subscribe: []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control", "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}
 	for name, paths := range map[string]pathsFunc{"no stored paths": nil, "stored on legacy": onPath(sessionpath.Legacy)} {
 		t.Run(name, func(t *testing.T) {
 			a := newSession(t, "ses_a", 15*time.Minute)
 			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: paths, NativeGrant: fixtureNativeGrant}, nil, a.request(t, "nonce"))
 			require.NoError(t, err)
-			require.Equal(t, today, decision.Grant)
+			require.Equal(t, joined(today, roleSends(t, a)), decision.Grant)
 		})
 	}
 }
@@ -85,6 +86,25 @@ func TestASessionOnNativeHasTheNativeGrantAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{Publish: []string{"native.fixture.ses_a.up"}, Subscribe: []string{"native.fixture.ses_a.down"}}, decision.Grant)
 	require.Equal(t, "session/ses_a", decision.Name)
+}
+
+func TestASessionOnNativeIsAnsweredNoStreamCallWhileStreamsAreOperatorMade(t *testing.T) {
+	t.Parallel()
+	const create = "$JS.API.STREAM.CREATE.KV_example"
+	native := func(session string) (natsgrant.Permissions, error) {
+		grant, err := fixtureNativeGrant(session)
+		grant.Publish = append(grant.Publish, create)
+		return grant, err
+	}
+	for operatorMade, want := range map[bool][]string{false: {"native.fixture.ses_a.up", create}, true: {"native.fixture.ses_a.up"}} {
+		t.Run(fmt.Sprint(operatorMade), func(t *testing.T) {
+			t.Parallel()
+			a := newSession(t, "ses_a", 15*time.Minute)
+			decision, err := Decide(t.Context(), Deps{Introspect: introspector(a), Paths: onPath(sessionpath.Native), NativeGrant: native, Lists: listAnswer("a-list", nil, nil), StreamsOperatorMade: operatorMade}, nil, a.request(t, "nonce"))
+			require.NoError(t, err)
+			require.Equal(t, want, decision.Grant.Publish)
+		})
+	}
 }
 
 func TestASessionsPathIsAskedByWhatItsTokenSays(t *testing.T) {
@@ -487,8 +507,10 @@ func TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken(t *testin
 	_, err = connectSession(t, hub, actor, nil)
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted an actor that was not moved")
 	testwait.Eventually(t, "the refusal to be counted by its reason", func() bool { return refusedFor(t, registry, "path_not_moved") == 1 })
+	state, err := paths.Read(t.Context(), "ses_actor")
+	require.NoError(t, err)
 	_, change, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: "ses_actor", Transfer: strings.Repeat("a", 32),
-		From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+		From: string(sessionpath.Legacy), To: string(sessionpath.Native), After: state.Link, By: "example-operator", Operator: true})
 	require.NoError(t, err)
 	require.Nil(t, change, "the operator's move")
 	errs := make(chan error, 4)

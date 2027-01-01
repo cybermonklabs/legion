@@ -44,7 +44,16 @@ func rangeColumns(ranges []guardedRange) (clients, clocks, lengths []int64) {
 type guardedCuts struct {
 	rows  map[int64]map[crdt.ClientID][]crdt.ClockRange
 	parts map[int64][]byte
+	uncut uncutRows
 }
+
+// uncutRows is what a read does with a stored row that its guarded ranges cannot be cut from.
+type uncutRows bool
+
+const (
+	refuseUncutRows uncutRows = false
+	passUncutRows   uncutRows = true
+)
 
 func (c *guardedCuts) add(version int64, client int64, clock, length int64) {
 	if c.rows == nil {
@@ -76,15 +85,17 @@ func cutRanges(update []byte, ranges map[crdt.ClientID][]crdt.ClockRange) (kept,
 	return kept, cut, nil
 }
 
-func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
-	rows, err := q.Query(ctx, `
-		select retained.version, g.client, g.clock, g.length
-		from doc_guarded_ranges g
+const retainedGuardsSQL = `doc_guarded_ranges g
 		cross join lateral (
 			select version from doc_updates
 			where artifact_id = g.artifact_id and version >= g.version
 			order by version limit 1
-		) retained
+		) retained`
+
+func readGuardedCuts(ctx context.Context, q store.Queryer, room string, through int64) (*guardedCuts, error) {
+	rows, err := q.Query(ctx, `
+		select retained.version, g.client, g.clock, g.length
+		from `+retainedGuardsSQL+`
 		where g.artifact_id = $1 and g.version <= $2 and retained.version <= $2
 	`, room, through)
 	if err != nil {
@@ -121,13 +132,16 @@ func (c *guardedCuts) split(version int64, update []byte) (kept, guarded []byte,
 	}
 	kept, guarded, err = cutRanges(update, c.rows[version])
 	if err != nil {
-		return nil, nil, fmt.Errorf("cut the guarded ranges from document update %d: %w", version, err)
+		return nil, nil, fmt.Errorf("%w: cut the guarded ranges from document update %d: %w", ErrDocumentUnloadable, version, err)
 	}
 	return kept, guarded, nil
 }
 
 func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	kept, guarded, err := c.split(version, update)
+	if err != nil && c.uncut == passUncutRows {
+		return update, nil
+	}
 	if err != nil || guarded == nil {
 		return kept, err
 	}
@@ -138,15 +152,29 @@ func (c *guardedCuts) cut(version int64, update []byte) ([]byte, error) {
 	return kept, nil
 }
 
-func (c *guardedCuts) guarded() ([]byte, error) {
+func (c *guardedCuts) guarded(ctx context.Context) ([]byte, error) {
 	if c == nil || len(c.parts) == 0 {
 		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	parts := make([][]byte, 0, len(c.parts))
 	for _, version := range slices.Sorted(maps.Keys(c.parts)) {
 		parts = append(parts, c.parts[version])
 	}
 	return mergeUpdates(parts)
+}
+
+func (c *guardedCuts) restore(ctx context.Context, doc *crdt.Doc) error {
+	guarded, err := c.guarded(ctx)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return restoreGuardedScratch(doc, guarded)
 }
 
 type guardedLoadResult struct {
@@ -164,17 +192,23 @@ func loadRoomHistory(ctx context.Context, store VersionedStore, room string) (gu
 	return guardedLoadResult{StoredLoad: result, guarded: guarded}, err
 }
 
-func stateWithGuarded(state, guarded []byte, maxPending int) ([]byte, error) {
+func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int) ([]byte, error) {
 	if len(guarded) == 0 {
 		return state, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	doc := newCappedDocumentCopy(maxPending)
 	defer doc.Destroy()
 	if err := decodeStoredState(doc, state); err != nil {
+		return nil, fmt.Errorf("%w: decode the state its guarded part joins: %w", ErrDocumentUnloadable, err)
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := restoreGuardedScratch(doc, guarded); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: restore its guarded part: %w", ErrDocumentUnloadable, err)
 	}
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }
@@ -190,7 +224,9 @@ func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, upda
 		return 0, nil, err
 	}
 	var cut [][2]uint64
-	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges, refusedCut: &cut}}, false)
+	guarded := unplacedUpdate(ctx, update)
+	guarded.guarded, guarded.refusedCut = ranges, &cut
+	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{guarded}, false)
 	return version, cut, err
 }
 

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,17 +31,27 @@ func bodyNamesDeliveredParty(body []text.Located) bool {
 }
 
 func (s *server) delegatedWriteRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, delivery *delegatedDelivery, decodeErr, refusal error) {
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		if err := delegationBodyRefusal(*route, members, data); err != nil {
-			return nil, nil, nil, err
-		}
-	}
-	if decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data); decodeErr != nil {
-		return nil, nil, decodeErr, nil
+	if decoded, decodeErr, refusal = decodeDelegatedBody(route, path, data); decodeErr != nil || refusal != nil {
+		return nil, nil, decodeErr, refusal
 	}
 	delivery, refusal = s.delegatedTargetRefusal(ctx, q, covers, subject, route, path, decoded.Body)
 	return decoded, delivery, nil, refusal
+}
+
+func decodeDelegatedBody(route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, decodeErr, refusal error) {
+	judged := data
+	if route.Body.Optional && len(data) == 0 {
+		judged = []byte("{}")
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(judged, &members); err != nil {
+		return nil, core.InvalidJSONBody(err), nil
+	}
+	if err := delegationBodyRefusal(*route, members, judged); err != nil {
+		return nil, nil, err
+	}
+	decoded, decodeErr = mustV2Decoder(*route).decodeBody(path, data)
+	return decoded, decodeErr, nil
 }
 
 func delegationBodyRefusal(route core.ApiRoute, members map[string]json.RawMessage, data []byte) error {
@@ -98,7 +109,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 			next(w, r)
 			return
 		}
-		covers, _, err := s.CallerProject(r)
+		covers, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -116,7 +127,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.writeV2DecodeError(w, r, err)
 				return
 			}
-			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Deps.Store.Pool, covers, actor.ID, &route, r, data)
+			decoded, found, decodeErr, err := s.delegatedWriteRefusal(r.Context(), s.Database(), covers.Key(), actor.ID, &route, r, data)
 			if decodeErr != nil {
 				s.writeV2DecodeError(w, r, decodeErr)
 				return
@@ -132,7 +143,7 @@ func (s *server) gateDelegatedWrite(route core.ApiRoute, decoder *v2Decoder, nex
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Deps.Store.Pool, covers, actor.ID, &route, r, body); err != nil {
+			if delivery, err = s.delegatedTargetRefusal(r.Context(), s.Database(), covers.Key(), actor.ID, &route, r, body); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -169,27 +180,28 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 }
 
 func (s *server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery delegatedDelivery) error {
+	defer core.AuthTimeOf(r.Context()).Span()()
 	target := core.MessageTarget(delivery.message.Target)
-	principal, err := s.callerPrincipal(r)
+	principal, err := (&conversations.Server{Server: s.Server}).CallerPrincipal(r)
 	if err != nil {
 		return err
 	}
-	roleReply, err := s.lookUpRoleHolderReply(r.Context(), target, delivery.session, actor, principal)
+	roleReply, err := (&conversations.Server{Server: s.Server}).LookUpRoleHolderReply(r.Context(), target, delivery.session, actor, principal)
 	if err != nil {
 		return err
 	}
-	if roleReply.allows(target) {
+	if roleReply.Allows(target) {
 		return nil
 	}
 	session := ""
 	if delivery.session != nil {
 		session = *delivery.session
 	}
-	kept, err := s.keptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt)
+	kept, err := (&conversations.Server{Server: s.Server}).KeptMessageReplier(r.Context(), delivery.message.ID, delivery.attempt)
 	if err != nil {
 		return err
 	}
-	if kept.takes(target, session, delivery.state, actor.ID) {
+	if kept.Takes(target, session, delivery.state, actor.ID) {
 		return nil
 	}
 	return core.DelegationRefusal("the conversation delivery is not authorized for this subject")
@@ -202,7 +214,7 @@ func delegationV1Body(operation core.DelegationWriteForAPI, data []byte) (any, e
 	case core.DelegationIssueMessageForAPI:
 		return delegationInputOf[core.CreateMessageInput](data)
 	case core.DelegationMessageReplyForAPI:
-		return delegationInputOf[messageReplyInput](data)
+		return delegationInputOf[conversations.MessageReplyInput](data)
 	}
 	return nil, nil
 }
@@ -223,6 +235,7 @@ type delegatedDelivery struct {
 }
 
 func (s *server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, body any) (*delegatedDelivery, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	switch route.Delegation {
 	case core.DelegationIssueCommentForAPI, core.DelegationDocumentCommentForAPI:
 		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))
@@ -231,7 +244,7 @@ func (s *server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 			return nil, delegatedTargetOutside(ctx, q, messageProject, covers, strings.TrimSpace(*input.InReplyTo))
 		}
 	case core.DelegationMessageReplyForAPI:
-		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(messageReplyInput).Attempt)
+		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(conversations.MessageReplyInput).Attempt)
 	}
 	return nil, nil
 }
@@ -241,7 +254,7 @@ func (s *server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 		return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 	}
 	if input.ReplyTo != nil {
-		if err := delegatedTargetOutside(ctx, q, commentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
+		if err := delegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.ReplyTo)); err != nil {
 			return err
 		}
 	}

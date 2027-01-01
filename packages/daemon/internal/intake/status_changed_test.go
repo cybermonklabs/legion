@@ -375,6 +375,19 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 		{name: "a session's todo resumes only its own stop", actor: `{"kind":"session","id":"worker"}`,
 			payload: `{"key":"LEGION-1","status":"todo","changed":["status"]}`,
 			next:    TaskIssueLifecycle{SessionResume: true, Actor: "session:worker"}},
+		{name: "a person's explicit backlog", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"backlog","changed":[],"status_rights":true}`,
+			next:    TaskIssueLifecycle{Parked: true, Actor: "user:operator"}},
+		{name: "the controller's explicit backlog", actor: `{"kind":"session","id":"controller"}`,
+			payload: `{"key":"LEGION-1","status":"backlog","changed":[],"status_role":"controller","status_rights":true}`,
+			next:    TaskIssueLifecycle{Parked: true, Actor: "controller"}},
+		{name: "a session's explicit backlog", actor: `{"kind":"session","id":"worker"}`,
+			payload: `{"key":"LEGION-1","status":"backlog","changed":[],"status_rights":true}`,
+			next:    TaskIssueLifecycle{Parked: true, Actor: "dispatch"}},
+		{name: "a backlog edit without stop rights", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"backlog","changed":["title"],"status_rights":false}`},
+		{name: "a todo edit with stop rights", actor: `{"kind":"user","id":"operator"}`,
+			payload: `{"key":"LEGION-1","status":"todo","changed":[],"status_rights":true}`},
 		{name: "payload names another issue", actor: `{"kind":"user","id":"operator"}`,
 			payload: `{"key":"LEGION-2","status":"backlog","changed":["status"]}`,
 			refused: true},
@@ -391,6 +404,39 @@ func TestTaskIssueLifecycleUsesOnlyTheMatchingDispatchReceipt(t *testing.T) {
 			got, _, err := ReadTaskIssueLifecycle(t.Context(), read, IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: "issue.updated", Lifecycle: true})
 			if got != row.next || (err != nil) != row.refused {
 				t.Fatalf("receipt gave %+v, %v, want %+v and refused=%t", got, err, row.next, row.refused)
+			}
+		})
+	}
+}
+
+func TestTaskIssueHintNamesAParentChange(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-1"
+	for _, row := range []struct {
+		name, kind, status, changed string
+		parentChanged, priority     bool
+	}{
+		{"parent only", "issue.updated", "todo", `["parent"]`, true, false},
+		{"parent and priority", "issue.updated", "todo", `["parent","priority"]`, true, true},
+		{"close and detach", "issue.closed", "done", `["status","closed_at","parent"]`, true, false},
+		{"parent unchanged", "issue.updated", "todo", `["title"]`, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			topic := "notifications.dispatch.issue." + issue + "." + row.kind
+			raw, err := json.Marshal(envoyEnvelope{
+				EventID: "dispatch-21", Source: "dispatch", SourceEventID: "21", Topic: topic,
+				DedupeKey: "dispatch-21", IssuedAt: 1, PayloadSummary: issue, TraceID: "test-trace",
+				Payload: `{"id":21,"seq":3,"type":"` + row.kind + `","issue_key":"` + issue +
+					`","payload":{"key":"` + issue + `","status":"` + row.status + `","changed":` + row.changed + `}}`,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hint, ours, err := taskIssueHint("LEGION", topic, raw, nil)
+			want := IssueHint{Issue: issue, Revision: 3, Event: 21, Kind: row.kind, ParentChanged: row.parentChanged, Priority: row.priority}
+			if !ours || err != nil || hint != want {
+				t.Fatalf("hint = %+v, ours = %t, error = %v; want %+v, ours = true, no error", hint, ours, err, want)
 			}
 		})
 	}

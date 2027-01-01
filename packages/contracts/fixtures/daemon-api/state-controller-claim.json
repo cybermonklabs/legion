@@ -351,7 +351,7 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 2,
+  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -686,7 +686,7 @@
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"

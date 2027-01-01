@@ -34,7 +34,6 @@ const (
 	dispatchPkg     = "github.com/sjawhar/envoy/internal/dispatch/"
 	apiPkg          = dispatchPkg + "api."
 	apiCorePkg      = dispatchPkg + "api/core."
-	apiGitHubPkg    = dispatchPkg + "api/github."
 	docsPkg         = dispatchPkg + "docs."
 	ygoWebsocketPkg = "github.com/reearth/ygo/provider/websocket."
 )
@@ -77,7 +76,7 @@ var entryRules = []entryRule{
 		docsPkg+"(*roomSync).", docsPkg+"(*roomCatchUps)."))},
 	{entryOutbox, anyFrame(hasPrefix(dispatchPkg + "outbox."))},
 	{entrySSE, anyFrame(hasPrefix(apiPkg+"(*server).streamEvents", apiPkg+"(*eventStreamRelay).",
-		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
+		apiCorePkg+"(*EventStreamRelay).", dispatchPkg+"events.(*EventStreamRelay).", dispatchPkg+"events.(*Stream)."))},
 	{entryProfiling, anyFrame(hasPrefix("net/http/pprof.", "runtime/pprof."))},
 	{entryHTTPServer, anyFrame(isHTTPServerFrame)},
 	{entryScheduler, isSchedulerStack},
@@ -104,7 +103,20 @@ func entryPoint(stack []string) string {
 }
 
 var closureName = regexp.MustCompile(`\.func\d+|\.gowrap\d+|-range\d+`)
-var isAPIFrame = hasPrefix(apiPkg, apiCorePkg, apiGitHubPkg)
+var isAPIFrame = hasPrefix(apiFramePrefixes()...)
+
+// apiSubpackages are the packages that the break-up of package api made (INFRA-7486): a frame in
+// one of them is an API frame, and a frame in a test-support package beside them is not.
+var apiSubpackages = []string{"core", "github", "platform", "access", "search", "graph", "inbox",
+	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+
+func apiFramePrefixes() []string {
+	prefixes := []string{apiPkg}
+	for _, pkg := range apiSubpackages {
+		prefixes = append(prefixes, dispatchPkg+"api/"+pkg+".")
+	}
+	return prefixes
+}
 
 func handlerOf(stack []string) string {
 	served := false
@@ -208,7 +220,7 @@ var subsystemRules = []subsystemRule{
 	{"goldmark (markdown)", false, hasPrefix("github.com/yuin/goldmark")},
 	{"dispatch/events (SSE stream)", false, hasPrefix(dispatchPkg + "events.")},
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},
-	{"refreshAnchors", true, hasSuffix(".refreshAnchors")},
+	{"refreshAnchors", true, hasSuffix(".refreshAnchorsOf")},
 	{"pmdoc.walkNode", true, hasSuffix("/pmdoc.walkNode")},
 	{"len16", true, hasSuffix("/pmdoc.len16", "/text.Units16")},
 	{"MarkQuote/MarkSpans", true, hasSuffix(".MarkQuote", ".MarkSpans")},
@@ -280,6 +292,7 @@ type cpCPU struct {
 	Samples         int64      `json:"samples"`
 	CPUS            float64    `json:"cpu_s"`
 	CgroupCoresMean *float64   `json:"cgroup_cores_mean"`
+	CgroupPods      int        `json:"cgroup_pods,omitempty"`
 	CoresMissing    string     `json:"cores_missing,omitempty"`
 	Rows            []cpCPURow `json:"rows"`
 	OtherByStart    []cpCPURow `json:"other_by_goroutine_start"`
@@ -388,11 +401,17 @@ func workingSetAtEnd(cf *cgroupFile) (*float64, string) {
 	if why != "" {
 		return nil, why
 	}
+	ofPods := func(which string) string {
+		if len(r.ByPod) == 0 {
+			return ""
+		}
+		return fmt.Sprintf(", the %s of its %d pods, while each heap file is of one", which, len(r.ByPod))
+	}
 	if n := len(r.Minutes); n > 0 && r.Minutes[n-1] != nil {
-		return new(r.Minutes[n-1].WorkingSetBytesMean), fmt.Sprintf("the last minute's working_set_bytes_mean (minute %d of cgroup.json's dispatch minutes)", n)
+		return new(r.Minutes[n-1].WorkingSetBytesMean), fmt.Sprintf("the last minute's working_set_bytes_mean (minute %d of cgroup.json's dispatch minutes)", n) + ofPods("mean")
 	}
 	if r.WorkingSetBytesMax != nil {
-		return new(float64(*r.WorkingSetBytesMax)), "working_set_bytes_max over the window; the last minute has no figure"
+		return new(float64(*r.WorkingSetBytesMax)), "working_set_bytes_max over the window; the last minute has no figure" + ofPods("highest")
 	}
 	return nil, "cgroup.json's dispatch role has no working set (no good sample in the window)"
 }
@@ -839,7 +858,7 @@ func parseOutageCores(s string) (low, high float64, err error) {
 }
 
 func runCodepaths(args []string) error {
-	fs := flag.NewFlagSet("codepaths", flag.ExitOnError)
+	fs := newCommandFlagSet("codepaths", flag.ExitOnError)
 	step := fs.String("step", "", "the replay step directory; each file flag defaults to its file there")
 	cpuPath := fs.String("cpu", "", "the window's CPU profile (default <step>/cpu.pprof)")
 	heapStartPath := fs.String("heap-start", "", "the heap profile at the window's start (default <step>/heap-start.pprof)")
@@ -852,11 +871,9 @@ func runCodepaths(args []string) error {
 	windowOffset := fs.Duration("window-offset", 0, "how long after 22:55 the replay's window starts, in whole minutes")
 	notesPath := fs.String("residual-notes", "", "a markdown file whose list lines are what the replay does not reproduce")
 	out := fs.String("out", "", "the directory that receives CODEPATHS.md and codepaths.json (required)")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen codepaths -step <step dir> -out <dir> [flags]")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	if *out == "" || fs.NArg() != 0 {
 		fs.Usage()
 		return fmt.Errorf("name -out, and no argument")
@@ -929,6 +946,8 @@ func runCodepaths(args []string) error {
 			return fmt.Errorf("%s: %w", cpuIn.path, err)
 		}
 		rep.CPU.Profile, rep.CPU.CoresMissing = cpuIn.path, coresWhy
+		dispatch, _ := dispatchRole(cf)
+		rep.CPU.CgroupPods = len(dispatch.ByPod)
 		if rep.Subsystems, err = subsystems(p, cores); err != nil {
 			return fmt.Errorf("%s: %w", cpuIn.path, err)
 		}
@@ -1028,9 +1047,13 @@ func cpuEntryMD(md *markdown, c *cpCPU) {
 	}
 	md.line("Every sample of `%s` (%s CPU s over a %s s profile) is assigned to exactly one row by its stack, in this precedence (the production profile's §2a rule): the HTTP handler named by the stack's handler frame (walking from the root, the first named function of Dispatch's API package below Go's HTTP server; the document websocket's handler is the docs service's ServeHTTP); the docs cold-read fold goroutine (`coldRead`'s singleflight closure, `foldDocument`); GC background mark workers (`runtime.gcBgMarkWorker`); GC sweep and scavenge (`runtime.bgsweep`, `runtime.bgscavenge`); the room observer (`docs.(*roomRendering)` or `docs.(*renderedReplica)`: the classification of a room's commits and the delivery of their classes), settlement (`settleRoom`, `settleLastPeer`, the settle timer, `RunSettlementResumption`) and compaction (`Compact`, `CompactAll`); the rest of the document room server (ygo's websocket provider, the persistence adapter, room sync and the rooms' catch-up); the outbox (package `outbox`); SSE `/api/v1/events` streams (`streamEvents`, the event stream relay); profiling (`net/http/pprof`, `runtime/pprof`: the CPU profile, heap profiles and memory statistics the harness reads from Dispatch during the window); Go's HTTP server outside a handler (middleware, the access log, reading requests); scheduler and netpoll (a runtime scheduling frame, or a stack of runtime frames only); other. %q, %q and %q are not rows of §2a; they keep those goroutines out of `other`. The rows sum to the profile's total.\n",
 		c.Profile, num(c.CPUS, 2), num(c.DurationS, 0), entryRoomsOther, entryProfiling, entryHTTPServer)
-	if c.CgroupCoresMean != nil {
+	switch {
+	case c.CgroupCoresMean != nil && c.CgroupPods > 0:
+		md.line("Cores = the row's share × the cgroup cores_mean of Dispatch's %d pods together over the window, %s. The profile is of one pod, so each row takes the other pods to spend their CPU as that one does.\n",
+			c.CgroupPods, num(*c.CgroupCoresMean, 2))
+	case c.CgroupCoresMean != nil:
 		md.line("Cores = the row's share × the Dispatch container's cgroup cores_mean over the window, %s.\n", num(*c.CgroupCoresMean, 2))
-	} else {
+	default:
 		md.line("Cores show `-`: %s.\n", c.CoresMissing)
 	}
 	md.header("entry point", "samples", "share", "CPU s (profile)", "cores")

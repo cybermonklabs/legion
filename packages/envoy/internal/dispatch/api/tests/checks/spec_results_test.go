@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,7 +42,6 @@ const (
 	otherJobsCheck     = "second-probe-passes"
 	matrixCheck        = "matrix-probe-passes"
 	parenthesizedCheck = "parenthesized-probe-passes"
-	buildCheck         = "build-probe-passes"
 )
 
 func specPaddingFile(n, size int) (string, error) {
@@ -134,6 +134,32 @@ func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 		if strings.Contains(text.text, person) {
 			t.Errorf("%s names the result entry's person %s: %s", text.what, person, text.text)
 		}
+	}
+	want := map[string]any{
+		"kind": "agent", "session": "ci-results:" + apitest.SpecResultsRepository + "/" + apitest.SpecResultsWorkflowPath,
+		"project": apitest.SpecResultsProject, "project_scope": ciphertoken.ProjectScopeResults,
+		"scopes": []any{}, "sign_in_required": false,
+	}
+	refused := rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), map[string]any{})
+	if refused.Code != http.StatusBadRequest {
+		t.Fatalf("the permitted POST with a refused body answered %d %s, want 400", refused.Code, refused.Body.String())
+	}
+	direct := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v2/me", rig.Token(nil), nil))
+	if direct.Code != http.StatusForbidden || apitest.GateRefusalOf(direct).Code != "RESULTS_ONLY_TOKEN" {
+		t.Fatalf("the direct authenticated read answered %d %s, want 403 RESULTS_ONLY_TOKEN", direct.Code, direct.Body.String())
+	}
+	for name, response := range map[string]*httptest.ResponseRecorder{
+		"the successful POST": written, "the refused POST body": refused, "the direct route refusal": direct,
+	} {
+		if problem := callerheadertest.Difference(response.Header().Values(callerheadertest.Header), want); problem != "" {
+			t.Errorf("%s: %s", name, problem)
+		}
+		if strings.Contains(response.Body.String(), person) {
+			t.Errorf("%s names the result entry's person in its body", name)
+		}
+	}
+	if held := rig.Stored(t); held != 1 {
+		t.Errorf("the refusals left %d results, want the successful POST's one result", held)
 	}
 }
 
@@ -363,16 +389,16 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		})
 	}
 	for _, row := range []struct {
-		name  string
-		files func(*testing.T) map[string]string
+		name          string
+		count, listed int
 	}{
-		{name: "MaxFiles files", files: func(t *testing.T) map[string]string { return padded(t, notes.MaxFiles) }},
-		{name: "files summing MaxSetSize", files: func(t *testing.T) map[string]string { return summing(t, notes.MaxSetSize) }},
+		{name: "MaxFiles files", count: notes.MaxFiles},
+		{name: "files listed as MaxSetSize", count: notes.MaxSetSize / notes.MaxFileSize, listed: notes.MaxFileSize},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
-			rig.Github.Files[apitest.SpecResultsCommit] = row.files(t)
+			rig.Github.Files[apitest.SpecResultsCommit], rig.Github.ListedSize = padded(t, row.count), row.listed
 			apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
 		})
 	}
@@ -461,7 +487,7 @@ func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		for i, leg := range []string{"linux", "linux (arm)"} {
-			result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(int64(41+i), "build ("+leg+")"), apitest.PassOf(buildCheck)))
+			result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(int64(41+i), "build ("+leg+")"), apitest.PassOf(apitest.BuildCheck)))
 			if p := result.Attestation.Predicate; p.Job != "build" || p.Leg != leg {
 				t.Fatalf("the result is of job %q, leg %q; want the job build and the leg %q", p.Job, p.Leg, leg)
 			}
@@ -474,7 +500,7 @@ func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = "jobs:\n" + job("build", "    strategy:\n      matrix: ${{ fromJSON(needs.setup.outputs.legs) }}\n")
-		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(41, "build (linux)"), apitest.PassOf(buildCheck)))
+		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(41, "build (linux)"), apitest.PassOf(apitest.BuildCheck)))
 		if p := result.Attestation.Predicate; p.Job != "build" || p.Leg != "linux" {
 			t.Fatalf("the result is of job %q, leg %q; want the job build and the leg linux", p.Job, p.Leg)
 		}
@@ -507,7 +533,7 @@ func TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = row.workflow
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(51, "build (linux)"), apitest.PassOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(51, "build (linux)"), apitest.PassOf(apitest.BuildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 		})
 	}
 }
@@ -533,14 +559,14 @@ func TestALegNameThatAnotherMatrixJobCanMakeSaysNoLeg(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = row.workflow
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, row.checkRun), apitest.PassOf(buildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, row.checkRun), apitest.PassOf(apitest.BuildCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 		})
 	}
 	t.Run("the control: build is the one matrix job that can make the name", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		rig.Github.Workflows[apitest.SpecResultsCommit][apitest.SpecResultsWorkflowPath] = "jobs:\n" + build + job("other", "    name: test\n    strategy:\n      matrix:\n        arch: [x64]\n")
-		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux) (x64)"), apitest.PassOf(buildCheck)))
+		result := apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux) (x64)"), apitest.PassOf(apitest.BuildCheck)))
 		if p := result.Attestation.Predicate; p.Job != "build" || p.Leg != "linux) (x64" {
 			t.Fatalf("the result is of job %q, leg %q; want the job build and the leg %q", p.Job, p.Leg, "linux) (x64")
 		}
@@ -592,8 +618,8 @@ func TestAJobOfACalledWorkflowWritesItsCheck(t *testing.T) {
 			workflow: "jobs:\n" + job("go-checks", "    strategy:\n      matrix:\n        go: ['1.25']\n"),
 			check:    apitest.ProbeCheck, job: "go-checks", leg: "1.25",
 		},
-		{name: `a leg whose matrix value holds " / "`, checkRun: "push / build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
-		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: buildCheck, job: "build", leg: "linux / arm64"},
+		{name: `a leg whose matrix value holds " / "`, checkRun: "push / build (linux / arm64)", check: apitest.BuildCheck, job: "build", leg: "linux / arm64"},
+		{name: `a leg whose matrix value holds " / ", of a job that was not called`, checkRun: "build (linux / arm64)", check: apitest.BuildCheck, job: "build", leg: "linux / arm64"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -693,7 +719,7 @@ func TestAProjectNotTheTokensIsRefused(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		for _, set := range []struct{ project, repository string }{{apitest.SpecResultsProject, "example-org/another-repo"}, {"OTHER", apitest.SpecResultsRepository}} {
-			if written := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+set.project+"/default-repository", map[string]any{"repo": set.repository}); written.Code != http.StatusOK {
+			if written := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+set.project, map[string]any{"default_repository": set.repository}); written.Code != http.StatusOK {
 				t.Fatalf("set %s's default repository to %s: status=%d body=%s", set.project, set.repository, written.Code, written.Body.String())
 			}
 		}
@@ -715,7 +741,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 	t.Run("a project with no default repository", func(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
-		if cleared := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.SpecResultsProject+"/default-repository", map[string]any{"repo": nil}); cleared.Code != http.StatusOK {
+		if cleared := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.SpecResultsProject, map[string]any{"default_repository": nil}); cleared.Code != http.StatusOK {
 			t.Fatalf("clear %s's default repository: status=%d body=%s", apitest.SpecResultsProject, cleared.Code, cleared.Body.String())
 		}
 		rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, "REPOSITORY_NOT_THE_PROJECTS")
@@ -724,7 +750,7 @@ func TestARepositoryTheProjectDoesNotMapIsRefused(t *testing.T) {
 		t.Parallel()
 		rig := testserver.NewSpecResultsRig(t)
 		for _, set := range []struct{ project, repository string }{{apitest.SpecResultsProject, "example-org/another-repo"}, {"OTHER", apitest.SpecResultsRepository}} {
-			if written := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+set.project+"/default-repository", map[string]any{"repo": set.repository}); written.Code != http.StatusOK {
+			if written := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+set.project, map[string]any{"default_repository": set.repository}); written.Code != http.StatusOK {
 				t.Fatalf("set %s's default repository to %s: status=%d body=%s", set.project, set.repository, written.Code, written.Body.String())
 			}
 		}
@@ -769,7 +795,7 @@ func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			row.setUp(rig.Github)
-			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(buildCheck)), row.status, row.code)
+			rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck)), row.status, row.code)
 		})
 	}
 }
@@ -1112,5 +1138,54 @@ func TestTheReadIsRefusedToAResultsToken(t *testing.T) {
 	response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v1/projects/"+apitest.SpecResultsProject+"/results?commit="+apitest.SpecResultsCommit, rig.Token(nil), nil))
 	if why := apitest.NotTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
 		t.Fatalf("the read %s, want 403 %s", why, apicode.ResultsOnlyToken.Name())
+	}
+}
+
+// A result whose read of its check run, its spec files or its workflow file GitHub refuses or does
+// not answer is refused in Dispatch's own words, and its one log line names the code the answer
+// carries and the route, beside the error's fields; where GitHub's words reach the error, they
+// reach neither the refusal nor the log.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	const canary = "canary-spec-results-github-words"
+	for _, row := range []struct {
+		name    string
+		setUp   func(*apitest.SpecGitHub)
+		status  int
+		code    string
+		reaches bool
+	}{
+		{name: "the check run, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.CheckRunStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "CHECK_RUN_UNREADABLE", reaches: true},
+		{name: "the check run, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.CheckRunStatus = http.StatusNotFound }, status: http.StatusForbidden, code: "CHECK_RUN_NOT_SHOWN"},
+		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusServiceUnavailable, code: "WORKFLOW_UNREADABLE", reaches: true},
+		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := testserver.NewSpecResultsRig(t)
+			rig.Github.GithubWords = " " + canary
+			row.setUp(rig.Github)
+			before := len(logged.String())
+			response := rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
+			rig.RefusedWith(t, response, row.status, row.code)
+			if row.reaches && strings.Contains(response.Body.String(), canary) {
+				t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
+			}
+			var lines []string
+			for _, line := range strings.Split(logged.String()[before:], "\n") {
+				if strings.Contains(line, "a read that a result needs") {
+					lines = append(lines, line)
+				}
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], " code="+row.code+" ") ||
+				!strings.Contains(lines[0], `operation="POST /api/v1/projects/{key}/results"`) {
+				t.Errorf("want one read log line naming code=%s and the route, got %q", row.code, lines)
+			}
+		})
+	}
+	if logs := logged.String(); strings.Contains(logs, canary) {
+		t.Errorf("the log holds GitHub's words:\n%s", logs)
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -68,7 +68,7 @@ func LegionProjectOf(key string) string {
 	return project
 }
 
-const LegionDaemonSessionPrefix = ciphertoken.LegionDaemonSessionPrefix
+const LegionDaemonSessionPrefix = cipheroauth.LegionDaemonSessionPrefix
 
 func LegionDaemonSessionOf(key string) string {
 	return LegionDaemonSessionPrefix + LegionProjectOf(key)
@@ -90,8 +90,8 @@ func (s *Server) isIssueDaemon(r *http.Request, actor model.Actor, key string) b
 	if err != nil {
 		return false
 	}
-	named, ok, err := s.CallerProject(r)
-	return err == nil && proved && session == actor.ID && ok && named == project && s.CallerHoldsScope(r, model.ScopeLegionStatus)
+	named, err := s.CallerProject(r)
+	return err == nil && proved && session == actor.ID && named.Tied() && named.Is(project) && s.CallerHoldsScope(r, model.ScopeLegionStatus)
 }
 
 func OwnDaemonCaller(caller model.Actor, daemon string) bool {
@@ -146,28 +146,38 @@ func ReadIssueActorRole(ctx context.Context, q Queryer, issueKey string, actor m
 }
 
 const issueRoleHolderSetStatement = `
-	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
+	select i.key, coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = i.key), 0),
+		h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
 	from issues i
 	left join issue_role_session_holders h on h.issue_key = i.key
 	where i.key = $1
 	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
 `
 
+// ReadIssueRoleHolderSet reads the stored set of issueKey's role holders, and says whether the
+// issue exists.
 func ReadIssueRoleHolderSet(ctx context.Context, q Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
+	set, _, found, err := ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
+	return set, found, err
+}
+
+// ReadIssueRoleHolderSetRevised is ReadIssueRoleHolderSet with the revision of the set's fold.
+func ReadIssueRoleHolderSetRevised(ctx context.Context, q Queryer, issueKey string) (IssueRoleHolderSet, int64, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
-		return IssueRoleHolderSet{}, false, err
+		return IssueRoleHolderSet{}, 0, false, err
 	}
 	defer rows.Close()
 	read := IssueRoleHolderSet{Holders: []IssueRoleHolderSetRecord{}}
+	var revision int64
 	found := false
 	for rows.Next() {
 		var role, session, claim *string
 		var worksStep *bool
 		var daemonProven bool
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
-			return IssueRoleHolderSet{}, false, err
+		if err := rows.Scan(&read.Issue, &revision, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
+			return IssueRoleHolderSet{}, 0, false, err
 		}
 		found = true
 		if role != nil {
@@ -178,11 +188,15 @@ func ReadIssueRoleHolderSet(ctx context.Context, q Queryer, issueKey string) (Is
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return IssueRoleHolderSet{}, false, err
+		return IssueRoleHolderSet{}, 0, false, err
 	}
-	return read, found, nil
+	return read, revision, found, nil
 }
 
 func CompareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
 	return cmp.Or(legionclaim.CompareRoles(aRole, bRole), strings.Compare(aSession, bSession))
+}
+
+func LegionRoleTokenOf(key, role string) string {
+	return legionclaim.RoleToken(strings.ToLower(LegionProjectOf(key)), key, role)
 }

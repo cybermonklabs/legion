@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -48,22 +49,22 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 		return Listed{}, err
 	}
 	var listed Listed
-	err = a.Reads.Snapshot(ctx, func(tx store.Tx) error {
+	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
 		first := &store.ReadBatch{}
 		asks.QueueSnapshotTime(first, &listed.AsOf)
 		page := &list.Page
 		if source := list.Source; source != nil {
 			page = nil
 			if err := a.Reads.InRead(tx).Send(ctx, first); err != nil {
-				return err
+				return Shown{}, err
 			}
 			first = nil
 			viewer, err := access.Resolve(ctx, tx, caller)
 			if err != nil {
-				return err
+				return Shown{}, err
 			}
 			if listed.Document, listed.Questions, err = a.questionsOf(ctx, tx, viewer, who, *source); err != nil {
-				return err
+				return Shown{}, err
 			}
 			list.Filter.IDs = make([]string, 0, len(listed.Questions))
 			for _, question := range listed.Questions {
@@ -72,14 +73,55 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 				}
 			}
 		}
-		var err error
-		listed.Shown, err = a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
-			Showing{first: first, Threads: list.Threads, Answers: true})
-		return err
+		return a.Show(ctx, tx, asks.Reader{Who: who, Snoozes: list.Snoozes}, asks.Across(credential, list.Filter, page),
+			Showing{first: first, Threads: list.Threads, Answers: true, WithoutRoutes: withoutRoutes})
 	})
-	if listed.Threads.EndedTransaction() {
-		err = nil
-	}
+	return listed, err
+}
+
+// SeenIssue refuses, in the snapshot of a read, the issue that a request names where it is not there
+// or its caller may not see it. The context that it returns holds what they may see in that snapshot.
+type SeenIssue func(ctx context.Context, tx store.Tx) (context.Context, error)
+
+// ActivityList is a request for a page of the asks on an issue by the last activity in their threads.
+type ActivityList struct {
+	Issue   string
+	Seen    SeenIssue
+	State   string
+	Page    threadpage.Page
+	Threads bool
+}
+
+// ActivityListed are the asks of an ActivityList, as one snapshot holds them. Selected holds the
+// position of each.
+type ActivityListed struct {
+	Shown
+	Selected threadpage.Selected
+}
+
+// ListByActivity reads asks by the last activity in their threads. In one snapshot it judges the
+// issue, chooses the page and reads the asks on it.
+func (a *Asks) ListByActivity(ctx context.Context, reader asks.Reader, list ActivityList) (ActivityListed, error) {
+	var listed ActivityListed
+	var err error
+	listed.Shown, err = a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
+		ctx, err := list.Seen(ctx, tx)
+		if err != nil {
+			return Shown{}, err
+		}
+		reads := a.Reads.InRead(tx)
+		listed.Selected, err = reads.ThreadPageUnchecked(ctx, list.Issue, list.State, list.Page)
+		if err != nil {
+			return Shown{}, err
+		}
+		if err := list.Page.RequireReached(listed.Selected, func(first threadpage.Page) (threadpage.Selected, error) {
+			return reads.ThreadPageUnchecked(ctx, list.Issue, asks.StateAll, first)
+		}); err != nil || len(listed.Selected.Positions) == 0 {
+			return Shown{}, err
+		}
+		return a.Show(ctx, tx, reader, asks.Picked(listed.Selected.IDs()),
+			Showing{Threads: list.Threads, Answers: true, WithoutRoutes: withoutRoutes})
+	})
 	return listed, err
 }
 

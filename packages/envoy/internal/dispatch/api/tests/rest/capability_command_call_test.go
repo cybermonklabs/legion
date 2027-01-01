@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -190,6 +191,41 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want:    apitest.WantDenied("INVALID_COMMENT"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
 				body: map[string]any{"body": "By an escaped id.", "reply_to": escaped, "reply_to_block": "b1"}}},
+		{name: "a reply that names only the link of an issue's comment", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "By a link alone.", "reply_to": "dispatch://" + commented + "/comment/" + matrixPersonsComment},
+			want:   apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "By a link alone.", "reply_to": matrixPersonsComment}}},
+		{name: "a reply that names only the link of a document's comment", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "By a link alone.", "reply_to": "dispatch://" + matrixComments + "/artifact/matrix-notes/comment/" + matrixDocumentComment},
+			want:   apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + projectDocument + "/comments",
+				body: map[string]any{"body": "By a link alone.", "reply_to": matrixDocumentComment}}},
+		{name: "a reply that names a document's comment by the document's file name", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "By a file name.", "reply_to": "dispatch://" + matrixComments + "/artifact/" + matrixProjectDocumentName + "/comment/" + matrixDocumentComment},
+			want:   apitest.WantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + projectDocument + "/comments",
+				body: map[string]any{"body": "By a file name.", "reply_to": matrixDocumentComment}}},
+		{name: "a reply that names only a passage of a comment", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "On that passage.", "reply_to": "dispatch://" + anchors + "/comment/" + anchored + "#b-b1"},
+			want:   apitest.WantRuleAtCall("REQUEST_TOO_LARGE").Created(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + anchors + "/comments",
+				body: map[string]any{"body": "On that passage.", "reply_to": anchored, "reply_to_block": "b1"}}},
+		{name: "a reply to a comment by a short id", command: "dispatch_comment", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "By a short id.", "reply_to": matrixTwinPrefix},
+			want: wantInputNotResolved("reply_to"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "By a short id.", "reply_to": matrixIssueTwin}}},
+		{name: "a reply to a comment by a short id without its hyphen", command: "dispatch_comment", class: person,
+			targets: map[string]string{"issue": commented}, policy: map[string]any{"body": "By no start.", "reply_to": strings.ReplaceAll(matrixIssueTwin, "-", "")[:12]},
+			want: apitest.WantDenied("INVALID_COMMENT"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "By no start.", "reply_to": strings.ReplaceAll(matrixIssueTwin, "-", "")[:12]}}},
+		{name: "a reply that names only a link with a short id", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "By a link's short id.", "reply_to": "dispatch://" + commented + "/comment/" + matrixTwinPrefix},
+			want:   wantInputNotResolved("reply_to"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "By a link's short id.", "reply_to": matrixIssueTwin}}},
 		{name: "a reply to a passage the comment lacks", command: "dispatch_comment", class: person,
 			targets: map[string]string{"issue": anchors}, policy: map[string]any{"body": "On no passage.", "reply_to": "dispatch://" + anchors + "/comment/" + anchored + "#b-b9"},
 			want: apitest.WantDenied("INVALID_COMMENT"),
@@ -506,6 +542,29 @@ func TestALinkWithAnEscapeAnywhereInItsIDStaysAsGiven(t *testing.T) {
 	}
 }
 
+func TestAReplyNamesItsCommentByTheLinksTheCommandTakes(t *testing.T) {
+	t.Parallel()
+	const id = "5b8e4a10-7c3d-4e2f-9a61-0d2c4b6e8f13"
+	sent := func(reply string) (string, string) {
+		call := api.CommandCallOfForTest("dispatch_comment", goingtools.Arguments{"reply_to": goingtools.ArgumentString(reply)})
+		return api.CommandCallTextForTest(&call, "reply_to"), api.CommandCallTextForTest(&call, "reply_to_block")
+	}
+	for _, link := range []string{"CORE-1", "CORE/artifact/notes", "CORE/artifact/notes.md", "CORE/artifact/C# notes.md"} {
+		for end, want := range map[string]string{"": "", "#b-b1": "b1"} {
+			reply := "dispatch://" + link + "/comment/" + id + end
+			if comment, block := sent(reply); comment != id || block != want {
+				t.Errorf("a reply to %s is sent to the comment %q and its block %q, want %s and %q", reply, comment, block, id, want)
+			}
+		}
+	}
+	for _, refused := range []string{"CORE-1/ask/" + id, "CORE-1/artifact/spec/comment/" + id, "CORE/artifact/notes@v2/comment/" + id,
+		"CORE/artifact/C#b-1/comment/" + id, "CORE-1/comment/" + id + "#b-b1@v2"} {
+		if comment, block := sent("dispatch://" + refused); comment != "dispatch://"+refused || block != "" {
+			t.Errorf("a reply to dispatch://%s, which the command refuses, is sent to the comment %q and its block %q", refused, comment, block)
+		}
+	}
+}
+
 func TestAShortIDThatSeveralAsksShareIsLeftToTheCommand(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
@@ -567,7 +626,7 @@ func TestATargetIDIsShownInTheSpellingItsRouteReads(t *testing.T) {
 	for given, want := range map[string]string{id: id, digits: id, strings.ToUpper(id): id, "{" + id + "}": id, "urn:uuid:" + id: id,
 		"urn:uuid:" + digits: "urn:uuid:" + digits, id[:13]: id[:13]} {
 		for _, kind := range []string{"ask", "comment", "message"} {
-			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, map[string]any{kind: given}); api.CommandCallTextForTest(&sent, kind) != want {
+			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, goingtools.Arguments{kind: goingtools.ArgumentString(given)}); api.CommandCallTextForTest(&sent, kind) != want {
 				t.Errorf("the %s %q is sent as %q, want %s", kind, given, api.CommandCallTextForTest(&sent, kind), want)
 			}
 		}
@@ -586,7 +645,7 @@ func TestTheLinksOfAnUpdateTakeTimeThatGrowsWithTheirNumber(t *testing.T) {
 		for index := range links {
 			links[index] = fmt.Sprintf("https://a.b/%05d", index)
 		}
-		arguments := map[string]any{"issue": apitest.CapabilityTitled, "external_links": links}
+		arguments := apitest.GoingArguments(t, map[string]any{"issue": apitest.CapabilityTitled, "external_links": links})
 		return cputest.Again(func() { api.CommandCallOfForTest("dispatch_issue_update", arguments) })
 	}
 	growth, small, large := cputest.Growth(3, scale, read(full/scale), read(full))

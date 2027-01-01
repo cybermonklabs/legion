@@ -1,5 +1,7 @@
+import { appendFile } from "node:fs/promises"
 import { until } from "@legion/test-fixtures/wait"
 import {
+  MOD_INSTANCE_HEADER,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_REQUESTS,
   MOD_ROUTE_RESULTS,
@@ -57,16 +59,18 @@ export async function startFakeMod(
     readonly exited?: Promise<unknown>
     readonly wrote?: () => string
     readonly signal?: AbortSignal
+    readonly transcript?: string
   },
 ): Promise<FakeMod> {
   const calls: ModCall[] = []
   let stopped = false
+  const named = options.hello === false ? {} : { [MOD_INSTANCE_HEADER]: "fake-mod" }
   const pollEnded = (): boolean => stopped || options.signal?.aborted === true
 
   const post = async (route: string, body: unknown, signal?: AbortSignal): Promise<unknown> => {
     const answer = await fetch(`${MOD_URL_BASE}${route}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...named },
       body: JSON.stringify(body),
       unix: socketPath,
       ...(signal === undefined ? {} : { signal }),
@@ -77,10 +81,18 @@ export async function startFakeMod(
   const answerOf = async (request: ModRequest): Promise<ModResultValue> => {
     const answers = options.answers ?? {}
     switch (request.call) {
+      case "session.recorded":
+        return (await answers["session.recorded"]?.(request.args)) ?? {}
       case "session.message": {
         const own = answers["session.message"]
         if (own !== undefined) return await own(request.args)
-        await send(promptRow(request.args))
+        const row = promptRow(request.args)
+        if (options.transcript !== undefined) {
+          const { message, origin, uuid } = row
+          const line = { type: "user", sessionId: options.sessionId, uuid, origin, message }
+          await appendFile(options.transcript, `${JSON.stringify(line)}\n`)
+        }
+        await send(row)
         return { as: "prompt" }
       }
       case "command.run": {

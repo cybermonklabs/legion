@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The architect prompt tells an architect to add the `legion` label when it sets a child it manages
+  to `todo`, and names a missing label as a reason a child in `todo` does not start. Admission needs
+  the child's own label, so a child the architect set to `todo` without it never took a slot.
+time: 2026-12-31T16:36:14Z
+custom:
+    Issue: INFRA-10405

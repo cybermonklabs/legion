@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -135,7 +137,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	source := apitest.CreateOutcomeIssue(t, handler, project, "Source issue")
 
 	hub := &pglisten.Hub{Owner: "suggestion outcome test", Dial: database.Pool.Listener}
-	wake := hub.Wake(core.EventsChannel)
+	wake := hub.Wake(events.EventsChannel)
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
 
@@ -167,9 +169,44 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	sweep := startOutcomeSweep(t, "OIDLE", 0)
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 	sweep.runWokenPass(t, "the pass the hub's LISTEN earned, after the seed").RequireRest(t, sweep.clock)
-	storetest.RequireNoStatementsBecause(t, &sweep.counter.StatementCounter, 3*time.Second,
-		"the sweep pool with no events", "the loop's rest report covers its own work only; "+
-			"it cannot establish that a separate goroutine using the counted pool makes no statements")
+	counter := &storetest.StatementCounter{}
+	counted := storetest.Traced(t, sweep.database.Pool, counter, nil)
+	conn, err := counted.Acquire(t.Context())
+	if err != nil {
+		t.Fatalf("open the counted connection before the bubble: %v", err)
+	}
+	conn.Release()
+	before := int(counter.Count())
+	testwait.Bubble(t, func(t testing.TB) {
+		schedule := api.SuggestionOutcomeScheduleForTest
+		(*api.SuggestionScheduleSettleForTest(&schedule)) = 0
+		waits := testserver.RecordSweepWaits(&schedule, func() int { return int(counter.Count()) })
+		atRest := func(w apitest.SweepWait) bool { return !w.Armed }
+		ctx, stop := context.WithCancel(context.Background())
+		defer stop()
+		wake, ended := make(chan struct{}, 1), make(chan struct{})
+		go func() {
+			defer close(ended)
+			api.RunSuggestionOutcomeSweepForTest(ctx, counted, events.NewHorizon(sweep.database.Pool), wake, schedule)
+		}()
+		booted := testwait.Next(t, "the boot pass to end in a rest", waits, atRest).Count
+		wake <- struct{}{}
+		woken := testwait.Next(t, "the woken pass to end in a rest", waits, atRest).Count
+		if booted == before || woken == booted {
+			t.Fatalf("the sweep made %d statements at its boot and %d on a wake, want both passes counted", booted-before, woken-booted)
+		}
+		testwait.Idle(t, time.Hour, "the hour holds sixty of the sweep's minimum gaps, so a timer or a goroutine beside the loop that swept with no wake shows its statements")
+		if made := int(counter.Count()) - woken; made != 0 {
+			t.Errorf("the sweep pool with no events: %d statements in an hour, want none", made)
+		}
+		stop()
+		synctest.Wait()
+		select {
+		case <-ended:
+		default:
+			t.Error("the sweep still runs once its context ended")
+		}
+	})
 	if row := readSuggestionOutcome(t, sweep.server, sweep.source, sweep.target); row.Outcome != "ignored" {
 		t.Fatalf("outcome = %+v with no event written; want ignored", row)
 	}
@@ -364,7 +401,7 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	for range 4 {
-		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, map[string]any{"body": "Unrelated progress."})
+		event := core.OwnerEventForTest(core.IssueOwnerForTest(noise), "message.created", model.Actor{Kind: "user", ID: "bob"}, model.MessageEventPayload{Message: model.Message{Body: "Unrelated progress."}})
 		if _, err := deps.Events.Append(ctx, tx, event); err != nil {
 			t.Fatalf("append an unrelated event: %v", err)
 		}
@@ -419,7 +456,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	quietIssue := apitest.CreateOutcomeIssue(t, handler, project, "Quiet issue")
 	quietDocument := testserver.CreateProjectDocument(t, handler, project, "Quiet notes", "# Quiet notes\n")
 	activeDocument := testserver.CreateProjectDocument(t, handler, project, "Active notes", "# Active notes\n")
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+quietDocument.ID+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+quietDocument.ID+"/asks", map[string]any{
 		"question": "Which quiet option do we keep?",
 	}, "alice")
 	if asked.Code != http.StatusCreated {
@@ -453,7 +490,7 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	}
 	seedOutcomeSuggestion(t, database, source, target, model.Actor{Kind: "user", ID: "alice"})
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
-	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+activeDocument.ID+"/comments", map[string]any{
+	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+activeDocument.ID+"/comments", map[string]any{
 		"body": "Progress on the active notes.",
 	}, "bob")
 	if commented.Code != http.StatusCreated {

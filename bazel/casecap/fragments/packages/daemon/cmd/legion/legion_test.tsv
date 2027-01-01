@@ -134,7 +134,7 @@
 ["TestClaimsRefusesAnOperatorTokenFileItCannotRead"]	300
 ["TestClaimsReleaseNamesPostsToTheClaimRoute"]	300
 ["TestClaimsRetryFailedPagesToTheEnd"]	300
-["TestClaimsRetryFailedRetriesEveryFailedClaim"]	300
+["TestClaimsRetryFailedRetriesEveryFailedOrExhaustedClaim"]	300
 ["TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession"]	300
 ["TestClaimsRetryPostsToTheClaimsRetryRoute"]	300
 ["TestClaimsSpawnPostsTheClaimWithTheOperatorBearer"]	300

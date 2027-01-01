@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -20,6 +21,18 @@ import (
 
 func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	t.Parallel()
+	bm25ReadRejectsPrivateCandidates(t, kindLists)
+}
+
+// TestBM25ReadRejectsPrivateCandidatesOnTheOneKeywordList reads the same candidates with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestBM25ReadRejectsPrivateCandidatesOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	bm25ReadRejectsPrivateCandidates(t, oneList)
+}
+
+func bm25ReadRejectsPrivateCandidates(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	f := testserver.SeedProjectAccess(t, true)
 	document := testserver.CreateProjectDocument(t, f.Handler, "VAULT", apitest.ProjectAccessWord+" handbook", "The "+apitest.ProjectAccessWord+" handbook.")
 	ctx := context.Background()
@@ -39,21 +52,21 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	} {
 		for path := range core.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", tc.name, path), func(t *testing.T) {
-				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, path)
+				requireBM25ReadRejectsPrivate(t, f, document.ID, viewer, tc.text, tc.list, tc.kinds, tc.rankedTitle, path, lists)
 			})
 		}
 	}
 }
 
 func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixture, document string, viewer model.Viewer,
-	text, list string, kinds []string, rankedTitle bool, path core.SearchBM25PathForTest,
+	text, list string, kinds []string, rankedTitle bool, path core.SearchBM25PathForTest, lists core.SearchKeywordListsForTest,
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-	statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
+	parameters := onLists(t, f.Database, authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice"), lists)
+	statement := testserver.Bm25ReadOn(parameters, path)
 	if rankedTitle {
-		statement = rankedTitleScansAlone(t, statement, parameters)
+		statement = rankedTitleScansAlone(t, statement, parameters, "issue", "document")
 	}
 	without := bm25ReadWithoutOwnerFilter(t, statement)
 	control := bm25ReadAnswerOf(t, ctx, f.Database, without, path, parameters)
@@ -87,6 +100,23 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixtu
 
 func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	t.Parallel()
+	bm25PrivateCrowdTakesNoCandidatePlace(t, kindLists)
+}
+
+// TestBM25PrivateCrowdTakesNoCandidatePlaceOnTheOneKeywordList reads beside a larger crowd with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, once while its rows are noted as unwritten and once after the
+// indexes are written out.
+func TestBM25PrivateCrowdTakesNoCandidatePlaceOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	bm25PrivateCrowdTakesNoCandidatePlace(t, oneList)
+}
+
+func bm25PrivateCrowdTakesNoCandidatePlace(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	crowd, states := contracts.SearchKindDepth+1, []string{"as they were saved"}
+	if lists == oneList {
+		crowd, states = core.SearchKeywordListMatches+1, append(states, "written out")
+	}
 	f := testserver.SeedProjectAccess(t, true)
 	ctx := context.Background()
 	var publicComment string
@@ -99,21 +129,27 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	if publicComment == "" {
 		t.Fatal("fixture has no public comment")
 	}
-	for i := range contracts.SearchKindDepth + 1 {
+	for i := range crowd {
 		apitest.SearchComment(t, f.Handler, "VAULT-1", "alice", fmt.Sprintf("%s%d", strings.Repeat(apitest.ProjectAccessWord+" ", 20), i))
 	}
 	viewer, err := access.Resolve(ctx, f.Database.Pool, model.BrowserActor("bob"))
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	kinds, _ := api.ParseSearchKindsForTest([]string{"comment"})
-	for _, query := range []string{apitest.ProjectAccessWord, "the -ferryboat"} {
-		for path := range core.SearchBM25PathsForTest {
-			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-				statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
-				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
-			})
+	kinds, _ := search.ParseSearchKindsForTest([]string{"comment"})
+	apitest.DrainSearchItems(t, ctx, f.Database)
+	for _, state := range states {
+		if state == "written out" {
+			spillSearchIndexes(t, f.Database)
+		}
+		for _, query := range []string{apitest.ProjectAccessWord, "the -ferryboat"} {
+			for path := range core.SearchBM25PathsForTest {
+				t.Run(fmt.Sprintf("%s on path %d, the rows %s", query, path, state), func(t *testing.T) {
+					parameters := onLists(t, f.Database, authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice"), lists)
+					statement := testserver.Bm25ReadOn(parameters, path)
+					requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
+				})
+			}
 		}
 	}
 }
@@ -151,7 +187,13 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	}
 	p := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "VAULT-1", OwnKeys: []string{"VAULT-1"}, Limit: core.SearchDefaultLimitForTest,
 		Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
-	statement := core.SearchStatementsKeywordForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&p))))
+	for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+		requireNamedKeyChecksAccess(t, ctx, f, p, core.SearchStatementsKeywordForTest(core.SearchKindsStatementsOfForTest((*core.SearchParametersKindsForTest(&p)), lists)))
+	}
+}
+
+func requireNamedKeyChecksAccess(t *testing.T, ctx context.Context, f testserver.ProjectAccessFixture, p core.SearchParametersForTest, statement string) {
+	t.Helper()
 	predicate := core.SearchProjectScopeOfReadableForTest(core.SearchOneProjectForTest, "i.project_key")
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")

@@ -8,6 +8,10 @@
 -- rows.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
+-- No row holds a direct get that found no message, a refused key-value write, or an answer to a
+-- program other than the listener, Dispatch, the intake receiver, the role service and the daemon.
+-- A row is not always a failure: the expiry walk reads the stream by number, and each number with
+-- no message is answered 10037.
 
 SET TimeZone = 'UTC';
 

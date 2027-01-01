@@ -17,9 +17,11 @@ import {
   borderDefault,
   dangerText,
   pageMutedText,
+  pressClearanceCompact,
   surfaceMutedBg,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
+import { held } from "../shell/typing-hold";
 import { ASK_MENU_WORDS, REWRITE_INSTRUCTIONS_WORDS } from "./ask-body-words";
 
 export const INSTRUCTIONS_MAX = 2_000;
@@ -58,7 +60,7 @@ export function RewriteInstructionsBox({
   const openedSelected = useRef(selectAll);
   useEffect(() => {
     const node = field.current;
-    if (node === null) return;
+    if (node === null || held()) return;
     node.focus();
     if (openedSelected.current) node.select();
     else node.setSelectionRange(node.value.length, node.value.length);
@@ -122,7 +124,7 @@ export function RewriteInstructionsBox({
           value={text}
         />
       </PaletteScope>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={`flex flex-wrap items-center gap-2 ${pressClearanceCompact}`}>
         {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
           <Chip
             hooks={{ "data-rewrite-instructions-choice": choice.id }}

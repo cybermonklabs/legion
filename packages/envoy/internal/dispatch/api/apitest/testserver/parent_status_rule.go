@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,6 +19,17 @@ type RuleRig struct {
 	Handler  http.Handler
 	Database *store.Store
 	Deps     core.Deps
+}
+
+func NewRuleRig(t *testing.T, on bool) RuleRig {
+	t.Helper()
+	options := TestServerOptions{DocumentClock: clocktest.Held()}
+	if on {
+		options.ParentStatusRuleProjects = []string{apitest.RuleProject}
+	}
+	handler, database, deps := NewTestServer(t, options)
+	apitest.CreateTestProject(t, handler, apitest.RuleProject)
+	return RuleRig{Handler: handler, Database: database, Deps: deps}
 }
 
 func (rig RuleRig) File(t *testing.T, title, status, parent string) string {
@@ -46,7 +58,7 @@ func (rig RuleRig) FileIn(t *testing.T, project, title, status, parent string) s
 	if parent != "" {
 		body["parent"] = parent
 	}
-	created := rig.Send(t, apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: body})
+	created := rig.Send(t, apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v2/issues", Body: body})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file %q in %s: status=%d body=%s", title, project, created.Code, created.Body.String())
 	}

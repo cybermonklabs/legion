@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/cirecord/cirecordtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -47,12 +48,24 @@ type ciTrimRun struct {
 	RunAttempt  int    `json:"run_attempt,omitempty"`
 }
 
+const (
+	ciTrimHeadBound = 96 << 10
+	ciTrimHeadPad   = 210
+	ciTrimLongPad   = 5900
+)
+
 type ciTrimHead struct {
 	t      *testing.T
 	rig    *apitest.ListenerCIRig
 	runs   []ciTrimRun
-	facts  map[string]cistore.SuiteFacts
+	facts  map[string]cirecord.SuiteFacts
 	nextID uint64
+	pad    int
+}
+
+func newCITrimHead(t *testing.T, pad int, opts ...cirecordtest.Option) *ciTrimHead {
+	t.Helper()
+	return &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t, opts...), facts: map[string]cirecord.SuiteFacts{}, pad: pad}
 }
 
 func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, started time.Time) {
@@ -61,7 +74,7 @@ func (h *ciTrimHead) workflowRun(suite uint64, path, event string, attempt int, 
 	id := strconv.FormatUint(suite, 10)
 	facts := h.facts[id]
 	facts.Path, facts.Event, facts.RunID = path, event, strconv.FormatUint(9000+suite, 10)
-	facts.Attempts = append(facts.Attempts, cistore.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
+	facts.Attempts = append(facts.Attempts, cirecord.Attempt{Number: attempt, StartedAt: started.Format(time.RFC3339)})
 	h.facts[id] = facts
 }
 
@@ -77,7 +90,7 @@ func (h *ciTrimHead) queued(suite uint64, name string, attempt int) ciTrimRun {
 	h.nextID++
 	return ciTrimRun{
 		Name: name, CheckRunID: h.nextID,
-		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", 1900)),
+		URL:    fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d/job/%d?%s", ciTrimOwner, ciTrimRepo, 9000+suite, h.nextID, strings.Repeat("x", h.pad)),
 		Status: "queued", AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10), RunAttempt: attempt,
 	}
 }
@@ -142,7 +155,7 @@ func (h *ciTrimHead) rerunFailed(i, last int, start, at time.Time) {
 	h.suiteCompleted(suite, "success", at.Add(3*time.Minute), len(ciTrimJobs))
 }
 
-func (h *ciTrimHead) truth() cistore.State {
+func (h *ciTrimHead) truth() cirecord.State {
 	h.t.Helper()
 	byName := map[string][]ciTrimRun{}
 	for _, run := range h.runs {
@@ -156,14 +169,14 @@ func (h *ciTrimHead) truth() cistore.State {
 	if err != nil {
 		h.t.Fatalf("encode the uncut record: %v", err)
 	}
-	var st cistore.State
+	var st cirecord.State
 	if err := json.Unmarshal(buf, &st); err != nil {
 		h.t.Fatalf("decode the uncut record: %v", err)
 	}
 	return st
 }
 
-func (h *ciTrimHead) Recorded() (cistore.State, core.CiRecordedHeadForTest) {
+func (h *ciTrimHead) Recorded() (cirecord.State, core.CiRecordedHeadForTest) {
 	h.t.Helper()
 	state, held, err := h.rig.Reader.Head(testnats.Context(h.t), ciTrimOwner, ciTrimRepo, strconv.Itoa(ciTrimNumber), ciTrimSHA)
 	if err != nil || !held {
@@ -224,70 +237,36 @@ func (h *ciTrimHead) Compare(step string) (held, all int) {
 	return len(recorded.Runs), len(truth.Runs)
 }
 
-// A head whose workflow is dispatched again and again outgrows the listener's record bound. Each
-// delivery is still stored, and every reader of the record, the results read, its check states and
-// the settler, reads from it what it would read from a record that kept every run.
+// A head whose workflow is dispatched again and again outgrows its record's bound. Each delivery is
+// still stored, and every reader of the record, the results read, its check states and the settler,
+// reads from it what it would read from a record that kept every run. The record's bound is a
+// quarter of the listener's and each run's link is short, so the head passes its bound with a
+// shorter record: each write and read decodes the whole record, which the race detector makes slow.
 func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
 	t.Run("fresh suite attempt needs a whole read", func(t *testing.T) {
 		const suite = "10"
-		st := cistore.State{
+		st := cirecord.State{
 			RunsWhole: true,
-			Suites: map[string]cistore.Suite{suite: {
+			Suites: map[string]cirecord.Suite{suite: {
 				ID: suite, AppID: contracts.GithubActionsAppID, Status: "completed", CompletedAttempt: 1, TrimmedAttempt: 1,
 			}},
-			SuiteFacts: map[string]cistore.SuiteFacts{suite: {
-				Path: ciTrimCI, Event: "push", Attempts: []cistore.Attempt{{Number: 1}},
+			SuiteFacts: map[string]cirecord.SuiteFacts{suite: {
+				Path: ciTrimCI, Event: "push", Attempts: []cirecord.Attempt{{Number: 1}},
 			}},
 		}
 		stored := []core.CiRecordReadForTest{*core.NewCiRecordReadForTest(core.CiRecordReadFieldsForTest{State: st, Held: true})}
 		if got := core.CiRecordedHeadOfForTest(stored); !got.HeldSuites[10] {
 			t.Fatal("trimmed attempt 1 should count as held")
 		}
-		st.SuiteFacts[suite] = cistore.SuiteFacts{
-			Path: ciTrimCI, Event: "push", Attempts: []cistore.Attempt{{Number: 1}, {Number: 2}},
+		st.SuiteFacts[suite] = cirecord.SuiteFacts{
+			Path: ciTrimCI, Event: "push", Attempts: []cirecord.Attempt{{Number: 1}, {Number: 2}},
 		}
 		if got := core.CiRecordedHeadOfForTest(stored); got.HeldSuites[10] {
 			t.Fatal("trimmed attempt 1 should not cover the runs of attempt 2")
 		}
 	})
-	t.Run("a partial rerun cannot hide two jobs that both failed", func(t *testing.T) {
-		h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
-		const suite = 500
-		base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
-		firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
-		h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, base)
-		h.run(suite, "test", "failure", 1, firstStart, firstEnd)
-		h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
-		h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
-
-		const dispatches = 36
-		for i := range dispatches {
-			h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
-		}
-		state, before := h.Recorded()
-		if state.Suites["1000"].TrimmedAttempt == 0 {
-			t.Fatal("fixture did not reach compaction")
-		}
-		head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
-		ciMap := cichecks.Map{Workflows: map[string]string{"test": ciTrimPlatform}}
-		answers, _ := core.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
-		if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
-			t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
-		}
-
-		rerun := base.Add(time.Duration((dispatches+1)*10) * time.Minute)
-		h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, rerun)
-		h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
-		h.run(suite, "test", "failure", 2, firstStart, firstEnd)
-		h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
-		_, recorded := h.Recorded()
-		answers, _ = core.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
-		if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
-			t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
-		}
-	})
-	h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+	h := newCITrimHead(t, ciTrimHeadPad, cirecordtest.WithRecordBound(ciTrimHeadBound))
 
 	proving := contracts.CIOKEvidenceEnd.Add(-24 * time.Hour)
 	h.workflowRun(500, ciTrimCI, "push", 1, proving)
@@ -311,6 +290,21 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 			h.rerunFailed(i, dispatches-1, starts[i], starts[i].Add(9*time.Minute))
 		}
 		if i == rerunLate {
+			// The history has outgrown the bound by now, so the record trimmed the suites whose
+			// failed attempt was rerun (1003, 1017) down to their attempt 2, and dropped their
+			// runs; suite 1010, rerun only now, was trimmed at its attempt 1. A history that no
+			// longer reaches the bound trims none of them.
+			state, recorded := h.Recorded()
+			for _, suite := range []int64{1003, 1017} {
+				attempt := state.Suites[strconv.FormatInt(suite, 10)].TrimmedAttempt
+				held := slices.ContainsFunc(recorded.Runs, func(run cichecks.Run) bool { return run.SuiteID == suite })
+				if attempt != 2 || held {
+					t.Errorf("after workflow run %d, suite %d is trimmed through attempt %d and holds runs %t, want attempt 2 and no runs", i, suite, attempt, held)
+				}
+			}
+			if attempt := state.Suites["1010"].TrimmedAttempt; attempt != 1 {
+				t.Errorf("before its late rerun, suite 1010 is trimmed through attempt %d, want 1", attempt)
+			}
 			h.rerunFailed(lateRerun, dispatches-1, starts[lateRerun], starts[i].Add(9*time.Minute))
 		}
 		held, all = h.Compare(fmt.Sprintf("after workflow run %d", i))
@@ -318,8 +312,46 @@ func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	if held >= all {
 		t.Fatalf("the record holds %d of %d runs, want fewer: it stayed within its bound without dropping a run, so this test reads no cut record", held, all)
 	}
-	if state, _ := h.Recorded(); !cistore.SettlementReady(state) {
+	if state, _ := h.Recorded(); !cirecordtest.SettlementReady(state) {
 		t.Fatal("the record of the head, every suite completed, is not ready to settle")
+	}
+}
+
+func TestAPartialRerunCannotHideTwoJobsThatBothFailed(t *testing.T) {
+	t.Parallel()
+	h := newCITrimHead(t, ciTrimLongPad)
+	const suite = 500
+	base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
+	firstStart, firstEnd := base.Add(time.Minute), base.Add(3*time.Minute)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 1, base)
+	h.run(suite, "test", "failure", 1, firstStart, firstEnd)
+	h.run(suite, "test", "failure", 1, firstStart, firstEnd.Add(time.Minute))
+	h.suiteCompleted(suite, "failure", base.Add(5*time.Minute), 2)
+
+	const dispatches = 12
+	for i := range dispatches {
+		h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
+	}
+	state, before := h.Recorded()
+	if state.Suites["1000"].TrimmedAttempt == 0 {
+		t.Fatal("fixture did not reach compaction")
+	}
+	head := delivery.NewestHead{Repo: ciTrimOwner + "/" + ciTrimRepo, Number: ciTrimNumber, HeadSHA: ciTrimSHA}
+	ciMap := cichecks.Map{Workflows: map[string]string{"test": ciTrimPlatform}}
+	answers, _ := core.CiSelectRecordedForTest(before, ciMap, []string{"test"}, true, head)
+	if got := answers["test"]; got.Case != "" || got.Conclusion != "success" {
+		t.Fatalf("before rerunning the superseded suite, got %+v, want the newer suite's success", got)
+	}
+
+	rerun := base.Add(time.Duration((dispatches+1)*10) * time.Minute)
+	h.workflowRun(suite, ciTrimPlatform, "workflow_dispatch", 2, rerun)
+	h.run(suite, "test", "success", 2, rerun.Add(time.Minute), rerun.Add(2*time.Minute))
+	h.run(suite, "test", "failure", 2, firstStart, firstEnd)
+	h.suiteCompleted(suite, "failure", rerun.Add(3*time.Minute), 2)
+	_, recorded := h.Recorded()
+	answers, _ = core.CiSelectRecordedForTest(recorded, ciMap, []string{"test"}, true, head)
+	if got := answers["test"]; got.Case != cichecks.CaseAmbiguous {
+		t.Fatalf("after a passing rerun and a copy of the other failure, got %+v, want ambiguous", got)
 	}
 }
 
@@ -332,7 +364,7 @@ func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) 
 	for _, earlier := range []string{"failure", "success"} {
 		t.Run("an earlier "+earlier, func(t *testing.T) {
 			t.Parallel()
-			h := &ciTrimHead{t: t, rig: apitest.NewListenerCIRig(t), facts: map[string]cistore.SuiteFacts{}}
+			h := newCITrimHead(t, ciTrimLongPad)
 			base := time.Date(2026, 12, 28, 15, 54, 0, 0, time.UTC)
 			h.workflowRun(400, ciTrimCI, "push", 1, base)
 			h.run(400, "deploy", earlier, 1, base.Add(time.Minute), base.Add(2*time.Minute))
@@ -342,7 +374,7 @@ func TestATrimKeepsTheRunAReaderFallsBackToWhileANewerRunIsQueued(t *testing.T) 
 			newer.ObservedAt = base.Add(5 * time.Minute).Format(time.RFC3339)
 			h.observe(newer)
 
-			const dispatches = 36
+			const dispatches = 11
 			for i := range dispatches {
 				h.dispatched(i, dispatches-1, base.Add(time.Duration((i+1)*10)*time.Minute))
 			}

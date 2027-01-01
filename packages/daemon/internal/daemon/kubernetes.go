@@ -153,10 +153,16 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
 	opts.Paused = p.pauseFlag.paused
+	p.setAgentRuns = func(runs *taskwayRuns) {
+		opts.AgentRuns = nil
+		if runs != nil {
+			opts.AgentRuns = runs
+		}
+	}
 	if o.editSandboxOptions != nil {
 		o.editSandboxOptions(&opts)
 	}
-	p.newRuntime = sandboxRuntime(reads.client, opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
+	p.newRuntime = sandboxRuntime(reads.client, &opts, p.repositories.servesRepository, p.repositories.serving, cfg.RepositoryRenames,
 		p.installed, p.left, o.githubAPI, p.memoryGuardKills, p.volumeReports, nil)
 	p.clusterCheck = boot.clusterCheck
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
@@ -230,27 +236,31 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 }
 
 func kubeClient(k config.Kubernetes) (*rest.Config, error) {
-	if k.Kubeconfig == "" {
+	return restConfigOf(k.Kubeconfig, k.Context, "runtime.kubernetes")
+}
+
+func restConfigOf(kubeconfig, kubeContext, key string) (*rest.Config, error) {
+	if kubeconfig == "" {
 		rc, err := rest.InClusterConfig()
 		if err != nil {
-			return nil, fmt.Errorf("runtime.kubernetes names no kubeconfig, so the daemon reads in-cluster credentials: %w", err)
+			return nil, fmt.Errorf("%s names no kubeconfig, so the daemon reads in-cluster credentials: %w", key, err)
 		}
 		return rc, nil
 	}
 	loader := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
-		&clientcmd.ClientConfigLoadingRules{ExplicitPath: k.Kubeconfig}, &clientcmd.ConfigOverrides{CurrentContext: k.Context})
-	if k.Context == "" {
+		&clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig}, &clientcmd.ConfigOverrides{CurrentContext: kubeContext})
+	if kubeContext == "" {
 		raw, err := loader.RawConfig()
 		if err != nil {
-			return nil, fmt.Errorf("read runtime.kubernetes.kubeconfig %s: %w", k.Kubeconfig, err)
+			return nil, fmt.Errorf("read %s.kubeconfig %s: %w", key, kubeconfig, err)
 		}
 		if raw.CurrentContext == "" {
-			return nil, fmt.Errorf("runtime.kubernetes.context is required: the kubeconfig %s sets no current context", k.Kubeconfig)
+			return nil, fmt.Errorf("%s.context is required: the kubeconfig %s sets no current context", key, kubeconfig)
 		}
 	}
 	rc, err := loader.ClientConfig()
 	if err != nil {
-		return nil, fmt.Errorf("runtime.kubernetes.kubeconfig %s: %w", k.Kubeconfig, err)
+		return nil, fmt.Errorf("%s.kubeconfig %s: %w", key, kubeconfig, err)
 	}
 	return rc, nil
 }
@@ -499,13 +509,14 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 	return corev1.ResourceRequirements{Requests: requests, Limits: limits}, nil
 }
 
-func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Repository) bool,
+func sandboxRuntime(rc *rest.Config, configured *sandbox.Options, served func(ghrepo.Repository) bool,
 	serving func(ghrepo.Repository) ghrepo.Repository, renames ghrepo.Renames,
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
 		held func() bool) (runtime.Runtime, error) {
+		opts := *configured
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
 		opts.ProjectReleaseHolds = held
 		opts.RoleApps = roleApps

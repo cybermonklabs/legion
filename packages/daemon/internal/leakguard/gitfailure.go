@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -66,7 +68,15 @@ func gitSaid(stderr string) string {
 	return fmt.Sprintf("(%d bytes left out) …%s", cut, said)
 }
 
-var promisorLacked = regexp.MustCompile(`(?m)^fatal: could not fetch ([0-9a-f]{40}(?:[0-9a-f]{24})?) from promisor remote$`)
+var promisorLacked = func() *regexp.Regexp {
+	var forms []string
+	for _, format := range []string{commitid.SHA1, commitid.SHA256} {
+		if width, ok := commitid.HexLength(format); ok {
+			forms = append(forms, fmt.Sprintf("[0-9a-f]{%d}", width))
+		}
+	}
+	return regexp.MustCompile(`(?m)^fatal: could not fetch (` + strings.Join(forms, "|") + `) from promisor remote$`)
+}()
 
 func diedLacking(stderr string) (id string, ok bool) {
 	lines := promisorLacked.FindAllStringSubmatch(stderr, 2)

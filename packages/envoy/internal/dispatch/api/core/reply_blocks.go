@@ -40,6 +40,16 @@ func (block *NamedBlock) ReplyBlock(issueKey *string, project, slug string) *mod
 	}
 }
 
+// DeleteEventReplyBlock returns a copy of block without its text and quote, as a deleted comment's or message's event carries it.
+func DeleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
+	if block == nil {
+		return nil
+	}
+	carried := *block
+	carried.Text, carried.Quote, carried.Occurrence = "", nil, nil
+	return &carried
+}
+
 func ReplyQuote(block *model.ReplyBlock) (quote *string, occurrence *int) {
 	if block == nil {
 		return nil, nil
@@ -59,10 +69,32 @@ func (s *Server) OwnerAddress(ctx context.Context, tx pgx.Tx, owner Owner) (issu
 	return owner.IssueKey, project, slug, nil
 }
 
+// AnsweredPost is the comment, ask or message whose block a reply names.
+type AnsweredPost struct {
+	kind   refs.ItemKind
+	id     string
+	author model.Actor
+}
+
+// AnsweredComment takes the whole comment, since its author decides whether its text can name an
+// issue that the replier may not see.
+func AnsweredComment(comment model.Comment) AnsweredPost {
+	return AnsweredPost{kind: refs.ItemComment, id: comment.ID, author: comment.Author}
+}
+
+func AnsweredAsk(id string) AnsweredPost {
+	return AnsweredPost{kind: refs.ItemAsk, id: id}
+}
+
+func AnsweredMessage(id string) AnsweredPost {
+	return AnsweredPost{kind: refs.ItemMessage, id: id}
+}
+
 func (s *Server) PlanReplyBlock(
-	ctx context.Context, q Queryer, who model.Actor, kind refs.ItemKind, itemID, blockID, field string, code apicode.Code,
+	ctx context.Context, q Queryer, who model.Actor, post AnsweredPost, blockID, field string, code apicode.Code,
 	quote *string, occurrence *int,
 ) (refs.ItemRepair, *NamedBlock, error) {
+	kind, itemID := post.kind, post.id
 	repair, err := refs.PlanItemIfOwed(ctx, q, kind, itemID, s.Deps.Origins)
 	if err != nil {
 		return refs.ItemRepair{}, nil, err
@@ -85,6 +117,11 @@ func (s *Server) PlanReplyBlock(
 		text, _ = repair.BlockText(blockID)
 	} else if text, err = refs.CurrentItemBlockText(ctx, q, kind, node); err != nil {
 		return refs.ItemRepair{}, nil, err
+	}
+	if ShownCommentBody(ctx, post.author, text) != text {
+		return refs.ItemRepair{}, nil, Errorf(code,
+			"block %s of %s %s names an issue you may not see, so its words cannot be quoted; leave quote out to answer the whole block",
+			blockID, kind, itemID)
 	}
 	if err := block.setQuote(text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
@@ -215,14 +252,30 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	}, nil
 }
 
+// HydrateMessageReplyBlocks gives each message the block that it answers, where the admitted caller may read that block's
+// message.
 func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, messages ...*model.Message) error {
+	credential, err := CredentialArgumentIn(ctx)
+	if err != nil {
+		return err
+	}
+	return hydrateMessageReplyBlocks(ctx, q, who, credential, messages)
+}
+
+// HydrateMessageReplyBlocksForServer gives each message the block that it answers, whoever calls: an event or a frame goes to
+// more readers than the caller. The answer to an edit or a delete shows the block too, and only an issue's message takes one.
+func HydrateMessageReplyBlocksForServer(ctx context.Context, q Queryer, messages ...*model.Message) error {
+	return hydrateMessageReplyBlocks(ctx, q, EveryReader, nil, messages)
+}
+
+func hydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, credential []byte, messages []*model.Message) error {
 	ids := make([]string, 0, len(messages))
 	for _, message := range messages {
 		if message.RepliesToBlock != nil {
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
+	blocks, err := refs.MessageReplyBlocks(ctx, q, who, credential, ids)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a person moves an issue to Backlog or Icebox, a launch of that issue's own team that is still running can no longer declare a task wait. Before, Dispatch recorded the wait as current, also after a later todo.
+  The issue's architect session can no longer declare an ask wait after that stop either. An architect whose plan launch was bound before the stop stays refused after a later todo; an architect with no launch is refused while the issue stays stopped.
+  A team that holds work transferred from that issue still declares its waits.
+time: 2026-12-31T10:30:57Z
+custom:
+  Issue: INFRA-3570

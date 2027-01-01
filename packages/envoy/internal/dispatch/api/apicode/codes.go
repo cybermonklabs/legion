@@ -23,6 +23,9 @@
 // package's testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
 // v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Two changes that each
 // add a code then share no line.
+//
+// A code that only a test hook answers goes in codes_testhooks.go instead, declared with hookBoth or
+// hookServer. In a file without the tag testhooks it would be in the production build.
 package apicode
 
 import (
@@ -82,9 +85,7 @@ var (
 	//carry:part going_codes.go
 	//carry:part legion_codes.go
 	//carry:part documents_codes.go
-	// InternalError avoids a selector named Internal: the leak guard's private-host rule
-	// (.github/private-names.toml, private_host_rule) reads that selector followed by a method
-	// call as a host under the internal domain and refuses the push.
+	// InternalError names INTERNAL without making a Go selector look like an internal hostname.
 	InternalError = both("INTERNAL", http.StatusInternalServerError, "A failure of the server's own, not of the request: a store, a service it calls or its own code failed. Its message names no cause, and the server logs it.")
 	//carry:part issues_codes.go
 	//carry:part documents_codes.go
@@ -154,7 +155,7 @@ var (
 	NotAuthor = both("NOT_AUTHOR", http.StatusForbidden, "The caller is not the author of what it would change: for example only a comment's or message's author edits or deletes it, and only the asking session or a credential with the person scope edits an ask or resolves an approval request. A session move is refused the same way, for example when the caller is not the session's own box sign-in token, the session is not live, the move does not match the session's recorded owner, registration or reservation, the session or its Sandbox already holds a reservation, or no move consumer is configured.")
 	//carry:part documents_codes.go
 
-	NotFound = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers a method and path that no route serves.")
+	NotFound = both("NOT_FOUND", http.StatusNotFound, "The item the request names was not found, or the caller cannot see it. Under /api/v1 it also answers the few addresses that a released client calls before any build serves them.")
 	//carry:part documents_codes.go
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
@@ -166,9 +167,9 @@ var (
 	//carry:part issues_codes.go
 
 	//carry:part identity_codes.go
-	PushOff                  = both("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
-	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
-	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
+	PushOff                  = v2Only("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
+	PushEndpointRefused      = v2Only("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
+	PushSubscriptionNotFound = v2Only("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
 	//carry:part documents_codes.go
 
 	//carry:part legion_codes.go
@@ -206,13 +207,12 @@ var (
 	//carry:part posts_codes.go
 
 	//carry:part identity_codes.go
-	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
-	SlowWriteCutOff = both("SLOW_WRITE_CUT_OFF", http.StatusServiceUnavailable, "A write the slow-write test hook delayed ended before the delay did: the handler never ran, and nothing is written.")
+	ShuttingDown = both("SHUTTING_DOWN", http.StatusServiceUnavailable, "The server process is shutting down, so it takes no new subscription to Dispatch's event stream.")
 	//carry:part asks_codes.go
 	//carry:part architecture_codes.go
 
 	//carry:part documents_codes.go
-	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it, a plan-document write could not lock the plan holder's changing issue in time, or a v1 plan-document write finds that the plan holder or its authority is no longer current. A stale-mark answer carries the current state.")
+	StateStale = both("STATE_STALE", http.StatusConflict, "The write conflicts with the state it needs: for example a mark or state moved after the caller read it. A stale-mark answer carries the current state.")
 	//carry:part agents_codes.go
 	//carry:part documents_codes.go
 	//carry:part github_codes.go
@@ -248,8 +248,9 @@ var (
 	//carry:part identity_codes.go
 
 	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
-	// parameter that a read at a cut cannot answer (refuseParameterAtCut). A row whose query the decoder reads refuses as_of, unless it declares it,
-	// as it refuses any key it does not declare (QueryKeyUnknown).
+	// parameter that a read at a cut cannot answer (apiform.RefuseFormAtCut). A row whose query the
+	// decoder reads and that answers no past time refuses as_of as it refuses any key it does not
+	// declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 

@@ -22,6 +22,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const uploadFilePart = "file"
@@ -69,9 +71,7 @@ func cachedV2Decoder(key v2DecoderKey, body core.RequestBodyForAPI) (*v2Decoder,
 	v2DecodersMu.Lock()
 	defer v2DecodersMu.Unlock()
 	for _, decoder := range v2Decoders[key] {
-		if maps.EqualFunc(decoder.arms, body.Arms, func(typ reflect.Type, arm any) bool {
-			return typ == reflect.TypeOf(arm)
-		}) {
+		if maps.Equal(decoder.arms, body.Arms) {
 			return decoder, nil
 		}
 	}
@@ -105,14 +105,7 @@ func buildV2Decoder(key v2DecoderKey, body core.RequestBodyForAPI) (*v2Decoder, 
 	if err := checkV2Body(body); err != nil {
 		return nil, fmt.Errorf("its Body: %w", err)
 	}
-	var arms map[string]reflect.Type
-	if len(body.Arms) > 0 {
-		arms = make(map[string]reflect.Type, len(body.Arms))
-		for name, arm := range body.Arms {
-			arms[name] = reflect.TypeOf(arm)
-		}
-	}
-	return &v2Decoder{v2DecoderKey: key, arms: arms, query: query, tooLarge: core.BodyLimitRefusal(key.bodyLimit)}, nil
+	return &v2Decoder{v2DecoderKey: key, arms: maps.Clone(body.Arms), query: query, tooLarge: core.BodyLimitRefusal(key.bodyLimit)}, nil
 }
 
 func mustV2Decoder(route core.ApiRoute) *v2Decoder {
@@ -121,18 +114,6 @@ func mustV2Decoder(route core.ApiRoute) *v2Decoder {
 		panic(fmt.Sprintf("%s %s: %v", route.Method, route.Pattern, err))
 	}
 	return decoder
-}
-
-func decodeV2Request(r *http.Request, route core.ApiRoute) (*http.Request, error) {
-	decoder, err := newV2Decoder(route)
-	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", route.Method, route.Pattern, err)
-	}
-	r, err = decoder.readQuery(r)
-	if err != nil {
-		return r, err
-	}
-	return decoder.readBody(r)
 }
 
 type queryKeyUnknownError struct {
@@ -147,8 +128,9 @@ func (e *queryKeyUnknownError) Error() string {
 func (s *server) writeV2DecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	var unknown *queryKeyUnknownError
 	if errors.As(err, &unknown) {
-		name, status := core.RefusalPair(r, apicode.QueryKeyUnknown)
-		core.WriteJSON(w, status, core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared})
+		core.WriteBody(w, r, apicode.QueryKeyUnknown, 0, func(name string) any {
+			return core.QueryKeyUnknownBody{Code: name, Error: unknown.Error(), Key: unknown.key, Declared: unknown.declared}
+		})
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -254,8 +236,8 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 			return errors.New("a union names its arms")
 		}
 		for name, arm := range body.Arms {
-			if name == "" || arm == nil || reflect.TypeOf(arm).Kind() == reflect.Pointer {
-				return fmt.Errorf("its arm %q names no value of a type, or a pointer", name)
+			if name == "" || arm == nil || arm.Kind() == reflect.Pointer {
+				return fmt.Errorf("its arm %q names no type, or a pointer", name)
 			}
 		}
 		if body.Optional {
@@ -363,9 +345,8 @@ func (d *v2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		}
 		return nil, err
 	}
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.Members = members
+	if err := json.Unmarshal(data, &decoded.Members); err != nil {
+		return nil, core.InvalidJSONBody(err)
 	}
 	decoded.Raw = data
 	decoded.Body = value.Elem().Interface()
@@ -428,6 +409,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
+		var unread bodyReadFailure
 		switch {
 		case errors.As(err, &tooLarge):
 			return core.BodyLimitRefusal(limit)
@@ -435,12 +417,14 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			return core.Errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
 		case errors.As(err, &spool):
 			return fmt.Errorf("spool a multipart upload: %w", err)
+		case errors.As(err, &unread):
+			return core.UnreadableBody(r, err)
 		}
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}
 	defer func() {
 		if err := form.RemoveAll(); err != nil {
-			slog.Error("dispatch: remove a multipart upload's spooled files", "error", err)
+			slog.Error("dispatch: remove a multipart upload's spooled files", apirefusal.LogFields(err)...)
 		}
 	}()
 	body, err := decodeUploadForm(d.bodyType, form.Value)
@@ -493,9 +477,12 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 	if err != nil {
 		return nil, err
 	}
+	if refusal := core.UnstorableJSON("", fields); refusal != nil {
+		return nil, refusal
+	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %v", err)
+		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
 	return value.Elem().Interface(), nil
 }
@@ -505,7 +492,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 	for index := range typ.NumField() {
 		field := typ.Field(index)
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !core.PublicWireField(field) || name == "-" {
+		if !apiform.OnWire(field) || name == "-" {
 			continue
 		}
 		if name == "" {
@@ -542,6 +529,11 @@ func undecodableRoutes(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
+		if (!route.Decoded() || route.Body.Sensitive ||
+			(route.Body.Kind != core.BodyJSONForAPI && route.Body.Kind != core.BodyStateUnionForAPI && route.Body.Kind != core.BodyKindUnionForAPI)) &&
+			core.AddressesSessions(route.Body) {
+			faults = append(faults, name+": its Body implements routing.SessionAddressing, which requires a non-sensitive JSON body decoded before the authority gate")
+		}
 		switch {
 		case route.Decoded():
 			decoder, err := newV2Decoder(route)

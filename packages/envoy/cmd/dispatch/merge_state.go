@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/mergestate dispatch://INFRA-7349
 package main
 
 import (
@@ -31,10 +29,6 @@ type mergeStateReads struct {
 	reader   *mergestate.Reader
 	takeHold func(context.Context) (mergestate.Hold, error)
 	watch    func(context.Context)
-}
-
-func (m *mergeStateReads) Pass(ctx context.Context) time.Time {
-	return m.reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
 }
 
 func (m *mergeStateReads) Run(ctx context.Context) {

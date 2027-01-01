@@ -116,7 +116,7 @@ func newHiddenStopRig(t *testing.T) *hiddenStopRig {
 	board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: snapshot}
 	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine, handlers: []intake.Handler{engine, admission},
 		repositories: repos, defaultBranches: branches, dispatch: board, dispatchProject: "CAPTURE", bootID: "hidden-stop-boot", log: logger, now: time.Now}
-	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestAStopWithoutASourceWakesTheDescendantsOfItsIssue(t *testing.T) {
 			notice := issueEvent(recipient, 2, intake.StopReachedEventType, dispatch.Actor{Kind: "user", ID: "a-person"}, tc.payload)
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			queue := nativeStopQueue(t, pool, records, &nativeStopBoard{events: map[int64]json.RawMessage{1002: notice}}, engine)
-			if err := queue.applyStopReached(t.Context(), intake.IssueHint{Issue: recipient, Kind: intake.StopReachedEventType, Event: 1002, Revision: 2}); err != nil {
+			if err := queue.applyStopReached(t.Context(), intake.IssueHint{Issue: recipient, Kind: intake.StopReachedEventType, Event: 1002, Revision: 2}, queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := queuedRead(queue, below); got != tc.read {

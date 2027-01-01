@@ -1,6 +1,7 @@
-import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket, MessageType } from "@hocuspocus/provider";
 import { DOCUMENT_SCHEMA_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import {
+  DOCUMENT_BUSY_CLOSE_CODE,
   DOCUMENT_DELETED_CLOSE_CODE,
   DOCUMENT_REBUILT_CLOSE_REASON,
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
@@ -9,8 +10,9 @@ import {
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
 } from "@legion/contracts/dispatch-api-limits";
+import { createEncoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
 import type { Awareness } from "y-protocols/awareness";
-import { Doc } from "yjs";
+import type { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
 import { openPendingEdits } from "./pending-edits";
@@ -24,6 +26,7 @@ import {
   startPendingSync,
   unsavedEntriesOfRows,
 } from "./pending-sync";
+import { createProofDoc } from "./proof-doc";
 import type { UnloadRow } from "./unload-fallback";
 
 export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
@@ -68,6 +71,7 @@ export interface DocumentConnection {
   readonly doc: Doc;
   destroy(): void;
   readmit(): void;
+  reconnect(): void;
   saved(): Promise<SaveOutcome>;
   onUnsavedChanged(listener: () => void): () => void;
   unsavedRows(): UnloadRow[];
@@ -78,6 +82,7 @@ export interface ConnectionCallbacks {
   schemaCreatable: number;
   deleteCount: number | undefined;
   onAdmission(readOnly: boolean): void;
+  onBusy(busy: boolean): void;
   onOutsideSchema(): void;
   onUpdateRefused(outcome: Promise<RefusalOutcome>): void;
   readUnreadInput?(): void;
@@ -127,6 +132,24 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+const SILENCE_TIMEOUT_MS = 30_000;
+const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
+const HANDSHAKE_MS = 10_000;
+const LONGEST_HANDSHAKE_MS = 80_000;
+const FIRST_MESSAGE_MS = 5_000;
+const AWARENESS_ANSWER_MS = 2_000;
+
+class DocumentWebsocket extends HocuspocusProviderWebsocket {
+  redial(): void {
+    const unanswered = this.connectionAttempt !== null;
+    this.setConfiguration({ initialDelay: 0 });
+    this.emit("close", { event: { code: 1000, reason: "" } });
+    if (unanswered) {
+      void this.connect();
+    }
+  }
+}
+
 export function createDocumentConnection({
   artifactId,
   url,
@@ -134,20 +157,69 @@ export function createDocumentConnection({
   callbacks,
 }: DocumentConnectionOptions): DocumentConnection {
   let sync: PendingSync | undefined;
-  const doc = new Doc({ gcFilter: () => sync?.mayCollect() ?? true });
+  const doc = createProofDoc({ gcFilter: () => sync?.mayCollect() ?? true });
   let destroyed = false;
   let announced = false;
   let provider: HocuspocusProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
+  let answerTimeoutMs = SILENCE_TIMEOUT_MS;
+  let handshakeMs = HANDSHAKE_MS;
+  let silent: { opened: boolean; until: number } | undefined;
+  let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearFocusTimer = () => {
+    clearTimeout(focusTimer);
+    focusTimer = undefined;
+  };
+  const replaceAfter = (socket: WebSocket, ms: number) => {
+    clearFocusTimer();
+    const replace = () => {
+      focusTimer = undefined;
+      if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
+        return;
+      }
+      if (silent?.opened === false) {
+        handshakeMs = Math.min(handshakeMs * 2, LONGEST_HANDSHAKE_MS);
+      }
+      websocket.redial();
+    };
+    if (ms > 0) {
+      focusTimer = setTimeout(replace, ms);
+    } else {
+      replace();
+    }
+  };
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
       super(socketUrl, protocols);
+      clearFocusTimer();
+      silent = { opened: false, until: Date.now() + handshakeMs };
+      const isCurrent = () => websocket.webSocket === (this as WebSocket);
       this.addEventListener("open", () => {
-        websocket.setConfiguration({ initialDelay: Math.floor(reconnectDelayMs(0)) });
+        if (!isCurrent()) {
+          return;
+        }
+        silent = { opened: true, until: Date.now() + FIRST_MESSAGE_MS };
+        if (focusTimer !== undefined) {
+          replaceAfter(this, FIRST_MESSAGE_MS);
+        }
+        websocket.setConfiguration({
+          initialDelay: Math.floor(reconnectDelayMs(0)),
+          messageReconnectTimeout: answerTimeoutMs,
+        });
         sync?.socketOpened();
       });
+      this.addEventListener("message", () => {
+        if (isCurrent()) {
+          silent = undefined;
+          clearFocusTimer();
+        }
+      });
       this.addEventListener("close", (event) => {
+        if (!isCurrent()) {
+          return;
+        }
+        clearFocusTimer();
         if (isUpdateRefusedClose(event)) {
           websocket.shouldConnect = false;
         }
@@ -170,9 +242,10 @@ export function createDocumentConnection({
       sync?.frameWritten(outgoing);
     }
   };
-  const websocket = new HocuspocusProviderWebsocket({
+  const websocket = new DocumentWebsocket({
     WebSocketPolyfill,
     connect: false,
+    messageReconnectTimeout: SILENCE_TIMEOUT_MS,
     parameters: {
       schema_creatable: callbacks.schemaCreatable,
       schema_version: callbacks.schemaVersion,
@@ -202,6 +275,7 @@ export function createDocumentConnection({
     document: doc,
     name: artifactId,
     onAuthenticated: () => {
+      handshakeMs = HANDSHAKE_MS;
       const readOnly = provider.authorizedScope === "readonly";
       const socket = websocket.webSocket;
       if (socket !== null && socket === readmitOnAnswer) {
@@ -215,10 +289,12 @@ export function createDocumentConnection({
         admitted = { readOnly, socket };
       }
       sync?.authenticated(readOnly);
+      callbacks.onBusy(false);
       callbacks.onAdmission(readOnly);
       notifyAdmitted();
     },
     onClose: ({ event }) => {
+      callbacks.onBusy(event.code === DOCUMENT_BUSY_CLOSE_CODE);
       if (isUpdateRefusedClose(event)) {
         provider.disconnect();
         callbacks.readUnreadInput?.();
@@ -256,8 +332,22 @@ export function createDocumentConnection({
       }
       sync?.refusalSeen(seed);
     },
+    onDisconnect: () => {
+      const { lastMessageReceived } = websocket;
+      const silent = lastMessageReceived > 0 && Date.now() - lastMessageReceived > answerTimeoutMs;
+      if (silent && !provider.isSynced) {
+        answerTimeoutMs = Math.min(2 * answerTimeoutMs, LONGEST_ANSWER_TIMEOUT_MS);
+      }
+      provider.synced = false;
+    },
     onStatus: ({ status }) => callbacks.onStatus(status === "disconnected" ? "offline" : status),
-    onSynced: notifyAdmitted,
+    onSynced: ({ state }) => {
+      if (state) {
+        answerTimeoutMs = SILENCE_TIMEOUT_MS;
+        websocket.setConfiguration({ messageReconnectTimeout: SILENCE_TIMEOUT_MS });
+      }
+      notifyAdmitted();
+    },
     preserveConnection: false,
     token: String(callbacks.schemaVersion),
     websocketProvider: websocket,
@@ -291,6 +381,7 @@ export function createDocumentConnection({
         return;
       }
       destroyed = true;
+      clearFocusTimer();
       sync?.destroy();
       provider.destroy();
       websocket.destroy();
@@ -309,6 +400,32 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    reconnect() {
+      if (destroyed || !websocket.shouldConnect) {
+        return;
+      }
+      const socket = websocket.webSocket;
+      if (socket === null) {
+        websocket.setConfiguration({ initialDelay: 0 });
+        void websocket.connect();
+        return;
+      }
+      if (focusTimer !== undefined) {
+        return;
+      }
+      if (silent !== undefined) {
+        replaceAfter(socket, silent.until - Date.now());
+        return;
+      }
+      if (admitted?.socket !== socket || !provider.isSynced || !provider.isAuthenticated) {
+        return;
+      }
+      replaceAfter(socket, AWARENESS_ANSWER_MS);
+      const question = createEncoder();
+      writeVarString(question, artifactId);
+      writeVarUint(question, MessageType.QueryAwareness);
+      websocket.send(toUint8Array(question));
     },
     onUnsavedChanged(listener: () => void) {
       unsavedListeners.add(listener);
