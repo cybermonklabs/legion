@@ -1,7 +1,7 @@
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
-import type { Message, MessageDelivery } from "../../api/types";
+import type { AgentStateRow, Message, MessageDelivery } from "../../api/types";
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
@@ -20,13 +20,28 @@ const SESSION_CLOCK_MARGIN_MS = 60_000;
 
 const UNACCEPTED_LINE_AFTER_MS = 30_000;
 
+const BUSY_TURN_AFTER_MS = 10_000;
+
+const BUSY_TURN = "The agent is busy in a turn";
+
+export type SessionHeld = NonNullable<AgentStateRow["held_messages"]>;
+
 export interface SendStatusContext {
+  readonly held?: SessionHeld | undefined;
   readonly listed: boolean | undefined;
   readonly now: number;
   readonly rowsSince: number | undefined;
   readonly sessionId: string;
   readonly storedById: ReadonlyMap<string, Message>;
+  readonly turnRunning?: boolean | undefined;
   readonly watched: boolean;
+}
+
+export function heldLine(count: number, reason: string | undefined): string {
+  const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
+  return reason === "record_unsaved"
+    ? `${messages}: the session's record cannot be saved`
+    : messages;
 }
 
 interface UnacceptedWait {
@@ -59,9 +74,17 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
 
 export function sendStatusTimes(source: Message, sessionId: string): readonly number[] {
   const latest = latestAttempt(source, sessionId);
-  const wait = latest === undefined ? undefined : unacceptedWait(source, latest);
+  if (latest === undefined) return [];
+  const busy = Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;
+  const waiting =
+    latest.accepted_as === "user_turn" &&
+    latest.reply_id == null &&
+    latest.withdrawn_at == null &&
+    latest.state !== "failed";
+  if (waiting) return [busy];
+  const wait = unacceptedWait(source, latest);
   if (wait === undefined) return [];
-  return wait.start === undefined ? [wait.end] : [wait.start, wait.end];
+  return wait.start === undefined ? [wait.end] : [busy, wait.start, wait.end];
 }
 
 function rowsReachBack(rowsSince: number | undefined, source: Message): boolean {
@@ -72,7 +95,7 @@ function rowsReachBack(rowsSince: number | undefined, source: Message): boolean 
 
 export function sendStatusMarks(
   source: Message,
-  { listed, now, rowsSince, sessionId, storedById, watched }: SendStatusContext
+  { held, listed, now, rowsSince, sessionId, storedById, turnRunning, watched }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
   if (latest === undefined || latest.withdrawn_at != null) return {};
@@ -87,14 +110,23 @@ export function sendStatusMarks(
   const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
+  const busy = turnRunning === true && now >= Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;
+  const why =
+    held !== undefined && held.count > 0
+      ? `. ${heldLine(held.count, held.reason)}`
+      : busy
+        ? `. ${BUSY_TURN}`
+        : "";
   if (!taken) {
     const wait = unacceptedWait(source, latest);
     if (wait === undefined || now >= wait.end) return {};
     if (attempt.state === "queued" && listed === false) return { sendStatus: words };
-    if (!seen || !knownMode || wait.start === undefined || now < wait.start) return {};
+    if (!seen || !knownMode || wait.start === undefined) return {};
     const state = attempt.state === "pending" ? "pending" : "sent";
+    const waits = attempt.state === "sent" ? why : "";
+    if (now < wait.start && waits === "") return {};
     const waiting = attemptParts({ ...attempt, awaitsAccept: true, state }, recipient);
-    return { sendStatus: waiting.join("") };
+    return { sendStatus: `${waiting.join("")}${waits}` };
   }
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
@@ -107,5 +139,5 @@ export function sendStatusMarks(
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
       : { sendStatus: unknownReadFact };
   }
-  return seen && knownMode ? { sendStatus: words } : {};
+  return seen && knownMode ? { sendStatus: `${words}${why}` } : {};
 }

@@ -488,9 +488,9 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 }
 
 // ReconcileOrphans stops each role generation a launcher runs whose claim is not known, once this
-// runtime has seen it so for grace, and at the daemon's start (grace 0) alerts on each actor of the
-// atespace with no live owner record. It deletes no actor: only cleanup, which reads the actor's
-// saved reports first, deletes one.
+// runtime has seen it so for grace, and at the daemon's start (grace 0) reads the live owner
+// records. It reads no actor's state from Agent Substrate (spec-live 216) and deletes no actor:
+// only cleanup, which reads the actor's saved reports first, deletes one.
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	keep := map[claim.Token]bool{}
 	for _, k := range known {
@@ -532,40 +532,27 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	}
 	r.mu.Unlock()
 	if grace == 0 {
-		errs = append(errs, r.alertUnowned(ctx))
+		errs = append(errs, r.loadOwners(ctx))
 	}
 	return errors.Join(errs...)
 }
 
-// alertUnowned alerts on each actor of the atespace that no live owner record names. It runs at
-// the daemon's start alone (grace 0), not on a timer.
-func (r *Runtime) alertUnowned(ctx context.Context) error {
-	actors, err := r.substrate.ListActors(ctx, r.atespace)
-	if err != nil {
-		return fmt.Errorf("list the actors of %s: %w", r.atespace, err)
-	}
+// loadOwners reads the live owner records, the daemon's own record of its actors, at the daemon's
+// start alone (grace 0), not on a timer. The owner reads its own record and no actor's state, so it
+// lists no actor of the atespace.
+func (r *Runtime) loadOwners(ctx context.Context) error {
 	owners, err := r.owners.List(ctx)
 	if err != nil {
 		return fmt.Errorf("read the actor owner records: %w", err)
 	}
-	owned := map[string]bool{}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, o := range owners {
-		owned[o.UID] = true
 		if !o.Deleting() {
 			r.known[o.Key] = o
 		}
 	}
 	r.loaded = true
-	r.mu.Unlock()
-	for _, a := range actors {
-		if owned[a.UID] {
-			continue
-		}
-		issue, _ := IssueOfActorName(a.Name)
-		r.alert(ctx, "actor-unowned", issue, "actor-unowned/"+a.UID,
-			fmt.Sprintf("Actor %s/%s (uid %s) has no live owner record in the daemon of %s. The daemon keeps it: only a cleanup that reads its saved reports deletes an actor.", a.Atespace, a.Name, a.UID, r.project))
-	}
 	return nil
 }
 

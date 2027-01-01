@@ -362,6 +362,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	}
 	included, checks := mergePlanTasks(w.Plan, *task)
 	independent := make(map[string]bool)
+	for _, key := range source.Independent {
+		independent[key] = true
+	}
 	for _, check := range checks {
 		slot := w.Slot(check.TaskKey())
 		if slot == nil || slot.Cancelled {
@@ -521,15 +524,15 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 			return
 		}
 		included[task.ID] = true
-		for _, id := range taskNeeds(task) {
-			if input, ok := byID[id]; ok && !workflow.SeparatelyMerges(input) {
+		for _, input := range plan.sameIssueNeeds(task) {
+			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
-		for _, need := range task.QualifiedNeeds {
-			if need.Issue == plan.Issue {
-				if input := plan.TaskByKey(need.TaskKey); input != nil && !workflow.SeparatelyMerges(*input) {
-					add(*input)
+		if task.ProducesWork() {
+			for _, id := range task.Attests {
+				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.ProducesWork() && !workflow.SeparatelyMerges(input) {
+					add(input)
 				}
 			}
 		}
@@ -544,14 +547,14 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 			continue
 		}
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) ||
-			task.Role == "acceptance" && acceptanceNeedsMerge(task, byID, included) {
+			task.Role == "acceptance" && acceptanceNeedsMerge(plan, task, included) {
 			checks = append(checks, task)
 		}
 	}
 	return contributions, checks
 }
 
-func acceptanceNeedsMerge(acceptance PlanTask, byID map[string]PlanTask, included map[string]bool) bool {
+func acceptanceNeedsMerge(plan *Plan, acceptance PlanTask, included map[string]bool) bool {
 	seen := make(map[string]bool)
 	var needs func(PlanTask) bool
 	needs = func(task PlanTask) bool {
@@ -562,12 +565,30 @@ func acceptanceNeedsMerge(acceptance PlanTask, byID map[string]PlanTask, include
 		if slices.ContainsFunc(task.Attests, func(id string) bool { return included[id] }) {
 			return true
 		}
-		for _, id := range taskNeeds(task) {
-			if included[id] || byID[id].Checking() && needs(byID[id]) {
+		for _, input := range plan.sameIssueNeeds(task) {
+			if included[input.ID] || input.Checking() && needs(input) {
 				return true
 			}
 		}
 		return false
 	}
 	return needs(acceptance)
+}
+
+func (p *Plan) sameIssueNeeds(task PlanTask) []PlanTask {
+	var inputs []PlanTask
+	for _, id := range taskNeeds(task) {
+		if input := p.taskByID(id); input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	for _, need := range task.QualifiedNeeds {
+		if need.Issue != p.Issue || need.TaskKey == "" {
+			continue
+		}
+		if input := p.TaskByKey(need.TaskKey); input != nil {
+			inputs = append(inputs, *input)
+		}
+	}
+	return inputs
 }

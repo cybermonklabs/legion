@@ -99,25 +99,6 @@ func newActorName(kind OwnerKind, key string) (string, error) {
 	return issueActorName(key, suffix)
 }
 
-// IssueOfActorName is the issue whose actor name holds: the name without its last `-<suffix>`, in
-// uppercase. A controller's actor name, or a name of no issue, is false.
-func IssueOfActorName(name string) (string, bool) {
-	prefix, suffix, found := cutLast(name, "-")
-	if !found || !suffixShape.MatchString(suffix) {
-		return "", false
-	}
-	issue := strings.ToUpper(prefix)
-	return issue, issueKey.MatchString(issue)
-}
-
-func cutLast(s, sep string) (before, after string, found bool) {
-	i := strings.LastIndex(s, sep)
-	if i < 0 {
-		return s, "", false
-	}
-	return s[:i], s[i+len(sep):], true
-}
-
 // ownerOf is the kind and key of the actor a claim's roles run in: the controller's claim runs in
 // its project's controller actor, keyed by the project; an issue role's in its issue's actor.
 func ownerOf(project string, token claim.Token) (OwnerKind, string, error) {

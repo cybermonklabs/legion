@@ -51,11 +51,13 @@ func readActorOperators(block *config.ActorOperators) (*actorOperators, error) {
 	if err != nil {
 		return nil, err
 	}
+	copier := actorrequests.KubernetesCopy{Config: rc, Core: kube.CoreV1(), Image: block.RescueImage, WorkerPool: block.RescueWorkerPool}
 	return &actorOperators{
 		caller: actorrequests.KubernetesCaller(kube.AuthenticationV1().TokenReviews(), kube.AuthorizationV1().SubjectAccessReviews()),
 		rescue: &actors.Rescue{
-			Claims: actorrequests.ClaimClient{Origin: block.ClaimWriter, HTTP: claims, TokenFile: block.ClaimTokenFile},
-			Copy:   actorrequests.KubernetesCopy{Config: rc, Core: kube.CoreV1(), Image: block.RescueImage, WorkerPool: block.RescueWorkerPool}.Copy,
+			Claims:    actorrequests.ClaimClient{Origin: block.ClaimWriter, HTTP: claims, TokenFile: block.ClaimTokenFile},
+			Copy:      copier.Copy,
+			RemovePod: copier.RemovePod,
 		},
 	}, nil
 }

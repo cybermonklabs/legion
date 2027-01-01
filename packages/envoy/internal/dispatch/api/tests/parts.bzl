@@ -299,6 +299,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "cut_copies_test": _part(
+        ["cut_copies"],
+        check = _SKIPS_CHECK,
+        parallel = 2,
+    ),
     "dependency_deadlocks_test": _part(
         ["dependency_deadlocks"],
         check = _SKIPS_CHECK,
@@ -398,6 +403,14 @@ _PARTS = {
     ),
     "independent_attestation_test": _part(
         ["independent_attestation"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_document_test": _part(
+        ["kept_document"],
+        check = _SKIPS_CHECK,
+    ),
+    "kept_documents_stop_test": _part(
+        ["kept_documents_stop"],
         check = _SKIPS_CHECK,
     ),
     "kept_items_test": _part(

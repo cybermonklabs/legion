@@ -188,7 +188,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 		t.Fatalf("read the second decision's block address: %v", err)
 	}
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "block", address)
-	if err != nil || !found || node.Supertag != "decision" {
+	if err != nil || !found || node.Type.Supertag() != "decision" {
 		t.Fatalf("the second decision's node = %+v (found %t, %v), want a decision node", node, found, err)
 	}
 	var typed int

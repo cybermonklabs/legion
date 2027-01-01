@@ -400,6 +400,9 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
 		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
 	}
+	if call := end.Overdue; call != nil {
+		line.Overdue = &shimwire.LauncherOverdueCall{Name: call.Name, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
+	}
 	for _, launch := range end.Launches {
 		line.Launches = append(line.Launches, shimwire.LauncherTaskLaunch{TaskLaunch: taskLaunchOf(launch), BindingID: launch.BindingID})
 	}
@@ -626,13 +629,18 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
 		NewTries:       order.NewTries,
-		Socket:         socket,
-		Clients:        clients,
-		Journal:        filepath.Join(state, agentJournalDir),
-		Saved:          filepath.Join(state, agentSavedDir),
-		LoginMade:      login.Made,
-		Log:            m.agentLog(),
-		Work:           func(line string) { m.logf("%s", line) },
+		Limits: agentrun.CallLimits{
+			Tool:  time.Duration(order.CallLimits.ToolSeconds) * time.Second,
+			Wait:  time.Duration(order.CallLimits.WaitSeconds) * time.Second,
+			Model: time.Duration(order.CallLimits.ModelSeconds) * time.Second,
+		},
+		Socket:    socket,
+		Clients:   clients,
+		Journal:   filepath.Join(state, agentJournalDir),
+		Saved:     filepath.Join(state, agentSavedDir),
+		LoginMade: login.Made,
+		Log:       m.agentLog(),
+		Work:      func(line string) { m.logf("%s", line) },
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {

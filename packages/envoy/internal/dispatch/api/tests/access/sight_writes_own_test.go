@@ -46,15 +46,16 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	for _, v := range []string{"/api/v1", "/api/v2"} {
 		ask("the rank of visible issues beside hidden ones", post, v+"/delivery-rank", v+"/delivery-rank", map[string]any{"issues": []string{visible, w.f.Seen.Issue, w.f.SeenWaiting}})
 		pair("the rank of visible and hidden issues", post, v+"/delivery-rank", v+"/delivery-rank", map[string]any{"issues": []string{visible, above, w.routed.waiting.Key}})
-		if past.search != "" && past.hit.ID != "" {
-			pair("a hidden hit of an earlier own search opened", post, v+"/search-records/{id}/opened-hits", v+"/search-records/"+past.search+"/opened-hits",
-				map[string]any{"kind": past.hit.Kind, "id": past.hit.ID, "rank": past.hit.Rank})
-		}
-		found := w.send(writer, sightWrite{step: "an own search", method: http.MethodGet, path: "/api/v2/search-results?q=visible"})
-		testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
-		if search, hit := sightHitOf(found, func(sightHit) bool { return true }); search != "" && hit.ID != "" {
-			ask("a visible hit of an own search opened", post, v+"/search-records/{id}/opened-hits", v+"/search-records/"+search+"/opened-hits", map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": hit.Rank})
-		}
+	}
+	const opened = "/api/v2/search-records/{id}/opened-hits"
+	if past.search != "" && past.hit.ID != "" {
+		pair("a hidden hit of an earlier own search opened", post, opened, strings.Replace(opened, "{id}", past.search, 1),
+			map[string]any{"kind": past.hit.Kind, "id": past.hit.ID, "rank": past.hit.Rank})
+	}
+	found := w.send(writer, sightWrite{step: "an own search", method: http.MethodGet, path: "/api/v2/search-results?q=visible"})
+	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+	if search, hit := sightHitOf(found, func(sightHit) bool { return true }); search != "" && hit.ID != "" {
+		ask("a visible hit of an own search opened", post, opened, strings.Replace(opened, "{id}", search, 1), map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": hit.Rank})
 	}
 
 	text := "See dispatch://" + above + ", dispatch://" + above + "/spec and [the notes](dispatch://" + apitest.SightHidden + "/artifact/notes.md)."
@@ -64,6 +65,8 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	} {
 		send(writer, "a text that names hidden addresses", post, route, route, body, body["file"] == nil, append(named, text)...)
 	}
+	const roundTrips = "/api/v2/markdown-round-trips"
+	send(writer, "a file that names hidden addresses", post, roundTrips, roundTrips, map[string]any{"file": []byte(text)}, false, append(named, text)...)
 
 	const requests, runs = "/api/v2/going-requests", "/api/v2/going-runs"
 	about := func(issue, project string) map[string]any {

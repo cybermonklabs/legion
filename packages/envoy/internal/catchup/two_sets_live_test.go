@@ -369,7 +369,8 @@ func TestNoSessionLooksGoneWhileOneSetOfServersIsStopped(t *testing.T) {
 			mail, mailURL := testnats.StartConfig(t, timedStoreUsers(t, neverRenewed), nil, true)
 			speaks := connectAs(t, mailURL, comesBack)
 			began := s.hasAnOldRecord(t)
-			r := runReplicaSet(t, s.clock, catchup.Values{NATSURLs: []string{s.url}, NativeNATSURLs: []string{mailURL}, TokenFile: tokenFile(t, neverRenewed)})
+			toTheLog := testnats.StartProxy(t, s.url)
+			r := runReplicaSet(t, s.clock, catchup.Values{NATSURLs: []string{toTheLog.URL()}, NativeNATSURLs: []string{mailURL}, TokenFile: tokenFile(t, neverRenewed)})
 			r.waits.limitBy(clock.Real())
 			r.endsEachWave(t)
 			r.awaitReady(t, http.StatusOK)
@@ -390,11 +391,15 @@ func TestNoSessionLooksGoneWhileOneSetOfServersIsStopped(t *testing.T) {
 					r.awaitAttending(t, stopped == topology.LogServers)
 				case starts:
 					away = false
+					if stopped == topology.LogServers {
+						toTheLog.Cut()
+					}
 					servers.Start(t)
 					for _, conn := range []*natsgo.Conn{s.admin, speaks} {
 						testwait.Until(t, "the test to be connected again", func() (bool, bool) { return conn.IsConnected(), conn.IsConnected() })
 						require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 					}
+					toTheLog.Restore()
 					r.awaitReady(t, http.StatusOK)
 					r.awaitAttending(t, true)
 				}

@@ -235,7 +235,7 @@ func (a *localActor) release(terminate bool) error {
 }
 
 // DeleteWorker matches the fork's release of each actor under its lease:
-// https://github.com/sjawhar/substrate/blob/ef10c1dfc027/cmd/ateapi/internal/controlapi/workflow_worker_delete.go#L93-L226
+// https://github.com/cybermonklabs/substrate/blob/b850fc75d8bf/cmd/ateapi/internal/controlapi/workflow_worker_delete.go#L93-L226
 func (s *Server) DeleteWorker(ctx context.Context, r *ateapi.DeleteWorkerRequest) (*ateapi.Worker, error) {
 	if err := checkRequest(ctx, s.gates, ateapi.Control_DeleteWorker_FullMethodName, apivalidation.ValidateDeleteWorkerRequest, r, nil); err != nil {
 		return nil, err

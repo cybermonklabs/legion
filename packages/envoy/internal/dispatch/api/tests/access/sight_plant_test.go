@@ -145,8 +145,8 @@ func plantSight(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFix
 
 const (
 	sightCheckInList = "GET /api/v2/agents/{session_id}/check-ins"
-	sightCheckIn     = "/api/v2/issues/{key}/check-in"
-	sightReminder    = sightCheckIn + "/reminders"
+	sightIssueV2     = "/api/v2/issues/{key}"
+	sightReminder    = sightIssueV2 + "/check-in/reminders"
 	sightCheckInWord = "plantedCheckInPrompt"
 )
 
@@ -164,6 +164,7 @@ func (p sightPlanter) plantCheckIn() {
 	p.keep("check-in", id)
 	p.f.WalkReadAs[sightCheckInList] = p.f.HiddenAgent
 	p.f.WalkValues[sightCheckInList+" {session_id}"] = testserver.SightHiddenAgentSession
+	p.f.WalkValues["?check_in"] = testserver.SightHiddenAgentSession
 
 	path := "/api/v2/issues/" + issue + "/check-in/reminders"
 	recorded := p.signed(http.MethodPost, path, map[string]any{"check_in_id": id})

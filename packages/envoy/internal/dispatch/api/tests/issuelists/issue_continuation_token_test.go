@@ -170,6 +170,7 @@ var digestFilterValues = map[string][2]string{
 	"claim":         {"takeable", "unclaimed"},
 	"roots":         {"true", "false"},
 	"include":       {"billing_owner_email", "steps"},
+	"check_in":      {"session-one", "session-two"},
 }
 
 func queryFieldsOf(route core.ApiRouteForTest) map[string]core.QueryField {

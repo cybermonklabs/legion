@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -23,6 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
+
+// actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
+const actorReplayBound = time.Minute
 
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
 // each launcher's actor token and what every role's start is told.
@@ -143,6 +147,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		return nil, err
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
+	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
+	// transition left is logged, and the actor's next step finishes it.
+	_ = rt.ReplayTransitions(ctx, actorReplayBound)
 	return rt, nil
 }
 
@@ -191,6 +198,7 @@ var _ actors.Owners = actorOwners{}
 func (a actorOwners) Reserve(ctx context.Context, owner actors.Owner) (actors.Owner, bool, error) {
 	reserved, inserted, err := a.st.ReserveActorOwner(ctx, store.ActorOwner{
 		Atespace: owner.Atespace, Name: owner.Name, Project: a.project, Kind: store.ActorOwnerKind(owner.Kind), Key: owner.Key,
+		CreateRequestID: owner.RequestID,
 		ActorOwnerState: store.ActorOwnerState{Template: owner.Template, IntendedState: store.ActorRunning},
 	})
 	if err != nil {
@@ -266,6 +274,19 @@ func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.
 	return ownerOf(closed), nil
 }
 
+// RecordActor writes what a lifecycle response said of the actor into its record, at revision: its activation and
+// the names of its volumes.
+func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (actors.Owner, error) {
+	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+		state.ActivationUID, state.Volumes = activation, slices.Clone(volumes)
+		return state, nil
+	})
+	if err != nil {
+		return actors.Owner{}, ownerError(err)
+	}
+	return ownerOf(changed), nil
+}
+
 func (a actorOwners) CloseUnbound(ctx context.Context, atespace, name string) (actors.Owner, error) {
 	closed, err := a.st.CloseUnboundActorOwner(ctx, a.project, atespace, name)
 	if err != nil {
@@ -280,7 +301,8 @@ func ownerOf(o store.ActorOwner) actors.Owner {
 		reason = actors.DeleteReason(o.DeleteReason)
 	}
 	return actors.Owner{
-		Atespace: o.Atespace, Name: o.Name, UID: o.UID, Kind: actors.OwnerKind(o.Kind), Key: o.Key, Template: o.Template,
+		Atespace: o.Atespace, Name: o.Name, UID: o.UID, RequestID: o.CreateRequestID, Kind: actors.OwnerKind(o.Kind), Key: o.Key,
+		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes),
 		DeleteReason: reason, Revision: o.Revision, CreatedAt: o.CreatedAt,
 	}
 }

@@ -231,7 +231,7 @@ func TestASearchRecordsHowLongItsHelperHeldItsConnection(t *testing.T) {
 		leaves        bool
 	}{
 		{"a search that answers", core.SearchOutcomeOK, false},
-		{"a search whose client leaves", searchkit.SearchOutcomeCanceled, true},
+		{"a search whose client leaves", core.SearchOutcomeCanceled, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

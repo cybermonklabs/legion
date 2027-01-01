@@ -47,6 +47,7 @@ const (
 type rig struct {
 	s       *atefake.Server
 	c       Client
+	read    Reader
 	control ateapi.ControlClient
 }
 
@@ -73,7 +74,7 @@ func fake(t *testing.T, opts ...grpc.ServerOption) rig {
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	return rig{s: s, c: New(conn), control: ateapi.NewControlClient(conn)}
+	return rig{s: s, c: New(conn), read: NewReader(conn), control: ateapi.NewControlClient(conn)}
 }
 
 func must(t *testing.T, err error) {
@@ -90,16 +91,27 @@ func is(t *testing.T, call string, err, want error) {
 	}
 }
 
+// newRequestID is a lowercase UUID, version 4, as the owner records one before each create.
+func newRequestID(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
 func create(t *testing.T, c Client, name string) Actor {
 	t.Helper()
-	a, err := c.CreateActor(t.Context(), space, name, issue)
+	a, err := c.CreateActor(t.Context(), space, name, issue, newRequestID(t))
 	must(t, err)
 	return a
 }
 
-func state(t *testing.T, c Client, ref Ref, want State) Actor {
+func state(t *testing.T, r Reader, ref Ref, want State) Actor {
 	t.Helper()
-	a, err := c.GetActor(t.Context(), ref)
+	a, err := r.GetActor(t.Context(), ref)
 	must(t, err)
 	if a.State != want {
 		t.Fatalf("%s/%s is %v, want %v", ref.Atespace, ref.Name, a.State, want)
@@ -111,27 +123,37 @@ func method(info *grpc.UnaryServerInfo) string { return path.Base(info.FullMetho
 
 func TestEachCallThroughAtefake(t *testing.T) {
 	t.Parallel()
-	c := fake(t).c
+	f := fake(t)
+	c, read := f.c, f.read
 	ctx := t.Context()
 	name := "infra-1-abcdefgh"
-	created := create(t, c, name)
+	id := newRequestID(t)
+	created, err := c.CreateActor(ctx, space, name, issue, id)
+	must(t, err)
 	if created.Atespace != space || created.Name != name || created.UID == "" || created.Version == "" || created.Template != issue || created.State != StateSuspended {
 		t.Fatalf("created %+v", created)
 	}
-	_, err := c.CreateActor(ctx, space, name, issue)
-	is(t, "second create", err, ErrExists)
+	again, err := c.CreateActor(ctx, space, name, issue, id)
+	must(t, err)
+	if !reflect.DeepEqual(again, created) {
+		t.Fatalf("a create with the first create's request ID = %+v, want the actor the first create made: %+v", again, created)
+	}
+	_, err = c.CreateActor(ctx, space, name, issue, newRequestID(t))
+	is(t, "a create with another request ID", err, ErrExists)
+	_, err = c.CreateActor(ctx, space, name, issue, "")
+	is(t, "a create with no request ID", err, ErrNoRequestID)
 	ref := created.Ref
 
-	byName, err := c.GetActor(ctx, Ref{Atespace: space, Name: name})
+	byName, err := read.GetActor(ctx, Ref{Atespace: space, Name: name})
 	must(t, err)
 	if byName.UID != ref.UID {
 		t.Fatalf("get without UID: UID %q, want %q", byName.UID, ref.UID)
 	}
-	byUID := state(t, c, ref, StateSuspended)
+	byUID := state(t, read, ref, StateSuspended)
 	if !reflect.DeepEqual(byUID, created) {
 		t.Fatalf("get with UID = %+v, want %+v", byUID, created)
 	}
-	listed, err := c.ListActors(ctx, space)
+	listed, err := read.ListActors(ctx, space)
 	must(t, err)
 	if len(listed) != 1 || listed[0].UID != ref.UID {
 		t.Fatalf("list = %+v", listed)
@@ -158,22 +180,28 @@ func TestEachCallThroughAtefake(t *testing.T) {
 	if updated.Template != next || updated.Version == reverted.Version {
 		t.Fatalf("updated %+v from version %s", updated, reverted.Version)
 	}
-	if got := state(t, c, ref, StateSuspended); got.Template != next || got.Version != updated.Version {
+	if got := state(t, read, ref, StateSuspended); got.Template != next || got.Version != updated.Version {
 		t.Fatalf("after update %+v", got)
 	}
 	_, err = c.UpdateActor(ctx, ref, reverted.Version, issue)
-	is(t, "update at a stale version", err, ErrChanged)
+	if status.Code(err) != codes.Aborted || Answered(err) {
+		t.Fatalf("update at a stale version = %v, want ABORTED, which is no answer", err)
+	}
 
 	must(t, c.DeleteActor(ctx, ref))
-	_, err = c.GetActor(ctx, ref)
+	_, err = read.GetActor(ctx, ref)
 	is(t, "get after delete", err, ErrGone)
-	listed, err = c.ListActors(ctx, space)
+	listed, err = read.ListActors(ctx, space)
 	must(t, err)
 	if len(listed) != 0 {
 		t.Fatalf("list after delete = %+v", listed)
 	}
 }
 
+// Each Client method reaches the server, CreateActor alone with the preview header, and no call of
+// the Client reads an actor: no GetActor and no ListActors reach the server, also not after a
+// refusal (spec-live 216: the owner reads no actor's state). Control: the client of before this
+// change read the actor around each policy write and after the NOT_FOUND of the last step.
 func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 	t.Parallel()
 	type rpc struct {
@@ -227,12 +255,10 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		needs []string
 	}{
 		{"a create", func() error {
-			a, err := c.CreateActor(ctx, space, "infra-30-abcdefgh", issue)
+			a, err := c.CreateActor(ctx, space, "infra-30-abcdefgh", issue, newRequestID(t))
 			ref = a.Ref
 			return err
 		}, []string{ateapi.Control_CreateActor_FullMethodName}},
-		{"a read", func() error { _, err := c.GetActor(ctx, ref); return err }, nil},
-		{"a list", func() error { _, err := c.ListActors(ctx, space); return err }, nil},
 		{"a resume", func() error {
 			a, err := c.ResumeActor(ctx, ref)
 			if err == nil && len(a.Volumes) != 1 {
@@ -244,7 +270,6 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 			[]string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}},
 		{"a policy write over the held policy", func() error { return c.PutEgressPolicy(ctx, ref, nil) },
 			[]string{ateapi.Control_UpdateActorEgressPolicy_FullMethodName}},
-		{"a policy read", func() error { _, _, err := c.EgressPolicy(ctx, ref); return err }, nil},
 		{"a suspend", func() error { _, err := c.SuspendActor(ctx, ref); return err }, nil},
 		{"a revert", func() error {
 			a, err := c.RevertActor(ctx, ref)
@@ -255,10 +280,16 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 		{"a delete", func() error { return c.DeleteActor(ctx, ref) }, nil},
 		{"a suspend of the deleted actor", func() error {
 			if _, err := c.SuspendActor(ctx, ref); !errors.Is(err, ErrGone) {
-				return fmt.Errorf("SuspendActor of the deleted actor = %v, want ErrGone after the client reads the actor again", err)
+				return fmt.Errorf("SuspendActor of the deleted actor = %v, want ErrGone from its NOT_FOUND alone", err)
 			}
 			return nil
-		}, []string{ateapi.Control_GetActor_FullMethodName}},
+		}, []string{ateapi.Control_SuspendActor_FullMethodName}},
+		{"a policy write for the deleted actor", func() error {
+			if err := c.PutEgressPolicy(ctx, ref, nil); status.Code(err) != codes.FailedPrecondition {
+				return fmt.Errorf("PutEgressPolicy for the deleted actor = %v, want the fork's FAILED_PRECONDITION for a parent that is not there", err)
+			}
+			return nil
+		}, []string{ateapi.Control_CreateActorEgressPolicy_FullMethodName}},
 	}
 	for _, step := range steps {
 		mu.Lock()
@@ -275,6 +306,9 @@ func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
 			}
 			if !slices.Equal(call.header, want) {
 				t.Errorf("%s sent %s %q in %s, want %q", call.method, previewHeader, call.header, step.what, want)
+			}
+			if call.method == ateapi.Control_GetActor_FullMethodName || call.method == ateapi.Control_ListActors_FullMethodName {
+				t.Errorf("%s sent %s, a read of an actor's state", step.what, call.method)
 			}
 		}
 		for _, need := range step.needs {
@@ -328,7 +362,7 @@ func TestLifecycleCallsRunUnderTwentyMinutesOfTheirOwn(t *testing.T) {
 	}))
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	created, err := r.c.CreateActor(ctx, space, "infra-3-abcdefgh", issue)
+	created, err := r.c.CreateActor(ctx, space, "infra-3-abcdefgh", issue, newRequestID(t))
 	must(t, err)
 	ref := created.Ref
 	_, err = r.c.ResumeActor(ctx, ref)
@@ -340,7 +374,7 @@ func TestLifecycleCallsRunUnderTwentyMinutesOfTheirOwn(t *testing.T) {
 	_, err = r.c.UpdateActor(ctx, ref, reverted.Version, next)
 	must(t, err)
 	must(t, r.c.DeleteActor(ctx, ref))
-	_, err = r.c.GetActor(ctx, ref)
+	_, err = r.read.GetActor(ctx, ref)
 	is(t, "get after delete", err, ErrGone)
 
 	const want = 20 * time.Minute
@@ -356,9 +390,14 @@ func TestLifecycleCallsRunUnderTwentyMinutesOfTheirOwn(t *testing.T) {
 	}
 }
 
-func TestAnotherUIDIsErrChanged(t *testing.T) {
+// A lifecycle call that names a UID its name no longer holds gets ABORTED, the server's answer to a
+// UID guard that does not match (controlapi/preconditions.go), which is no answer: the client reads
+// nothing, and an owner sends the same call again. The call changes nothing. A read with the old UID
+// is ErrChanged. Control: the client of before this change read the actor and answered ErrChanged.
+func TestAnotherUIDIsAbortedAndNoAnswer(t *testing.T) {
 	t.Parallel()
-	c := fake(t).c
+	r := fake(t)
+	c := r.c
 	ctx := t.Context()
 	name := "infra-4-abcdefgh"
 	old := create(t, c, name)
@@ -369,22 +408,23 @@ func TestAnotherUIDIsErrChanged(t *testing.T) {
 	}
 	ref := old.Ref
 	for call, run := range map[string]func() error{
-		"get":     func() error { _, err := c.GetActor(ctx, ref); return err },
 		"suspend": func() error { _, err := c.SuspendActor(ctx, ref); return err },
 		"resume":  func() error { _, err := c.ResumeActor(ctx, ref); return err },
 		"revert":  func() error { _, err := c.RevertActor(ctx, ref); return err },
 		"update":  func() error { _, err := c.UpdateActor(ctx, ref, current.Version, next); return err },
 		"delete":  func() error { return c.DeleteActor(ctx, ref) },
-		"policy":  func() error { _, _, err := c.EgressPolicy(ctx, ref); return err },
-		"put":     func() error { return c.PutEgressPolicy(ctx, ref, nil) },
 	} {
-		t.Run(call, func(t *testing.T) { is(t, call, run(), ErrChanged) })
+		t.Run(call, func(t *testing.T) {
+			err := run()
+			if status.Code(err) != codes.Aborted || Answered(err) || errors.Is(err, ErrChanged) || errors.Is(err, ErrGone) {
+				t.Fatalf("%s with the old UID = %v, want ABORTED, which is no answer, and neither ErrChanged nor ErrGone", call, err)
+			}
+		})
 	}
-	if got := state(t, c, current.Ref, StateSuspended); !reflect.DeepEqual(got, current) {
+	_, err := r.read.GetActor(ctx, ref)
+	is(t, "get with the old UID", err, ErrChanged)
+	if got := state(t, r.read, current.Ref, StateSuspended); !reflect.DeepEqual(got, current) {
 		t.Fatalf("calls with the old UID changed the actor: %+v, was %+v", got, current)
-	}
-	if rules, ok, err := c.EgressPolicy(ctx, current.Ref); err != nil || ok {
-		t.Fatalf("a put with the old UID wrote the egress policy of the actor that took the name: %v, %+v, %v", ok, rules, err)
 	}
 }
 
@@ -404,49 +444,60 @@ func TestAnotherCallInProgressIsNotErrChanged(t *testing.T) {
 	}()
 	testwait.Receive(t, "SuspendActor to reach atefake", gate.Entered())
 	_, err = r.c.ResumeActor(ctx, ref)
-	if status.Code(err) != codes.Aborted || errors.Is(err, ErrChanged) || errors.Is(err, ErrGone) {
-		t.Fatalf("ResumeActor beside a held SuspendActor of the same actor = %v, want ABORTED that is neither ErrChanged nor ErrGone", err)
+	if status.Code(err) != codes.Aborted || Answered(err) || errors.Is(err, ErrChanged) || errors.Is(err, ErrGone) {
+		t.Fatalf("ResumeActor beside a held SuspendActor of the same actor = %v, want ABORTED, which is no answer, and neither ErrChanged nor ErrGone", err)
 	}
 	gate.Release()
 	must(t, testwait.Receive(t, "the held SuspendActor's answer", suspended))
-	state(t, r.c, ref, StateSuspended)
+	state(t, r.read, ref, StateSuspended)
 }
 
 func TestMissingActorIsErrGone(t *testing.T) {
 	t.Parallel()
-	c := fake(t).c
+	r := fake(t)
+	c := r.c
 	ctx := t.Context()
 	ref := Ref{Atespace: space, Name: "infra-6-abcdefgh", UID: absentUID}
 	for call, run := range map[string]func() error{
-		"get":     func() error { _, err := c.GetActor(ctx, ref); return err },
+		"get":     func() error { _, err := r.read.GetActor(ctx, ref); return err },
 		"suspend": func() error { _, err := c.SuspendActor(ctx, ref); return err },
 		"resume":  func() error { _, err := c.ResumeActor(ctx, ref); return err },
 		"revert":  func() error { _, err := c.RevertActor(ctx, ref); return err },
 		"update":  func() error { _, err := c.UpdateActor(ctx, ref, "1", next); return err },
 		"delete":  func() error { return c.DeleteActor(ctx, ref) },
-		"policy":  func() error { _, _, err := c.EgressPolicy(ctx, ref); return err },
-		"put":     func() error { return c.PutEgressPolicy(ctx, ref, nil) },
 	} {
 		t.Run(call, func(t *testing.T) { is(t, call, run(), ErrGone) })
 	}
+	if err := c.PutEgressPolicy(ctx, ref, nil); status.Code(err) != codes.FailedPrecondition || !Answered(err) {
+		t.Fatalf("a policy write for an actor that is not there = %v, want the fork's FAILED_PRECONDITION for its parent", err)
+	}
+	if rules, ok, err := r.read.EgressPolicy(ctx, ref); err != nil || ok {
+		t.Fatalf("the egress policy of an actor that is not there = %v, %+v, %v, want none", ok, rules, err)
+	}
 }
 
-func TestNotFoundWhileTheActorStaysIsTheCallsOwnError(t *testing.T) {
+// NOT_FOUND is ErrGone from its code alone: the client reads no actor after it, also when the actor
+// stays. Control: the client of before this change read the actor and kept the call's own error.
+func TestNotFoundIsErrGoneFromItsCodeAlone(t *testing.T) {
 	t.Parallel()
 	const refusal = "a NOT_FOUND about something other than the actor"
+	var reads atomic.Int32
 	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if method(info) == "UpdateActor" {
+		switch method(info) {
+		case "UpdateActor":
 			return nil, status.Error(codes.NotFound, refusal)
+		case "GetActor", "ListActors":
+			reads.Add(1)
 		}
 		return handler(ctx, req)
 	}))
 	created := create(t, r.c, "infra-14-abcdefgh")
 	_, err := r.c.UpdateActor(t.Context(), created.Ref, created.Version, next)
-	if status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), refusal) || errors.Is(err, ErrGone) || errors.Is(err, ErrChanged) {
-		t.Fatalf("UpdateActor refused with NOT_FOUND while the actor keeps its UID and version = %v, want that NOT_FOUND, neither ErrGone nor ErrChanged", err)
+	if status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), refusal) || !errors.Is(err, ErrGone) || !Answered(err) {
+		t.Fatalf("UpdateActor refused with NOT_FOUND = %v, want ErrGone, an answer, with that NOT_FOUND in its chain", err)
 	}
-	if got := state(t, r.c, created.Ref, StateSuspended); !reflect.DeepEqual(got, created) {
-		t.Fatalf("the actor after the refused update is %+v, want it unchanged: %+v", got, created)
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("the client read actors %d times after the NOT_FOUND, want none", n)
 	}
 }
 
@@ -477,7 +528,7 @@ func TestLifecycleCallsNeedTheUID(t *testing.T) {
 	if more := requests.Load() - sent; more != 0 {
 		t.Errorf("the calls without a UID sent %d requests, want none", more)
 	}
-	state(t, c, created.Ref, StateRunning)
+	state(t, r.read, created.Ref, StateRunning)
 }
 
 func TestAnAnswerWithNoActorIsRefused(t *testing.T) {
@@ -512,7 +563,7 @@ func TestAnAnswerWithNoActorIsRefused(t *testing.T) {
 		{"SuspendActor", func() (Actor, error) { return r.c.SuspendActor(ctx, ref) }},
 		{"RevertActor", func() (Actor, error) { return r.c.RevertActor(ctx, ref) }},
 		{"UpdateActor", func() (Actor, error) {
-			a, err := r.c.GetActor(ctx, ref)
+			a, err := r.read.GetActor(ctx, ref)
 			if err != nil {
 				return Actor{}, err
 			}
@@ -547,7 +598,7 @@ func TestCanceledSuspendStillCompletes(t *testing.T) {
 		done <- result{a, err}
 	}()
 	testwait.Receive(t, "SuspendActor to reach atefake", gate.Entered())
-	state(t, r.c, ref, StateSuspending)
+	state(t, r.read, ref, StateSuspending)
 	cancel()
 	if testwait.Holds(500*time.Millisecond, testwait.Poll, func() bool { return len(done) > 0 }) {
 		got := <-done
@@ -559,7 +610,7 @@ func TestCanceledSuspendStillCompletes(t *testing.T) {
 	if got.actor.State != StateSuspended {
 		t.Fatalf("SuspendActor returned %+v", got.actor)
 	}
-	state(t, r.c, ref, StateSuspended)
+	state(t, r.read, ref, StateSuspended)
 }
 
 func TestListActorsReadsEveryPage(t *testing.T) {
@@ -576,7 +627,7 @@ func TestListActorsReadsEveryPage(t *testing.T) {
 	for i := range 5 {
 		want = append(want, create(t, r.c, fmt.Sprintf("infra-2%d-abcdefgh", i)).UID)
 	}
-	listed, err := r.c.ListActors(t.Context(), space)
+	listed, err := r.read.ListActors(t.Context(), space)
 	must(t, err)
 	var got []string
 	for _, a := range listed {
@@ -602,7 +653,7 @@ func TestListActorsRefusesAnActorOfAnotherAtespace(t *testing.T) {
 		return resp, err
 	}))
 	create(t, r.c, "infra-34-abcdefgh")
-	listed, err := r.c.ListActors(t.Context(), space)
+	listed, err := r.read.ListActors(t.Context(), space)
 	if err == nil || !strings.Contains(err.Error(), "other/infra-35-abcdefgh") {
 		t.Fatalf("ListActors %s with an actor of atespace other in the answer = %+v, %v; want an error that names other/infra-35-abcdefgh", space, listed, err)
 	}
@@ -628,10 +679,11 @@ func exchangeRule() Rule {
 
 func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 	t.Parallel()
-	c := fake(t).c
+	f := fake(t)
+	c := f.c
 	ctx := t.Context()
 	ref := create(t, c, "infra-12-abcdefgh").Ref
-	rules, ok, err := c.EgressPolicy(ctx, ref)
+	rules, ok, err := f.read.EgressPolicy(ctx, ref)
 	if err != nil || ok || rules != nil {
 		t.Fatalf("before any put: %v, %v, %v", rules, ok, err)
 	}
@@ -654,7 +706,7 @@ func TestEgressPolicyReadsBackWhatWasPut(t *testing.T) {
 	}
 	for _, step := range []struct{ put, want []Rule }{{first, first}, {second, second}, {noPorts, withPorts}} {
 		must(t, c.PutEgressPolicy(ctx, ref, step.put))
-		got, ok, err := c.EgressPolicy(ctx, ref)
+		got, ok, err := f.read.EgressPolicy(ctx, ref)
 		must(t, err)
 		if !ok || !reflect.DeepEqual(got, step.want) {
 			t.Fatalf("put %+v, read back %v (%+v), want %+v", step.put, ok, got, step.want)
@@ -732,7 +784,7 @@ func TestEgressPolicyReadsEachTokenExchangeFieldFromItsProtobufField(t *testing.
 		},
 	})
 	must(t, err)
-	got, ok, err := r.c.EgressPolicy(ctx, ref)
+	got, ok, err := r.read.EgressPolicy(ctx, ref)
 	must(t, err)
 	want := exchangeRule()
 	if !ok || len(got) != 1 || len(got[0].Headers) != 1 || got[0].Headers[0].TokenExchange == nil {
@@ -743,38 +795,6 @@ func TestEgressPolicyReadsEachTokenExchangeFieldFromItsProtobufField(t *testing.
 	}
 	if !reflect.DeepEqual(got, []Rule{want}) {
 		t.Errorf("read %+v from the protobuf fixture, want %+v", got, []Rule{want})
-	}
-}
-
-func TestPutEgressPolicyReadsTheActorAfterItsWrite(t *testing.T) {
-	t.Parallel()
-	var raw atomic.Pointer[ateapi.ControlClient]
-	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		resp, err := handler(ctx, req)
-		write, ok := req.(*ateapi.CreateActorEgressPolicyRequest)
-		if !ok || err != nil {
-			return resp, err
-		}
-		control := *raw.Load()
-		a, err := control.GetActor(ctx, &ateapi.GetActorRequest{Actor: write.GetActor()})
-		if err == nil {
-			_, err = control.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: write.GetActor(), Options: &ateapi.DeleteOptions{Uid: a.GetMetadata().GetUid()}})
-		}
-		if err == nil {
-			_, err = control.CreateActor(metadata.AppendToOutgoingContext(ctx, previewHeader, "true"), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-				Metadata:      &ateapi.ResourceMetadata{Atespace: space, Name: write.GetActor().GetName()},
-				ActorTemplate: &ateapi.ObjectRef{Atespace: space, Name: issue},
-			}})
-		}
-		if err != nil {
-			return nil, fmt.Errorf("put another actor under the name: %w", err)
-		}
-		return resp, nil
-	}))
-	raw.Store(&r.control)
-	ref := create(t, r.c, "infra-33-abcdefgh").Ref
-	if err := r.c.PutEgressPolicy(t.Context(), ref, []Rule{exchangeRule()}); !errors.Is(err, ErrChanged) {
-		t.Fatalf("PutEgressPolicy while another actor took the name during the write = %v, want %v", err, ErrChanged)
 	}
 }
 
@@ -968,7 +988,7 @@ func TestTheControlConnectionTakesNoServiceConfigFromTheResolver(t *testing.T) {
 	c, conn, err := dialControl(configResolver.Scheme()+":///substrate.example", "substrate.example", roots, oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "an-id-token"}))
 	must(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
-	_, err = c.CreateActor(t.Context(), space, "infra-31-abcdefgh", issue)
+	_, err = c.CreateActor(t.Context(), space, "infra-31-abcdefgh", issue, newRequestID(t))
 	if status.Code(err) != codes.Unavailable || creates.Load() != 1 {
 		t.Fatalf("CreateActor through a resolver that gives a retry policy = %v after %d creates, want one create and its Unavailable", err, creates.Load())
 	}

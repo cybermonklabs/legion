@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -398,6 +399,50 @@ func (s *Store) ExpectPlanAgents(issue string, agents map[claim.Agent]claim.Role
 		return
 	}
 	s.plannedAgents.Store(issue, maps.Clone(agents))
+}
+
+// PlannedRole is a role that a plan defines, for the agents of one issue.
+type PlannedRole struct {
+	Issue               string
+	Role                claim.Role
+	Type, Model, Prompt string
+	TypeOnly            bool
+}
+
+// ExpectPlanRoles records the roles that the plan of an issue defines, as the issue's Dispatch snapshot names them,
+// in place of the ones that an earlier snapshot of it named. Like the slots of ExpectPlanAgents, they are kept in
+// memory only.
+func (s *Store) ExpectPlanRoles(source string, roles []PlannedRole) {
+	if len(roles) == 0 {
+		s.plannedRoles.Delete(source)
+		return
+	}
+	s.plannedRoles.Store(source, slices.Clone(roles))
+}
+
+// PlannedRoleOf is the role of an agent of the issue that the issue's own plan defines, or else the plan of another
+// issue whose task the agent does. The type of a role decides its permissions, so it finds none where two of these
+// definitions have different types. A definition that is TypeOnly is the type of an agent that runs and has its role
+// from elsewhere: it is never the answer, and it counts as a type, also when that type is empty because nobody
+// recorded it.
+func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool) {
+	var chosen PlannedRole
+	var from string
+	types := map[string]bool{}
+	s.plannedRoles.Range(func(key, roles any) bool {
+		source := key.(string)
+		for _, planned := range roles.([]PlannedRole) {
+			if planned.Issue != issue || planned.Role != role {
+				continue
+			}
+			types[planned.Type] = true
+			if !planned.TypeOnly && (from == "" || from != issue && (source == issue || source < from)) {
+				chosen, from = planned, source
+			}
+		}
+		return true
+	})
+	return chosen, from != "" && len(types) == 1
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {

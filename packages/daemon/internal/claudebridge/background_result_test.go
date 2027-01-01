@@ -71,7 +71,7 @@ func e6Scripts(script string) map[string][]any {
 func TestE6ScratchClaudeCode(t *testing.T) {
 	script := os.Getenv(e6ScriptEnv)
 	if script == "" {
-		t.Skip("plays Claude Code only in a copy TestE6AResultOfAnotherTurnBeforeTheTake starts")
+		t.Fatal("plays Claude Code only in a copy TestE6AResultOfAnotherTurnBeforeTheTake starts")
 	}
 	os.Exit(e6ClaudeCode(script))
 }

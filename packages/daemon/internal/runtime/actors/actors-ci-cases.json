@@ -21,7 +21,15 @@
     "TestAWakeDuringTheReleaseKeepsTheActorRunning",
     "TestASuspendWithNoResponseGoesAgainUntilOneComes",
     "TestTheActorRuntimeRefusesToSuspendWhileAnAgentWaitsForItsOwnJob",
-    "TestTheActorRuntimeReadsWhatItRecordedOfASuspend"
+    "TestTheActorRuntimeReadsWhatItRecordedOfASuspend",
+    "TestTheOwnerReadsNoActorOverItsLife",
+    "TestCleanupSendsTheRecordedCreateAgainAndDeletesTheActorItBinds",
+    "TestCleanupClosesTheRecordOfARefusedCreate",
+    "TestARunningRoleHoldsTheDeleteOfItsActor",
+    "TestAnOperatorsSuspendIsRefusedWhileAnAgentWaitsForItsOwnJob",
+    "TestASuspendAndAResumeRecordEachPhaseAndWhatAgentSubstrateAnswered",
+    "TestAnAnswerThatNamesNoVolumeKeepsTheRecordedVolumes",
+    "TestReplayTransitionsFinishesWhatAnEarlierDaemonRecorded"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

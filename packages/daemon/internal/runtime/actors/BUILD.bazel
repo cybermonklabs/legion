@@ -17,6 +17,7 @@ go_library(
         "runtime.go",
         "spawn.go",
         "suspend.go",
+        "transition.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -38,6 +39,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -58,6 +60,7 @@ go_test(
     ],
     check = ":actors_cases_check",  # keep
     embed = [":actors"],
+    shards = 1,  # keep
     deps = [
         "//packages/atefake",
         "//packages/daemon/internal/actorrequests",
@@ -82,6 +85,7 @@ go_test(
         "//packages/daemon/internal/wait",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_go_jose_go_jose_v4//jwt",
+        "@com_github_google_uuid//:uuid",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
         "@org_golang_google_grpc//:grpc",
         "@org_golang_google_grpc//codes",

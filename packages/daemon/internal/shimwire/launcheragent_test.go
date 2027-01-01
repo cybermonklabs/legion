@@ -20,7 +20,8 @@ func agentOrder() LauncherStart {
 			PluginDirs:     []string{"/plugins/legion"},
 			ToolServers:    []LauncherToolServer{{Name: "legion", Command: "/opt/bun", Args: []string{"channel.js"}, Env: map[string]string{"DATA": "/state/data"}}},
 			SkillInstaller: "/opt/legion/bin/activate-role", ProviderEnvDir: "/var/run/legion/providers", NewTries: 5,
-			Beside: [][]string{{"/opt/envoy", "agent"}},
+			CallLimits: LauncherCallLimits{ToolSeconds: 3600, WaitSeconds: 14400, ModelSeconds: 7200},
+			Beside:     [][]string{{"/opt/envoy", "agent"}},
 		}}
 }
 
@@ -48,8 +49,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}}},
 		{"a hello with the controller's orders", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","agentPrograms":["claude-code"],"orders":["cancel-turn","compact"]}`,
 			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}, Orders: []string{LauncherOrderCancelTurn, LauncherOrderCompact}}},
-		{"a hello of a launcher that sends its reports itself", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","agentPrograms":["claude-code"],"sendsReports":true}`,
-			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}, SendsReports: true}},
+		{"a hello of a launcher that sends its reports itself and has dispatch task start", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","agentPrograms":["claude-code"],"sendsReports":true,"dispatchTaskStart":true}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", AgentPrograms: []string{"claude-code"}, SendsReports: true, DispatchTaskStart: true}},
 		{"a saved report of a launcher of v49.2.0", `{"type":"launcher_saved_report","id":"rep-1","generation":9,"request":{"kind":"report","unknown":[1.0]}}`,
 			LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage(`{"kind":"report","unknown":[1.0]}`)}},
 		{"the daemon's answer to it", `{"type":"launcher_saved_report_answer","id":"rep-1","error":"no report here"}`,
@@ -81,9 +82,13 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"agent":{"program":"claude-code","issue":"ACME-945","role":"implementer-2","roleType":"implementer","directory":"/legion/work/ACME-945",` +
 			`"conversation":"7f1d2c3b-1111-4222-8333-444455556666","executable":"/state/g9/claude","model":"claude-opus-5-6","roleTextFile":"/state/g9/role.md",` +
 			`"pluginDirs":["/plugins/legion"],"toolServers":[{"name":"legion","command":"/opt/bun","args":["channel.js"],"env":{"DATA":"/state/data"}}],` +
-			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]]}}`, agentOrder()},
+			`"skillInstaller":"/opt/legion/bin/activate-role","providerEnvDir":"/var/run/legion/providers","newTries":5,"beside":[["/opt/envoy","agent"]],"callLimits":{"toolSeconds":3600,"waitSeconds":14400,"modelSeconds":7200}}}`, agentOrder()},
 		{"the end of a turn", `{"type":"launcher_turn_ended","id":"end-1","generation":9,"session":"ses_1","end":{"turn":"turn-1","number":1,"reason":"completed","at":"2026-12-29T07:00:00Z"}}`,
 			turnEnded()},
+		{"the end of a turn that was cancelled for a call", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"interrupted","at":"2026-12-29T07:00:00Z",` +
+			`"overdue":{"name":"Bash","since":"2026-12-29T07:00:00Z","limitSeconds":3600}}}`,
+			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4, Reason: launcherwire.EndReasonInterrupted, At: at,
+				Overdue: &LauncherOverdueCall{Name: "Bash", Since: at, LimitSeconds: 3600}}}},
 		{"the end of a turn that saved a report", `{"type":"launcher_turn_ended","id":"end-2","generation":9,"session":"ses_1","end":{"turn":"turn-2","number":2,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
 			`"launches":[{"issue":"ACME-945","task":"implement","attempt":"run-1","launch":3,"bindingId":"bind-1"}],"saved":["key-1"],"model":"claude-opus-5-6","costUsd":0.25,` +
 			`"error":{"code":"","message":"529 Overloaded"}}}`,
@@ -192,6 +197,7 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 		{"an order without a role's type", "roleType", order(func(f *LauncherStart) { f.Agent.RoleType = "" })},
 		{"an order with a relative directory", "directory", order(func(f *LauncherStart) { f.Agent.Directory = "work" })},
 		{"an order with a negative limit", "newTries", order(func(f *LauncherStart) { f.Agent.NewTries = -1 })},
+		{"an order with a negative limit of a call", "callLimits", order(func(f *LauncherStart) { f.Agent.CallLimits.WaitSeconds = -1 })},
 		{"an order whose providers directory is relative", "providerEnvDir", order(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "providers" })},
 		{"an order with an empty command beside the agent", "beside", order(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/opt/envoy"}, nil} })},
 		{"an end without an id", "id", end(func(f *LauncherTurnEnded) { f.ID = "" })},

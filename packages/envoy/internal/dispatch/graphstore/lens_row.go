@@ -35,7 +35,7 @@ func (e *NoDocumentRowError) Unwrap() error { return ErrNoDocumentRow }
 func queueLensArtifactIDs(b *store.WriteBatch, tuples []Tuple) {
 	last := map[string]int{}
 	for index := range tuples {
-		if tuple := &tuples[index]; tuple.Asserted && tuple.ToKind != KindValue && placesLens(tuple.Kind, tuple.FromKind) {
+		if tuple := &tuples[index]; tuple.Asserted && tuple.ToKind != KindValue && placesLens(tuple.Name(), tuple.FromKind) {
 			last[tuple.FromID] = index
 		}
 	}

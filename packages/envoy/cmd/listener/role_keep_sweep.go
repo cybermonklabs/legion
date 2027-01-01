@@ -55,6 +55,11 @@ func endedKeptRoleLoop() <-chan struct{} {
 	return done
 }
 
+func keptSweepConfig(cfg listenerDeliveryHandlerConfig, relays *sessionRelays) listenerDeliveryHandlerConfig {
+	cfg.takeoverTerm = relays.termContext
+	return cfg
+}
+
 type keptRoleSweep struct {
 	slots  chan struct{}
 	from   uint64

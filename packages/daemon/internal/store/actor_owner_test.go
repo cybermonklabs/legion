@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -19,8 +21,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+// requestIDOf is a request ID for the create of the actor name: a UUID made from the name.
+func requestIDOf(name string) string {
+	h := sha256.Sum256([]byte(name))
+	return fmt.Sprintf("%x-%x-%x-%x-%x", h[0:4], h[4:6], h[6:8], h[8:10], h[10:16])
+}
+
 func issueActor(key, name string) ActorOwner {
 	return ActorOwner{Atespace: "legion-test", Name: name, Project: testProject, Kind: ActorOwnerIssue, Key: key,
+		CreateRequestID: requestIDOf(name),
 		ActorOwnerState: ActorOwnerState{Template: "legion-actor", IntendedState: ActorRunning,
 			TransitionID: "create-" + name, TransitionPhase: "create"}}
 }
@@ -221,6 +230,14 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 	otherController.Key = "OTHER"
 	otherIssue := issueActor("OTHER-1", "other-1-aaaaaaaa")
 	noIssue := issueActor("TEST-9", "test-9-aaaaaaaa")
+	noRequestID := issueActor("TEST-3", "test-3-aaaaaaaa")
+	noRequestID.CreateRequestID = ""
+	badRequestID := issueActor("TEST-3", "test-3-aaaaaaaa")
+	badRequestID.CreateRequestID = "not-a-uuid"
+	withActivation := issueActor("TEST-3", "test-3-aaaaaaaa")
+	withActivation.ActivationUID = "activation-3"
+	withVolume := issueActor("TEST-3", "test-3-aaaaaaaa")
+	withVolume.Volumes = []string{"volume-3"}
 	for _, refused := range []struct {
 		what   string
 		owner  ActorOwner
@@ -238,9 +255,14 @@ func TestReserveActorOwnerRecordsTheActorBeforeItExistsAndKeepsTheOwnersLiveOne(
 		{"a reservation with no owner's key", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue},
 			nil, "needs the project and the key"},
 		{"a reservation of another kind", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: "task", Key: "TEST-3",
+			CreateRequestID: requestIDOf("test-3-aaaaaaaa"),
 			ActorOwnerState: ActorOwnerState{Template: "legion-actor", IntendedState: ActorRunning}}, nil, "actor_owners_owner_kind_check"},
 		{"a reservation with no intent stated", ActorOwner{Atespace: "legion-test", Name: "test-3-aaaaaaaa", Project: testProject, Kind: ActorOwnerIssue,
-			Key: "TEST-3", ActorOwnerState: ActorOwnerState{Template: "legion-actor"}}, nil, "actor_owners_intended_state_check"},
+			Key: "TEST-3", CreateRequestID: requestIDOf("test-3-aaaaaaaa"), ActorOwnerState: ActorOwnerState{Template: "legion-actor"}}, nil, "actor_owners_intended_state_check"},
+		{"a reservation with no request ID", noRequestID, nil, "needs the request ID that the actor's CreateActor sends"},
+		{"a reservation with a request ID that is no UUID", badRequestID, nil, "invalid input syntax for type uuid"},
+		{"a reservation with an activation", withActivation, nil, "so it holds no activation and no volume"},
+		{"a reservation with a volume", withVolume, nil, "so it holds no activation and no volume"},
 	} {
 		_, inserted, err := st.ReserveActorOwner(ctx, refused.owner)
 		if err == nil || inserted || refused.is != nil && !errors.Is(err, refused.is) || !strings.Contains(err.Error(), refused.reason) {
@@ -360,8 +382,8 @@ func TestAReservationWhoseNameTheOwnersNextRecordTookAnswersThatRecord(t *testin
 	trace := &reservationInterleave{config: st.pool.Config().ConnConfig.Copy(), writes: []string{
 		`update actor_owners set intended_state = 'deleted', delete_reason = 'unbound', deleted_at = clock_timestamp()
 			where actor_name = '` + first.Name + `'`,
-		`insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
-			values ('legion-test', 'test-1-bbbbbbbb', '` + testProject + `', 'issue', 'TEST-1', 'legion-actor', 'running')`,
+		`insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state, create_request_id)
+			values ('legion-test', 'test-1-bbbbbbbb', '` + testProject + `', 'issue', 'TEST-1', 'legion-actor', 'running', '` + requestIDOf("test-1-bbbbbbbb") + `')`,
 	}}
 	// A pool whose gate names a project sends no write until it takes the leader epoch, so the traced store is opened
 	// as migratedStore opens its own: with no gate, and with the project in use.
@@ -401,8 +423,9 @@ func TestConcurrentReservationsOfOneOwnerKeepOneLiveRecord(t *testing.T) {
 				t.Fatalf("begin the other reservation: %v", err)
 			}
 			defer func() { _ = other.Rollback(context.Background()) }()
-			if _, err := other.Exec(ctx, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
-				values ('legion-test', 'test-1-aaaaaaaa', $1, 'issue', 'TEST-1', 'legion-actor', 'running')`, testProject); err != nil {
+			if _, err := other.Exec(ctx, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state,
+					create_request_id)
+				values ('legion-test', 'test-1-aaaaaaaa', $1, 'issue', 'TEST-1', 'legion-actor', 'running', $2)`, testProject, requestIDOf("test-1-aaaaaaaa")); err != nil {
 				t.Fatalf("insert the other reservation's live record: %v", err)
 			}
 
@@ -707,6 +730,48 @@ func TestChangeActorOwnerWritesOnlyOverTheRevisionItRead(t *testing.T) {
 	}
 	if _, err := st.ChangeActorOwner(ctx, testProject, "uid-0", 1, func(state ActorOwnerState) (ActorOwnerState, error) { return state, nil }); !errors.Is(err, ErrNoActorOwner) {
 		t.Fatalf("a change of an actor with no record = %v, want ErrNoActorOwner", err)
+	}
+}
+
+// The reservation keeps the create's request ID, in lowercase, and no later write changes it. A change writes what a
+// lifecycle response said of the actor, its activation and its volumes, and a change that keeps them leaves them; the
+// close of the record ends its activation and keeps its volumes. Control: a ChangeActorOwner that writes neither
+// column leaves the record with no activation and no volume after the first change.
+func TestAnActorOwnerRecordKeepsItsRequestIDAndWhatALifecycleResponseSaid(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
+	owner := issueActor("TEST-1", "test-1-aaaaaaaa")
+	owner.CreateRequestID = strings.ToUpper(owner.CreateRequestID)
+	reserved := reserveActor(t, st, owner)
+	if want := strings.ToLower(owner.CreateRequestID); reserved.CreateRequestID != want || reserved.ActivationUID != "" || len(reserved.Volumes) != 0 {
+		t.Fatalf("the reservation holds request ID %q, activation %q and volumes %q; want %q, none and none",
+			reserved.CreateRequestID, reserved.ActivationUID, reserved.Volumes, want)
+	}
+	bound, err := st.BindActorUID(ctx, testProject, owner.Atespace, owner.Name, "uid-1")
+	if err != nil || bound.CreateRequestID != reserved.CreateRequestID {
+		t.Fatalf("the bound record holds request ID %q, %v; want the reservation's %q", bound.CreateRequestID, err, reserved.CreateRequestID)
+	}
+	resumed, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.ActivationUID, state.Volumes = "activation-1", []string{"volume-1"}
+		return state, nil
+	})
+	if err != nil || resumed.ActivationUID != "activation-1" || !slices.Equal(resumed.Volumes, []string{"volume-1"}) {
+		t.Fatalf("the change wrote activation %q and volumes %q, %v; want activation-1 and [volume-1]", resumed.ActivationUID, resumed.Volumes, err)
+	}
+	kept, err := st.ChangeActorOwner(ctx, testProject, "uid-1", resumed.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+		state.TransitionID, state.TransitionPhase = "suspend-1", "suspending"
+		return state, nil
+	})
+	if err != nil || kept.ActivationUID != "activation-1" || !slices.Equal(kept.Volumes, []string{"volume-1"}) || kept.CreateRequestID != reserved.CreateRequestID {
+		t.Fatalf("a change of the transition left activation %q, volumes %q and request ID %q, %v; want them as they were",
+			kept.ActivationUID, kept.Volumes, kept.CreateRequestID, err)
+	}
+	deleting := intendDeleted(t, st, "uid-1", ActorDeleteCleanup)
+	closed, err := st.MarkActorDeleted(ctx, testProject, "uid-1")
+	if err != nil || closed.ActivationUID != "" || !slices.Equal(closed.Volumes, deleting.Volumes) {
+		t.Fatalf("the closed record holds activation %q and volumes %q, %v; want no activation and the volumes %q", closed.ActivationUID, closed.Volumes, err, deleting.Volumes)
 	}
 }
 

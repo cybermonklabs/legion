@@ -7,25 +7,15 @@ package core
 
 var AgentOwnerKeyForTest = agentOwnerKey
 
-var ApiRouteKeyedForTest = ApiRoute.Keyed
-
 var ArtifactDeletedErrorForTest = ArtifactDeletedError
 
 type ArtifactTargetForTest = ArtifactTarget
 
 var BlockTextContentForTest = BlockTextContent
 
-type EditLostErrorForTest = EditLostError
-
 var HeldRequestKeyStateForTest = HeldRequestKey.State
 
 const IssueStatusReadForTest = issueStatusRead
-
-const KeyAnsweredForTest = KeyAnswered
-
-const KeyedBodyMaxForTest = KeyedBodyMax
-
-const MaxArtifactBlobSizeForTest = MaxArtifactBlobSize
 
 var WithoutPrefixForTest = WithoutPrefix
 

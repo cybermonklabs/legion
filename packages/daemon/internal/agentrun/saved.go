@@ -76,16 +76,19 @@ func (s savedRequest) countsNot() bool {
 }
 
 // UnsentReports names the reports in a directory of saved requests that the run whose login was made at
-// loginMade saved, and that have no final answer. A file that cannot be read is no report, because nobody can
-// send it. A directory that is not there holds none.
+// loginMade saved, and that have no final answer: an answer file that DecodeSavedAnswer does not take is none, as
+// the sender sends its report again. A file that cannot be read is no report, because nobody can send it. A
+// directory that is not there holds none.
 func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire.SavedReport, err error) {
 	keys, err := savedKeys(directory)
 	if err != nil {
 		return nil, err
 	}
 	for _, key := range keys {
-		if _, err := readSaved(directory, key+launcherwire.SavedAnswerSuffix); err == nil {
-			continue
+		if data, err := readSaved(directory, key+launcherwire.SavedAnswerSuffix); err == nil {
+			if _, err := DecodeSavedAnswer(data); err == nil {
+				continue
+			}
 		}
 		data, err := readSaved(directory, key+launcherwire.SavedRequestSuffix)
 		if OutOfReach(err) {
@@ -269,9 +272,24 @@ func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
 	if err != nil {
 		return launcherwire.SavedAnswer{}, err
 	}
+	return DecodeSavedAnswer(data)
+}
+
+// DecodeSavedAnswer reads an answer file as the sender and the launcher's read of saved reports both
+// take it: a launcherwire.SavedAnswer with an HTTP status, 100 to 599, and the clock of the answer.
+// Anything else is no final answer, so its request stays unanswered and holds the actor's disk.
+func DecodeSavedAnswer(data []byte) (launcherwire.SavedAnswer, error) {
 	var answer launcherwire.SavedAnswer
-	err = json.Unmarshal(data, &answer)
-	return answer, err
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return launcherwire.SavedAnswer{}, err
+	}
+	switch {
+	case answer.Status < 100 || answer.Status > 599:
+		return launcherwire.SavedAnswer{}, fmt.Errorf("the saved answer has the status %d, which is no HTTP status", answer.Status)
+	case answer.At.IsZero():
+		return launcherwire.SavedAnswer{}, errors.New("the saved answer has no clock")
+	}
+	return answer, nil
 }
 
 func readSaved(directory, name string) ([]byte, error) {
@@ -436,9 +454,13 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	name, op := key+launcherwire.SavedAnswerSuffix, "link"
 	err = unix.Linkat(dirfd, temporary, dirfd, name, 0)
 	if errors.Is(err, unix.EEXIST) {
+		// An answer file that DecodeSavedAnswer takes is the first final answer, and stays. Any other file is no
+		// answer, and the final answer replaces it, so that the report does not hold the actor's disk for ever.
 		held, unread := readIn(dir, name)
-		if unread == nil && json.Unmarshal(held, new(launcherwire.SavedAnswer)) == nil {
-			return false, nil
+		if unread == nil {
+			if _, err := DecodeSavedAnswer(held); err == nil {
+				return false, nil
+			}
 		}
 		op, err = "rename", unix.Renameat(dirfd, temporary, dirfd, name)
 	}

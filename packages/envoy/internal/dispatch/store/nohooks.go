@@ -74,6 +74,8 @@ func (*storeHooks) beforeRetirementCheck(context.Context, string) {}
 
 func (*storeHooks) afterRetirementDrop(context.Context, string) {}
 
+func (*storeHooks) beforeRetirementCommit(context.Context, string) {}
+
 func (*storeHooks) afterSearchIndexStatement(_ context.Context, _ string, failed error) error {
 	return failed
 }
@@ -91,3 +93,5 @@ func afterUndeclaredRule(context.Context, string, ownerrule.Rule) {}
 func sessionStepRows(_ context.Context, rows int) int { return rows }
 
 func afterSessionStep(context.Context, SessionTuplesState) error { return nil }
+
+func keepEntryBeforeDirectPosts(string, RowSecurityTable) {}

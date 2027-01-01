@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -101,8 +102,8 @@ func TestTheClaimClientSendsTheDaemonsTokenAndTheActorsRecord(t *testing.T) {
 	}
 }
 
-// A rescue copies /work from the claim, mounted read-only in a rescue pod of actor-rescue, less PID
-// 1's state directory, and deletes the pod.
+// A rescue copies /work from the claim, mounted read-only in the rescue pod of actor-rescue that the
+// caller names, less PID 1's state directory, and deletes the pod.
 func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	t.Parallel()
 	kube := fake.NewClientset()
@@ -111,7 +112,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	deleted := false
 	kube.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		pod := action.(k8stesting.CreateAction).GetObject().(*corev1.Pod).DeepCopy()
-		pod.Name, pod.UID = pod.GenerateName+"x1", types.UID("9a9a9a9a-0000-4000-8000-000000000001")
+		pod.UID = types.UID("9a9a9a9a-0000-4000-8000-000000000001")
 		mu.Lock()
 		created = pod.DeepCopy()
 		mu.Unlock()
@@ -141,7 +142,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		return err
 	}
 	var out bytes.Buffer
-	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), rescueImage, "stg-mvm-8g", &out); err != nil {
+	if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", rescueImage, "stg-mvm-8g", &out); err != nil {
 		t.Fatalf("CopyClaim = %v", err)
 	}
 	if out.String() != "tar bytes" || !deleted {
@@ -152,7 +153,7 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 	}
 	spec := created.Spec
 	volume := spec.Volumes[0].PersistentVolumeClaim
-	if created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || volume == nil || volume.ClaimName != "actor-"+issueActor || !volume.ReadOnly ||
+	if created.Name != "rescue-x1" || created.Namespace != RescueNamespace || spec.ServiceAccountName != RescueAccount || volume == nil || volume.ClaimName != "actor-"+issueActor || !volume.ReadOnly ||
 		!spec.Containers[0].VolumeMounts[0].ReadOnly || *spec.AutomountServiceAccountToken || spec.NodeSelector["cloud.google.com/gke-nodepool"] != "stg-mvm-8g" {
 		t.Errorf("the rescue pod is %+v, want actor-rescue's pod that mounts the actor's claim read-only on the worker pool", created)
 	}
@@ -160,9 +161,58 @@ func TestARescueCopiesTheClaimReadOnlyAndDeletesItsPod(t *testing.T) {
 		"an image by tag":          {"us-docker.pkg.dev/theorem/copy:latest", "stg-mvm-8g"},
 		"a pool the share refuses": {rescueImage, "default-pool"},
 	} {
-		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), args[0], args[1], io.Discard); err == nil ||
+		if err := CopyClaim(context.Background(), kube.CoreV1().Pods(RescueNamespace), exec, issuedFor(issueActor), "rescue-x1", args[0], args[1], io.Discard); err == nil ||
 			!strings.Contains(err.Error(), "digest-pinned copy image and a worker pool") {
 			t.Errorf("CopyClaim with %s = %v, want a refusal before any pod", name, err)
 		}
+	}
+}
+
+// A rescue pod is gone only once the cluster answers NotFound for its name: RemovePod deletes a pod
+// that is there and answers false while it terminates, since its containers may still mount the
+// claim; an error of the read is no answer.
+//
+// Control: a RemovePod that takes a delete that succeeded for the pod's removal answers true for the
+// pod that still terminates.
+func TestARescuePodIsGoneOnlyOnceItsNameIsNotFound(t *testing.T) {
+	t.Parallel()
+	kube := fake.NewClientset()
+	var mu sync.Mutex
+	present, deletes, readErr := true, 0, error(nil)
+	kube.PrependReactor("delete", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		deletes++
+		if !present {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, action.(k8stesting.DeleteAction).GetName())
+		}
+		return true, nil, nil
+	})
+	kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if readErr != nil {
+			return true, nil, readErr
+		}
+		if !present {
+			return true, nil, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, action.(k8stesting.GetAction).GetName())
+		}
+		return true, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: RescueNamespace, Name: "rescue-x1"}}, nil
+	})
+	pods := kube.CoreV1().Pods(RescueNamespace)
+	if gone, err := RemovePod(context.Background(), pods, "rescue-x1"); err != nil || gone || deletes != 1 {
+		t.Fatalf("RemovePod of a pod that terminates = %t, %v (deletes %d), want false after one delete", gone, err, deletes)
+	}
+	mu.Lock()
+	readErr = apierrors.NewServiceUnavailable("the cluster does not answer")
+	mu.Unlock()
+	if gone, err := RemovePod(context.Background(), pods, "rescue-x1"); err == nil || gone {
+		t.Fatalf("RemovePod whose read fails = %t, %v, want an error and not gone", gone, err)
+	}
+	mu.Lock()
+	present, readErr = false, nil
+	mu.Unlock()
+	if gone, err := RemovePod(context.Background(), pods, "rescue-x1"); err != nil || !gone {
+		t.Fatalf("RemovePod of a pod whose name is not found = %t, %v, want gone", gone, err)
 	}
 }

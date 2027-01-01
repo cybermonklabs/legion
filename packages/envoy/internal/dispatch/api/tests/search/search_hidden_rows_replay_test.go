@@ -56,11 +56,11 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	firstWrite := awaitNearCopyInsert(t, database)
+	firstWrite := apitest.AwaitNearCopyInsert(t, database)
 	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
-	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	apitest.AwaitNearCopyInsertCancelled(t, database, firstWrite)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
 		waiting := createWaitsForNearCopyChecks(t, ctx, database)

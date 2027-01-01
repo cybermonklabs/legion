@@ -7,12 +7,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"google.golang.org/grpc/codes"
 )
 
 // v-launcher-registration: the daemon launches issue A's actor and records its UID. A hello with
@@ -131,9 +134,10 @@ func TestASpawnWhoseRecordClosedBeforeBindDeletesTheActorItCreated(t *testing.T)
 	}
 }
 
-// Probe and Observe read no actor state from Agent Substrate (plan v348): they read the owner
-// record and the launcher links. The rig's client counts each GetActor and ListActors; the control
-// is the boot's ReconcileOrphans, whose one ListActors the count must show.
+// Probe, Observe and the boot's ReconcileOrphans read no actor state from Agent Substrate (plan
+// v348, spec-live 216): they read the owner record and the launcher links. The rig counts each
+// GetActor and ListActors on the runtime's own connection; the control is one GetActor that the
+// test sends on that connection, which the count must show.
 func TestProbeAndObserveReadNoActorState(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -162,14 +166,18 @@ func TestProbeAndObserveReadNoActorState(t *testing.T) {
 			t.Fatalf("probe = %+v, %v, want alive", obs, err)
 		}
 	}
-	if reads := g.reads.Load() - before; reads != 0 {
-		t.Fatalf("Probe and Observe read actor state %d times, want none", reads)
-	}
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
 		t.Fatal(err)
 	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("Probe, Observe and the boot's ReconcileOrphans read actor state %d times, want none", reads)
+	}
+	owner := g.owner(testIssue)
+	if _, err := substrate.NewReader(g.runtimeConn).GetActor(g.ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}); err != nil {
+		t.Fatal(err)
+	}
 	if reads := g.reads.Load() - before; reads != 1 {
-		t.Fatalf("control: the boot's ReconcileOrphans read actor state %d times, want its one ListActors", reads)
+		t.Fatalf("control: one GetActor on the runtime's connection counted %d reads, want one", reads)
 	}
 }
 
@@ -279,5 +287,61 @@ func TestLaunchSessionAnswersTheSessionTheStartFrameGaveTheAgent(t *testing.T) {
 	}
 	if got, ok := g.r.LaunchSession(third); ok {
 		t.Fatalf("LaunchSession of an Oh My Pi fresh start = %q; want none: its start names no session", got)
+	}
+}
+
+// The owner reads no actor's state from Agent Substrate over an actor's life: a spawn whose create
+// lost its response, a suspend and a resume that Agent Substrate first answers ABORTED, a delete,
+// and the boot's ReconcileOrphans (spec-live 216, plan v348). A create whose response was lost is
+// sent again with its request ID, and binds the one actor that the first create made; an ABORTED
+// call is sent again. Control: one GetActor that the test sends on the runtime's connection is
+// counted.
+func TestTheOwnerReadsNoActorOverItsLife(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.ate.LoseReplyAfterCommit("CreateActor")
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatalf("a spawn whose create lost its response = %v, want the same create sent again and the actor bound", err)
+	}
+	owner := g.owner(testIssue)
+	listed, err := g.client.ListActors(g.ctx, owner.Atespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].UID != owner.UID {
+		t.Fatalf("Agent Substrate holds %+v after the spawn, want the one actor of the record, uid %s", listed, owner.UID)
+	}
+	g.rolesConnected(owner.UID)
+	g.stopRole(loc)
+
+	g.ate.FailNext("SuspendActor", codes.Aborted)
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatalf("a suspend that Agent Substrate first answers ABORTED = %v, want it sent again and the actor suspended", err)
+	}
+	if actor, held := g.actorState(owner); !held || actor.State != substrate.StateSuspended {
+		t.Fatalf("Agent Substrate's actor after the suspend = %+v (held %t), want it SUSPENDED", actor, held)
+	}
+	g.ate.FailNext("ResumeActor", codes.Aborted)
+	loc, err = g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2))
+	if err != nil {
+		t.Fatalf("a spawn whose resume Agent Substrate first answers ABORTED = %v, want it sent again and the tester started", err)
+	}
+	g.rolesConnected(owner.UID)
+	g.stopRole(loc)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
+		t.Fatalf("DeleteRescuedIssueActor = %v, want the actor deleted", err)
+	}
+	if err := g.r.ReconcileOrphans(g.ctx, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if reads := g.reads.Load(); reads != 0 {
+		t.Fatalf("the owner read actor state %d times over the actor's life, want none", reads)
+	}
+	if _, err := substrate.NewReader(g.runtimeConn).ListActors(g.ctx, owner.Atespace); err != nil {
+		t.Fatal(err)
+	}
+	if reads := g.reads.Load(); reads != 1 {
+		t.Fatalf("control: one ListActors on the runtime's connection counted %d reads, want one", reads)
 	}
 }

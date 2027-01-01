@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Stored formatted text and stored document versions name the block schema that wrote them. After a
+  new block schema is installed, no server shows formatted text that the older schema made, also not
+  after a restart or while two builds serve side by side. The block index and the excerpts of
+  references read a document again whose stored version another schema wrote. This release makes the
+  stored formatted text anew once: of the last 30 days' texts in the background, of each older text
+  at its first read.
+time: 2026-12-31T19:55:00Z

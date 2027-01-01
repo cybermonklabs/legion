@@ -52,7 +52,7 @@ func ReportText(report Report) string {
 			fmt.Fprintf(&out, " direct_mail: %t", *reason.DirectMail)
 		}
 		switch {
-		case reason.Code == "replaced" && reason.By == "":
+		case reason.Code == "replaced" && reason.By == "" && !slices.Contains(report.Unread, "record"):
 			fmt.Fprint(&out, "; the chain leads nowhere and mail stays here")
 		case reason.Code == "fanout_still" && reason.Why == "":
 			fmt.Fprint(&out, "; no owner runs for this slice, or it hangs")
@@ -60,6 +60,9 @@ func ReportText(report Report) string {
 			fmt.Fprint(&out, "; it stopped by itself or more than an hour ago")
 		}
 		fmt.Fprintln(&out)
+	}
+	if report.ReasonsLeftOut != nil {
+		fmt.Fprintf(&out, "reasons_left_out: %s\n", num(report.ReasonsLeftOut))
 	}
 	fmt.Fprintln(&out, "Waiting counts can include copies hidden by rights and entries for a gap.")
 	fmt.Fprintf(&out, "mailboxes: %s\n", listSize(report.Mailboxes))
@@ -100,6 +103,7 @@ func ReportText(report Report) string {
 	for _, refusal := range report.RefusedAbovePlace {
 		fmt.Fprintf(&out, "  seq: %s notice: %s\n", num(refusal.Seq), refusal.Notice)
 	}
+	fmt.Fprintf(&out, "refused_left_out: %s\n", num(report.RefusedLeftOut))
 	fmt.Fprintln(&out, "Older refusals are omitted: the place has passed them; their dead-letter records remain for 72 hours.")
 	fmt.Fprintf(&out, "gaps: %s\n", listSize(report.Gaps))
 	for _, gap := range report.Gaps {
@@ -112,6 +116,7 @@ func ReportText(report Report) string {
 		}
 		fmt.Fprintln(&out)
 	}
+	fmt.Fprintf(&out, "gaps_left_out: %s\n", num(report.GapsLeftOut))
 	progressText(&out, report.GivenAgain)
 	fmt.Fprintf(&out, "late: %s\n", num(report.Late))
 	fmt.Fprintf(&out, "fanout: %s\n", listSize(report.Fanout))
@@ -156,6 +161,20 @@ func OutcomeText(outcome Outcome) string {
 		fmt.Fprintln(&out, "The session gets this mail only at its next start, while retained within 72 hours.")
 	}
 	return out.String()
+}
+
+// PlaceSetText formats what became of a request to repair session's place.
+func PlaceSetText(session string, set PlaceSet) string {
+	switch set.Status {
+	case "set":
+		return fmt.Sprintf("set: session: %s place: %s log_seq: %s\nEverything that is still stored comes again, and the agent is told once that mail may be missing.\n", session, num(set.Place.Seq), num(set.Place.LogSeq))
+	case "right":
+		return fmt.Sprintf("right: session: %s place: %s log_seq: %s\nThe place is not wrong, so this try wrote nothing. A try before it can have set it.\nTo show handled mail again, use give-again.\n", session, num(set.Place.Seq), num(set.Place.LogSeq))
+	case "not_there":
+		return fmt.Sprintf("not_there: session: %s\nFan-out names a copy that is gone and has not ended by age, so the store has lost something.\nThis try wrote nothing. Follow the store's loss-recovery procedure first.\n", session)
+	default:
+		return notKnown + "This try wrote nothing.\n"
+	}
 }
 
 func progressText(out *strings.Builder, progress List[Progress]) {
