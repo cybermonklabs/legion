@@ -317,7 +317,50 @@ const mainQuery = `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1
 		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
-	  and (m.issue_key is null or /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (i.project_key)), false))
+	  and ((m.issue_key is null or /* project access: ProjectClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or ($4::jsonb->'sees') ? (i.project_key)), false))
+	  and (m.issue_key is not null or not coalesce(($4::jsonb->>'private')::boolean, false) or (select /* project access: PartyClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false)
+		or ((('person:' || ($4::jsonb->>'person')) = any(stated.parties)
+				or ('session:' || ($4::jsonb->>'session')) = any(stated.parties)
+				or (coalesce(($4::jsonb->>'open')::boolean, false) and (not coalesce(($4::jsonb->>'private')::boolean, false) or coalesce(cardinality(stated.parties), 0) > 0))
+				or (not coalesce(($4::jsonb->>'open')::boolean, false) and coalesce(cardinality(stated.parties), 0) > 0 and not exists (
+					select 1 from unnest(stated.parties) party
+					where party not like 'session:%' and party not like 'reader:%'
+					offset 0)))
+			and not exists (
+				select 1 from unnest(stated.parties) party
+				where party like 'session:%'
+					and not coalesce(party <> ('session:' || ($4::jsonb->>'session')) and ('reader:session:' || ($4::jsonb->>'session')) = any(stated.parties), false)
+					and not (/* project access: SessionClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or (substr(party, 9)) = $4::jsonb->>'session'
+		or (coalesce(($4::jsonb->>'open')::boolean, false) and not coalesce(($4::jsonb->>'private')::boolean, false))
+		or session_clause_visible((substr(party, 9)), $4::jsonb,
+			case when coalesce(($4::jsonb->>'private')::boolean, false) then exists (
+				select 1 from session_projects_filled
+				offset 0)
+			else true end)), false) and /* project access: SessionContentClause */ coalesce((coalesce(($4::jsonb->>'all')::boolean, false) or (substr(party, 9)) = $4::jsonb->>'session'
+		or (coalesce(($4::jsonb->>'open')::boolean, false) and not coalesce(($4::jsonb->>'private')::boolean, false))
+		or session_content_visible((substr(party, 9)), $4::jsonb)), false))
+				offset 0))), false) from (select (select case when coalesce(cardinality(post_node.parties), 0) = 0
+				or not (select exists (select 1 from public.projects where visibility = 'private'))
+			then post_node.parties
+			else post_node.parties || array(
+				with recursive above as (
+					select post.in_reply_to as answers, post.author, case when post.target like 'session:_%' then substr(post.target, 9) end as addressed from messages post
+					where post.id = (case when pg_input_is_valid(post_node.id, 'uuid') then (post_node.id)::uuid end)
+					union all
+					select post.in_reply_to as answers, post.author, case when post.target like 'session:_%' then substr(post.target, 9) end as addressed from above join messages post on post.id = above.answers
+				), named as (
+					select coalesce(nullif(post_node.made_by->'act'->>'session', ''), case when post_node.made_by->>'kind' = 'session' then nullif(post_node.made_by->>'id', '') end) as session, true as wrote, true as reads
+					union all
+					select coalesce(nullif(author->'act'->>'session', ''), case when author->>'kind' = 'session' then nullif(author->>'id', '') end), true, false from above where answers is null
+					union all
+					select addressed, false, true from above where answers is null
+				)
+				select distinct stands.party from named
+				cross join lateral (values ('session:' || named.session, named.wrote), ('reader:session:' || named.session, named.reads)) stands(party, holds)
+				where named.session is not null and stands.holds and stands.party <> all(post_node.parties)
+				order by stands.party) end
+		from graph_nodes post_node
+		where post_node.kind = 'message' and post_node.id = m.id::text)::text[] as parties offset 0) stated)))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
