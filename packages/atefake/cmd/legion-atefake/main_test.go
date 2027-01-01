@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -54,35 +55,46 @@ func TestCtlSendsThePreviewHeaderWithCreateOnly(t *testing.T) {
 	go func() { _ = g.Serve(l) }()
 	t.Cleanup(g.Stop)
 
-	create, get := ateapi.Control_CreateActor_FullMethodName, ateapi.Control_GetActor_FullMethodName
-	const refused = "--preview applies to create only"
-	for _, step := range []struct {
-		args []string
-		err  string
-		want []received
-	}{
-		{args: []string{"create", "--actor", "a", "--preview"}, want: []received{{create, []string{"true"}}}},
-		{args: []string{"create", "--actor", "b"}, want: []received{{create, nil}}},
-		{args: []string{"get", "--actor", "a", "--preview"}, err: refused},
-		{args: []string{"resume", "--actor", "a", "--preview"}, err: refused},
-		{args: []string{"delete", "--actor", "b", "--preview"}, err: refused},
-		{args: []string{"get", "--actor", "a"}, want: []received{{get, nil}}},
-	} {
+	send := func(args ...string) ([]received, error) {
 		mu.Lock()
 		calls = nil
 		mu.Unlock()
 		var out, errOut bytes.Buffer
-		err := run(t.Context(), append([]string{"ctl", step.args[0], "--addr", l.Addr().String()}, step.args[1:]...), &out, &errOut)
-		if got := fmt.Sprint(err); step.err != "" && got != step.err || step.err == "" && err != nil {
-			t.Errorf("ctl %v answered %v, want %q", step.args, err, step.err)
-		}
+		err := run(t.Context(), append([]string{"ctl", args[0], "--addr", l.Addr().String()}, args[1:]...), &out, &errOut)
 		mu.Lock()
-		got := slices.Clone(calls)
-		mu.Unlock()
-		if !slices.EqualFunc(got, step.want, func(a, b received) bool {
-			return a.method == b.method && slices.Equal(a.header, b.header)
-		}) {
-			t.Errorf("ctl %v sent %v, want %v", step.args, got, step.want)
+		defer mu.Unlock()
+		return slices.Clone(calls), err
+	}
+	create := ateapi.Control_CreateActor_FullMethodName
+	for _, optIn := range []bool{true, false} {
+		args := []string{"create", "--actor", fmt.Sprintf("preview-%t", optIn)}
+		if optIn {
+			args = append(args, "--preview")
+		}
+		got, err := send(args...)
+		if err != nil {
+			t.Errorf("ctl %v: %v", args, err)
+		}
+		if !slices.ContainsFunc(got, func(call received) bool { return call.method == create }) {
+			t.Errorf("ctl %v sent %v, with no %s", args, got, create)
+		}
+		for _, call := range got {
+			want := []string(nil)
+			if optIn && call.method == create {
+				want = []string{"true"}
+			}
+			if !slices.Equal(call.header, want) {
+				t.Errorf("ctl %v sent %s with %s %q, want %q", args, call.method, preview.Header, call.header, want)
+			}
+		}
+	}
+	for _, op := range ctlOps {
+		if op == "create" {
+			continue
+		}
+		args := []string{op, "--actor", "preview-true", "--preview"}
+		if got, err := send(args...); !errors.Is(err, errPreviewNotCreate) || len(got) != 0 {
+			t.Errorf("ctl %v answered %v and sent %v, want %q and no call", args, err, got, errPreviewNotCreate)
 		}
 	}
 }

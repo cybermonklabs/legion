@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,7 +26,12 @@ import (
 )
 
 const defaultAddr = "127.0.0.1:8543"
-const usage = "usage: legion-atefake serve --listen ADDR --state DIR [--config FILE] | ctl create|get|suspend|resume|revert|delete|crash|drain|terminate [flags]"
+
+var ctlOps = []string{"create", "get", "suspend", "resume", "revert", "delete", "crash", "drain", "terminate"}
+
+var usage = "usage: legion-atefake serve --listen ADDR --state DIR [--config FILE] | ctl " + strings.Join(ctlOps, "|") + " [flags]"
+
+var errPreviewNotCreate = errors.New("--preview applies to create only")
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -132,12 +139,11 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errors.New(usage)
 	}
 	op := args[0]
-	switch op {
-	case "create", "get", "suspend", "resume", "revert", "delete", "crash", "drain", "terminate":
-	case "-h", "--help":
+	switch {
+	case op == "-h" || op == "--help":
 		fmt.Fprintln(out, usage)
 		return nil
-	default:
+	case !slices.Contains(ctlOps, op):
 		return fmt.Errorf("unknown ctl operation %q", op)
 	}
 	fs := flag.NewFlagSet("ctl "+op, flag.ContinueOnError)
@@ -158,7 +164,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errors.New("actor operations require --actor NAME; worker operations use --worker NAME")
 	}
 	if *optIn && op != "create" {
-		return errors.New("--preview applies to create only")
+		return errPreviewNotCreate
 	}
 	if err := loopback(*addr); err != nil {
 		return err
