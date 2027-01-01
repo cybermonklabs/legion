@@ -440,9 +440,6 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	changed := changedColumns(passed)
 	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
-	if l[parent].ConversationFileLock {
-		inserted.WriteString(conversationFileLockSQL())
-	}
 	if l[parent].LeavesUnfilled {
 		inserted.WriteString("  " + readStarted)
 	}

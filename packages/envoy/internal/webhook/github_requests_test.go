@@ -149,6 +149,60 @@ func TestAWorkflowRunDeliverySendsNoMoreGitHubRequestsThanMain(t *testing.T) {
 	})
 }
 
+func installationGrantBody(event, action string) map[string]any {
+	body := map[string]any{
+		"action":       action,
+		"installation": map[string]any{"id": float64(957387), "account": map[string]any{"login": "octocat"}},
+		"sender":       map[string]any{"login": "octocat", "id": float64(1)},
+	}
+	repositories := []any{map[string]any{"id": float64(186853002), "full_name": "octocat/Hello-World"}}
+	switch {
+	case event == contracts.GitHubAuthorityKindInstallationRepositories:
+		body["repositories_added"] = repositories
+	case action != "unsuspend":
+		body["repositories"] = repositories
+	}
+	return body
+}
+
+var installationGrantDeliveries = []struct{ event, action string }{
+	{contracts.GitHubAuthorityKindInstallation, "created"},
+	{contracts.GitHubAuthorityKindInstallation, "new_permissions_accepted"},
+	{contracts.GitHubAuthorityKindInstallation, "unsuspend"},
+	{contracts.GitHubAuthorityKindInstallationRepositories, "added"},
+}
+
+//nolint:paralleltest // it replaces http.DefaultTransport, which every test of the process shares.
+func TestAnInstallationGrantDeliveryPublishesOnceAndSendsNoGitHubRequest(t *testing.T) {
+	for _, tc := range installationGrantDeliveries {
+		t.Run(tc.event+" "+tc.action, func(t *testing.T) {
+			requests, topics := githubRequestsOfADelivery(t, tc.event, installationGrantBody(tc.event, tc.action), nil)
+			t.Logf("%d GitHub requests, published on %q", len(requests), topics)
+			if want := contracts.GithubSubject("unknown", "unknown", tc.event); len(topics) != 1 || topics[0] != want {
+				t.Fatalf("published on %q, want %q alone", topics, want)
+			}
+			if err := requestsPastMain(0, requests); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("a request planted in the route fails the count", func(t *testing.T) {
+		for _, tc := range installationGrantDeliveries {
+			t.Run(tc.event+" "+tc.action, func(t *testing.T) {
+				requests, _ := githubRequestsOfADelivery(t, tc.event, installationGrantBody(tc.event, tc.action), func() {
+					response, err := http.Get("https://api.github.com/app/installations/957387")
+					if err == nil {
+						_ = response.Body.Close()
+					}
+				})
+				if err := requestsPastMain(0, requests); err == nil {
+					t.Errorf("a delivery that sent %d GitHub requests passed the count", len(requests))
+				}
+			})
+		}
+	})
+}
+
 type bodyRequestCase struct {
 	name, event string
 	body        map[string]any
