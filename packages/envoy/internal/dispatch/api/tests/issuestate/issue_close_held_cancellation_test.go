@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -166,7 +166,7 @@ func closeEventsOf(t *testing.T, rig *testserver.LegionStatusRig, key string) (c
 // unrelated child under the new parent, while the new parent's architect parks the moved child.
 func TestACancellationHeldBeforeItsCommitIsJudgedByTheChildAsItStandsThen(t *testing.T) {
 	t.Parallel()
-	rig := childStatusRig(t)
+	rig := testserver.ChildStatusRig(t)
 	daemon := newHeldCaller(t, rig, testserver.LiveDaemonToken)
 	tree := func(t *testing.T) heldCancellation {
 		t.Helper()

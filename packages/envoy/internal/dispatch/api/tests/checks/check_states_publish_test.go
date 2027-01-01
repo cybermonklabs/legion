@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -291,6 +294,41 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 		t.Fatalf("the payload of k1 at H1 is\n%s\nwant\n%s", gotJSON, wantJSON)
 	}
 	parseWithContractsSchema(t, events[0].Raw)
+}
+
+func TestAStateEventSaysWhereItsResultsWereRecordedOnceAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	apitest.CreateTestProject(t, rig.Handler, "VAULT")
+	child := apitest.CreateIssue(t, rig.Handler, map[string]any{
+		"project": "VAULT", "parent": rig.Issue, "title": "Runs the checks", "spec": "A spec\n", "force": true,
+	}, "alice").Key
+	record := func(verdict string) {
+		t.Helper()
+		testserver.EachHeadResult(t, rig.Handler, child, "dispatch://"+rig.Issue+"/artifact/verification-md#b-k1", "tester", verdict, apitest.EachHeadH1)
+	}
+	settled := func(results int) []contracts.DispatchCheckResultSource {
+		t.Helper()
+		events := apitest.EventsOfCheck(testserver.SettleOwed(t, rig), "k1", apitest.EachHeadH1)
+		if len(events) != 1 || len(events[0].Payload.Results) != results {
+			t.Fatalf("the settle published %v of k1, want one event with %d results of the child", apitest.EventLines(events), results)
+		}
+		return events[0].Payload.ResultSources
+	}
+	record("fail")
+	if sources := settled(1); sources != nil {
+		t.Errorf("while every project is public, the event says its result was recorded in %v, want nothing of it", sources)
+	}
+	record("pass")
+	apitest.AccessWrite(t, rig.Database, "make VAULT private", func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `update projects set visibility = 'private', owner = 'alice' where key = 'VAULT'`)
+		return err
+	})
+	want := []contracts.DispatchCheckResultSource{{Project: "VAULT", Role: "tester"}, {Project: "VAULT", Role: "tester"}}
+	if sources := settled(2); !slices.Equal(sources, want) {
+		t.Errorf("once VAULT is private, the event says its results were recorded in %v, want %v", sources, want)
+	}
 }
 
 var publishContractsBun = sync.OnceValue(func() error {

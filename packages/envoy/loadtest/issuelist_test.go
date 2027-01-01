@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1742,12 +1743,6 @@ func (s *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(page.body)
 }
 
-func (s *pageServer) RoundTrip(r *http.Request) (*http.Response, error) {
-	answer := httptest.NewRecorder()
-	s.ServeHTTP(answer, r)
-	return answer.Result(), nil
-}
-
 func (s *pageServer) sent() ([]string, []time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1853,7 +1848,7 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 			p := st.pops[0]
 			st.openWindow(time.Now())
 			var done <-chan struct{}
-			client := &http.Client{Transport: server}
+			client := &http.Client{Transport: roundtrip.Handler(server)}
 			p.reqs, done = st.runRequests(ctx, &api{base: "http://dispatch.example", client: client, forms: client}, p)
 			<-done
 

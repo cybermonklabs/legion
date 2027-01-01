@@ -140,6 +140,9 @@ func (s *Server) gateNamedSession(route ApiRoute, next http.HandlerFunc) http.Ha
 			addressed, err = requestNativeSessionID(r)
 		}
 		if err != nil {
+			if !rule.Refusal.IsZero() {
+				err = Errorf(apicode.InvalidInput, "%v", err)
+			}
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -243,10 +246,11 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 		}
 		admission := AdmittedIssueClose{Writer: writer}
 		if input.Reason != nil {
-			admission.Request = s.PrepareIssueClose(w, r, key, input, writer)
-			if admission.Request == nil {
+			request := s.PrepareIssueClose(w, r, key, input, writer)
+			if request == nil {
 				return
 			}
+			admission.Request, admission.Prepared = *request, true
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), AdmittedIssueCloseKey{}, admission)))
 	}

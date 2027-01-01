@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-
+import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "@legion/contracts";
 import { correction, readAroundAFailedRefetch } from "../__tests__/correction-feed";
-import type { Artifact, ArtifactVersionText, DispatchEvent, IssueDetails } from "./types";
 
 const COMMENT = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
 const DOCUMENT = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d";

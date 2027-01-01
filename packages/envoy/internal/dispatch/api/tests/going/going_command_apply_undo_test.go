@@ -766,3 +766,31 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	f.RequireSuggestions(t, 1, 0)
 }
+
+// The undo of a row that a later writer changed restores nothing and only keeps its receipt. A busy
+// issue refuses that write, and the undo answers the refusal.
+func TestTheUndoOfAChangedRowNamesTheRefusalOfABusyIssueInItsDocument(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
+	path, client := w.Propose(t, "Rename the tide chart", apitest.E4Rename(t, issue, "Published tide chart"))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	apitest.RequireCommandStatus(t, "Bob renames it after the run", apitest.DispatchRequest(t, w.Bob, http.MethodPatch, "/api/v2/issues/"+issue,
+		map[string]string{"title": "Bob's tide chart"}, ""), http.StatusOK)
+
+	limits := w.Db.Pool.TurnLimits()
+	waits := limits
+	waits.Wait = 100 * time.Millisecond
+	w.Db.Pool.SetTurnLimitsForTest(waits)
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
+	refused := apitest.ReverseCommand(w.Alice, path)
+	if code := apitest.RefusalCode(refused.Body.Bytes()); refused.Code != http.StatusTooManyRequests || code != apicode.EditQueueFull.Name() {
+		t.Errorf("the undo behind a busy issue answered HTTP %d %s, want 429 EDIT_QUEUE_FULL", refused.Code, refused.Body)
+	}
+	hold.Release()
+	w.Db.Pool.SetTurnLimitsForTest(limits)
+	apitest.RequireCommandStatus(t, "the same undo once its issue is free", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Bob's tide chart")
+}
