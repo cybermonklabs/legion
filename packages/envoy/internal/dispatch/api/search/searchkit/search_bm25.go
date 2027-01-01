@@ -255,7 +255,7 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 			index = searchBM25KindIndex("comment")
 		}
 		if !missing.Has(index) {
-			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
+			lists = append(lists, searchBM25RankProjectedComments(projects, p, searchBM25TextScoreOf("normalized.text", index), "null::float8", contracts.SearchKindDepth, searchBM25FiltersOn(projects, 0, p, "")))
 		}
 	}
 	if !missing.Has(searchBM25NewestIndex) {
@@ -1139,7 +1139,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts core.SearchQueryParts) (read string, names bool) {
-	if p.lists == core.SearchOneKeywordList && parts != core.SearchWordsAlone {
+	if p.lists == core.SearchOneKeywordList && (parts != core.SearchWordsAlone || p.liveMean) {
 		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
 	}
 	statements := p.statements()

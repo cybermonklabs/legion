@@ -1096,6 +1096,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
 	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
+	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},

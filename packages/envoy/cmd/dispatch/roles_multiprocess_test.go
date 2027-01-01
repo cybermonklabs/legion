@@ -1596,6 +1596,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
+	options.Env["DISPATCH_SEARCH_KEYWORD_MEAN"] = "live"
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "100"
 	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
@@ -2453,6 +2454,7 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobTermStatisticsRefresh, check: workerAloneSQL(`select
 		exists (select from search_term_totals where project_key = 'ACME' and items > 0)
 		and exists (select from search_term_stats where project_key = 'ACME' and lexeme = 'zqxpl' and ndoc = 1)`)},
+	{job: jobSearchItemLengths, check: workerAloneSQL(`select exists (select from search_item_lengths where kind = 'comment' and items > 0 and words > 0)`)},
 	{job: jobTaskProgressReconciliation, check: workerAloneSQL(`select exists (
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},

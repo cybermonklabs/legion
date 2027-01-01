@@ -41,7 +41,7 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 		"meaning vector index build", "meaning vector prewarm", "search items worker", "file text extractor", "search counts", "anchor artifact spelling fill", "search index build", "index retirement", "search index compaction",
 		"owed index build", "merge window journal prune",
 		"search upkeep", "search upkeep recount",
-		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
+		"settlement resumption", "term statistics refresh", "search item lengths", "task progress reconciliation", "reference excerpt reconciliation",
 		"compaction sweep", "display tree fill", "version pass", "HNSW freeze", "edit notices", "block index reconciliation", "decision step",
 		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
 		"CI verify", "kept backlink counts", "table sizes", "access losses", "merge-state reads", "merge window reconcile", "merge window", "merge bot", "merge-group cancel", "architecture import",
