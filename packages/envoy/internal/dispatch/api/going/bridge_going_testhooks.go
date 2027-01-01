@@ -159,7 +159,7 @@ const GoingHeldBySubjectForTest = goingHeldBySubject
 var GoingHitOfForTest = goingHitOf
 
 var GoingIdentityNamesForTest = func(path string, answer []byte) []string {
-	_, names := goingAnswerRead(answer, path != goingProjectList)
+	_, names := (&goingAnswerBody{raw: answer}).words(path != goingProjectList)
 	return names
 }
 
@@ -267,7 +267,9 @@ type GoingSourceListForTest = goingSourceList
 
 type GoingSourcesForTest = goingSources
 
-var GoingSourcesReadFromForTest = goingSources.readFrom
+func GoingSourcesReadFromForTest(g goingSources, sources map[string]core.GoingReadRows, pattern, path string, body []byte) bool {
+	return g.readFrom(sources, pattern, path, &goingAnswerBody{raw: body})
+}
 
 const GoingStreamPollForTest = goingStreamPoll
 
