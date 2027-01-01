@@ -12,7 +12,7 @@ import (
 )
 
 // The store census answers past the role's default statement_timeout: it lifts that default for
-// its own transaction (storeCensus), so a read that waits or runs past it still answers. The
+// its own transaction (StoreCensus), so a read that waits or runs past it still answers. The
 // role's sessions start at storetest.LockWaitRoleDefault, and a transaction of the test's own holds
 // graph_tuples, which the census reads its read sequence from before any kind, in access exclusive
 // mode until storetest.LockWaitPastTheDefault after the census's backend queued behind it. The

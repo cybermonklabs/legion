@@ -169,6 +169,16 @@
       "want": "notifications.role.ACME.release-manager"
     },
     {
+      "fn": "keptRoleSubject",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.envoy.kept.role.ACME.release-manager"
+    },
+    {
+      "fn": "githubCIRepairSubject",
+      "args": ["acme", "widgets.js"],
+      "want": "notifications.github.acme.widgets_js.ci.repair"
+    },
+    {
       "fn": "githubFilter",
       "args": ["*.*"],
       "want": "notifications.github.*.*"
@@ -241,6 +251,14 @@
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
     { "key": "PRIV-1", "project": "PRIV", "ok": true },
+    { "key": "CORE-0", "project": "CORE", "ok": true },
+    { "key": "INFRA-007", "project": "INFRA", "ok": true },
+    { "key": "A1-00", "project": "A1", "ok": true },
+    { "key": "A1A1A1A1A1-010101010101010101010", "project": "A1A1A1A1A1", "ok": true },
+    { "key": "A1A1A1A1A1A-1", "project": "", "ok": false },
+    { "key": "INFRA-", "project": "", "ok": false },
+    { "key": "INFRA-\u0660", "project": "", "ok": false },
+    { "key": "INFRA--1", "project": "", "ok": false },
     { "key": "INFRA", "project": "", "ok": false },
     { "key": "infra-12", "project": "", "ok": false },
     { "key": "A-1", "project": "", "ok": false },

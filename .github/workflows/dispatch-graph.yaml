@@ -1,0 +1,61 @@
+name: Dispatch test graph
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-graph:
+    runs-on: ubuntu-24.04
+    cache-mode: write
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Name this commit's inputs of the graph
+        id: inputs
+        run: |
+          key=$(python3 -I .github/scripts/ci-required.py graph-key "$GITHUB_SHA")
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the newest graph of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: dispatch-graph-${{ steps.inputs.outputs.key }}-${{ github.sha }}
+          restore-keys: dispatch-graph-${{ steps.inputs.outputs.key }}-
+
+      - name: Find whether the restored graph serves this commit
+        id: saved
+        env:
+          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
+        run: |
+          graph=$(python3 -I .github/scripts/ci-required.py graph-saved "$GITHUB_SHA")
+          echo "graph=$graph" >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/setup-bazel
+        if: steps.saved.outputs.graph != 'true'
+        with:
+          restore-repository-cache: 'false'
+
+      - name: Read the graph of the tests that the selection takes from it
+        if: steps.saved.outputs.graph != 'true'
+        env:
+          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
+        run: python3 -I .github/scripts/ci-required.py graph "$GITHUB_SHA"
+
+      - name: Keep the graph for selections on this commit and on commits with the same inputs
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: dispatch-graph-${{ steps.inputs.outputs.key }}-${{ github.sha }}
+
+      - name: Check the graph against the tables of ci-required.py
+        env:
+          LEGION_DISPATCH_GRAPH: ${{ runner.temp }}/dispatch-graph/graph.json
+        run: python3 -I .github/scripts/ci-required.py graph-check "$GITHUB_SHA"

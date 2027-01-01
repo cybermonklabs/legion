@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,6 +85,9 @@ func (e *StaleEpochError) Error() string {
 	return fmt.Sprintf("the Legion fence of %s stands at epoch %d, above this write's epoch %d: a newer daemon leader of the project raised it",
 		e.Project, e.Fence, e.Epoch)
 }
+
+// Is makes a StaleEpochError store.ErrFenceRefused.
+func (e *StaleEpochError) Is(target error) bool { return target == store.ErrFenceRefused }
 
 // ErrFenceIsolation is a daemon write's transaction that wrote at an isolation level other than
 // read committed, where the fence's check cannot hold: its read of the fence would read the
@@ -186,9 +189,7 @@ const (
 //     can carry a caller's words;
 //   - below the fence it is refused (*StaleEpochError), counted OutcomeStaleEpoch and handed to
 //     count with that refusal, whose project, epoch and fence the API's refusal line names;
-//   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,
-//     with the gate held and before the step returns: a test's barrier between the step and the
-//     COMMIT.
+//   - at or above it, it is counted OutcomePassed.
 //
 // The wait for the gate lifts the session's default statement_timeout and keeps any bound the
 // transaction set of its own (store.QueueLockWait).
@@ -199,7 +200,7 @@ const (
 // is called once for each transaction that wrote and whose step read the fence, with its outcome
 // and, for OutcomeStaleEpoch alone, the refusal; a step that fails at the gate or the read (its
 // context ended, the database refused it) returns that error and counts nothing.
-func TransactionStep(project string, epoch int64, count func(outcome string, stale *StaleEpochError), testAfterGate func()) store.BeforeCommit {
+func TransactionStep(project string, epoch int64, count func(outcome string, stale *StaleEpochError), hooks StepHooks) store.BeforeCommit {
 	counted := func(outcome string, stale *StaleEpochError) {
 		if count != nil {
 			count(outcome, stale)
@@ -239,9 +240,7 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 			return stale
 		}
 		counted(OutcomePassed, nil)
-		if testAfterGate != nil {
-			testAfterGate()
-		}
+		hooks.afterGate()
 		return nil
 	}
 }
@@ -252,27 +251,6 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 type RaiseResult struct {
 	Raised bool
 	Fence  Fence
-}
-
-// RaiseHooks are a test's barriers and failure observer in a raise (RaiseFence); each may be nil.
-// BeforeLocks runs after the initial read and before BeginTx; AfterGate holds the gate before
-// commit. SetupFailed identifies errors originating in the initial read, transaction start,
-// activation setup or registry read, excluding lock-timeout refusals and gate or post-gate errors.
-type RaiseHooks struct {
-	BeforeLocks func()
-	AfterGate   func()
-	SetupFailed func(error)
-}
-
-func (h RaiseHooks) setupFailed(err error) {
-	if err == nil || h.SetupFailed == nil {
-		return
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
-		return
-	}
-	h.SetupFailed(err)
 }
 
 const (
@@ -311,26 +289,23 @@ const (
 // tests.
 func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int64, by string, hooks RaiseHooks) (RaiseResult, error) {
 	read, err := ReadFence(ctx, pool, project)
-	hooks.setupFailed(err)
+	hooks.afterSetupFailed(err)
 	if err != nil {
 		return RaiseResult{}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
 	}
 	if epoch <= read.Epoch {
 		return RaiseResult{Fence: read}, nil
 	}
-	if hooks.BeforeLocks != nil {
-		hooks.BeforeLocks()
-	}
+	hooks.beforeLocks()
 	failed := func(err error) (RaiseResult, error) {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+		if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w: %w", project, epoch, ErrFenceBusy, err)
 		}
 		return RaiseResult{Fence: read}, fmt.Errorf("raise the Legion fence of %s to %d: %w", project, epoch, err)
 	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		hooks.setupFailed(err)
+		hooks.afterSetupFailed(err)
 		return failed(fmt.Errorf("begin: %w", err))
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
@@ -338,12 +313,12 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	batch.QueueExec("bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
 	store.QueueLockWait(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
 	if err := store.SendBatch(ctx, tx, batch); err != nil {
-		hooks.setupFailed(err)
+		hooks.afterSetupFailed(err)
 		return failed(err)
 	}
 	earlier, err := processes.EarlierFenceBuilds(ctx, tx)
 	if err != nil {
-		hooks.setupFailed(err)
+		hooks.afterSetupFailed(err)
 		return failed(err)
 	}
 	if len(earlier) > 0 {
@@ -352,9 +327,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	if err := store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project); err != nil {
 		return failed(fmt.Errorf("take the fence's gate: %w", err))
 	}
-	if hooks.AfterGate != nil {
-		hooks.AfterGate()
-	}
+	hooks.afterGate()
 	fence, err := ReadFence(ctx, tx, project)
 	if err != nil {
 		return failed(err)

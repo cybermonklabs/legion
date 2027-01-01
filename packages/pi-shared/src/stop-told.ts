@@ -1,4 +1,4 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
@@ -19,7 +19,6 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
-  USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
@@ -59,6 +58,28 @@ export class StopUnreadError extends Error {
     super(`Dispatch did not say what became of this message: ${messageFor(cause)}`, { cause });
     this.refused = refusedForGood(cause);
   }
+}
+
+function causeKind(cause: Error): string {
+  return cause instanceof DispatchServiceError ? `${cause.status} ${cause.code}` : cause.name;
+}
+
+export function returnsLog(log: (line: string) => void): (sessionId: string, error: Error) => void {
+  const logged = new Set<string>();
+  return (sessionId, error) => {
+    const { cause } = error;
+    const [kind, why] =
+      cause instanceof Error
+        ? [causeKind(cause), `Dispatch did not answer: ${messageFor(cause)}`]
+        : [error.name, error.message];
+    const key = JSON.stringify([sessionId, kind]);
+    if (logged.has(key)) return;
+    logged.add(key);
+    log(
+      `a person's message of session ${sessionId} went back to the listener, since ${why}. ` +
+        "Later messages that go back for this cause get no line."
+    );
+  };
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
@@ -258,13 +279,16 @@ export function untoldWithdrawals(
   const open = new Set(
     view.completions.flatMap((saved) => {
       const { person } = saved.identity;
+      if (
+        saved.outcome.kind !== "withdrawn" ||
+        saved.outcome.knownToDispatch === true ||
+        !(now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS) ||
+        !isTargetedPost(person)
+      ) {
+        return [];
+      }
       const key = wordsKey(saved.identity);
-      return saved.outcome.kind === "withdrawn" &&
-        saved.outcome.knownToDispatch !== true &&
-        now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
-        isTargetedPost(person) &&
-        key !== undefined &&
-        view.completionByAttempt.get(key) === saved
+      return key !== undefined && view.completionByAttempt.get(key) === saved
         ? [{ identity: saved.identity, person }]
         : [];
     })
@@ -280,9 +304,9 @@ export function untoldWithdrawals(
     const shown = await readAttempt(host.dispatch, sessionId, person);
     if (shown === undefined) return;
     const { body, delivery, isRetried } = shown;
-    let outcome = stopOutcome(shown, sessionId, person);
-    if (outcome?.kind === "withdrawn") return;
-    if (outcome === undefined) {
+    const told = stopOutcome(shown, sessionId, person);
+    if (told?.kind === "withdrawn") return;
+    if (told === undefined) {
       if (delivery.state === "failed" || delivery.reply_id != null) return;
       const { resource, id, attempt, mode, target } = person;
       const direct = resource === "comment";
@@ -299,9 +323,8 @@ export function untoldWithdrawals(
         isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
       );
       if (isRetried) return;
-      outcome = notKnown(sessionId, person);
     }
-    await host.save(identity, outcome);
+    await host.save(identity, told ?? notKnown(sessionId, person));
   };
 
   let running: Promise<void> | undefined;

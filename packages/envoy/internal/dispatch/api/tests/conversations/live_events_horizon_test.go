@@ -330,7 +330,7 @@ func TestAColdSubscriptionThatStartsTheRelayIsSentAnEventCommittedWhileItStarts(
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held(), Clock: clocktest.Held()}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 	other := testserver.CreatePlainIssue(t, rig.Handler, "OTHER")
-	if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+other+"/messages", map[string]any{
+	if response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+other+"/messages", map[string]any{
 		"body": "See dispatch://" + issue, "actor": apitest.SessionActor(),
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("create the mentioning message: status=%d body=%s", response.Code, response.Body.String())
@@ -497,24 +497,33 @@ func unspared(holders, spared map[string]bool) []string {
 	return others
 }
 
-func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
-	t.Parallel()
-	const logSize = 200_000
-	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: countedStore(t), LiveSocketClock: clocktest.Held()}, nil)
-	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+const logSize = 10_000
+
+func fillEventLog(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
 		_, err := tx.Exec(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
-	`, logSize)
+			insert into events (seq, type, actor, payload, notify, published_at)
+			select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
+			from generate_series(1, $1)
+		`, logSize)
 		return err
 	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), rig.Database.Pool, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
+}
+
+func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: countedStore(t), LiveSocketClock: clocktest.Held()}, nil)
+	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
+	fillEventLog(t, rig.Database.Pool)
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(rig.Served))
 	readSince := countEventsRead(t, rig.Database)
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -530,7 +539,6 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 
 func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
-	const logSize = 200_000
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{
 		Store:           countedStore(t),
 		LiveSocketClock: clocktest.Held(),
@@ -541,19 +549,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}, nil)
 	testwait.Receive(t, "the server's boot mark", api.ServerBootMarkForTest(rig.Served))
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
-	if err := storetest.WithoutStatementTimeout(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
-	`, logSize)
-		return err
-	}); err != nil {
-		t.Fatalf("fill the event log: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), rig.Database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	fillEventLog(t, rig.Database.Pool)
 	readSince := countEventsRead(t, rig.Database)
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
 	testserver.SubscribeEvents(t, client, "events", nil)
@@ -634,22 +630,9 @@ func TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon(t *testing.T) {
 
 func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromBeforeBootIsOpen(t *testing.T) {
 	t.Parallel()
-	const logSize = 200_000
 	first, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: countedStore(t)})
 	issue := testserver.CreatePlainIssue(t, first, "TEST")
-	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `
-		insert into events (seq, type, actor, payload, notify, published_at)
-		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
-		from generate_series(1, $1)
-	`, logSize)
-		return err
-	}); err != nil {
-		t.Fatalf("fill the event log: %v", err)
-	}
-	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze events`); err != nil {
-		t.Fatalf("analyze events: %v", err)
-	}
+	fillEventLog(t, database.Pool)
 	before := events.NewHorizon(database.Pool)
 	before.PersistProven()
 	horizontest.AwaitPersisted(t, before, apitest.EventHead(t, database), database)

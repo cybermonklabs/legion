@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -151,6 +152,7 @@ type Runtime struct {
 
 	mu                       sync.Mutex
 	changed                  chan struct{}
+	launcherChanged          chan struct{}
 	watch                    map[claim.Token]runtime.Locator
 	observer                 *observer
 	sessions                 map[claim.Token]launchedSession
@@ -163,6 +165,7 @@ type Runtime struct {
 	stranded                 map[string]string
 	strandedGen              uint64
 	lostCreates              map[string]bool
+	reportsUnknown           map[string]unknownReports
 	intendedEnds             map[string]intendedEnd
 	endReadings              map[string]endReading
 	taken                    map[string]sandboxTaken
@@ -173,8 +176,15 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
+	keptTurn                 chan struct{}
+	keptRefusals             atomic.Int64
+	keptUnsettled            map[string]time.Time
+	keptWaits                map[string]bool
+	keptTold                 map[types.UID]bool
+	keptSettledAfter         time.Time
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -268,10 +278,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		return refuse("no runtime class for the pods that run in a microVM: the RuntimeClass they run under")
 	case opts.Sandbox.AnyMicroVM() && opts.Sandbox.MicroVM.DefaultMemory <= 0:
 		return refuse("no guest memory for the pods that run in a microVM: %d MiB is not a positive amount", opts.Sandbox.MicroVM.DefaultMemory)
+	case opts.Sandbox.MicroVM != nil && opts.Sandbox.MicroVM.KeepVolumeLimit != nil && (*opts.Sandbox.MicroVM.KeepVolumeLimit < 0 || !opts.Sandbox.MicroVM.KeepVolume):
+		return refuse("kept volume limit %d: a limit is a non-negative count of kept volumes and needs KeepVolume", *opts.Sandbox.MicroVM.KeepVolumeLimit)
 	case opts.Sandbox.Virtual != nil && opts.Sandbox.Virtual.DiskSize.Sign() <= 0:
 		return refuse("no disk size for the virtual workspaces' block devices: %s is not a positive quantity", opts.Sandbox.Virtual.DiskSize.String())
 	case opts.IssueVolume.Sign() <= 0:
 		return refuse("no issue volume size: %s is not a positive quantity", opts.IssueVolume.String())
+	case opts.SessionStore.Kind == ompsessions.StoreRDSIAM:
+		return refuse("rds-iam requires the Agent Substrate runtime with a peer-admitted session proxy")
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
 	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
@@ -400,7 +414,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
-		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
+		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		dispatchTokenUnread: map[claim.Token]string{},
@@ -408,7 +422,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
-		pool: newWarmPool(),
+		pool:     newWarmPool(),
+		keptTurn: make(chan struct{}, 1),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -458,6 +473,7 @@ func checkRequirements(what string, requirements corev1.ResourceRequirements) er
 }
 
 func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
+	r.keptSettledAfter = r.clock.Now().Add(keptCreateSettles)
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}
@@ -500,6 +516,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 		}); err != nil {
 			return fmt.Errorf("sandbox runtime: %w", err)
 		}
+	}
+	if err := r.watchCallerChanges(); err != nil {
+		return fmt.Errorf("sandbox runtime: %w", err)
 	}
 	running, stop := context.WithCancel(ctx)
 	go r.sandboxes.RunWithContext(running)
@@ -644,11 +663,19 @@ func (r *Runtime) notify(obj any, gone bool) {
 }
 
 func (r *Runtime) await(ctx context.Context, budget time.Duration, what string, done func(context.Context) (bool, error)) error {
+	return r.awaitChange(ctx, budget, what, false, done)
+}
+
+func (r *Runtime) awaitChange(ctx context.Context, budget time.Duration, what string, launcherReports bool, done func(context.Context) (bool, error)) error {
 	bounded, cancel := r.clock.WithTimeout(ctx, budget)
 	defer cancel()
 	for {
 		r.mu.Lock()
 		changed := r.changed
+		var launcherChanged <-chan struct{}
+		if launcherReports {
+			launcherChanged = r.launcherChanged
+		}
 		r.mu.Unlock()
 		began := r.clock.Now()
 		ok, err := done(bounded)
@@ -661,6 +688,7 @@ func (r *Runtime) await(ctx context.Context, budget time.Duration, what string, 
 		case <-bounded.Done():
 			ended = true
 		case <-changed:
+		case <-launcherChanged:
 		case <-recheck.Done():
 		}
 		stop()
@@ -824,6 +852,19 @@ func podContainer(role claim.Role) string {
 }
 
 func (r *Runtime) checkLocator(loc runtime.Locator) error {
+	if err := r.checkOwnLocator(loc); err != nil {
+		return err
+	}
+	if loc.Sandbox.Name != r.sandboxOf(loc.Claim) {
+		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
+	}
+	return nil
+}
+
+// checkOwnLocator takes a pod of any name in this runtime's namespace: the pod of an earlier run can
+// have another name than the claim's pod of today, as after the issue's adopted warm pod is gone. What
+// becomes of its process is told by the pod's UID, not by the name.
+func (r *Runtime) checkOwnLocator(loc runtime.Locator) error {
 	if err := loc.Validate(); err != nil {
 		return err
 	}
@@ -832,8 +873,6 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != r.sandboxOf(loc.Claim):
-		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
 	}
 	return nil
 }
@@ -841,7 +880,7 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }
 
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return err
 	}
 	s, err := r.storedSandbox(loc.Sandbox.Name)
@@ -883,7 +922,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
 	}
 	if loc.Sandbox.Generation != generation {
@@ -893,15 +932,32 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if connected {
 		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
 	}
-	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, loc.Sandbox.Name, metav1.GetOptions{})
+	pod, err := r.recordedPod(ctx, loc)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return true, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
 	}
-	if string(pod.UID) != loc.Sandbox.PodUID {
-		return false, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID)
-	}
 	status := containerStatus(pod, loc.Sandbox.Container)
 	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+// recordedPod reads the pod of the locator from the cluster itself. ErrPodGone says that the cluster no
+// longer knows that pod, and with it every process in it has ended. A person who takes a pod off by
+// force while its node is cut off breaks that, and nothing here can see it.
+func (r *Runtime) recordedPod(ctx context.Context, loc runtime.Locator) (*corev1.Pod, error) {
+	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return nil, err
+	}
+	if pod != nil && pod.UID == "" {
+		return nil, fmt.Errorf("the answer for the pod %s has no UID, so it is not the cluster's", loc.Sandbox.Name)
+	}
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		return nil, runtime.ErrPodGone
+	}
+	return pod, nil
 }
 
 func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, error) {
@@ -920,18 +976,15 @@ func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, err
 // The roles container runs the launcher as PID 1. A container restart ends its old scope
 // when the Pod leaves ShareProcessNamespace and HostPID disabled.
 func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, launchRecordedAt *time.Time) (bool, error) {
-	if err := r.checkLocator(loc); err != nil {
+	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
 	}
 	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
 		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
 	}
-	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	pod, err := r.recordedPod(ctx, loc)
 	if err != nil {
 		return false, err
-	}
-	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		return false, runtime.ErrPodGone
 	}
 	status := containerStatus(pod, loc.Sandbox.Container)
 	if terminal(pod) && status != nil && status.State.Terminated != nil {
@@ -955,7 +1008,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	command := r.stopFrame(generation)
-	command.ID = "prove-" + command.ID
+	command.ID = rand.Text()
 	command.ProveScope = true
 	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
 		return err

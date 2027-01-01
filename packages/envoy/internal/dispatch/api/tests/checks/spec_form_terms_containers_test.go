@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -382,7 +383,7 @@ func TestEachAnswerThatGivesTheListNamesEachApprovedVersionThatDispatchCannotRea
 		})
 		t.Run("the read at the unreadable version", func(t *testing.T) {
 			response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+d.PrimaryArtifactID+"/spec-form?version=1", nil, "alice")
-			if read := apitest.DecodeBody[api.SpecFormReadForTest](t, response); response.Code != http.StatusOK || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
+			if read := apitest.DecodeBody[documents.SpecFormReadForTest](t, response); response.Code != http.StatusOK || !namesUnread(read.Unread, d.PrimaryArtifactID, 1, line) {
 				t.Errorf("the read of D at version 1: status=%d body=%s; want unread to name %q", response.Code, response.Body.String(), line)
 			}
 		})
