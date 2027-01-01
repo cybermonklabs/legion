@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -25,7 +26,8 @@ func TestADeferredSearchBuildFreesItsPartiallyTakenKeysBeforeClosing(t *testing.
 			free := holdKey(t, database, held.key, false)
 			defer free()
 			gate := newOwedBoundaryGate(func(data pgx.TraceQueryStartData) bool {
-				return data.SQL == keyUnlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
+				unlock, _ := searchIndexBuildKey.lock.Unlock().SQL()
+				return data.SQL == unlock && slices.Contains(data.Args, any(int64(SearchIndexLockKey)))
 			})
 			defer gate.open()
 			building := owedStoreAtBoundary(t, database, gate)
@@ -34,7 +36,7 @@ func TestADeferredSearchBuildFreesItsPartiallyTakenKeysBeforeClosing(t *testing.
 			testwait.Receive(t, "the search build's own unlock while its session is open", gate.arrived)
 			tryer := connectForTest(t, ctx, database)
 			for _, other := range []indexBuildKey{meaningVectorsIndexBuildKey, indexRetirementKey} {
-				if other != held && !keyFree(t, tryer, other.key) {
+				if other.key != held.key && !keyFree(t, tryer, other.key) {
 					t.Errorf("the deferred build still holds %s before closing", other.name)
 				}
 			}
@@ -51,22 +53,23 @@ func TestAFailedTakeReportsTheSessionKeysItAlreadyTook(t *testing.T) {
 	ctx := testwait.Context(t)
 	database, _ := openStepTestStore(t)
 	conn := connectForTest(t, ctx, database)
+	refused := indexRetirementKey
 	otherTaskConnExec(t, conn, `create function public.pg_try_advisory_lock(k bigint) returns boolean language plpgsql as $$
 begin
-	if k = 102 then raise exception 'the test refuses the second key' using errcode = '57014'; end if;
+	if k = `+strconv.FormatInt(refused.key, 10)+` then raise exception 'the test refuses the second key' using errcode = '57014'; end if;
 	return pg_catalog.pg_try_advisory_lock(k);
 end $$;
 set search_path = public, pg_catalog`)
-	keys := []indexBuildKey{{101, "the first key"}, {102, "the refused key"}}
+	keys := []indexBuildKey{meaningVectorsIndexBuildKey, refused}
 	taken, err := takeIndexBuildKeys(ctx, conn, keys...)
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("take = %v, want SQLSTATE 57014", err)
 	}
-	if !slices.Equal(taken, keys[:1]) {
-		t.Fatalf("the failed take returned %v; want the first key, which remains held", taken)
+	if len(taken) != 1 || taken[0].key != keys[0].key {
+		t.Fatalf("the failed take returned %v; want %s, which remains held", taken, keys[0].name)
 	}
 	for _, key := range taken {
-		if err := database.unlockKey(conn, key.key, key.name); err != nil {
+		if err := database.unlockKey(conn, key.key, key.name, key.lock.Unlock()); err != nil {
 			t.Fatal(err)
 		}
 	}

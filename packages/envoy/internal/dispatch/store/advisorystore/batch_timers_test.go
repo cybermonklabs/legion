@@ -425,7 +425,7 @@ func TestATakeThatItsSenderCopiesIsTimedAndRecorded(t *testing.T) {
 	must(t, locks.Send(r.ctx, copyingSender{tx}, batch).Close())
 	must(t, tx.Rollback(r.ctx))
 	r.counts(&IssueRank, 2, 2)
-	records, _, err := ReadRecords(dir)
+	records, _, err := lockrecords.Read[Record](dir)
 	must(t, err)
 	if len(records) != 2 || len(records[0].Takes) != 1 || len(records[0].Held) != 0 ||
 		len(records[1].Takes) != 1 || records[1].Takes[0] == records[0].Takes[0] || !slices.Equal(records[1].Held, records[0].Takes) {
