@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -229,7 +230,7 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	s.Publish(ctx, changed...)
-	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
+	routing.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
 type nodeStateInput struct {
@@ -390,7 +391,7 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
+	routing.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
 }
 
 func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key string) ([]refs.Target, map[refs.Target]refs.ExcerptedNode, error) {

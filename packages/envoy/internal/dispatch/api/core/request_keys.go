@@ -30,6 +30,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -125,7 +127,7 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 			current["write_recipients"], _ = json.Marshal(recipients)
 		}
 	}
-	WriteJSON(w, status, current)
+	routing.WriteJSON(w, status, current)
 }
 
 func KeyedMethod(route ApiRoute) bool {
@@ -246,19 +248,6 @@ func RequestKeyHeader(r *http.Request) (key ParsedRequestKey, present bool, err 
 
 const ServiceLoginPrefix = "service:"
 
-func PatternWildcards(pattern string) []string {
-	var names []string
-	for segment := range strings.SplitSeq(pattern, "/") {
-		if len(segment) < 3 || segment[0] != '{' || segment[len(segment)-1] != '}' {
-			continue
-		}
-		if name := strings.TrimSuffix(segment[1:len(segment)-1], "..."); name != "$" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
 type KeyedBody struct {
 	Head  []byte   `json:"-" dispatch:"private"`
 	Spill *os.File `json:"-" dispatch:"private"`
@@ -378,11 +367,11 @@ func (held HeldRequestKey) Succeeded() bool {
 	return held.atSuccessStatus() && held.Problem == nil
 }
 
-func (held HeldRequestKey) keptForm() apirefusal.Form {
-	if held.Problem != nil || apirefusal.IsProblem(held.Headers) {
-		return apirefusal.V2Problem
+func (held HeldRequestKey) keptForm() refusalform.Form {
+	if held.Problem != nil || refusalform.IsProblem(held.Headers) {
+		return refusalform.V2Problem
 	}
-	return apirefusal.V2
+	return refusalform.V2
 }
 
 func (held HeldRequestKey) StoredSuccess() []byte {
@@ -431,7 +420,7 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 				s.WriteHandlerError(w, r, fmt.Errorf("restore a kept problem: %w", err))
 				return
 			}
-			form = apirefusal.V2Problem
+			form = refusalform.V2Problem
 		} else if !held.OwnRefusal {
 			replayed = ReplayedBody(form, *held.Status, replayed)
 		}

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -573,7 +574,7 @@ func TestAPrivateCacheDropsTheCallerOnceTheSameCredentialStopsResolving(t *testi
 			}
 			var reads []cachedPublicRead
 			for _, route := range api.ServerRoutesForTest(served) {
-				if route.Method != http.MethodGet || route.Caller.Kind != core.CallerNoneForTest {
+				if route.Method != http.MethodGet || route.Caller.Kind != routing.CallerNone {
 					continue
 				}
 				t.Run(route.Pattern+" anonymous", func(t *testing.T) {

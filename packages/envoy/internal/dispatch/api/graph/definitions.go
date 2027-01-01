@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -162,7 +163,7 @@ func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		Words: words, Inputs: inputs, State: core.DefinitionDefining, Definitions: []reviewer.Definition{},
 		Agent: agent, Calls: []core.ReviewerCall{}, CreatedAt: created,
 	}
-	core.WriteJSON(w, http.StatusCreated, read)
+	routing.WriteJSON(w, http.StatusCreated, read)
 	run.Go(func() {
 		s.RunDefinition(core.DefinitionRun{Id: id, Person: person.ID, Attempt: 1, Started: started, Words: words, Model: chosen}, &record, caller)
 	})
@@ -417,5 +418,5 @@ func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -410,7 +411,7 @@ func TestAGateThatEnvoyAnswersIsInItsRequestsObservedAuthTime(t *testing.T) {
 		{"a box's reservation of its session's move", "/v1/registry/" + apitest.BrokerTestSession, core.AuthBrokerTokenForTest, http.StatusForbidden,
 			func(*testing.T) http.Handler {
 				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{
+					routing.WriteJSON(w, http.StatusOK, map[string]string{
 						"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson, "key_thumbprint": "another-key",
 					})
 				})
@@ -513,7 +514,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 			api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]bool{"accepted": true})
+		routing.WriteJSON(w, http.StatusOK, map[string]bool{"accepted": true})
 	})
 	before, sum := testserver.AuthCounts(t, registry), testserver.AuthSum(t, registry, core.AuthBrokerTokenForTest)
 	holding.Store(true)

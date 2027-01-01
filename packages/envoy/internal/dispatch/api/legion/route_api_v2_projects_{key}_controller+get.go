@@ -6,12 +6,13 @@ import (
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/controller", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightPath,
 		Description: "Read the current Legion controller record for this project. Status_session identifies the registered controller for status writes. " +
 			"Session identifies the controller for P0 writes. Either can be null when no session holds that authority. " +
 			"Written_at is the time session last changed, or null if it has never changed. " +
@@ -20,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getProjectController,
 		Read:     core.ReadNoHistory,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: legionwire.ProjectControllerRecord{}},
-		Resource: "controller", Kind: core.KindSingletonForAPI,
+		Resource: "controller", Kind: routing.KindSingleton,
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

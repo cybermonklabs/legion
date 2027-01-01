@@ -6,12 +6,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-targets", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/reference-targets", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/reference-targets"),
 		Description: fmt.Sprintf("What many dispatch:// references point at, in one read: ref=<dispatch ref> once per "+
 			"reference, at most %d of them; more than that is 400 CAP_EXCEEDED naming the cap. One member per ref in "+
@@ -49,9 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"issue's status, author, ask_part and document_name included; If-None-Match answers 304. This answers no "+
 			"edges: GET /api/v2/references reads one node's edges.", core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax),
 		Handler:  (&Server{Server: s}).listReferenceTargetsV2,
-		Resource: "reference-targets", Kind: core.KindCollectionForAPI,
+		Resource: "reference-targets", Kind: routing.KindCollection,
 		Query:    referenceTargetsV2Query{},
-		List:     core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		List:     routing.ListBounds{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ReferenceTarget]{}},
 		Refusals: core.ListRefusals(referenceInvalidRefusal, core.ValuePastBoundRefusal, core.DocumentServiceDownRefusal),
 	}

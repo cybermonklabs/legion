@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type AgentPublishRecorder struct {
@@ -88,5 +89,5 @@ func (s *Server) listQueuedMessages(w http.ResponseWriter, r *http.Request) {
 			Urgency:        envelope.Urgency,
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
+	routing.WriteJSON(w, http.StatusOK, queuedMessages{Queued: queued})
 }

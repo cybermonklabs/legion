@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -122,7 +123,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		reader.TextOf(&answer.ComponentsReasonTree, parts.Issue.Components.Reason)
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDocument string) ([]displaymodel.AskV2, error) {
@@ -174,7 +175,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		}
 		answer.OpenQuestions = &questions
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`

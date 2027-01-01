@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -67,7 +68,7 @@ func (s *Server) listResidentRooms(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, residentRooms{Rooms: hooks.ResidentRooms()})
+	routing.WriteJSON(w, http.StatusOK, residentRooms{Rooms: hooks.ResidentRooms()})
 }
 
 func (s *Server) getLiveAskAttributes(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +81,7 @@ func (s *Server) getLiveAskAttributes(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, liveAskAttributes{Blocks: blocks})
+	routing.WriteJSON(w, http.StatusOK, liveAskAttributes{Blocks: blocks})
 }
 
 func (s *Server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +94,7 @@ func (s *Server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, counters)
+	routing.WriteJSON(w, http.StatusOK, counters)
 }
 
 type holdVerdicts struct {
@@ -110,7 +111,7 @@ func (s *Server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
+	routing.WriteJSON(w, http.StatusOK, holdVerdicts{Verdicts: verdicts})
 }
 
 func (s *Server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +124,7 @@ func (s *Server) getSchemaRechecks(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, counts)
+	routing.WriteJSON(w, http.StatusOK, counts)
 }
 
 func (s *Server) getYjsState(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +137,7 @@ func (s *Server) getYjsState(w http.ResponseWriter, r *http.Request) {
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 type holdPersistenceInput struct {
@@ -200,9 +201,9 @@ func awaitPauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.Re
 	err := await(hooks, ctx, r.PathValue("id"), P(r.PathValue("point")))
 	switch {
 	case err == nil:
-		core.WriteJSON(w, http.StatusOK, state(true))
+		routing.WriteJSON(w, http.StatusOK, state(true))
 	case errors.Is(err, context.DeadlineExceeded):
-		core.WriteJSON(w, http.StatusOK, state(false))
+		routing.WriteJSON(w, http.StatusOK, state(false))
 	default:
 		core.WriteDocumentTestHookError(w, r, err)
 	}
@@ -218,7 +219,7 @@ func releasePauseHook[P ~string](s *core.Server, w http.ResponseWriter, r *http.
 		core.WriteDocumentTestHookError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state(parked))
+	routing.WriteJSON(w, http.StatusOK, state(parked))
 }
 
 func liveWritePauseBody(parked bool) any { return liveWritePauseState{Parked: parked} }

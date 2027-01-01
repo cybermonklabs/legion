@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -13,8 +14,8 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: core.CallerRule{Kind: core.CallerIssueCloserForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"A person or the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
@@ -47,11 +48,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
 			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
-		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
+		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: routing.KindSingleton, Key: "{key}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssueCloseRecord{},
-			Refusals: []core.RouteAnswer{
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: issueCloseRefusalBody{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},

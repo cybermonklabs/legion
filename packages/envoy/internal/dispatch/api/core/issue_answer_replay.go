@@ -18,13 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const keptRefusalText = "this request was refused when it was first sent: send it under a new Idempotency-Key to read why"
 
-func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+func ProjectKeptIssueAnswer(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {
 	body, err := withoutKeptIssueEligibility(ctx, body)
 	if err != nil {
 		return nil, err
@@ -74,7 +76,7 @@ func withoutIssueEligibility(stored []byte) ([]byte, error) {
 	return contracts.WithoutMembers(stored, "eligible", "unmet_blockers")
 }
 
-func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept apirefusal.Form) ([]byte, error) {
+func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, status int, body []byte, kept refusalform.Form) ([]byte, error) {
 	route, mounted := MountedRoute(ctx)
 	if !mounted || !ViewerHidesRows(ctx) || !answersIssue(route.Shape) && !refusesOverIssues(route.Shape, status) {
 		return body, nil
@@ -117,7 +119,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 var waitedIssueNotFound = regexp.MustCompile("^(?s:" +
 	fmt.Sprintf(waitedIssueNotFoundText, "(?:"+blockedByMember+"|"+needsMember+")", ".*") + ")$")
 
-func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept apirefusal.Form) ([]byte, error) {
+func withoutWaitedIssueNotFound(ctx context.Context, q store.Queryer, body []byte, kept refusalform.Form) ([]byte, error) {
 	details, err := readKeptRefusalDetails(body, kept)
 	if err != nil || !waitedIssueNotFound.MatchString(details.reason) {
 		return body, err
@@ -141,7 +143,7 @@ func answersIssue(shape RouteShape) bool {
 }
 
 func refusesOverIssues(shape RouteShape, status int) bool {
-	listsIssues := func(answer RouteAnswer) bool {
+	listsIssues := func(answer routing.StatusBody) bool {
 		if answer.Status != status {
 			return false
 		}
@@ -156,7 +158,7 @@ func refusesOverIssues(shape RouteShape, status int) bool {
 
 type keptIssueSight struct {
 	hides, leavesOut func(key string) bool
-	kept             apirefusal.Form
+	kept             refusalform.Form
 }
 
 func (sight keptIssueSight) project(body []byte, refused bool) ([]byte, error) {
@@ -274,7 +276,7 @@ func replaceMember(object []byte, name string, rewrite func(member []byte) ([]by
 	return slices.Concat(object[:start], member, object[end:]), nil
 }
 
-func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
+func withoutReason(body []byte, kept refusalform.Form) ([]byte, error) {
 	var refusal struct {
 		Type            json.RawMessage `json:"type,omitempty"`
 		Title           json.RawMessage `json:"title,omitempty"`
@@ -290,7 +292,7 @@ func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
 		return nil, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
 	refusal.Error = keptRefusalText
-	if kept == apirefusal.V2Problem {
+	if kept == refusalform.V2Problem {
 		refusal.Steps = nil
 		if refusal.Detail != nil {
 			refusal.Detail = json.RawMessage(`"` + keptRefusalText + `"`)
@@ -327,7 +329,7 @@ func (details keptRefusalDetails) listsIssues() bool {
 	return details.code == apicode.ParentStatusConflict.Name() || details.code == apicode.ForeignChildOpen.Name()
 }
 
-func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetails, error) {
+func readKeptRefusalDetails(body []byte, kept refusalform.Form) (keptRefusalDetails, error) {
 	var wire struct {
 		Code, Error string
 		Issues      []json.RawMessage
@@ -335,7 +337,7 @@ func readKeptRefusalDetails(body []byte, kept apirefusal.Form) (keptRefusalDetai
 	if err := json.Unmarshal(body, &wire); err != nil {
 		return keptRefusalDetails{}, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
-	named, err := issueKeysIn(body, "changed", apirefusal.InvocationStepsMember(kept))
+	named, err := issueKeysIn(body, "changed", refusalform.InvocationStepsMember(kept))
 	if err != nil {
 		return keptRefusalDetails{}, fmt.Errorf("decode the members of a kept issue refusal: %w", err)
 	}

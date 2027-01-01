@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (rig TaskWorkflowRig) Class(name string, caller TourCaller) apitest.CredentialClass {
@@ -23,7 +24,7 @@ func (rig TaskWorkflowRig) Class(name string, caller TourCaller) apitest.Credent
 func (rig TaskWorkflowRig) JudgedStep(t *testing.T, as apitest.CredentialClass, route, target string, body map[string]any) (apitest.CapabilityStepForTest, apitest.CallResult) {
 	t.Helper()
 	method, pattern, _ := strings.Cut(route, " ")
-	wildcard := core.PatternWildcards(pattern)[0]
+	wildcard := routing.PatternWildcards(pattern)[0]
 	step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), method, pattern),
 		Path: strings.ReplaceAll(pattern, "{"+wildcard+"}", target), Values: core.StepPathForTest{wildcard: target}})
 	if body != nil {

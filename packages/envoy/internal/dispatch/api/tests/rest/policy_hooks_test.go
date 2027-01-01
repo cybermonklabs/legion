@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
@@ -23,7 +24,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
 		"Method": true, "Pattern": true, "Caller": true, "VariesOnAsks": true, "Versions": true,
-		"OfINFRA979": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
+		"Undecoded": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
 		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true, "RefusalForm": true,
 		"List": true, "AdminsReach": true, "AccessAccountsReach": true, "PrivacyStoresReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
@@ -69,7 +70,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	walked := 0
-	hold := func(mounted core.ApiRouteForTest, policy core.Policy, query any, body core.RequestBodyForTest, response any) {
+	hold := func(mounted core.ApiRouteForTest, policy routing.Policy, query any, body routing.RequestBody, response any) {
 		walked++
 		built := routeFromPolicy(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
 		name := mounted.Method + " " + mounted.Pattern
@@ -107,7 +108,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		}
 		for _, route := range mounted {
 			mountsAsStated(route, declaration)
-			hold(route, core.ApiRoutePolicyForTest(route), nil, core.RequestBodyForTest{}, declaration.Shape.Response)
+			hold(route, core.ApiRoutePolicyForTest(route), nil, routing.RequestBody{}, declaration.Shape.Response)
 		}
 	}
 	for _, row := range api.ServerRouteRowsForTest(served) {
@@ -120,10 +121,10 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	}
 }
 
-func routeFromPolicy(method, pattern string, p core.Policy, query any, body core.RequestBodyForAPI, out reflect.Type) core.ApiRoute {
+func routeFromPolicy(method, pattern string, p routing.Policy, query any, body routing.RequestBody, out reflect.Type) core.ApiRoute {
 	row := core.RouteRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, RefusalForm: p.RefusalForm, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,

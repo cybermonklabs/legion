@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -71,7 +72,7 @@ func (s *Server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, who model.Actor, key string) {
@@ -82,7 +83,7 @@ func (s *Server) readSpecMarkDecisions(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}})
+	routing.WriteJSON(w, http.StatusOK, issueDecisions{Entries: entries, Decisions: []displaymodel.Decision{}, OpenQuestions: []displaymodel.IssueAskRow{}})
 }
 
 func (s *Server) SpecMarkDecisions(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {

@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var sessionAnswersWindowRefusal = apicode.Refusal{Condition: apicode.SessionAnswersWindowInvalid, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/answers", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/agents/{session_id}/answers"),
 		Description: "What people wrote that Dispatch delivered to one session, newest first by at, then by id: " +
 			"each ask's current answer (replaced when it changed an earlier answer), each comment at its current body " +
@@ -35,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Without it, an accepted command whose attempt failed is left out unless its message reached the session another way. to is null where the request names none. A session_id that is not a session id is 400 " +
 			"INVALID_SESSION_ID; a session Dispatch holds nothing for answers an empty page. " + sessionAnswersReadAccess,
 		Handler:  (&Server{Server: s}).listSessionAnswersV2,
-		Resource: "answers", Kind: core.KindCollection, TimeFields: []string{"at"},
+		Resource: "answers", Kind: routing.KindCollection, TimeFields: []string{"at"},
 		Query: sessionAnswersV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: sessionAnswersV2{},

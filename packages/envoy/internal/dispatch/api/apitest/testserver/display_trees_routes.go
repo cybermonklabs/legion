@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -53,7 +54,7 @@ func variantsOf(route core.ApiRouteForTest, cut string) []apitest.ReadVariant {
 		}
 	}
 	variants = append(variants, apitest.ShapeVariants[route.Method+" "+route.Pattern]...)
-	if route.Method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest {
+	if route.Method == http.MethodGet && route.Read.AsOf == routing.AsOfAnswers {
 		variants = append(variants, apitest.ReadVariant{Name: "as_of=" + cut, Query: "as_of=" + url.QueryEscape(cut)})
 	}
 	return variants

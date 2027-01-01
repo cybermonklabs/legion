@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/reviews", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/me/reviews", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The caller's document reviews made without an approval ask, and the reviews that a parent " +
 			"architect made on documents of issues assigned to the caller, newest first by created_at. A review " +
@@ -26,12 +27,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			ownhistory.V2QueryDescription + " limit is an integer from 1 to 200 (default 50) and offset an integer of 0 " +
 			"or more, and any other value is 400 INVALID_LIMIT or INVALID_OFFSET. The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler:  (&Server{Server: s}).listMyReviewsV2,
-		Resource: "reviews", Kind: core.KindCollectionForAPI,
+		Resource: "reviews", Kind: routing.KindCollection,
 		TimeFields:  []string{"created_at"},
 		Query:       ownhistory.V2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[core.MyReviewRead]{}},
-		List:        core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
+		List:        routing.ListBounds{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals:    core.ListRefusals(ownhistory.V2FiltersRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

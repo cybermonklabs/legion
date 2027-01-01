@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -82,7 +83,7 @@ func requireProblem(t *testing.T, got *httptest.ResponseRecorder, status int, bo
 	}
 }
 
-func requireMisuseLog(t *testing.T, records []slog.Record, code string, form apirefusal.Form, callStatus int) {
+func requireMisuseLog(t *testing.T, records []slog.Record, code string, form refusalform.Form, callStatus int) {
 	t.Helper()
 	if len(records) != 1 {
 		t.Fatalf("the writer logged %d records, want the one misuse line", len(records))
@@ -139,17 +140,17 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 		{"internal", internal, answer{500, "INTERNAL"}, answer{500, "INTERNAL"}, ""},
 	}
 	for _, row := range rows {
-		for _, form := range []apirefusal.Form{apirefusal.V1, apirefusal.V2, apirefusal.V2Problem} {
+		for _, form := range []refusalform.Form{refusalform.V1, refusalform.V2, refusalform.V2Problem} {
 			t.Run(fmt.Sprintf("%s under %s", row.kind, form), func(t *testing.T) {
 				records := recordLogs(t)
 				want := row.v1
-				if form.Names() == apirefusal.V2 {
+				if form.Names() == refusalform.V2 {
 					want = row.v2
 				}
 				got := serve(func(w http.ResponseWriter, r *http.Request) {
 					apirefusal.Write(w, r, form, row.code, "m")
 				})
-				if form == apirefusal.V2Problem {
+				if form == refusalform.V2Problem {
 					requireProblem(t, got, want.status, problemBody(t, want.name, http.StatusText(want.status), want.status, "m"))
 				} else {
 					requireAnswer(t, got, want.status, plainBody(want.name, "m"))
@@ -168,16 +169,16 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 	t.Run("a version the package does not know answers a code of an API version as INTERNAL", func(t *testing.T) {
 		records := recordLogs(t)
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.Write(w, r, apirefusal.Form(0), apicode.AcceptFailed, "m")
+			apirefusal.Write(w, r, refusalform.Form(0), apicode.AcceptFailed, "m")
 		})
 		requireAnswer(t, got, 500, plainBody("INTERNAL", "m"))
-		requireMisuseLog(t, records.Records(), apicode.AcceptFailed.String(), apirefusal.Form(0), 0)
+		requireMisuseLog(t, records.Records(), apicode.AcceptFailed.String(), refusalform.Form(0), 0)
 	})
 
 	t.Run("a server code answers under a version the package does not know", func(t *testing.T) {
 		records := recordLogs(t)
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.Write(w, r, apirefusal.Form(7), apicode.SigninFailed, "m")
+			apirefusal.Write(w, r, refusalform.Form(7), apicode.SigninFailed, "m")
 		})
 		requireAnswer(t, got, 502, plainBody("SIGNIN_FAILED", "m"))
 		if logged := records.Records(); len(logged) != 0 {
@@ -188,18 +189,18 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 	t.Run("a refusal with no request is answered as any other", func(t *testing.T) {
 		recordLogs(t)
 		recorder := httptest.NewRecorder()
-		apirefusal.Write(recorder, nil, apirefusal.V2, apicode.ParentCycle, "m")
+		apirefusal.Write(recorder, nil, refusalform.V2, apicode.ParentCycle, "m")
 		requireAnswer(t, recorder, 409, plainBody("ISSUE_CYCLE", "m"))
 	})
 
-	t.Run("the body escapes and ends as api.WriteJSON's encoder writes it", func(t *testing.T) {
+	t.Run("the body escapes and ends as routing.WriteJSON's encoder writes it", func(t *testing.T) {
 		message := "a <b> & \"c\" é\u2028\n"
 		var want strings.Builder
-		if err := json.NewEncoder(&want).Encode(apirefusal.ErrorBody{Code: "ACCEPT_FAILED", Error: message}); err != nil {
+		if err := json.NewEncoder(&want).Encode(refusalform.ErrorBody{Code: "ACCEPT_FAILED", Error: message}); err != nil {
 			t.Fatal(err)
 		}
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.Write(w, r, apirefusal.V2, apicode.AcceptFailed, message)
+			apirefusal.Write(w, r, refusalform.V2, apicode.AcceptFailed, message)
 		})
 		const literal = `{"code":"ACCEPT_FAILED","error":"a \u003cb\u003e \u0026 \"c\" é\u2028\n"}` + "\n"
 		requireAnswer(t, got, 409, literal)
@@ -212,7 +213,7 @@ func TestWriteRendersEachVersionsPair(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (recordLogs, logtest.SetDefault).
 func TestWriteAtTakesTheCallsStatus(t *testing.T) {
 	name := apicode.AnswerNotKept.Name()
-	for _, version := range []apirefusal.Form{apirefusal.V1, apirefusal.V2} {
+	for _, version := range []refusalform.Form{refusalform.V1, refusalform.V2} {
 		for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusConflict} {
 			t.Run(fmt.Sprintf("v%d at %d", version, status), func(t *testing.T) {
 				records := recordLogs(t)
@@ -241,10 +242,10 @@ func TestWriteAtTakesTheCallsStatus(t *testing.T) {
 		t.Run(row.kind+" answers INTERNAL", func(t *testing.T) {
 			records := recordLogs(t)
 			got := serve(func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.WriteAt(w, r, apirefusal.V2, row.code, row.callStatus, "m")
+				apirefusal.WriteAt(w, r, refusalform.V2, row.code, row.callStatus, "m")
 			})
 			requireAnswer(t, got, http.StatusInternalServerError, plainBody("INTERNAL", "m"))
-			requireMisuseLog(t, records.Records(), row.logged, apirefusal.V2, row.callStatus)
+			requireMisuseLog(t, records.Records(), row.logged, refusalform.V2, row.callStatus)
 		})
 	}
 }
@@ -259,15 +260,15 @@ func TestWriteBodyKeepsTheBuiltBody(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name    string
-		version apirefusal.Form
+		version refusalform.Form
 		code    apicode.Code
 		status  int
 		wire    string
 	}{
-		{"v1 name", apirefusal.V1, apicode.ParentCycle, 409, "PARENT_INPUT"},
-		{"v2 name", apirefusal.V2, apicode.ParentCycle, 409, "ISSUE_CYCLE"},
-		{"a server code", apirefusal.V2, apicode.GitHubUpstream, 502, "GITHUB_UPSTREAM"},
-		{"a relayed code", apirefusal.V1, apicode.Relayed("DECIDE_ON_BROKER_PAGE", http.StatusForbidden), 403, "DECIDE_ON_BROKER_PAGE"},
+		{"v1 name", refusalform.V1, apicode.ParentCycle, 409, "PARENT_INPUT"},
+		{"v2 name", refusalform.V2, apicode.ParentCycle, 409, "ISSUE_CYCLE"},
+		{"a server code", refusalform.V2, apicode.GitHubUpstream, 502, "GITHUB_UPSTREAM"},
+		{"a relayed code", refusalform.V1, apicode.Relayed("DECIDE_ON_BROKER_PAGE", http.StatusForbidden), 403, "DECIDE_ON_BROKER_PAGE"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -288,7 +289,7 @@ func TestWriteBodyKeepsTheBuiltBody(t *testing.T) {
 	t.Run("a map with a code keeps its members, sorted by the encoder", func(t *testing.T) {
 		t.Parallel()
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.WriteBody(w, r, apirefusal.V2, apicode.AcceptFailed, 0, func(name string) any {
+			apirefusal.WriteBody(w, r, refusalform.V2, apicode.AcceptFailed, 0, func(name string) any {
 				return map[string]any{"error": "m <&>", "code": name, "hint": []int{1}}
 			})
 		})
@@ -298,7 +299,7 @@ func TestWriteBodyKeepsTheBuiltBody(t *testing.T) {
 	t.Run("a code member beside members that spell it another way is the code", func(t *testing.T) {
 		t.Parallel()
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.WriteBody(w, r, apirefusal.V2, apicode.AcceptFailed, 0, func(name string) any {
+			apirefusal.WriteBody(w, r, refusalform.V2, apicode.AcceptFailed, 0, func(name string) any {
 				return map[string]any{"error": "m", "code": name, "Code": "OTHER", "CODE": "OTHER"}
 			})
 		})
@@ -308,7 +309,7 @@ func TestWriteBodyKeepsTheBuiltBody(t *testing.T) {
 	t.Run("a refusal with no request keeps its body", func(t *testing.T) {
 		t.Parallel()
 		recorder := httptest.NewRecorder()
-		apirefusal.WriteBody(recorder, nil, apirefusal.V2, apicode.AcceptFailed, 0, func(name string) any {
+		apirefusal.WriteBody(recorder, nil, refusalform.V2, apicode.AcceptFailed, 0, func(name string) any {
 			return edit{Code: name, Error: "m"}
 		})
 		requireAnswer(t, recorder, 409, `{"code":"ACCEPT_FAILED","error":"m","changed":null}`+"\n")
@@ -323,7 +324,7 @@ func TestWriteBodyTakesTheCallsStatus(t *testing.T) {
 		t.Run(fmt.Sprintf("a call-status code at %d", status), func(t *testing.T) {
 			records := recordLogs(t)
 			got := serve(func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.WriteBody(w, r, apirefusal.V2, apicode.AnswerNotKept, status, body)
+				apirefusal.WriteBody(w, r, refusalform.V2, apicode.AnswerNotKept, status, body)
 			})
 			requireAnswer(t, got, status, fmt.Sprintf(`{"code":%q,"error":"m","changed":["x"]}`, name)+"\n")
 			if logged := records.Records(); len(logged) != 0 {
@@ -342,10 +343,10 @@ func TestWriteBodyTakesTheCallsStatus(t *testing.T) {
 		t.Run(row.kind+" renders INTERNAL 500", func(t *testing.T) {
 			records := recordLogs(t)
 			got := serve(func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.WriteBody(w, r, apirefusal.V2, row.code, row.callStatus, body)
+				apirefusal.WriteBody(w, r, refusalform.V2, row.code, row.callStatus, body)
 			})
 			requireAnswer(t, got, http.StatusInternalServerError, `{"code":"INTERNAL","error":"m","changed":["x"]}`+"\n")
-			requireMisuseLog(t, records.Records(), row.code.String(), apirefusal.V2, row.callStatus)
+			requireMisuseLog(t, records.Records(), row.code.String(), refusalform.V2, row.callStatus)
 		})
 	}
 }
@@ -380,19 +381,19 @@ func (w transparentRefusalWriter) Unwrap() http.ResponseWriter { return w.Respon
 func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 	for _, row := range []struct {
 		kind       string
-		version    apirefusal.Form
+		version    refusalform.Form
 		code       apicode.Code
 		callStatus int
 		wantCode   apicode.Code
 		wantStatus int
 		wantName   string
 	}{
-		{"an ordinary code", apirefusal.V1, apicode.ParentCycle, 0, apicode.ParentCycle, 409, "PARENT_INPUT"},
-		{"a call-status code", apirefusal.V2, apicode.AnswerNotKept, http.StatusAccepted, apicode.AnswerNotKept, 202, apicode.AnswerNotKept.Name()},
-		{"a server code", apirefusal.V2, apicode.SigninFailed, 0, apicode.SigninFailed, 502, "SIGNIN_FAILED"},
-		{"a relayed code", apirefusal.V1, apicode.Relayed("PROOF_INVALID", http.StatusForbidden), 0, apicode.Relayed("PROOF_INVALID", http.StatusForbidden), 403, "PROOF_INVALID"},
-		{"a code the version does not answer", apirefusal.V1, apicode.NoRoute, 0, apicode.InternalError, 500, "INTERNAL"},
-		{"a call status the code does not take", apirefusal.V2, apicode.AcceptFailed, http.StatusConflict, apicode.InternalError, 500, "INTERNAL"},
+		{"an ordinary code", refusalform.V1, apicode.ParentCycle, 0, apicode.ParentCycle, 409, "PARENT_INPUT"},
+		{"a call-status code", refusalform.V2, apicode.AnswerNotKept, http.StatusAccepted, apicode.AnswerNotKept, 202, apicode.AnswerNotKept.Name()},
+		{"a server code", refusalform.V2, apicode.SigninFailed, 0, apicode.SigninFailed, 502, "SIGNIN_FAILED"},
+		{"a relayed code", refusalform.V1, apicode.Relayed("PROOF_INVALID", http.StatusForbidden), 0, apicode.Relayed("PROOF_INVALID", http.StatusForbidden), 403, "PROOF_INVALID"},
+		{"a code the version does not answer", refusalform.V1, apicode.NoRoute, 0, apicode.InternalError, 500, "INTERNAL"},
+		{"a call status the code does not take", refusalform.V2, apicode.AcceptFailed, http.StatusConflict, apicode.InternalError, 500, "INTERNAL"},
 	} {
 		t.Run(row.kind, func(t *testing.T) {
 			recordLogs(t)
@@ -427,7 +428,7 @@ func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 
 	t.Run("a refusal not written for a recorder is answered as any other", func(t *testing.T) {
 		got := serve(func(w http.ResponseWriter, r *http.Request) {
-			apirefusal.Write(w, r, apirefusal.V1, apicode.ParentCycle, "m")
+			apirefusal.Write(w, r, refusalform.V1, apicode.ParentCycle, "m")
 		})
 		requireAnswer(t, got, 409, plainBody("PARENT_INPUT", "m"))
 	})
@@ -437,8 +438,8 @@ func TestARecordedRefusalKeepsItsCodeAndCallStatus(t *testing.T) {
 func TestRenderHasNoTrailingNewline(t *testing.T) {
 	t.Run("an answered code", func(t *testing.T) {
 		records := recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V2, apicode.ParentCycle, "a <b>")
-		want, err := json.Marshal(apirefusal.ErrorBody{Code: "ISSUE_CYCLE", Error: "a <b>"})
+		status, body := apirefusal.Render(refusalform.V2, apicode.ParentCycle, "a <b>")
+		want, err := json.Marshal(refusalform.ErrorBody{Code: "ISSUE_CYCLE", Error: "a <b>"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -454,25 +455,25 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 	})
 	t.Run("the v1 name of the code", func(t *testing.T) {
 		recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V1, apicode.ParentCycle, "m")
+		status, body := apirefusal.Render(refusalform.V1, apicode.ParentCycle, "m")
 		if status != http.StatusConflict || string(body) != `{"code":"PARENT_INPUT","error":"m"}` {
 			t.Errorf("Render = %d %q, want 409 PARENT_INPUT", status, body)
 		}
 	})
 	t.Run("a server code", func(t *testing.T) {
 		recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V2, apicode.SigninFailed, "m")
+		status, body := apirefusal.Render(refusalform.V2, apicode.SigninFailed, "m")
 		if status != http.StatusBadGateway || string(body) != `{"code":"SIGNIN_FAILED","error":"m"}` {
 			t.Errorf("Render = %d %q, want 502 SIGNIN_FAILED", status, body)
 		}
 	})
 	t.Run("a code the version does not answer", func(t *testing.T) {
 		records := recordLogs(t)
-		status, body := apirefusal.Render(apirefusal.V1, apicode.NoRoute, "m")
+		status, body := apirefusal.Render(refusalform.V1, apicode.NoRoute, "m")
 		if status != http.StatusInternalServerError || string(body) != `{"code":"INTERNAL","error":"m"}` {
 			t.Errorf("Render = %d %q, want 500 INTERNAL", status, body)
 		}
-		requireMisuseLog(t, records.Records(), apicode.NoRoute.String(), apirefusal.V1, 0)
+		requireMisuseLog(t, records.Records(), apicode.NoRoute.String(), refusalform.V1, 0)
 	})
 	t.Run("a relayed code at the edges of the statuses", func(t *testing.T) {
 		records := recordLogs(t)
@@ -485,7 +486,7 @@ func TestRenderHasNoTrailingNewline(t *testing.T) {
 			{99, `{"code":"INTERNAL","error":"m"}`},
 			{600, `{"code":"INTERNAL","error":"m"}`},
 		} {
-			status, body := apirefusal.Render(apirefusal.V2, apicode.Relayed("EDGE", test.status), "m")
+			status, body := apirefusal.Render(refusalform.V2, apicode.Relayed("EDGE", test.status), "m")
 			wantStatus := test.status
 			if test.want == `{"code":"INTERNAL","error":"m"}` {
 				wantStatus = http.StatusInternalServerError
@@ -521,10 +522,10 @@ func TestEachV2CodeRendersAProblem(t *testing.T) {
 			written++
 			got := serve(func(w http.ResponseWriter, r *http.Request) {
 				if code.StatusFromCall() {
-					apirefusal.WriteAt(w, r, apirefusal.V2Problem, code, status, message)
+					apirefusal.WriteAt(w, r, refusalform.V2Problem, code, status, message)
 					return
 				}
-				apirefusal.Write(w, r, apirefusal.V2Problem, code, message)
+				apirefusal.Write(w, r, refusalform.V2Problem, code, message)
 			})
 			if contentType := got.Header().Get("Content-Type"); got.Code != status || contentType != "application/problem+json" {
 				t.Errorf("%s answered %d under %q, want %d under application/problem+json", code, got.Code, contentType, status)
@@ -591,7 +592,7 @@ func TestAProblemKeepsEachMemberOfItsBody(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			got := serve(func(w http.ResponseWriter, r *http.Request) {
-				apirefusal.WriteBody(w, r, apirefusal.V2Problem, apicode.ParentCycle, 0, row.build)
+				apirefusal.WriteBody(w, r, refusalform.V2Problem, apicode.ParentCycle, 0, row.build)
 			})
 			requireProblem(t, got, http.StatusConflict, row.want)
 		})
@@ -778,20 +779,20 @@ func TestVersionPairIsTheVersionsEntryOfACode(t *testing.T) {
 	var zero apicode.Code
 	for _, row := range []struct {
 		kind    string
-		form    apirefusal.Form
+		form    refusalform.Form
 		code    apicode.Code
 		name    string
 		status  int
 		answers bool
 	}{
-		{"a renamed code under v1", apirefusal.V1, apicode.ParentCycle, "PARENT_INPUT", 409, true},
-		{"a renamed code under v2", apirefusal.V2, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
-		{"a renamed code as a problem", apirefusal.V2Problem, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
-		{"a code of v2 alone under v1", apirefusal.V1, apicode.NoRoute, "", 0, false},
-		{"a code of v1 alone under v2", apirefusal.V2, apicode.APIV1Ended, "", 0, false},
-		{"a code whose status is the call's", apirefusal.V2, apicode.AnswerNotKept, apicode.AnswerNotKept.Name(), 0, true},
-		{"a server code", apirefusal.V2, apicode.SigninFailed, "", 0, false},
-		{"the zero code", apirefusal.V1, zero, "", 0, false},
+		{"a renamed code under v1", refusalform.V1, apicode.ParentCycle, "PARENT_INPUT", 409, true},
+		{"a renamed code under v2", refusalform.V2, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
+		{"a renamed code as a problem", refusalform.V2Problem, apicode.ParentCycle, "ISSUE_CYCLE", 409, true},
+		{"a code of v2 alone under v1", refusalform.V1, apicode.NoRoute, "", 0, false},
+		{"a code of v1 alone under v2", refusalform.V2, apicode.APIV1Ended, "", 0, false},
+		{"a code whose status is the call's", refusalform.V2, apicode.AnswerNotKept, apicode.AnswerNotKept.Name(), 0, true},
+		{"a server code", refusalform.V2, apicode.SigninFailed, "", 0, false},
+		{"the zero code", refusalform.V1, zero, "", 0, false},
 	} {
 		name, status, answers := apirefusal.VersionPair(row.form, row.code)
 		if name != row.name || status != row.status || answers != row.answers {

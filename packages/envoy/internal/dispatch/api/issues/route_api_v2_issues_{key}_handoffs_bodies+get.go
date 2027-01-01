@@ -7,12 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/handoffs/bodies", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: fmt.Sprintf("The bodies of the issue's handoffs ?ids= names, comma-separated, 1 to %[1]d whole uuids, in "+
 			"one answer: {bodies: [{id, body}], left: [id]}. bodies holds one entry for each id answered, in the order "+
@@ -29,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"closed issue's read too. The route writes nothing, and reads the issue and the bodies in one read-only transaction.",
 			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes),
 		Handler:  (&Server{Server: s}).getHandoffBodiesV2,
-		Resource: "bodies", Kind: core.KindReportForAPI,
+		Resource: "bodies", Kind: routing.KindReport,
 		Query: handoffBodiesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: handoffBodies{}},
 		Refusals: []apicode.Refusal{
@@ -37,6 +38,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.HandoffBodiesIDsInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.HandoffBodiesIDMalformed, Code: apicode.HandoffIDInput},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

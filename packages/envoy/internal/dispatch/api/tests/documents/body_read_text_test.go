@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -46,7 +46,7 @@ func holdUnreadableBody(t *testing.T, logged *apitest.LogBuffer, handler http.Ha
 		t.Fatalf("the refusal %s is no JSON: %v", response.Body.String(), err)
 	}
 	if response.Code != http.StatusBadRequest || problem.Code != apicode.RequestBodyUnreadable.Name() ||
-		response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("answered %d %s under %q, want 400 REQUEST_BODY_UNREADABLE as a problem",
 			response.Code, response.Body.String(), response.Header().Get("Content-Type"))
 	}

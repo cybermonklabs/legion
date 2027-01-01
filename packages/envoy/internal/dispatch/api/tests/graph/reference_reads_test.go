@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -320,7 +321,7 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, routing.ListBounds{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -467,7 +468,7 @@ func TestAMemberWhoseSingleReadPanicsEndsOnlyItsRequest(t *testing.T) {
 		})
 		(*api.ServerReferenceReadsForTest(s)) = mux
 		row := testserver.MadeUpRow()
-		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+		row.Query, row.List = graph.ReferenceReadsQueryForTest{}, routing.ListBounds{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 		route := testserver.MadeUpV2Route(row)
 		handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 			decoded, err := api.DecodeV2RequestForTest(r, route)
@@ -564,7 +565,7 @@ func TestAMemberWhoseSingleReadFailsWritesItsOwnAccessLine(t *testing.T) {
 	})
 	(*api.ServerReferenceReadsForTest(s)) = mux
 	row := testserver.MadeUpRow()
-	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, core.ListBoundsForTest{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
+	row.Query, row.List = graph.ReferenceReadsQueryForTest{}, routing.ListBounds{Default: core.ReferenceTargetsMaxForTest, Max: core.ReferenceTargetsMaxForTest}
 	route := testserver.MadeUpV2Route(row)
 	handler := accesslog.HandlerFunc("/api/v2/reference-reads", func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-of-the-reads")

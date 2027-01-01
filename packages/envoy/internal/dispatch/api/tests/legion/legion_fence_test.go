@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
@@ -2193,8 +2194,8 @@ func TestAStaleEpochAtCommitIsAnsweredOnce(t *testing.T) {
 	release()
 	refused := testwait.Receive(t, "the keyed write", written)
 	requireFenceRefusal(t, "the keyed write once the fence stands at 3", refused, http.StatusConflict, contracts.StaleEpochCode, "")
-	if got := refused.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("the refused keyed write answered Content-Type %q, want %q", got, apirefusal.ProblemContentType)
+	if got := refused.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("the refused keyed write answered Content-Type %q, want %q", got, refusalform.ProblemContentType)
 	}
 	if got := rig.tester(t, fenceTestProject); got != "" {
 		t.Errorf("the refused keyed write stored the tester %q, want none", got)
@@ -3019,11 +3020,11 @@ func TestAFenceRefusalFreesItsKey(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, contentType, message string
-		form                       apirefusal.Form
+		form                       refusalform.Form
 	}{
-		{"plain, past the kept size", "application/json", strings.Repeat("x", core.KeyedAnswerKeptForTest), apirefusal.V2},
-		{"a problem within the kept size", apirefusal.ProblemContentType, "the write names epoch 1 and the fence stands at 2", apirefusal.V2Problem},
-		{"a problem past the kept size", apirefusal.ProblemContentType, strings.Repeat("x", core.KeyedAnswerKeptForTest), apirefusal.V2Problem},
+		{"plain, past the kept size", "application/json", strings.Repeat("x", core.KeyedAnswerKeptForTest), refusalform.V2},
+		{"a problem within the kept size", refusalform.ProblemContentType, "the write names epoch 1 and the fence stands at 2", refusalform.V2Problem},
+		{"a problem past the kept size", refusalform.ProblemContentType, strings.Repeat("x", core.KeyedAnswerKeptForTest), refusalform.V2Problem},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

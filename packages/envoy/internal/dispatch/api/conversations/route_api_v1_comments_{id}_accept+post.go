@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/comments/{id}/accept",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Accept a suggestion, applying its replacement. The accept records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing. A suggestion in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" A suggestion over part of a link written as its own text - a bare URL, an autolink, a www. link or an email " +
 		"address - is 400 INVALID_OP on replace_with, naming the whole link text, and leaves the suggestion open, since the " +
@@ -35,11 +36,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).rereadComment(arg0, arg1, arg2, arg3, arg4)
 	},
 	Successor:  core.SuccessorIs(http.MethodPut, "/comments/{id}/state"),
-	WriteClass: core.ScopeProjectForAPI,
-	ID:         &core.IdRoute{Kind: "comment", NotFound: apicode.NotFound},
+	WriteClass: routing.ScopeProject,
+	ID:         &routing.IDRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.AcceptedComment{}, Request: core.ActorInput{}, OptionalRequest: true,
-		Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 	},
 })

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -414,9 +415,9 @@ func (s *server) namedRow(ctx context.Context, q core.Queryer, viewer model.View
 	if owner == "" {
 		return documentOfNoIssue(ctx, q, viewer, target.Document)
 	}
-	of := core.ProjectPathProjectForAPI
+	of := routing.ProjectPathProject
 	if target.Owner.IssueKey != nil {
-		of = core.ProjectPathIssueForAPI
+		of = routing.ProjectPathIssue
 	}
 	if _, sees, err := core.ReadCallerRow(ctx, q, of, core.StepPath{"key": owner}, viewer); err != nil || !sees {
 		return "", err
@@ -431,7 +432,7 @@ func issueNamed(ctx context.Context, q core.Queryer, viewer model.Viewer, ref st
 	}
 	var read []string
 	for _, key := range keys {
-		_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathIssueForAPI, core.StepPath{"key": key}, viewer)
+		_, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathIssue, core.StepPath{"key": key}, viewer)
 		if err != nil {
 			return "", err
 		}
@@ -452,7 +453,7 @@ var errCallNotMade = errors.New("the comment that the call answers is held by a 
 // comment or neither holds it, which leaves both calls at call: a check with every call ruled out
 // would have no step to deny or to wait for, and so answer allowed.
 func holderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, comment, holder string) (string, error) {
-	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathCommentForAPI, core.StepPath{"id": comment}, viewer)
+	_, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathComment, core.StepPath{"id": comment}, viewer)
 	if err != nil || !sees {
 		return "", err
 	}
@@ -475,7 +476,7 @@ func holderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, c
 
 // documentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
 func documentOfNoIssue(ctx context.Context, q core.Queryer, viewer model.Viewer, id string) (string, error) {
-	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
+	_, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathArtifact, core.StepPath{"id": id}, viewer)
 	if err != nil || !sees {
 		return id, err
 	}

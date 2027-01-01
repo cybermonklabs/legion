@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -368,7 +369,7 @@ func compareHiddenTargets(t *testing.T, part string, tellsNoReader ...string) {
 			tour.hide(t, first, request.Path["key"])
 			twin, sent := absentTwin{}, sentWords(t, request)
 			if twin.of(sent) == sent || len(tour.keys) == 0 {
-				if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
+				if route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings {
 					t.Errorf("its path names a row of a project, and the step's request names none: %s", sent)
 				}
 				return

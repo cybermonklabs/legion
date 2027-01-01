@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2344,7 +2345,7 @@ func TestAVerifiedCloseWaitsForTheProductionCheckOfEachMerge(t *testing.T) {
 			"/git/ref/heads/main":          map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": merge}},
 		} {
 			f.Github.Answer(http.MethodGet, repository+path, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, body)
+				routing.WriteJSON(w, http.StatusOK, body)
 			})
 		}
 		apitest.PublishGatedSteps(t, f.Handler, rig.Project, []string{model.GatedStepCriteria})

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -87,7 +88,7 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}
 	}
-	core.WriteJSON(w, http.StatusOK, issueChecksV2{
+	routing.WriteJSON(w, http.StatusOK, issueChecksV2{
 		Page: core.PageOf(checks, query.PageQuery), Issue: read.Issue, VerificationArtifactID: read.VerificationArtifactID,
 	})
 }
@@ -135,5 +136,5 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result.Retracted = &retraction
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }

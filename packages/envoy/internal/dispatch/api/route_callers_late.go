@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) gateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -22,7 +23,7 @@ func (s *server) gateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 		return s.refusingGate(route, lateRefuses, next)
 	case facts.LateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.LateGate(s.Server, route, next) }
-	case facts.OwnSession && (!route.Decoded() || route.Body.Kind == core.BodyUploadForAPI):
+	case facts.OwnSession && (!route.Decoded() || route.Body.Kind == routing.BodyUpload):
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return s.gateUploadActor(route, next) }
 	default:
 		return next
@@ -42,7 +43,7 @@ func (s *server) gateCallerRuleLate(route core.ApiRoute, next http.HandlerFunc) 
 }
 
 func (s *server) gateUploadActor(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := core.PatternWildcards(route.Pattern)
+	wildcards := routing.PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.AdmittedCaller(w, r)
 		if !ok {

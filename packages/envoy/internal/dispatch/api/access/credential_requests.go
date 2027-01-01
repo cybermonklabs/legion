@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
@@ -25,7 +27,7 @@ func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, bod
 			code, refusal := BrokerRefusalOnV1(brokerErr)
 			s.Log().WarnContext(r.Context(), "dispatch: converted the secrets broker's refusal",
 				core.RefusalConversionFields(r, err, code.RelayedName(), brokerErr.Status)...)
-			apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, func(string) any { return refusal })
+			apirefusal.WriteBody(w, r, refusalform.V1, code, 0, func(string) any { return refusal })
 			return
 		}
 		s.WriteBrokerUnanswered(w, r, err)
@@ -141,7 +143,7 @@ func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Deps.AgentSecrets == nil {
-		core.WriteJSON(w, http.StatusOK, nil)
+		routing.WriteJSON(w, http.StatusOK, nil)
 		return
 	}
 	body, err := s.Deps.AgentSecrets.Pending(r.Context(), login)

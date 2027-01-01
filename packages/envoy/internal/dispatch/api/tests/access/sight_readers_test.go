@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -206,7 +207,7 @@ func (w *sightWalk) send(caller sightCaller, write sightWrite) *httptest.Respons
 			request.Header.Set("Content-Type", "application/json")
 		}
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
-		request.Header.Set("Prefer", core.RecipientPreference)
+		request.Header.Set("Prefer", routing.RecipientPreference)
 	}
 	for name, value := range write.headers {
 		request.Header.Set(name, value)

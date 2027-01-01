@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -158,7 +159,7 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 	"the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry."
 
 var (
-	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
+	v2ClaimRefusals = []routing.StatusBody{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
 )
 
 type issueListV2Query struct {
@@ -600,7 +601,7 @@ func (s *Server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 			Legion: agent.Legion,
 		})
 	}
-	core.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
+	routing.WriteJSON(w, http.StatusOK, issueCollaboratorsV2{
 		Page:           core.PageOf(rows, core.V2Query[issueCollaboratorsV2Query](r).PageQuery),
 		IssueKey:       key,
 		LegionRegistry: collaborators.LegionRegistry,
@@ -619,7 +620,7 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, coverage)
+	routing.WriteJSON(w, http.StatusOK, coverage)
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
@@ -659,7 +660,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		present.TextSHA256 = kept.TextSHA256
 		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
 		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
+			routing.WriteJSON(w, http.StatusOK, *kept)
 			return
 		}
 	}
@@ -668,7 +669,7 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	routing.WriteJSON(w, http.StatusOK, keep)
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
@@ -718,7 +719,7 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	if core.AnswerNotModified(w, r, etag) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
@@ -736,7 +737,7 @@ func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	})
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
@@ -782,7 +783,7 @@ func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -833,7 +834,7 @@ func (s *Server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(core.StepRecordsOf(tasks), query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(core.StepRecordsOf(tasks), query.PageQuery))
 }
 
 func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
@@ -841,7 +842,7 @@ func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
 }
 
 func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {

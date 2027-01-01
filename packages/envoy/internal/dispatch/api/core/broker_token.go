@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -81,7 +82,7 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == cipheroauth.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+func judgeAdmits(admission *routing.JudgeAdmission, method string, path PathValues) bool {
 	if admission == nil || method != http.MethodGet {
 		return false
 	}
@@ -95,7 +96,7 @@ func judgeRefusal() *apicode.Refused {
 // HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
 // Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
 // is judged as the handler reads it.
-func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !JudgeCalls(r.Context()) {
 			next(w, r)

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -44,10 +45,10 @@ func fenceOuterRefusal(route core.ApiRouteForTest) string {
 	switch {
 	case browser:
 		return apicode.BrowserSignInRequired.Name()
-	case api.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&
+	case api.CallerRuleAlternativeForTest(route.Caller) != routing.ControllerRule &&
 		slices.ContainsFunc(api.CallerRuleScopesForTest(route.Caller), func(scope string) bool { return scope != model.ScopeLegionStatus }):
 		return apicode.OAuthScopeRequired.Name()
-	case route.Scope == core.ScopeDeploymentForTest:
+	case route.Scope == routing.ScopeDeployment:
 		return apicode.ProjectScopeDeployment.Name()
 	}
 	return ""
@@ -72,15 +73,15 @@ func fenceWalkPath(route core.ApiRouteForTest, fixture apitest.ProjectFixture) s
 			}
 		case "id":
 			switch route.ProjectOf {
-			case core.ProjectPathArtifactForTest:
+			case routing.ProjectPathArtifact:
 				value = fixture.Document
-			case core.ProjectPathAskForTest:
+			case routing.ProjectPathAsk:
 				value = fixture.Ask
-			case core.ProjectPathCommentForTest:
+			case routing.ProjectPathComment:
 				value = fixture.Comment
-			case core.ProjectPathMessageForTest:
+			case routing.ProjectPathMessage:
 				value = fixture.Message
-			case core.ProjectPathResultForTest:
+			case routing.ProjectPathResult:
 				value = fixture.Result
 			default:
 				value = "5f0e6a1c-7b2d-4c3e-9a8f-1d2c3b4a5e6f"

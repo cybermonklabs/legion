@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type StepReason string
@@ -104,7 +105,7 @@ const (
 )
 
 func ReadBodyProject(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (StepTargetRead, error) {
-	if step.Route.Scope != ScopeProjectInBodyForAPI || step.Decoded == nil {
+	if step.Route.Scope != routing.ScopeProjectInBody || step.Decoded == nil {
 		return TargetsRead, nil
 	}
 	var body struct {
@@ -117,7 +118,7 @@ func ReadBodyProject(ctx context.Context, q Queryer, caller RuleCaller, step Rul
 	if project == "" {
 		return TargetsRead, nil
 	}
-	found, sees, err := ReadCallerRow(ctx, q, ProjectPathProjectForAPI, StepPath{"key": project}, caller.Viewer)
+	found, sees, err := ReadCallerRow(ctx, q, routing.ProjectPathProject, StepPath{"key": project}, caller.Viewer)
 	if err != nil || !found || !sees {
 		return TargetUnread, err
 	}

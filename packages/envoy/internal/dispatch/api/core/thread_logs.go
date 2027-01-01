@@ -7,15 +7,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ThreadPosition is the position of a log of an issue's threads.
-var ThreadPosition = PositionFieldForAPI{Field: threadpage.PositionField, Type: PositionTimeAndID}
+var ThreadPosition = routing.PositionField{Field: threadpage.PositionField, Type: routing.PositionTimeAndID}
 
 // ThreadList bounds a page of a log of an issue's threads.
-var ThreadList = ListBoundsForAPI{Default: contracts.DefaultThreadPageLimit, Max: contracts.MaxThreadPageLimit}
+var ThreadList = routing.ListBounds{Default: contracts.DefaultThreadPageLimit, Max: contracts.MaxThreadPageLimit}
 
 // ThreadLogRefusals are what a log of an issue's threads refuses, and more.
 func ThreadLogRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -33,14 +34,14 @@ func SeenIssueV2(ctx context.Context, q store.Queryer, path PathValues) (context
 	if err != nil {
 		return ctx, err
 	}
-	found, sees, err := ReadCallerRow(ctx, q, ProjectPathIssueForAPI, path, viewer)
+	found, sees, err := ReadCallerRow(ctx, q, routing.ProjectPathIssue, path, viewer)
 	if err != nil || found && sees {
 		return ctx, err
 	}
 	if access.SeesEveryRow(viewer) {
 		return ctx, IssueNotFoundV2(path.PathValue("key"))
 	}
-	code, message := SightNotFound(ProjectPathIssueForAPI, nil)
+	code, message := SightNotFound(routing.ProjectPathIssue, nil)
 	return ctx, Errorf(code, "%s", message)
 }
 

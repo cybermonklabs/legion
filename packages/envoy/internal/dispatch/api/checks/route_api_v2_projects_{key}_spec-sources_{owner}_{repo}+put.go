@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightProjectSettingsForAPI,
+		Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: routing.Caller{Kind: routing.CallerSettingsOrController}, Versions: routing.OnlyV2,
+		Sight: routing.SightProjectSettings,
 		Description: "Name a repository a spec source of a project, one whose approved spec of The Spec the project " +
 			"holds, or change the branch of the source it is, a bearer naming its session in actor, after proving the " +
 			"GitHub App can read it and that branch is the name of a branch it has; a missing branch, a commit SHA, a " +
@@ -23,11 +24,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&Server{Server: s}).putSpecSourceV2,
-		Resource: "spec-sources", Kind: core.KindItemForAPI, Key: "{owner}/{repo}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putSpecSourceInput{}},
+		Resource: "spec-sources", Kind: routing.KindItem, Key: "{owner}/{repo}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: putSpecSourceInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.SpecSource{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.SourceInputRefusal, sourceUnreadableRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

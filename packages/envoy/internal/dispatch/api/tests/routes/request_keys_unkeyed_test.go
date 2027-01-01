@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func writeRequest(t *testing.T, thing string, body []byte, login, key string, undeclared bool) *http.Request {
@@ -52,7 +53,7 @@ func (rig *lookupRig) Write(_ int32, w http.ResponseWriter, r *http.Request) {
 		api.ServerWriteHandlerErrorForTest(rig.Server, w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, map[string]int32{"stored": rig.stored.Add(1)})
+	routing.WriteJSON(w, http.StatusCreated, map[string]int32{"stored": rig.stored.Add(1)})
 }
 
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {

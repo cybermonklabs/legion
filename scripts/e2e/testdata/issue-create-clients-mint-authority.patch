@@ -15,8 +15,8 @@
  	if !ok {
  		return model.Actor{}, ErrNoAdmittedCaller
  	}
--	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil {
-+	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && r.URL.Path == "/api/v2/me/agent-tokens") {
+-	if err := RouteScopeRefusal(actor.Credential, routing.Scopes{model.ScopePerson}); err != nil {
++	if err := RouteScopeRefusal(actor.Credential, routing.Scopes{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && r.URL.Path == "/api/v2/me/agent-tokens") {
  		return model.Actor{}, err
  	}
  	return s.actingPersonFrom(r, actor)

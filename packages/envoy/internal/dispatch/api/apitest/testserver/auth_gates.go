@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -204,7 +205,7 @@ func (w *watchedAnswer) Write(p []byte) (int, error) {
 
 func (w *watchedAnswer) WriteJSON(status int, body any) {
 	w.Begin()
-	core.WriteJSON(w.ResponseWriter, status, body)
+	routing.WriteJSON(w.ResponseWriter, status, body)
 }
 
 func (w *watchedAnswer) Unwrap() http.ResponseWriter { return w.ResponseWriter }

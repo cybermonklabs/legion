@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,12 +47,12 @@ var continuationRefusals = []apicode.Refusal{
 	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 }
 
-var IssuePinnedAuthority = AuthorityRuleForAPI{
-	Where: AuthorityWhereForAPI{In: PartQueryForAPI, Name: "pinned"}, Value: "true", Scopes: RouteScopeSet{model.ScopePerson},
+var IssuePinnedAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "pinned"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},
 }
 
-var IssueUnreadAuthority = AuthorityRuleForAPI{
-	Where: AuthorityWhereForAPI{In: PartQueryForAPI, Name: "unread"}, Value: "true", Scopes: RouteScopeSet{model.ScopePerson},
+var IssueUnreadAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "unread"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},
 }
 
 var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are listed or counted, and no row names or "+
@@ -124,8 +125,8 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
-	IssuePriorityFields, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, MaxListLimitForAPI, 2*MaxListLimitForAPI,
-	MaxListLimitForAPI, DefaultListLimitForAPI)
+	IssuePriorityFields, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, routing.MaxListLimit, 2*routing.MaxListLimit,
+	routing.MaxListLimit, routing.DefaultListLimit)
 
 const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
 	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
@@ -151,7 +152,7 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	V2IssueList  = ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	V2IssueList  = routing.ListBounds{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
 )
 
@@ -164,25 +165,25 @@ type IssueFiltersV2 struct {
 	PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
-	Status       []string   `query:"status"`
-	Parent       string     `query:"parent"`
-	Label        []string   `query:"label"`
-	Priority     []string   `query:"priority"`
-	Advances     []string   `query:"advances"`
-	Own          bool       `query:"own"`
-	RouteStatus  string     `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
-	Open         bool       `query:"open"`
-	Moved        bool       `query:"moved"`
-	Pinned       bool       `query:"pinned"`
-	UpdatedFrom  *time.Time `query:"updated_from"`
-	UpdatedTo    *time.Time `query:"updated_to"`
-	ClosedFrom   *time.Time `query:"closed_from"`
-	ClosedTo     *time.Time `query:"closed_to"`
-	Ancestor     *string    `query:"ancestor"`
-	Key          []string   `query:"key"`
-	ChangedAfter *int64     `query:"changed_after" min:"0"`
-	Include      []string   `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
+	Sort         routing.QuerySort `query:"sort" enum:"status,rank" default:"status"`
+	Status       []string          `query:"status"`
+	Parent       string            `query:"parent"`
+	Label        []string          `query:"label"`
+	Priority     []string          `query:"priority"`
+	Advances     []string          `query:"advances"`
+	Own          bool              `query:"own"`
+	RouteStatus  string            `query:"route_status" enum:"live,holder_unresponsive,no_holder,unknown"`
+	Open         bool              `query:"open"`
+	Moved        bool              `query:"moved"`
+	Pinned       bool              `query:"pinned"`
+	UpdatedFrom  *time.Time        `query:"updated_from"`
+	UpdatedTo    *time.Time        `query:"updated_to"`
+	ClosedFrom   *time.Time        `query:"closed_from"`
+	ClosedTo     *time.Time        `query:"closed_to"`
+	Ancestor     *string           `query:"ancestor"`
+	Key          []string          `query:"key"`
+	ChangedAfter *int64            `query:"changed_after" min:"0"`
+	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -320,7 +321,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
-		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
 	noProjectSeen := false
@@ -429,7 +430,7 @@ func MissingResultV2(id string) error {
 }
 
 func (s *Server) RequireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, MissingResultV2(id), ProjectPathResultForAPI)
+	return s.RequireReadV2(w, r, id, MissingResultV2(id), routing.ProjectPathResult)
 }
 
 func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {

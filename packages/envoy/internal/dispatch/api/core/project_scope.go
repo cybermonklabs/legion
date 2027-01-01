@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -107,8 +108,8 @@ func (s *Server) CallerSession(r *http.Request) (string, bool, error) {
 
 type ProjectResolver func(ctx context.Context, q Queryer, path PathValues) (project string, private bool, err error)
 
-func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
-	if stated != ProjectPathNoneForAPI {
+func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPath {
+	if stated != routing.ProjectPathNone {
 		return stated
 	}
 	for _, prefix := range []string{VersionPrefix(ApiV1), VersionPrefix(ApiV2)} {
@@ -119,21 +120,21 @@ func ProjectPathOf(stated ProjectPathForAPI, pattern string) ProjectPathForAPI {
 	}
 	switch {
 	case addresses(pattern, "/issues/{key}"):
-		return ProjectPathIssueForAPI
+		return routing.ProjectPathIssue
 	case addresses(pattern, "/projects/{key}"):
-		return ProjectPathProjectForAPI
+		return routing.ProjectPathProject
 	case addresses(pattern, "/artifacts/{id}"):
-		return ProjectPathArtifactForAPI
+		return routing.ProjectPathArtifact
 	case addresses(pattern, "/asks/{id}"):
-		return ProjectPathAskForAPI
+		return routing.ProjectPathAsk
 	case addresses(pattern, "/comments/{id}"):
-		return ProjectPathCommentForAPI
+		return routing.ProjectPathComment
 	case addresses(pattern, "/messages/{id}"):
-		return ProjectPathMessageForAPI
+		return routing.ProjectPathMessage
 	case addresses(pattern, "/results/{id}"):
-		return ProjectPathResultForAPI
+		return routing.ProjectPathResult
 	}
-	return ProjectPathNoneForAPI
+	return routing.ProjectPathNone
 }
 
 func addresses(pattern, prefix string) bool {
@@ -209,7 +210,7 @@ func OutsideProjectScopeError(covers ProjectTie) *apicode.Refused {
 }
 
 func AddressesOneSession(route ApiRoute) bool {
-	return route.Scope == ScopeSessionForAPI && route.SessionPath != ""
+	return route.Scope == routing.ScopeSession && route.SessionPath != ""
 }
 
 func (s *Server) SignInRequired(r *http.Request) (string, bool, error) {

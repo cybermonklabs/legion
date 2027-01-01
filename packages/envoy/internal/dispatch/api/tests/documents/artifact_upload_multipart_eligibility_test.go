@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const artifactMultipartEligibilityChild = "DISPATCH_MULTIPART_ELIGIBILITY_CHILD"
@@ -132,7 +133,7 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		if !errors.As(err, &refusal) {
 			t.Fatalf("multipart refusal has type %T: %v, want an API error", err, err)
 		}
-		code, status, _ := apirefusal.VersionPair(apirefusal.V1, refusal.Code)
+		code, status, _ := apirefusal.VersionPair(refusalform.V1, refusal.Code)
 		return artifactMultipartEligibilityResult{status: status, code: code, message: refusal.Message}
 	}
 	want := classify(ordinaryErr)

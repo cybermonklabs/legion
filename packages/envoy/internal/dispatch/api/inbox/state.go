@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,7 +64,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 type userIssueStateInput struct {
@@ -112,7 +113,7 @@ func (s *Server) putUserState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, value)
+	routing.WriteJSON(w, http.StatusOK, value)
 }
 
 func lastReadSeqRefusal(seq *int) error {
@@ -228,7 +229,7 @@ func (s *Server) getUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, states)
+	routing.WriteJSON(w, http.StatusOK, states)
 }
 
 func parseAgentStateCutoff(now time.Time, name string, value *string) (*time.Time, error) {
@@ -276,7 +277,7 @@ func (s *Server) putUserAgentState(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, state)
+	routing.WriteJSON(w, http.StatusOK, state)
 }
 
 func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, sessionID string, write userAgentStateWrite) (core.UserAgentState, error) {
@@ -361,7 +362,7 @@ func requireMarkableSession(ctx context.Context, q core.Queryer, sessionID strin
 	if !core.ViewerHidesRows(ctx) || core.CallerAtOwnSignIn(ctx) {
 		return nil
 	}
-	_, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
+	_, sees, err := core.ReadSightRow(ctx, q, routing.ProjectPathSession, core.StepPath{"session_id": sessionID}, viewer)
 	if err != nil || sees {
 		return err
 	}

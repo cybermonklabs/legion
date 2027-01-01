@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/changes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/changes"),
 		Description: "What changed between two stored versions of one document, version_from=<n>&version_to=<m>: " +
 			artifactChangesText + " version_from and version_to are both required, each a version number from 1 to " +
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(503 FILE_STORE_UNAVAILABLE on /api/v1). Neither non-Markdown row is compared as empty text. A version " +
 			"holding content a newer build wrote, which this build cannot read, is 409 DOC_NEWER_CONTENT.",
 		Handler:  (&Server{Server: s}).getArtifactChangesV2,
-		Resource: "changes", Kind: core.KindReportForAPI,
+		Resource: "changes", Kind: routing.KindReport,
 		Query: artifactChangesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: documents.ArtifactChanges{}},
 		IDs:   core.V2DocumentIDs(),
@@ -38,6 +39,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured},
 			{Condition: apicode.ChangeSetVersionsInvalid, Code: apicode.InvalidQuery},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

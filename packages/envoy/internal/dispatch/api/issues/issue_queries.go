@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -474,10 +475,10 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	s.ShapeComponentsReasons(r, issues)
 	if page == nil {
-		core.WriteJSON(w, http.StatusOK, issues)
+		routing.WriteJSON(w, http.StatusOK, issues)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, page.holding(issues, total))
+	routing.WriteJSON(w, http.StatusOK, page.holding(issues, total))
 }
 
 func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, paged bool, roster *core.RouteRoster) bool {
@@ -909,7 +910,7 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 		read.IssueRouteReach = roster.Reach(read.Route)
 		read.IssueClaimLiveness = roster.ClaimLiveness(read.Claim, time.Now())
 	}
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }
 
 type IssueReadParts struct {

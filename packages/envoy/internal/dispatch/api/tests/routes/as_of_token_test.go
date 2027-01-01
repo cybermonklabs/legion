@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // cutTokenRoutes are one route of each API version. What a cut token's as_of does is decided once,
@@ -62,7 +63,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	sent := 0
 	reads := testserver.DeclaredReads(declarationsOf(routes))
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
-		if reads[name].AsOf != core.AsOfAnswersForTest {
+		if reads[name].AsOf != routing.AsOfAnswers {
 			continue
 		}
 		row, held := rows[name]
@@ -160,11 +161,11 @@ const (
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
 	name, entry := route.Method+" "+route.Pattern, testserver.DeclaredClass(route)
 	switch {
-	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
+	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != routing.ReadWritesNothing):
 		return cutNoRead
-	case entry.AsOf == core.AsOfAnswersForTest && missingCallerScope(credential, route) != "":
+	case entry.AsOf == routing.AsOfAnswers && missingCallerScope(credential, route) != "":
 		return cutLacksAScope
-	case entry.AsOf == core.AsOfAnswersForTest:
+	case entry.AsOf == routing.AsOfAnswers:
 		return cutAnswersAsOf
 	case name == api.AsOfMemberReadsRowForTest || name == api.AsOfMemberReadsV2RowForTest:
 		return cutReadsOfAMember

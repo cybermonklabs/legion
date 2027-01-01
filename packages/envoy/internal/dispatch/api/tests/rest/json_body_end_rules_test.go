@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func readBodyAs(route core.ApiRouteForTest, request *http.Request, delegated bool) error {
@@ -63,7 +64,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 			continue
 		}
 		for _, rule := range route.Authorities {
-			if rule.Where.In != core.PartBodyForTest {
+			if rule.Where.In != routing.PartBody {
 				continue
 			}
 			held := api.CallerRuleScopesForTest(route.Caller)
@@ -137,8 +138,8 @@ func TestADelegatedRequestWithNoBodyIsRefusedWhereItsStateIsAskedFor(t *testing.
 		for _, length := range []int64{0, -1} {
 			route := core.ApiRouteForTest{
 				Method: http.MethodPost, Pattern: "/walked",
-				Body:       core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct{}{}, Optional: true},
-				Delegation: core.DelegationResolveForTest, DelegationState: row.state,
+				Body:       routing.RequestBody{Kind: routing.BodyJSON, Type: struct{}{}, Optional: true},
+				Delegation: routing.DelegationResolve, DelegationState: row.state,
 			}
 			request := apitest.RawJSONRequest(http.MethodPost, "/walked", "")
 			request.ContentLength = length

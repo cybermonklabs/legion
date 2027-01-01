@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -91,7 +92,7 @@ func (f *SightFixture) sightQueryValue(key string, of apitest.ProjectFixture) (s
 func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixture) []apitest.SightCall {
 	sent := func() []string {
 		var values []string
-		for _, name := range core.PatternWildcards(route.Pattern) {
+		for _, name := range routing.PatternWildcards(route.Pattern) {
 			values = append(values, f.Value(route, name, of))
 		}
 		return values
@@ -100,7 +101,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 	calls := []apitest.SightCall{{Target: path, Sent: sent()}}
 	if row, held := core.SightRowsForTest[route.ProjectOf]; held && core.SightRowKindForTest(&row) != "" && route.IDs != nil && route.IDs.Kind == core.SightRowKindForTest(&row) {
 		values := sent()
-		for at, name := range core.PatternWildcards(route.Pattern) {
+		for at, name := range routing.PatternWildcards(route.Pattern) {
 			if name == "id" {
 				values[at] = apitest.SightPrefix(values[at])
 			}
@@ -146,7 +147,7 @@ func (f *SightFixture) Calls(route core.ApiRouteForTest, of apitest.ProjectFixtu
 			calls = append(calls, apitest.SightCall{Target: path + "?" + url.Values{"read": {read}}.Encode(), Sent: []string{read, single.value}})
 		}
 	}
-	if route.ProjectOf == core.ProjectPathArtifactForTest && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
+	if route.ProjectOf == routing.ProjectPathArtifact && of.Key == apitest.SightHidden && f.HiddenFile != "" && strings.Contains(path, of.Document) {
 		file := strings.Replace(path, of.Document, f.HiddenFile, 1)
 		values := sent()
 		for i, value := range values {
@@ -169,9 +170,9 @@ func (f *SightFixture) MissingCall(route core.ApiRouteForTest, call apitest.Sigh
 	}
 	absent := "00000000-0000-4000-8000-0000000000ff"
 	switch route.ProjectOf {
-	case core.ProjectPathIssueForTest:
+	case routing.ProjectPathIssue:
 		absent = apitest.SightHidden + "-1999999999"
-	case core.ProjectPathProjectForTest:
+	case routing.ProjectPathProject:
 		absent = "ZNOPE"
 	}
 	missing := apitest.SightCall{Target: strings.Replace(call.Target, held, absent, 1)}
@@ -261,7 +262,7 @@ func (f *SightFixture) serveWith(route core.ApiRouteForTest, call apitest.SightC
 		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(RouteProbeBody(route)))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		request.Header.Set("Prefer", core.RecipientPreference)
+		request.Header.Set("Prefer", routing.RecipientPreference)
 	}
 	request.Header.Set("X-Dispatch-User", login)
 	for name, value := range headers {

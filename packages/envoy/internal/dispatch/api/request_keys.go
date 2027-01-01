@@ -42,6 +42,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -68,7 +70,7 @@ func keyedAnswerPost(stored []byte) string {
 
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
-	wildcards := core.PatternWildcards(pattern)
+	wildcards := routing.PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	run := s.slowed(handler)
 	base := mounted.Keyed()
@@ -1271,7 +1273,7 @@ func (s *server) settleRequestKey(
 	headers = withSuccessorValues(r, headers)
 	var response []byte
 	if !answer.Passed {
-		if apirefusal.IsProblem(headers) {
+		if refusalform.IsProblem(headers) {
 			if canonical, representation, err := apirefusal.SplitProblem(status, answer.Body.Bytes()); err == nil {
 				response = canonical
 				headers.Set("Content-Type", "application/json")

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -105,7 +106,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	steps(closeRefusal, []string{"z-note"}, []int{201})
 	if issues, want := string(apitest.DecodeBody[map[string]json.RawMessage](t, closeRefusal)["issues"]),
 		fmt.Sprintf(`[{"key":%q,"title":"Open child prevents the invocation close","status":"todo","relation":"child"}]`, child); issues != want ||
-		closeRefusal.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		closeRefusal.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Errorf("atomic close refusal under %s names issues %s beside its steps, want a problem that names %s", closeRefusal.Header().Get("Content-Type"), issues, want)
 	}
 	testserver.AwaitBackgroundWrites(t, rig.Served)
@@ -130,7 +131,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 	if want := apitest.DecodeBody[map[string]any](t, baseline); !reflect.DeepEqual(members, want) {
 		t.Fatalf("enrichment changed refusal members: %v, want %v", members, want)
 	}
-	if refused.Header().Get("Idempotency-Key") != "handler-refusal" || refused.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+	if refused.Header().Get("Idempotency-Key") != "handler-refusal" || refused.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("enrichment changed response headers: %v", refused.Header())
 	}
 
@@ -279,7 +280,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 
 	baseline := rig.Serve(person(http.MethodDelete, target, nil))
 	if code, _ := testserver.RefusalOf(t, baseline); baseline.Code != http.StatusForbidden || code != "NOT_AUTHOR" ||
-		baseline.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		baseline.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("the refusal outside an invocation: %d %s %s, want a 403 NOT_AUTHOR problem", baseline.Code, baseline.Header().Get("Content-Type"), baseline.Body)
 	}
 	commit("z-note")
@@ -311,7 +312,7 @@ func TestAProblemRefusalCarriesItsInvocationStepsUnderAMemberOfTheirOwn(t *testi
 		if response != refused && !apitest.Replayed(response) {
 			t.Errorf("%s was not replayed: %d %s", name, response.Code, response.Body)
 		}
-		if response.Code != http.StatusForbidden || response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+		if response.Code != http.StatusForbidden || response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 			t.Errorf("%s: %d %s, want a 403 problem", name, response.Code, response.Header().Get("Content-Type"))
 		}
 		raw := apitest.DecodeBody[map[string]json.RawMessage](t, response)
@@ -539,7 +540,7 @@ func TestARefusalLargerThanAKeyKeepsNamesTheEarlierSteps(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		w.Header().Set("Content-Type", apirefusal.ProblemContentType)
+		w.Header().Set("Content-Type", refusalform.ProblemContentType)
 		w.WriteHeader(http.StatusConflict)
 		_, _ = w.Write(problem(size - len(problem(0))))
 	}

@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // Every reference resolves to a schema the document declares. An unresolved one is a type a
@@ -131,8 +133,8 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					checked++
 					status := fmt.Sprint(refusal.Status)
 					mediaType, plain := "application/json", []byte(`{"code":"REFUSED","error":"The request was refused."}`)
-					if core.ApiRouteRefusalFormForTest(route) == apirefusal.V2Problem {
-						mediaType = apirefusal.ProblemContentType
+					if core.ApiRouteRefusalFormForTest(route) == refusalform.V2Problem {
+						mediaType = refusalform.ProblemContentType
 						if plain, err = apirefusal.ProblemOf("REFUSED", "Refused", refusal.Status, plain); err != nil {
 							t.Fatal(err)
 						}
@@ -153,7 +155,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					if err := schema.Validate(body); err == nil {
 						t.Errorf("%s %s %s accepts a non-string refusal message", route.Method, route.Pattern, status)
 					}
-					if _, plainOnly := refusal.Body.(apirefusal.ErrorBody); plainOnly {
+					if _, plainOnly := refusal.Body.(refusalform.ErrorBody); plainOnly {
 						continue
 					}
 					answered := apitest.OpenAPIAt(document, "paths", route.Pattern, strings.ToLower(route.Method), "responses", status, "content", mediaType, "schema")
@@ -169,7 +171,7 @@ func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 				return
 			}
 			conflict := openAPIAnyOfRefs(apitest.OpenAPIAt(document, "paths", "/api/v1/issues/{key}", "patch", "responses", "409", "content", "application/json", "schema"))
-			for _, want := range []string{api.SchemaPrefix + "ForeignChildOpenError", api.SchemaPrefix + "ErrorBody"} {
+			for _, want := range []string{routing.SchemaPrefix + "ForeignChildOpenError", routing.SchemaPrefix + "ErrorBody"} {
 				if !slices.Contains(conflict, want) {
 					t.Errorf("PATCH /api/v1/issues/{key} answers 409 with %v, which does not name %s", conflict, want)
 				}
@@ -189,8 +191,8 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
 	forms := []struct{ mediaType, unknown, plain string }{
 		{"application/json", "QueryKeyUnknownBody", "ErrorBody"},
-		{apirefusal.ProblemContentType, "QueryKeyUnknownBodyProblem", "Problem"},
-		{apirefusal.ProblemContentType, "QueryKeyUnknownBodyProblemWithInvocationSteps", "ProblemWithInvocationSteps"},
+		{refusalform.ProblemContentType, "QueryKeyUnknownBodyProblem", "Problem"},
+		{refusalform.ProblemContentType, "QueryKeyUnknownBodyProblemWithInvocationSteps", "ProblemWithInvocationSteps"},
 	}
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
 		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
@@ -206,12 +208,12 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !strings.Contains(string(encoded), `"`+api.SchemaPrefix+form.unknown+`"`) {
+					if !strings.Contains(string(encoded), `"`+routing.SchemaPrefix+form.unknown+`"`) {
 						continue
 					}
 					checked++
 					refs := openAPIAnyOfRefs(schema)
-					if !slices.Contains(refs, api.SchemaPrefix+form.unknown) || !slices.Contains(refs, api.SchemaPrefix+form.plain) {
+					if !slices.Contains(refs, routing.SchemaPrefix+form.unknown) || !slices.Contains(refs, routing.SchemaPrefix+form.plain) {
 						t.Errorf("%s %s answers 400 with %s, want an anyOf that holds %s beside %s",
 							strings.ToUpper(method), pattern, encoded, form.plain, form.unknown)
 					}
@@ -358,7 +360,7 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 			if !names {
 				return schema
 			}
-			schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix))
+			schema = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, routing.SchemaPrefix))
 		}
 	}
 	answer := func(method, status string) map[string]any {
@@ -443,11 +445,11 @@ func TestWriteRecipientObjectSchemasKeepTheirNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := strings.TrimPrefix(original["$ref"].(string), api.SchemaPrefix)
+		name := strings.TrimPrefix(original["$ref"].(string), routing.SchemaPrefix)
 		components := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns()
 		want := maps.Clone(components.Schemas[name])
 		properties := maps.Clone(want["properties"].(map[string]any))
-		properties["write_recipients"] = map[string]any{"$ref": api.SchemaPrefix + "WriteRecipients"}
+		properties["write_recipients"] = map[string]any{"$ref": routing.SchemaPrefix + "WriteRecipients"}
 		want["properties"] = properties
 		for attempt := range 3 {
 			answer, err := api.OpenAPIEmitterRecipientAnswerForTest(emitter, original)
@@ -557,7 +559,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 				{prefix + "/issues/{key}", "patch", "409", `{"code":"PARENT_STATUS_CONFLICT","error":"refused","issues":[],"changed":[]}`, true},
 				{prefix + "/issues/{key}", "get", "default", `{"code":"ISSUE_NOT_FOUND","error":"refused"}`, false},
 			} {
-				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", apirefusal.ProblemContentType, "schema")
+				schema, err := contract.CompileAt("paths", row.path, row.method, "responses", row.status, "content", refusalform.ProblemContentType, "schema")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -760,7 +762,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 			next := pending[0]
 			pending = pending[1:]
 			if reference, named := next["$ref"].(string); named {
-				pending = append(pending, apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix)))
+				pending = append(pending, apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, routing.SchemaPrefix)))
 				continue
 			}
 			found = append(found, next)

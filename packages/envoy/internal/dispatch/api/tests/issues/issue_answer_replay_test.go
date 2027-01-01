@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -365,7 +367,7 @@ func TestAKeptRefusalShowsOnlyWhatItsCallerMaySee(t *testing.T) {
 			route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{Status: http.StatusOK, Response: row.answer}}})})
 			ctx := core.WithHeldViewerForTest(context.WithValue(t.Context(), core.MountKeyForTest{}, route),
 				model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: row.anyPrivate})
-			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, []byte(row.kept), apirefusal.V2)
+			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, []byte(row.kept), refusalform.V2)
 			if err != nil || string(got) != want {
 				t.Errorf("the repeat = %s (%v), want %s", got, err, want)
 			}
@@ -402,7 +404,7 @@ func TestAKeptProblemShowsItsStepsAndNoIssueThatItsCallerMayNotSee(t *testing.T)
 		{"the key of a step of its invocation names a hidden issue", fmt.Sprintf(wrote, hidden), fmt.Sprintf(wrote, hidden)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, []byte(row.kept), apirefusal.V2Problem)
+			got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, []byte(row.kept), refusalform.V2Problem)
 			if err != nil || string(got) != row.want {
 				t.Errorf("the repeat = %s (%v), want %s", got, err, row.want)
 			}
@@ -467,7 +469,7 @@ func TestARepeatedRefusalNamesItsStepsAsTheFormOfItsAnswerDoes(t *testing.T) {
 				{"the first caller's repeat", patch(apitest.NamingToken), true, true},
 				{"the repeat of a caller who may not see the child", patch(apitest.ScopedToken), true, false},
 			} {
-				if answer.response.Code != http.StatusForbidden || answer.response.Header().Get("Content-Type") != apirefusal.ProblemContentType || apitest.Replayed(answer.response) != answer.replays {
+				if answer.response.Code != http.StatusForbidden || answer.response.Header().Get("Content-Type") != refusalform.ProblemContentType || apitest.Replayed(answer.response) != answer.replays {
 					t.Errorf("%s: %d %s, replayed %t, want a 403 problem", answer.name, answer.response.Code, answer.response.Header().Get("Content-Type"), apitest.Replayed(answer.response))
 				}
 				members := apitest.DecodeBody[map[string]json.RawMessage](t, answer.response)
@@ -829,7 +831,7 @@ func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T)
 					continue
 				}
 				checked[member]++
-				got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, []byte(body), apirefusal.V2)
+				got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", refusal.Status, []byte(body), refusalform.V2)
 				if err != nil || strings.Contains(string(got), hidden) {
 					t.Errorf("%s %s repeats its kept %d %T as %s (%v), want no word of %s", route.Method, route.Pattern, refusal.Status, refusal.Body, got, err, hidden)
 				}
@@ -861,8 +863,8 @@ func requireConflict(t *testing.T, what string, response *httptest.ResponseRecor
 
 func requireConflictProblem(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("%s is answered under %q, want %s: %s", what, got, apirefusal.ProblemContentType, response.Body)
+	if got := response.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("%s is answered under %q, want %s: %s", what, got, refusalform.ProblemContentType, response.Body)
 	}
 	if problem := apitest.DecodeBody[dispatchwire.Problem](t, response); problem.Detail != problem.Error {
 		t.Errorf("%s has the detail %q, want its error %q: %s", what, problem.Detail, problem.Error, response.Body)
@@ -895,7 +897,7 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 		t.Fatal("the generated fixture must carry the hidden address only in its reason")
 	}
 	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
-		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
 	}}})})
 	ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, route)
 	for _, authorized := range []bool{true, false} {
@@ -904,7 +906,7 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 			sees = append(sees, apitest.PrivateTestProject)
 		}
 		ctx := core.WithHeldViewerForTest(ctx, model.Viewer{Sees: sees, Open: true, AnyPrivate: true})
-		got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, original, apirefusal.V2)
+		got, err := core.ProjectKeptIssueKeysForTest(ctx, rig.Database.Pool, "", http.StatusConflict, original, refusalform.V2)
 		if err != nil {
 			t.Fatal(err)
 		}

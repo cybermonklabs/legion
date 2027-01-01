@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -101,7 +102,7 @@ func (s *Server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, collaborators)
+	routing.WriteJSON(w, http.StatusOK, collaborators)
 }
 
 func (s *Server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {

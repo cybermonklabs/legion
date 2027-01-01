@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -1171,7 +1172,7 @@ func TestGoingPagesRefusesAListThatKeepsGrowing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		items := make([]int, core.MaxListLimit)
+		items := make([]int, routing.MaxListLimit)
 		for i := range items {
 			items[i] = offset + i
 		}

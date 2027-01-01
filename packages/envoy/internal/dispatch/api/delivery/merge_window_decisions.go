@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type mergeWindowDecisionsV2 struct {
@@ -68,5 +69,5 @@ func (s *Server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
+	routing.WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
 }

@@ -9,11 +9,12 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type cliPathUse struct {
 	row     string
-	variant *core.CLIVariant
+	variant *routing.CLIVariant
 }
 
 func validateCLIMetadata(routes []core.ApiRoute) []string {
@@ -98,29 +99,29 @@ func validCLIPath(path string) bool {
 
 func emptyCLIText(text string) bool { return strings.TrimSpace(text) == "" }
 
-func distinctCLIVariants(left, right *core.CLIVariant) bool {
+func distinctCLIVariants(left, right *routing.CLIVariant) bool {
 	return left != nil && right != nil && !emptyCLIText(left.TargetFlag) &&
 		!emptyCLIText(right.TargetFlag) && left.TargetFlag != right.TargetFlag
 }
 
 type cliOperationInputs struct {
 	path          []string
-	query         core.QuerySchema
+	query         routing.QuerySchema
 	legacyQuery   reflect.Type
-	bodyKind      bodyKind
-	discriminator core.CLIInput
+	bodyKind      routing.BodyKind
+	discriminator routing.CLIInput
 }
 
 func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
 	switch route.Body.Kind {
-	case core.BodyStateUnionForAPI:
-		inputs.discriminator = core.CLIInput{In: core.PartBody, Name: "state"}
-	case core.BodyKindUnionForAPI:
-		if core.PatternNames(route.Pattern, "kind") {
-			inputs.discriminator = core.CLIInput{In: PartPath, Name: "kind"}
+	case routing.BodyStateUnion:
+		inputs.discriminator = routing.CLIInput{In: routing.PartBody, Name: "state"}
+	case routing.BodyKindUnion:
+		if routing.PatternNames(route.Pattern, "kind") {
+			inputs.discriminator = routing.CLIInput{In: routing.PartPath, Name: "kind"}
 		} else {
-			inputs.discriminator = core.CLIInput{In: core.PartBody, Name: "kind"}
+			inputs.discriminator = routing.CLIInput{In: routing.PartBody, Name: "kind"}
 		}
 	}
 	if route.Decoded() {
@@ -132,11 +133,11 @@ func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 	return inputs, nil
 }
 
-func (inputs cliOperationInputs) declares(input core.CLIInput, body reflect.Type) bool {
+func (inputs cliOperationInputs) declares(input routing.CLIInput, body reflect.Type) bool {
 	switch input.In {
-	case PartPath:
+	case routing.PartPath:
 		return slices.Contains(inputs.path, input.Name)
-	case core.PartQuery:
+	case routing.PartQuery:
 		if input.Name == "session" {
 			return true
 		}
@@ -150,11 +151,11 @@ func (inputs cliOperationInputs) declares(input core.CLIInput, body reflect.Type
 				}
 			}
 		}
-	case core.PartBody:
+	case routing.PartBody:
 		if input == inputs.discriminator {
 			return true
 		}
-		if inputs.bodyKind == core.BodyUploadForAPI && multipartFieldDeclared(input.Name) {
+		if inputs.bodyKind == routing.BodyUpload && multipartFieldDeclared(input.Name) {
 			return true
 		}
 		if body != nil {
@@ -165,11 +166,11 @@ func (inputs cliOperationInputs) declares(input core.CLIInput, body reflect.Type
 	return false
 }
 
-func (inputs cliOperationInputs) bodyType(body core.RequestBodyForAPI, fixed []core.CLIFixed) reflect.Type {
+func (inputs cliOperationInputs) bodyType(body routing.RequestBody, fixed []routing.CLIFixed) reflect.Type {
 	switch body.Kind {
-	case core.BodyJSONForAPI, core.BodyUploadForAPI:
+	case routing.BodyJSON, routing.BodyUpload:
 		return reflect.TypeOf(body.Type)
-	case core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyStateUnion, routing.BodyKindUnion:
 	default:
 		return nil
 	}

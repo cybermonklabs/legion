@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		for _, row := range []string{"GET /api/v1/issues/{key}", "GET /api/v1/limits"} {
 			t.Run(row, func(t *testing.T) {
 				refusal := plantedRefusal(t, routeChange{row, func(route *core.RouteDeclForTest) {
-					route.Read.AsOf = api.AsOfUnsetForTest
+					route.Read.AsOf = routing.AsOfUnset
 					route.Read.AtACut = ""
 				}})
 				if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, row+": ") || !strings.Contains(refusal, "AsOf") {
@@ -62,8 +63,8 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 			change func(*core.RouteDeclForTest)
 			want   string
 		}{
-			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
-			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
+			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = routing.AsOfCaller }, want: "asOfCaller"},
+			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = routing.AsOfMemberReads }, want: "asOfMemberReads"},
 			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "" }, want: "AtACut"},
 			{name: "an answers row with no AbsentFields", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.AbsentFields = nil }, want: "AbsentFields"},
 			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
@@ -84,7 +85,7 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestV2AsOfPreservesMemberReads(t *testing.T) {
 	t.Parallel()
-	entry := core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfMemberReadsForTest, WriteNote: "Each member runs its own route."}
+	entry := routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfMemberReads, WriteNote: "Each member runs its own route."}
 	if got := core.V2AsOfForTest(entry); got != entry {
 		t.Errorf("v2AsOf(%+v) = %+v, want the member-reads class unchanged", entry, got)
 	}
@@ -133,7 +134,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	probeOf := func(route core.ApiRouteForTest, query string) *http.Request {
-		if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+		if route.Caller.Kind != routing.CallerNoticeDaemon {
 			return testserver.AsOfProbe(route, query, reader)
 		}
 		request := daemon.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), daemonToken, testserver.RouteProbeBodyValue(route))

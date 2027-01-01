@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) followCommentThread(w http.ResponseWriter, r *http.Request) {
@@ -50,7 +51,7 @@ func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 		following.Title = cmp.Or(stamped, following.Title)
 		return nil
 	}) {
-		core.WriteJSON(w, http.StatusOK, following)
+		routing.WriteJSON(w, http.StatusOK, following)
 	}
 }
 
@@ -75,7 +76,7 @@ func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, sto
 	start, end, _ := core.TopLevelMember(stored, "title")
 	untitled := slices.Concat(stored[:start], []byte(`""`), stored[end:])
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	core.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
+	routing.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
 	return false
 }
 

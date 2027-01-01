@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -232,7 +233,7 @@ func TestAWriteInItsTurnMarksItsKeyOnceItIsStored(t *testing.T) {
 				if !errors.Is(err, refused) {
 					t.Errorf("run %d: %v", run, err)
 				}
-				core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "REFUSED", Error: err.Error()})
+				routing.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "REFUSED", Error: err.Error()})
 				return
 			}
 			testserver.AnswerRun(run, w, r)

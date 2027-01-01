@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -989,33 +990,33 @@ func TestAMappingTheStepsDecoderRefusesIsNeverAllowed(t *testing.T) {
 func TestACommandBindingOfARouteIsOneStepOfItsRoute(t *testing.T) {
 	t.Parallel()
 	update := cliInputRow()
-	update.Versions = core.OnlyV2ForTest
-	update.CLI[0].Fixed = []core.CLIFixed{{CLIInput: core.CLIInput{In: core.PartBody, Name: "kind"}, Value: "note"}}
-	update.CLI[0].Bind = []core.CLIBind{
-		{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--comment"},
-		{CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true},
-		{CLIInput: core.CLIInput{In: core.PartQuery, Name: "limit"}, Flag: "--limit"},
+	update.Versions = routing.OnlyV2
+	update.CLI[0].Fixed = []routing.CLIFixed{{CLIInput: routing.CLIInput{In: routing.PartBody, Name: "kind"}, Value: "note"}}
+	update.CLI[0].Bind = []routing.CLIBind{
+		{CLIInput: routing.CLIInput{In: routing.PartPath, Name: "id"}, Flag: "--comment"},
+		{CLIInput: routing.CLIInput{In: routing.PartBody, Name: "body"}, Item: true},
+		{CLIInput: routing.CLIInput{In: routing.PartQuery, Name: "limit"}, Flag: "--limit"},
 	}
-	update.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
+	update.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: struct {
 		Body string `json:"body"`
 		Kind string `json:"kind"`
 	}{}}
 	routes := api.MountRowForTest(update)
 	for _, row := range []core.RouteRowForTest{
-		{Method: http.MethodPost, Pattern: "/issues/{key}/notes", Versions: core.OnlyV2ForTest, Shape: core.RouteShapeForTest{Status: http.StatusNoContent},
-			Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
+		{Method: http.MethodPost, Pattern: "/issues/{key}/notes", Versions: routing.OnlyV2, Shape: core.RouteShapeForTest{Status: http.StatusNoContent},
+			Body: routing.RequestBody{Kind: routing.BodyJSON, Type: struct {
 				Body string `json:"body"`
-			}{}}, CLI: []core.CliBindingForTest{{
-				Path: "note add", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "key"}, Flag: "--issue"}, {CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true}},
-				Variant:  &core.CLIVariant{TargetFlag: "--issue", Flags: []string{"--issue"}, Output: "issue notes"},
+			}{}}, CLI: []routing.CLIBinding{{
+				Path: "note add", Bind: []routing.CLIBind{{CLIInput: routing.CLIInput{In: routing.PartPath, Name: "key"}, Flag: "--issue"}, {CLIInput: routing.CLIInput{In: routing.PartBody, Name: "body"}, Item: true}},
+				Variant:  &routing.CLIVariant{TargetFlag: "--issue", Flags: []string{"--issue"}, Output: "issue notes"},
 				Examples: []string{"note add --issue ACME-1 hello", "note add --issue ACME-2 again"},
 			}}},
-		{Method: http.MethodPost, Pattern: "/artifacts/{id}/notes", Versions: core.OnlyV2ForTest, Shape: core.RouteShapeForTest{Status: http.StatusNoContent},
-			Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: struct {
+		{Method: http.MethodPost, Pattern: "/artifacts/{id}/notes", Versions: routing.OnlyV2, Shape: core.RouteShapeForTest{Status: http.StatusNoContent},
+			Body: routing.RequestBody{Kind: routing.BodyJSON, Type: struct {
 				Body string `json:"body"`
-			}{}}, CLI: []core.CliBindingForTest{{
-				Path: "note add", Bind: []core.CLIBind{{CLIInput: core.CLIInput{In: api.PartPath, Name: "id"}, Flag: "--artifact"}, {CLIInput: core.CLIInput{In: core.PartBody, Name: "body"}, Item: true}},
-				Variant:  &core.CLIVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact notes"},
+			}{}}, CLI: []routing.CLIBinding{{
+				Path: "note add", Bind: []routing.CLIBind{{CLIInput: routing.CLIInput{In: routing.PartPath, Name: "id"}, Flag: "--artifact"}, {CLIInput: routing.CLIInput{In: routing.PartBody, Name: "body"}, Item: true}},
+				Variant:  &routing.CLIVariant{TargetFlag: "--artifact", Flags: []string{"--artifact"}, Output: "artifact notes"},
 				Examples: []string{"note add --artifact a1 hello", "note add --artifact a2 again"},
 			}}},
 	} {

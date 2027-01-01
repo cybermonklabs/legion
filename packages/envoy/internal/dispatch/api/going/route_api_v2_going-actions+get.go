@@ -5,12 +5,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/going-actions", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightDeploymentForAPI,
+		Method: http.MethodGet, Pattern: "/going-actions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightDeployment,
 		Read:  s.DeclaredRead("GET " + core.GoingCataloguePath),
 		Description: fmt.Sprintf("The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 "+
 			"routes: every tool spec agents operate Dispatch with that writes but %s%s, "+
@@ -26,10 +27,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
 			goingToolsLeftOutNames(), goingToolsAwaitingV2(), goingToolsLeftOutReasons()),
 		Handler:  (&Server{Server: s}).listGoingActionsV2,
-		Resource: "going-actions", Kind: core.KindCollectionForAPI,
+		Resource: "going-actions", Kind: routing.KindCollection,
 		Query:    goingActionsV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.GoingActionV2]{}},
-		List:     core.ListBoundsForAPI{Whole: true},
+		List:     routing.ListBounds{Whole: true},
 		Refusals: core.ListRefusals(),
 	}
 })

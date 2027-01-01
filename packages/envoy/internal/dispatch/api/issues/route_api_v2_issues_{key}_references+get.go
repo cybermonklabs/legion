@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/references", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/references", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/references"),
 		Description: "An issue's references, one hop in each direction, in one list or more. The issue's own content " +
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
@@ -39,11 +40,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"document's row run outside it. 404 " +
 			"ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueReferencesV2,
-		Resource: "references", Kind: core.KindCollectionForAPI,
+		Resource: "references", Kind: routing.KindCollection,
 		Query: issueReferencesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[referenceRowV2]{}},
 		Refusals: core.ListRefusals(core.IssueMissingRefusal, apicode.Refusal{Condition: apicode.ReferenceListsConflict, Code: apicode.InvalidQuery},
 			apicode.Refusal{Condition: apicode.ReferencesBudgetSpent, Code: apicode.ReferencesTimeout}),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
