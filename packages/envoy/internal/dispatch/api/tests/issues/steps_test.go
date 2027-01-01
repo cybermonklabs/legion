@@ -548,7 +548,7 @@ func TestTheStepsOfAnUnknownIssueAreNotFoundEvenWhereThePlanReadFails(t *testing
 				"/api/v2/issues/LEG-999/step-tasks": "ISSUE_NOT_FOUND",
 			} {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-				if refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response); response.Code != http.StatusNotFound || refusal.Code != code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusNotFound || refusal.Code != code {
 					t.Errorf("GET %s answered %d %s, want 404 %s", path, response.Code, response.Body.String(), code)
 				}
 			}
