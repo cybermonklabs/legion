@@ -103,8 +103,8 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 	var number uint64
 	if r.finished != nil && r.finished.LogID == r.Log.Name {
 		number = r.finished.Number
-	} else if r.row.LogID == r.Log.Name {
-		number = r.row.LogSeq
+	} else {
+		number = r.rowNumber()
 	}
 	if !c.holder {
 		if !duty.done {

@@ -47,6 +47,7 @@ type rig struct {
 
 type service struct {
 	*Keeper
+	conn  *nats.Conn
 	store *stores.Store
 	heard *heard
 }
@@ -132,7 +133,7 @@ func (r *rig) replica(url string) service {
 		Found:  func(c Case, _ string) { h.mu.Lock(); h.cases = append(h.cases, c); h.mu.Unlock() },
 		Done:   func(d Did) { h.mu.Lock(); h.did = append(h.did, d); h.mu.Unlock() },
 		Wanted: func(string) { h.mu.Lock(); h.wanted++; h.mu.Unlock() },
-	})}
+	}), conn: conn}
 }
 
 func (r *rig) losing(subject string, pass int) service {

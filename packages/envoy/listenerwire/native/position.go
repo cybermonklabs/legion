@@ -94,7 +94,7 @@ func RegistrationStream(identity string) (string, error) {
 }
 
 func (p NativePosition) Key() (string, error) {
-	sid, ctx, ok := parseSessionMailbox(p.MailboxSubject)
+	sid, ctx, ok := ParseSessionMailbox(p.MailboxSubject)
 	if !ok {
 		return "", fmt.Errorf("native: %q is not a session context's mailbox", p.MailboxSubject)
 	}
@@ -106,13 +106,14 @@ func (p NativePosition) KeySubject() (string, error) {
 	return keySubject(PositionsBucket, key, err)
 }
 
-func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
+// ParseSessionMailbox reads the session and the context of a subject in a session's mailbox.
+func ParseSessionMailbox(subject string) (session, contextID string, ok bool) {
 	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
 	if !found {
 		return "", "", false
 	}
-	sid, ctx, found = strings.Cut(rest, ".")
-	return sid, ctx, found && ValidNativeSessionID(sid) && ValidContextID(ctx)
+	session, contextID, found = strings.Cut(rest, ".")
+	return session, contextID, found && ValidNativeSessionID(session) && ValidContextID(contextID)
 }
 
 func EncodeLegacyPosition(p LegacyPosition) ([]byte, error) {
@@ -189,7 +190,7 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 		r.fail("source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet")
 	}
 	if r.decode("mailbox_subject", &p.MailboxSubject, "a string") {
-		if _, _, ok := parseSessionMailbox(p.MailboxSubject); !ok {
+		if _, _, ok := ParseSessionMailbox(p.MailboxSubject); !ok {
 			r.fail("mailbox_subject is not a session context's mailbox")
 		}
 	}

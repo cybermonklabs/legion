@@ -36,7 +36,7 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 	if err != nil {
 		s.logger.Error("catch-up has made a mail part of no valid form", "session", sid, "error", err)
 		s.series.heartbeatMail.Inc(native.HeartbeatMailStateUnknown)
-		mail = unknownMail(calls.Wait(err))
+		mail = mailAgain(err)
 		return s.send(p, reply, answer)
 	}
 	s.series.heartbeatMail.Inc(counted)
@@ -46,12 +46,12 @@ func (s *Service) sendWithMail(p *logins, reply, sid string, request native.Hear
 func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequest) (mail native.HeartbeatMail, counted string) {
 	if request.MailFault != "" {
 		s.logger.Warn("catch-up cannot use the mail part of a heartbeat", "session", sid, "error", request.MailFault)
-		return unknownMail(faultWait, false), outcomeBadMail
+		return unknownMail(faultWait), outcomeBadMail
 	}
 	select {
 	case s.mailPlaces <- struct{}{}:
 	default:
-		return unknownMail(calls.Wait(errNoMailPlace)), outcomeNoPlace
+		return mailAgain(errNoMailPlace), outcomeNoPlace
 	}
 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), mailLimit)
 	defer cancel()
@@ -63,11 +63,16 @@ func (s *Service) mailStands(p *logins, sid string, request native.HeartbeatRequ
 		return s.calls.MailStands(ctx, p.store.Conn, sid)
 	}, nil)
 	if err != nil {
-		return unknownMail(calls.Wait(err)), native.HeartbeatMailStateUnknown
+		return mailAgain(err), native.HeartbeatMailStateUnknown
 	}
 	return mail, mail.State
 }
 
-func unknownMail(after time.Duration, gapsFull bool) native.HeartbeatMail {
-	return native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: uint64(after.Milliseconds()), GapsFull: gapsFull}
+func mailAgain(err error) native.HeartbeatMail {
+	after, _ := calls.Wait(err)
+	return unknownMail(after)
+}
+
+func unknownMail(after time.Duration) native.HeartbeatMail {
+	return native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: uint64(after.Milliseconds())}
 }

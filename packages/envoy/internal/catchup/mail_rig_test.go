@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
@@ -65,6 +66,7 @@ type mailHub struct {
 	losses  map[string]native.FanoutLoss
 	rows    map[string]native.FanoutRow
 	clocks  []*clocktest.Fake
+	box     *mailboxes
 }
 
 func startMailHub(t *testing.T, sessions ...string) *mailHub {
@@ -75,13 +77,22 @@ func startMailHub(t *testing.T, sessions ...string) *mailHub {
 func startMailHubWith(t *testing.T, store natsgrant.Permissions, users []string, sessions ...string) *mailHub {
 	t.Helper()
 	t.Parallel()
+	return mailHubOn(t, startHubFor(t, mailUsers(store, users, sessions...)))
+}
+
+func mailUsers(store natsgrant.Permissions, users []string, sessions ...string) string {
 	for _, session := range sessions {
 		users = append(users, userEntry(session, "session", mailGrant(session)))
 	}
+	return usersText(natsgrant.CatchupAnswer(), store, users...)
+}
+
+func mailHubOn(t *testing.T, started *hub) *mailHub {
+	t.Helper()
 	h := &mailHub{
-		hub: startHubFor(t, usersText(natsgrant.CatchupAnswer(), store, users...)), t: t,
+		hub: started, t: t,
 		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
-		losses: map[string]native.FanoutLoss{}, rows: map[string]native.FanoutRow{},
+		losses: map[string]native.FanoutLoss{}, rows: map[string]native.FanoutRow{}, box: &mailboxes{kept: map[string][]boxed{}},
 	}
 	var err error
 	h.stored, err = h.admin.JetStream(testnats.MaxWait(t))
@@ -108,14 +119,16 @@ func (h *mailHub) staysOn(i int) {
 
 var lossStores = map[string]string{native.FanoutLossStoreLog: bus.Stream, native.FanoutLossStoreMailboxes: native.MailboxStream}
 
+var servedVerbs = []string{
+	native.HeartbeatVerb, native.SessionCallVerbList, native.SessionCallVerbMail, native.SessionCallVerbReceipt, native.SessionCallVerbRefuse,
+}
+
 func mailGrant(session string) natsgrant.Permissions {
-	return natsgrant.Permissions{
-		Publish: []string{
-			native.CatchupPrefix + native.HeartbeatVerb + ".session." + session + ".*",
-			native.CatchupPrefix + native.SessionCallVerbList + ".session." + session + ".*",
-		},
-		Subscribe: []string{native.SessionInboxPrefix + session + ".*." + native.CatchupReplyToken + ".>"},
+	grant := natsgrant.Permissions{Subscribe: []string{native.SessionInboxPrefix + session + ".*." + native.CatchupReplyToken + ".>"}}
+	for _, verb := range servedVerbs {
+		grant.Publish = append(grant.Publish, native.CatchupPrefix+verb+".session."+session+".*")
 	}
+	return grant
 }
 
 func (h *mailHub) logName() string {
@@ -142,6 +155,7 @@ type runsAs struct {
 	mayFollow []string
 	duties    bool
 	prepare   func(*catchup.Service)
+	old       chains.Old
 	ahead     time.Duration
 	unready   bool
 }
@@ -162,6 +176,10 @@ func (h *mailHub) run(with runsAs) *replica {
 	}
 	settings := catchup.Values{NATSURLs: strings.Split(cmp.Or(with.url, h.url), ","), TokenFile: r.token}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
+	r.service.EndsBy(func() (time.Duration, error) { return natsgrant.MailLoginLife, nil })
+	if with.old != nil {
+		r.service.ReadOldBy(with.old, with.mayFollow)
+	}
 	if !with.duties {
 		r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	}
@@ -195,7 +213,7 @@ func (h *mailHub) run(with runsAs) *replica {
 	if !with.unready {
 		r.awaitReady(t, http.StatusOK)
 	}
-	for _, verb := range []string{native.HeartbeatVerb, native.SessionCallVerbList} {
+	for _, verb := range servedVerbs {
 		subject, err := native.SessionServiceSubject(verb, "ses_any", sessionContext)
 		require.NoError(t, err)
 		h.store.AwaitInterest(t, subject)
@@ -292,13 +310,19 @@ func (s *mailSession) sends(request native.SessionListRequest, stated native.Can
 	}
 	body, err := native.EncodeSessionListRequest(request)
 	require.NoError(t, err)
+	return request.RequestID, s.publishes(native.SessionCallVerbList, request.RequestID, body, stated)
+}
+
+func (s *mailSession) publishes(verb, id string, body []byte, stated native.CanonicalScope) (answered <-chan []byte) {
+	t := s.h.t
+	t.Helper()
 	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &stated})
 	require.NoError(t, err)
-	subject, err := native.SessionServiceSubject(native.SessionCallVerbList, s.id, s.context)
+	subject, err := native.SessionServiceSubject(verb, s.id, s.context)
 	require.NoError(t, err)
-	answered = s.inbox.await(request.RequestID)
+	answered = s.inbox.await(id)
 	require.NoError(t, s.conn.PublishMsg(&natsgo.Msg{Subject: subject, Data: body, Header: natsgo.Header{rolecaller.AuthorityHeader: {string(authority)}}}))
-	return request.RequestID, answered
+	return answered
 }
 
 func (s *mailSession) reads(id string, body []byte) listed {
@@ -648,14 +672,6 @@ func (h *mailHub) gaps(session string) []stores.StoredGap {
 	return gaps
 }
 
-func (h *mailHub) confirms(session string) {
-	h.t.Helper()
-	h.changeRecord(session, func(record *stores.Session) {
-		record.Gaps = nil
-		delete(record.Fields, "gaps")
-	})
-}
-
 func (h *mailHub) fillsGaps(session string) {
 	h.t.Helper()
 	full := make([]stores.StoredGap, native.SessionMailPageMaxGaps)
@@ -735,6 +751,13 @@ func (h *mailHub) restores(from backup, identity string) {
 
 func (h *mailHub) names(stream, identity string, recovered bool) {
 	h.t.Helper()
+	if store, loss := h.renames(stream, identity, recovered); store != "" {
+		h.draws(store, loss)
+	}
+}
+
+func (h *mailHub) renames(stream, identity string, recovered bool) (store string, loss native.FanoutLoss) {
+	h.t.Helper()
 	ctx := testnats.Context(h.t)
 	info, err := h.js.Stream(ctx, stream)
 	require.NoError(h.t, err)
@@ -752,12 +775,13 @@ func (h *mailHub) names(stream, identity string, recovered bool) {
 		if of != stream {
 			continue
 		}
-		loss := native.FanoutLoss{Value: newRequestID(), At: uint64(time.Now().Add(-time.Minute).UnixMilli()), StreamID: identity}
+		loss = native.FanoutLoss{Value: newRequestID(), At: uint64(time.Now().Add(-time.Minute).UnixMilli()), StreamID: identity}
 		if recovered {
 			loss.Before, loss.Through = h.losses[store].Value, through
 		}
-		h.draws(store, loss)
+		return store, loss
 	}
+	return "", loss
 }
 
 func (h *mailHub) draws(store string, loss native.FanoutLoss) {

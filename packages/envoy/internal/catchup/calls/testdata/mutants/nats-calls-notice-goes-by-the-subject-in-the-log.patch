@@ -1,0 +1,15 @@
+# nats-calls-notice-goes-by-the-subject-in-the-log: the notice about a refused copy that cannot be read names no project where the message was handed on.
+# package: ./internal/catchup/calls/
+# must fail: TestTheSenderOfAnUnreadableCopyHearsOfIt
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -195,8 +195,7 @@
+ 	case err != nil:
+ 		return publication{}, &lists.TryAgain{Why: "the refused message was not read in the log", Err: err}
+ 	}
+-	first, _ := entry.FirstSubject(got.Value.Subject)
+-	project, _, _ := contracts.SubjectProject(first)
++	project, _, _ := contracts.SubjectProject(got.Value.Subject)
+ 	if entry.Body != nil {
+ 		project = entry.Body.OriginProject
+ 	}
