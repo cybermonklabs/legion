@@ -207,6 +207,7 @@ def live_proofs():
         data = [
             ":composed_previous",
             "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+            "//scripts/e2e/lib:bounded_docker_runner",
             "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
         ] + upgrade.data,
