@@ -82,6 +82,10 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
+`stopProcess` (`e2e/process-control.ts`) stops one of the two servers the way a rolling release does: the proxy sends it no new request, it answers each request it was already sent, and only then does it get SIGTERM.
+A server that has SIGTERM answers a new request `503 NOT_READY`, which is why a deployment holds the signal back too (`preStopSeconds`).
+`killProcess` sends SIGKILL at once.
+
 Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
 A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
 A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.

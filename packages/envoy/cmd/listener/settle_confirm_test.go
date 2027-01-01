@@ -40,7 +40,7 @@ func TestAnUnsettledCursorWriteReadBackAsStoredLandsWithOrWithoutAReport(t *test
 			if err := lane.write(testwait.Context(t), bus.KeptRoleCursor{Kept: kept}); err != nil {
 				t.Fatalf("store the cursor write: %v", err)
 			}
-			unsettled := &unsettledConfirm{role: role, subject: lane.subject, kept: kept,
+			unsettled := &unsettledConfirm{role: role, subject: lane.subject, kept: kept, stands: lane.stands(bus.KeptRoleCursor{Kept: kept}),
 				err: errors.New("the write's answer was lost"), readErr: bus.ErrRequestLostWithConnection}
 			reports := 0
 			if row.report {

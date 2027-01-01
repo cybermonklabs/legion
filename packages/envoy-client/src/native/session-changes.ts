@@ -26,6 +26,14 @@ export function chain({ before, topic, until, ...word }: PendingChange): Pending
   return [...before, word];
 }
 
+/** @internal The newest follow of a topic with the words before it. An end that came after it is a word of its own. */
+export function upToFollow(word: PendingChange): readonly PendingChange[] {
+  const words = chain(word);
+  const at = words.map(({ kind }) => kind).lastIndexOf("follow");
+  const follow = words[at];
+  return follow === undefined ? [] : [{ ...follow, topic: word.topic, before: words.slice(0, at) }];
+}
+
 export const waitOf = (
   { kind }: Pick<TopicChange, "kind">,
   previous: PendingChange | undefined

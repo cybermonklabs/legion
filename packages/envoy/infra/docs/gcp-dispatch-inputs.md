@@ -165,6 +165,8 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>` alone, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
 Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
 A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
 With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
@@ -858,12 +860,7 @@ Each shared-key session has a 60-second idle timeout renewed every 20 seconds an
 Also count two Jobs, each while declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
-The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 67 connections, the sum of shared 42, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8 and compaction 2.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection, one lock watch and one migration-run-key session total at most 53, within the same 67 bound.
-The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 67 }`; keep the same bound when using `--dry-run`.
 `keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 53`.
 Neither starts a document service or a permanent listener.
 `lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 50`, though each holds one connection for its one transaction.
@@ -871,7 +868,7 @@ Neither starts a document service or a permanent listener.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml

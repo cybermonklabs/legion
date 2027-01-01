@@ -47,8 +47,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"architect's session, so Dispatch refuses supplied Markdown for the plan document. A rebuild without supplied " +
 		"Markdown skips the plan-document authority checks." + " " +
 		core.PointerIndexOwedDescription,
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).rebuildArtifact(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).rebuildArtifact(arg0, arg1)
 	},
 	GoingExempt:   core.GoingWriteNoToolYet,
 	Successor:     core.SuccessorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
