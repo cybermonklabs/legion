@@ -644,12 +644,12 @@ At `FileSearchOff` the search items worker takes a file's queue row as that of a
 **Search upkeep keeps the embedding queue and the coverage counts outside the request's transaction.**
 While marking is on, a write records a mark in its own transaction, and the worker applies each committed mark and deletes it in one later transaction.
 The delete of a comment or a message is an exception: it removes the item's waiting windows in its own transaction.
-While the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
+Until the permanent switch (`search_upkeep_switched`), while the kept triggers (`kepttriggers/drop.sql`) stand and a process of a build from before search upkeep runs, marking is off: a write records no mark, and the worker deletes the waiting marks without applying them.
 `embedding_queue` holds waiting text and retry state apart from `embeddings`, so that a retry does not write the row that holds the vector again.
-While the kept triggers stand, a changed text and a dead item are written to that row too, for a rollback.
+Until the permanent switch, the older triggers write a changed text to that row too, for a rollback.
 Use `DELETE` on `embedding_queue`: its trigger refuses a truncate.
 `server_process_search_upkeep` is a table of its own and no column of `server_processes`, so that its migration takes no lock on that table.
-Until a later release ends the work of the kept triggers, they still do it in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
+Until the permanent switch, the kept triggers still do that work in the write's transaction; `kepttriggers/drop.sql` gives tests the schema that their removal leaves.
 
 **Build the search indexes outside schema migrations** (`store.BuildSearchIndexes`): over 3.84 GB of text in 696,000 rows, their measured builds took 18 min 22 s.
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
@@ -1064,6 +1064,7 @@ The stamp of a document's `block_refs` rows, `refs.RecordExcerpts` and `refs.Mar
 The Inbox's mark-all, dismissal and `/api/v2/me/marks` writes end each statement, lock waits included, at `inboxReadStatementTimeout`, because they can hold owners' locks that other writes wait for.
 
 The counts fill of an activation of search upkeep (`fillCounts`) locks its tables with `upkeep.LockInputs` before its first read, because that read takes the one snapshot of the whole fill.
+Before them it takes `search_upkeep_switched` (`upkeep.HoldUpkeepSwitch`), because its commit records the switch there, and a removal of the older upkeep locks that table first and the inputs after it.
 Keep that order.
 With the read first, the fill would miss what another session commits between the snapshot and the lock, and a table that the session truncates, or rewrites with `alter table`, would read as empty.
 
@@ -1091,6 +1092,9 @@ Only retirement takes a marked build's index out of the set that can be owed (`S
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
 So the background job builds none of them again.
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
+It lists `issues_rank_order` too, which a marked build makes (`20261217112820`) and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order` (`20261218234549`).
+The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
+This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.

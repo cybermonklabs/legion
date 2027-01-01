@@ -23,6 +23,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 )
 
+func TestAControllerPublicationWithoutItsSessionIsRefused(t *testing.T) {
+	t.Parallel()
+	const project, session = apitest.BrokerTestProject, apitest.BrokerTestSession
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{})
+	daemon, path := "daemon-"+project, apitest.ControllerAPIPath(project)
+	apitest.RequireTaken(t, "publish the controller", rig.Send(t, daemon, http.MethodPut, path, map[string]any{"session": session, "revision": 1}), http.StatusOK)
+	for sender, response := range map[string]*httptest.ResponseRecorder{
+		"the daemon":                       rig.Send(t, daemon, http.MethodPut, path, map[string]any{"status_session": session, "revision": 2}),
+		"the daemon with an empty session": rig.Send(t, daemon, http.MethodPut, path, map[string]any{"session": "", "revision": 2}),
+		"a person":                         rig.AsPerson(t, http.MethodPut, path, map[string]any{}),
+	} {
+		apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+		if _, text := testserver.RefusalOf(t, response); text != "session must be a non-empty session ID or null" {
+			t.Errorf("%s was refused with %q, want the words that name session", sender, text)
+		}
+	}
+	if got := rig.ReadController(t, project); core.DerefForTest(got.Session) != session || core.DerefForTest(got.StatusSession) != session {
+		t.Errorf("after the refusals the controller reads back as %+v, want %s still published", got, session)
+	}
+}
+
 func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.T) {
 	t.Parallel()
 	const project, session, other = apitest.BrokerTestProject, apitest.BrokerTestSession, "other-controller-session"
