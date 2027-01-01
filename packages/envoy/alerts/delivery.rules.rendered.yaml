@@ -254,3 +254,15 @@ groups:
         annotations:
           owner: fanout
           summary: For 24 hours one of fan-out's 8 slices has not reported how old its owed mail is.
+      - alert: envoy_fanout_fault
+        expr: sum by (partition, fault) (last_over_time(envoy_fanout_partition_faults_total[10m]) unless envoy_fanout_partition_faults_total offset 10m or increase(envoy_fanout_partition_faults_total[10m])) > 0
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: A slice of fan-out met something that never happens in good order, and the label fault names it.
+      - alert: envoy_fanout_quiet_copies_held_down
+        expr: max(envoy_fanout_quiet_copies_setting) - min(envoy_fanout_quiet_copies_limit) > 0
+        for: 10m
+        annotations:
+          owner: fanout
+          summary: For 10 minutes fan-out has opened fewer copies at once for quiet sessions than its setting allows.

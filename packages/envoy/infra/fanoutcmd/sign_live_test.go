@@ -19,12 +19,31 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const personsEntry = `{"by":"person","since":"2026-12-29T09:00:00Z","server":"hub-1"}`
+const (
+	personsEntry   = `{"by":"person","since":"2026-12-29T09:00:00Z","server":"hub-1"}`
+	explainedEntry = `{"by":"person","since":"2026-12-29T09:00:00Z","stores":["KV_envoy_presence"],"explained":{"%s":2}}`
+)
 
 var (
 	hubServersNamed = []string{"hub-0", "hub-1", "hub-2"}
 	nobodyAsked     = []map[string][]string{{}}
 )
+
+// requireNamed requires that the record holds the entries of want alone, by server, and that no comparison
+// which finds the servers equal ends one.
+func requireNamed(t *testing.T, kube *kubeAPI, servers []string, want map[string]topology.LackingEntry) {
+	t.Helper()
+	data, _ := kube.record()
+	named := map[string]topology.LackingEntry{}
+	for key, value := range data {
+		entry, err := topology.ReadLackingEntry(value, servers)
+		require.NoError(t, err)
+		require.Equal(t, "person.fanout-sign."+entry.Server, key)
+		require.False(t, topology.ComparisonMayEnd(entry), "a comparison of counts may end the entry of a server with a wrong message")
+		named[entry.Server] = entry
+	}
+	require.Equal(t, want, named)
+}
 
 func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 	t.Parallel()
@@ -45,7 +64,7 @@ func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 	})
 
 	t.Run("all-right", func(t *testing.T) {
-		r.kube.set(map[string]string{"person.note": `{"by":"person","since":"2026-12-29T09:00:00Z","stores":["KV_envoy_presence"],"explained":{"hub-1":2}}`})
+		r.kube.set(map[string]string{"person.note": fmt.Sprintf(explainedEntry, "hub-1")})
 		kept, _ := r.kube.record()
 		message, entry, place := r.message(t, "right"), r.listEntry(t, strings.Repeat("a", 32)), r.place(t, "stretch")
 		mail, _ := r.mail(t, "right")
@@ -190,15 +209,23 @@ func TestSignOnAHubWhoseServersHoldTheSame(t *testing.T) {
 		require.Equal(t, 1, got.code)
 		require.NotZero(t, r.standing(t, 0))
 		require.Contains(t, got.stderr, "sign.0 stays: no server has the noted messages, so the way on is a recovery without a restore, under new identities")
-		data, _ := r.kube.record()
-		require.Contains(t, data, ownEntry, "the entry went although no server that lacks nothing leads")
+		left, _ := r.kube.record()
+		require.Contains(t, left, ownEntry, "the entry went although no server that lacks nothing leads")
+		require.Len(t, left, 1, "the command named a server although none is better")
 
 		r.endNote(t, 0)
-		got = r.run(t, byDay)
+		got = r.run(t, "2026-12-30T10:30:00Z")
 		require.Equal(t, 1, got.code)
 		require.Equal(t, nobodyAsked, got.asked)
+		require.Contains(t, got.stderr, "has the entry compare.fanout-sign since "+byDay+", so another run can still be going")
+		data, _ := r.kube.record()
+		require.Equal(t, left, data, "the command took out an entry that another run can still need")
+
+		got = r.run(t, "2026-12-30T10:30:01Z")
+		require.Equal(t, 0, got.code)
+		require.Equal(t, nobodyAsked, got.asked)
 		data, _ = r.kube.record()
-		require.Contains(t, data, ownEntry)
+		require.Empty(t, data, "the entry of a killed run stays although no note counts")
 	})
 
 	t.Run("hub-of-one-server", func(t *testing.T) {
@@ -239,19 +266,32 @@ func TestSignOnAHubWithADamagedServer(t *testing.T) {
 		require.Contains(t, got.stderr, "sign.0 stays: the noted messages are not at hub-1")
 		require.NotZero(t, r.standing(t, 0), "the note ended although hub-1 lacks the message")
 		require.NotEqual(t, "hub-1", r.leader(t, bus.Stream), "the server that lacks the message kept the lead")
-		data, _ := r.kube.record()
-		require.Empty(t, data)
+		requireNamed(t, r.kube, hubServersNamed, map[string]topology.LackingEntry{"hub-1": {
+			By: topology.ByPerson, Since: at(t, byDay), Server: "hub-1", Stores: []string{bus.Stream},
+			Note: fmt.Sprintf("envoy-infra fanout sign: number %d of ENVOY_NOTIFICATIONS is right at hub-0, hub-2", message.Seq),
+		}})
+		_, written := r.kube.record()
+		require.Len(t, written, 2, "the command's own entry went in another write than the one that names hub-1")
 		r.endNote(t, 0)
 	})
 
 	t.Run("one-alone-has-it", func(t *testing.T) {
 		r.kube.set(map[string]string{})
 		r.note(t, 0, mail)
-		got := r.run(t, byDay)
+		got := r.runActing(t, "hub-1 shows not", func(func()) {
+			r.kube.between = func(data map[string]string) {
+				data["person.fanout-sign.hub-1"] = `{"by":"person","since":"2026-12-29T09:00:00Z","server":"hub-1","stores":["KV_envoy_fanout"],"note":"found before"}`
+			}
+		}, byDay)
 		require.Equal(t, 1, got.code)
 		require.NotZero(t, r.standing(t, 0), "the note ended although one server alone has the message")
 		require.Contains(t, got.stderr, "sign.0 stays: the noted messages are not at hub-1, hub-2")
 		require.Equal(t, "hub-0", r.leader(t, native.MailboxStream), "the one server with the message does not lead")
+		found := fmt.Sprintf("envoy-infra fanout sign: number %d of ENVOY_MAILBOXES is right at hub-0", mail.Seq)
+		requireNamed(t, r.kube, hubServersNamed, map[string]topology.LackingEntry{
+			"hub-1": {By: topology.ByPerson, Since: at(t, "2026-12-29T09:00:00Z"), Server: "hub-1", Stores: []string{"KV_envoy_fanout", native.MailboxStream}, Note: "found before; " + found},
+			"hub-2": {By: topology.ByPerson, Since: at(t, byDay), Server: "hub-2", Stores: []string{native.MailboxStream}, Note: found},
+		})
 		r.endNote(t, 0)
 	})
 
@@ -289,7 +329,8 @@ func TestSignOnTwoSetsOfServers(t *testing.T) {
 
 	t.Run("a-name-counts-for-its-own-set", func(t *testing.T) {
 		named := map[string]string{"person.mail-1": strings.ReplaceAll(personsEntry, "hub-1", "mail-1")}
-		r.kube.set(named)
+		r.kube.set(map[string]string{})
+		r.mailKube.set(named)
 		mail, _ := r.mail(t, "named")
 		r.note(t, 0, r.message(t, "named"))
 		r.note(t, 1, mail)
@@ -298,8 +339,55 @@ func TestSignOnTwoSetsOfServers(t *testing.T) {
 		require.Zero(t, r.standing(t, 0), "the log's note stays for a server that does not hold the log")
 		require.NotZero(t, r.standing(t, 1), "the mailboxes' note ended while the record names one of their servers")
 		require.ElementsMatch(t, []string{"mail-0", "mail-2"}, got.asked[1][native.MailboxStream])
-		data, _ := r.kube.record()
+		data, _ := r.mailKube.record()
 		require.Equal(t, named, data)
+		r.endNote(t, 1)
+	})
+
+	t.Run("a-wrong-server-of-the-mailboxes", func(t *testing.T) {
+		before := map[string]string{"person.note": fmt.Sprintf(explainedEntry, "log-1")}
+		r.kube.set(before)
+		r.mailKube.set(map[string]string{})
+		mail, body := r.mail(t, "damaged")
+		r.mail(t, "undamaged")
+		r.note(t, 0, r.message(t, "undamaged"))
+		r.note(t, 1, mail)
+		servers := r.on(native.MailboxStream)
+		servers.MoveStreamLeader(t, native.MailboxStream, 0)
+		servers.Servers[1].FlipStored(t, native.MailboxStream, body)
+		servers.AwaitReady(t)
+		got := r.run(t, byDay)
+		require.Equal(t, 1, got.code)
+		require.Zero(t, r.standing(t, 0), "the log's note stays for a wrong server that does not hold the log")
+		require.NotZero(t, r.standing(t, 1))
+		require.Contains(t, got.stderr, "sign.1 stays: the noted messages are not at mail-1")
+		requireNamed(t, r.mailKube, mailServers, map[string]topology.LackingEntry{"mail-1": {
+			By: topology.ByPerson, Since: at(t, byDay), Server: "mail-1", Stores: []string{native.MailboxStream},
+			Note: fmt.Sprintf("envoy-infra fanout sign: number %d of ENVOY_MAILBOXES is right at mail-0, mail-2", mail.Seq),
+		}})
+		data, _ := r.kube.record()
+		require.Equal(t, before, data, "the record of the log's servers changed for a server of the mailboxes")
+		r.endNote(t, 1)
+	})
+
+	t.Run("entries-of-killed-runs", func(t *testing.T) {
+		killed := map[string]string{ownEntry: `{"by":"compare","since":"2026-12-29T09:00:00Z"}`}
+		r.kube.set(killed)
+		r.mailKube.set(killed)
+		got := r.run(t, byNight)
+		require.Equal(t, 0, got.code)
+		for _, kube := range []*kubeAPI{r.kube, r.mailKube} {
+			data, _ := kube.record()
+			require.Empty(t, data, "the entry of a killed run stays in the namespace %s", kube.namespace)
+		}
+
+		r.kube.set(map[string]string{"person.mail-1": strings.ReplaceAll(personsEntry, "hub-1", "mail-1")})
+		r.mailKube.set(killed)
+		got = r.run(t, byNight)
+		require.Equal(t, 1, got.code)
+		require.Contains(t, got.stderr, "by envoy-lacking-servers in the namespace log: ", "the log's record may name a server of the mailboxes")
+		data, _ := r.mailKube.record()
+		require.Empty(t, data, "the log's record held back the mailboxes'")
 	})
 }
 

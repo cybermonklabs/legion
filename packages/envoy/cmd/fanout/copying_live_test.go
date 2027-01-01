@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -66,16 +67,21 @@ func (p *replica) awaitReady(t *testing.T) {
 	p.awaitReadyz(t, http.StatusOK, "")
 }
 
+func (p *replica) get(path string) (status int, body string) {
+	response, err := http.Get(p.address + path)
+	if err != nil {
+		return 0, err.Error()
+	}
+	defer response.Body.Close()
+	answer, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(answer)
+}
+
 func (p *replica) awaitReadyz(t *testing.T, status int, says string) {
 	t.Helper()
 	await(t, p.of, fmt.Sprintf("/readyz to answer %d with %q", status, says), func() (string, bool) {
-		response, err := http.Get(p.address + "/readyz")
-		if err != nil {
-			return err.Error(), false
-		}
-		defer response.Body.Close()
-		body, _ := io.ReadAll(response.Body)
-		return string(body), response.StatusCode == status && strings.Contains(string(body), says)
+		got, body := p.get("/readyz")
+		return body, got == status && strings.Contains(body, says)
 	})
 }
 
@@ -184,4 +190,33 @@ func TestTheProgramCopiesOnTwoSetsOfServers(t *testing.T) {
 	c.mailboxes.releaseAnswers()
 	sendEach("after the connections were lost")
 	c.requireEachOnce(t)
+	requireListedSeries(t, c.requireCounted(t, p))
+}
+
+// requireCounted waits until each slice reports its ages and the slices count every copy that stands in the
+// mailboxes. It wants no fault among them, and returns the answer of /metrics.
+func (c *copying) requireCounted(t *testing.T, p *replica) string {
+	t.Helper()
+	stood := c.copies(t)
+	answer := await(t, c, fmt.Sprintf("both ages of each slice and %d stored copies", stood), func() (string, bool) {
+		_, body := p.get("/metrics")
+		stored := 0.0
+		for slice := range native.FanoutSlices {
+			of := fmt.Sprintf(`{partition="%d"}`, slice)
+			if math.IsNaN(servedValue(body, "envoy_fanout_partition_late_seconds"+of)) || math.IsNaN(servedValue(body, "envoy_fanout_partition_lag_seconds"+of)) {
+				return body, false
+			}
+			stored += servedValue(body, "envoy_fanout_partition_copies_stored_total"+of)
+		}
+		return body, stored == float64(stood)
+	})
+	for line := range strings.Lines(answer) {
+		if strings.HasPrefix(line, "envoy_fanout_partition_faults_total{") && !strings.HasSuffix(line, " 0\n") {
+			t.Errorf("in good order the program counts a fault: %s", line)
+		}
+	}
+	if limit, setting := servedValue(answer, "envoy_fanout_quiet_copies_limit"), servedValue(answer, "envoy_fanout_quiet_copies_setting"); limit != 1 || setting != 4 {
+		t.Errorf("the program keeps to %v quiet copies and is set to %v, want one and four", limit, setting)
+	}
+	return answer
 }

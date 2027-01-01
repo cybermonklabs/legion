@@ -40,7 +40,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 
 - `fanoutcmd` is the operator's repair of a stop of fan-out.
   It takes the judgement of one server's answer from fan-out's `signkey`, the decision on the entries of `envoy-lacking-servers` from Envoy's `topology`, and the servers of each store from `topology.ServersOf`.
-  Its own rule is the decision over three servers.
+  Its own rules are the decision over three servers, and which of them gets an entry for a wrong message.
+  That entry is a person's, because a comparison of counts finds such a server equal to the others and may end an entry of any other kind but a recovery's.
+  Each set of servers has its own namespace and its own `envoy-lacking-servers`, whose readers refuse an entry that names a server of another set.
   It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
   The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet.
   No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.

@@ -34,13 +34,15 @@ var (
 	errLeadMoved   = errors.New("the lead moved during the read")
 )
 
-// side is one set of the hub's servers, and the operator's login there. It calls only what the operator
-// may: that holds no information of the mailboxes or of fan-out's bucket, so no call may ask for it first.
+// side is one set of the hub's servers, its record, and the operator's login there. It calls only what the
+// operator may: that holds no information of the mailboxes or of fan-out's bucket, so no call may ask for
+// it first.
 type side struct {
 	conn    *nats.Conn
 	js      nats.JetStreamContext
 	servers []string
 	sets    []topology.ServerSet
+	record  record
 }
 
 // hub is the side on which each set of servers stands, which is the same one in a hub with one set.
@@ -52,6 +54,14 @@ func (h hub) of(stream string) (*side, error) {
 		return nil, err
 	}
 	return h[set], nil
+}
+
+func (h hub) sides() []*side {
+	log, mail := h[topology.LogServers], h[topology.NativeServers]
+	if log == mail {
+		return []*side{log}
+	}
+	return []*side{log, mail}
 }
 
 func (h hub) close() {
