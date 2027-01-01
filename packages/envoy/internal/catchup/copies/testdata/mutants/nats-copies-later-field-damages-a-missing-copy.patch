@@ -1,0 +1,14 @@
+# nats-copies-later-field-damages-a-missing-copy: the entry for a copy that is missing cannot be read once a later release adds a field to it.
+# package: ./internal/catchup/copies/
+# must fail: TestAReasonThatIsNotKnownIsAGapAllTheSame/a_later_field_beside_a_missing_copy
+--- a/packages/envoy/internal/catchup/copies/entry.go
++++ b/packages/envoy/internal/catchup/copies/entry.go
+@@ -109,7 +109,7 @@
+ 	if json.Unmarshal(data, &later) != nil {
+ 		return native.FanoutGap{}, fault
+ 	}
+-	if string(later.Reason) != `"`+native.FanoutGapCopyMissing+`"` {
++	if len(later.Reason) != 0 {
+ 		later.LogSeq, later.LogTime = nil, nil
+ 	}
+ 	known, err := json.Marshal(later)

@@ -810,7 +810,7 @@ if [ -z "$control_helper_problem" ]; then
   token_id=$(json_field id "$(tr -d ' \n' <"$secrets/mint.json" 2>/dev/null)")
   rm -f "$secrets/mint.json"
   dropped=none
-  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v2/me/agent-tokens/$token_id" "$work/mint-revoke.json")
+  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v2/tokens/$token_id" "$work/mint-revoke.json")
   control="$secrets/control"
   helper_env "$control" "$full_login"
   control_env=("${helper_vars[@]}")

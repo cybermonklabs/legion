@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A retrospective sent after an issue closes uses the merging task's plan text and working copy.
+  Briefs already queued also use that task. If its branch is unrecorded and another task owns the issue branch,
+  the brief says there is no recorded working copy instead of directing the agent to the other task's branch.
+  When a fresh session takes the retrospective, it gets its branch instructions from the brief.
+time: 2027-01-01T10:44:25Z
+custom:
+  Issue: INFRA-3570

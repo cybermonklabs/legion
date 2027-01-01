@@ -572,6 +572,9 @@ func IssueOwesSettlement(ctx context.Context, q store.Queryer, issueKey string) 
 	return owes, nil
 }
 
+// SettleIssueDocuments settles each document of the issue that owes a settlement, trying one that
+// stopped short again. The Legion fence's refusal ends it: the fence only rises, so the caller's next
+// settlement would be refused too, and each one reloads a room.
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
@@ -588,7 +591,7 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
+			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
 				break
 			}
 			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
@@ -596,6 +599,9 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
+		}
+		if errors.Is(err, store.ErrFenceRefused) {
+			break
 		}
 	}
 	return errors.Join(failures...)
