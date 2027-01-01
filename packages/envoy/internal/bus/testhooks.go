@@ -78,11 +78,35 @@ func afterDefiniteAskFlush(conn *nats.Conn) {
 	}
 }
 
+var definiteAskFlushAnswered atomic.Pointer[func(conn *nats.Conn)]
+
+func afterDefiniteAskFlushAnswered(conn *nats.Conn) {
+	if answered := definiteAskFlushAnswered.Load(); answered != nil {
+		(*answered)(conn)
+	}
+}
+
 var definiteAskFlushBegins atomic.Pointer[func(conn *nats.Conn)]
 
 func beforeDefiniteAskFlush(conn *nats.Conn) {
 	if begins := definiteAskFlushBegins.Load(); begins != nil {
 		(*begins)(conn)
+	}
+}
+
+var definiteAskPublished atomic.Pointer[func(conn *nats.Conn)]
+
+func afterDefiniteAskPublish(conn *nats.Conn) {
+	if published := definiteAskPublished.Load(); published != nil {
+		(*published)(conn)
+	}
+}
+
+var definiteRefusalHeard atomic.Pointer[func(conn *nats.Conn, err error)]
+
+func beforeDefiniteRefusalHeard(conn *nats.Conn, err error) {
+	if heard := definiteRefusalHeard.Load(); heard != nil {
+		(*heard)(conn, err)
 	}
 }
 

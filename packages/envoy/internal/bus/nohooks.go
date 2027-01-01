@@ -20,9 +20,15 @@ func beforeHeldStateRead(*nats.Conn) {}
 
 func afterDefiniteAskFlush(*nats.Conn) {}
 
+func afterDefiniteAskFlushAnswered(*nats.Conn) {}
+
 func beforeDefiniteAskFlush(*nats.Conn) {}
 
 func afterDefiniteFlush(*nats.Conn) {}
+
+func afterDefiniteAskPublish(*nats.Conn) {}
+
+func beforeDefiniteRefusalHeard(*nats.Conn, error) {}
 
 type testHooks struct{}
 
