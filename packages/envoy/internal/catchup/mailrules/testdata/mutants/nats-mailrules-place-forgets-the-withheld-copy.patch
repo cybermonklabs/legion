@@ -1,0 +1,14 @@
+# nats-mailrules-place-forgets-the-withheld-copy: a place that passes a hidden copy drops its number, so nobody is told of a copy that nobody saw.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAPassedCopyThatWasWithheldIsRemembered
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -57,7 +57,7 @@
+ 	var above []NumberRange
+ 	for _, hidden := range record.Withheld {
+ 		if last := min(hidden.To, place.Seq); last > begins && last >= hidden.From {
+-			*unseen = &UnseenCopy{Seq: last, By: by}
++			_ = unseen
+ 		}
+ 		if hidden.To > place.Seq {
+ 			above = append(above, NumberRange{max(hidden.From, place.Seq+1), hidden.To})
