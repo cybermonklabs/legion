@@ -118,6 +118,7 @@ function seed(
         limit,
         offset: index * limit,
         total,
+        next: null,
       })),
     }
   );
@@ -197,7 +198,7 @@ test("a card picked into a lane whose next page is being read stays when that re
   );
   const read = after.load("2", after.population);
   placeInNewLanes(client, only);
-  page.resolve({ items: [row("CORE-3", "x")], limit: 2, offset: 2, total: 3 });
+  page.resolve({ items: [row("CORE-3", "x")], limit: 2, offset: 2, total: 3, next: null });
   expect(await read).toBe("skipped");
   expect(keys(client, p0)).toEqual([["CORE-1", "CORE-9", "CORE-2"]]);
 });
@@ -263,7 +264,13 @@ test("a next page that answers while a card picked into the loaded ones waits fo
         pageParams: [0, 2],
         pages: [
           ...data.pages,
-          { items: [row("CORE-3", "u"), row("CORE-4", "v")], limit: 2, offset: 2, total: 5 },
+          {
+            items: [row("CORE-3", "u"), row("CORE-4", "v")],
+            limit: 2,
+            offset: 2,
+            total: 5,
+            next: null,
+          },
         ],
       }
   );
