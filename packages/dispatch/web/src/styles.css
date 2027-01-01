@@ -1160,10 +1160,6 @@ html[data-issue-page-drawn]
   text-underline-offset: 3px;
 }
 
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
-}
-
 [data-node-words] a[data-row-chip] {
   font-size: 12px;
   font-weight: 500;
