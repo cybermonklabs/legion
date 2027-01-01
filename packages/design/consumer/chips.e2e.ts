@@ -129,6 +129,15 @@ for (const scheme of SCHEMES) {
         owner,
         ["Not requested", "12px 500", `dashed ${roles[edge]}`, NO_FILL, roles[muted]],
       ]);
+      const labels = page
+        .getByRole("region", { exact: true, name: set })
+        .locator('[data-row="labels"] > span');
+      expect(await looks(labels)).toEqual([
+        ["api", "12px 500", `solid ${NO_LINE}`, roles[quietFace], roles[quietInk]],
+        ["2 unread replies", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
+        ["In progress", "12px 600", `solid ${NO_LINE}`, roles[quietFace], roles["status-pill-ink"]],
+        ["Read", "12px 500", `solid ${NO_LINE}`, roles[quietFace], roles[quietInk]],
+      ]);
       const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
       await expect(value).toHaveCSS("font-size", "12px");
       await expect(value).toHaveCSS("font-weight", "500");
@@ -218,21 +227,30 @@ for (const width of [390, 1440]) {
           const words = face.querySelector("span");
           const room = face.parentElement?.clientWidth ?? 0;
           const { height, width: across } = face.getBoundingClientRect();
-          const { paddingLeft, paddingTop } = getComputedStyle(face);
-          const edge = getComputedStyle(face, "::after");
+          const [own, edge] = [getComputedStyle(face), getComputedStyle(face, "::after")];
           return {
+            corner: own.borderTopLeftRadius,
+            edge: `${edge.borderTopWidth} ${edge.borderTopStyle} ${edge.borderTopLeftRadius}`,
+            edgeInItsTone: edge.borderTopColor === own.borderTopColor,
             cut: words !== null && words.scrollWidth > words.clientWidth,
-            edge: `${edge.borderTopWidth} ${edge.borderTopStyle}`,
             height,
             inRoom: across <= room,
-            room: `${paddingTop} ${paddingLeft}`,
+            room: `${own.paddingTop} ${own.paddingLeft}`,
           };
         })
       );
-    const whole = { cut: false, edge: "1px solid", height: 24, inRoom: true, room: "4px 8px" };
+    const whole = {
+      corner: "12px",
+      cut: false,
+      edge: "1px solid 12px",
+      edgeInItsTone: true,
+      height: 24,
+      inRoom: true,
+      room: "4px 8px",
+    };
     expect(drawn).toEqual([
       whole,
-      { ...whole, edge: "1px dashed" },
+      { ...whole, edge: "1px dashed 12px" },
       { ...whole, cut: true },
       { ...whole, height: 40 },
     ]);
@@ -250,6 +268,26 @@ test("text in a table's cell is as wide as its words, however little room the ta
   const [room, whole] = await words.evaluate((node) => [node.clientWidth, node.scrollWidth]);
   expect(whole).toBeGreaterThan(50);
   expect(room).toBe(whole);
+});
+
+test("text in a line without its side padding is as wide as its words, and keeps its height", async ({
+  page,
+}) => {
+  await open(page, 390);
+  const facts = await page
+    .getByRole("region", { exact: true, name: "page" })
+    .locator('[data-row="labels"] > span')
+    .evaluateAll((faces) =>
+      faces.map((face) => {
+        const words = document.createRange();
+        words.selectNodeContents(face);
+        const box = face.getBoundingClientRect();
+        return { beside: box.width - words.getBoundingClientRect().width, height: box.height };
+      })
+    );
+  const [padded, , , tight] = facts;
+  expect(padded).toEqual({ beside: 16, height: 24 });
+  expect(tight).toEqual({ beside: 0, height: 24 });
 });
 
 test("the words of a chip that is wider than they are stand in its middle", async ({ page }) => {
