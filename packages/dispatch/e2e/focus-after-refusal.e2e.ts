@@ -732,6 +732,7 @@ for (const [place, seed] of Object.entries(PRESSED_THEN_REFUSED)) {
 }
 
 interface SavedPlace extends FailedPlace {
+  readonly acts?: Locator;
   readonly readAgain: () => Promise<unknown>;
   readonly save: () => Promise<void>;
 }
@@ -756,6 +757,9 @@ const SAVED_THEN_REFUSED: Record<string, (page: Page) => Promise<SavedPlace>> = 
     await answerAsk(askId, { expected_edited_at: null, selected: ["Yes"] });
     const card = answerCard(page, askId);
     return {
+      acts: inboxPane(page).getByRole("button", {
+        name: /^(Agree|Dismiss|Move to Inbox|Reply)/,
+      }),
       at: DONE,
       back: card.getByRole("button", { name: /^Change answer/ }),
       error: card.getByRole("alert").filter({ hasText: "Could not load the ask:" }),
@@ -782,7 +786,7 @@ for (const [place, seed] of Object.entries(SAVED_THEN_REFUSED)) {
   test(`the focus that the refused read of ${place} handed on stays off the page body once the return to the tab brings the place back`, async ({
     page,
   }) => {
-    const { at, back, error, read, readAgain, save } = await seed(page);
+    const { acts, at, back, error, read, readAgain, save } = await seed(page);
     let refuses = false;
     await page.route(
       ({ pathname }) => pathname === read,
@@ -806,6 +810,10 @@ for (const [place, seed] of Object.entries(SAVED_THEN_REFUSED)) {
     await expect(back.first()).toBeVisible();
     await expect(error).toHaveCount(0);
     await expectFocusKept(page);
+    if (acts !== undefined) {
+      const focused = acts.and(page.locator(":focus"));
+      await expect(focused, "no act of the item has the focus").toHaveCount(0);
+    }
   });
 }
 
