@@ -49,6 +49,9 @@ This checkout's script and libraries drive it, so one harness judges every relea
 main, the release before the one that carries a feature, and that release.
 Dispatch starts with the run's project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, as a project's move to the release that carries the parent-status rule lists it;
 a release that reads no such setting ignores it.
+Dispatch also starts with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, as a deployment runs it once its daemon reads a plan task's `role`, `agent`, `model`, `fixes_defect` and `attests`.
+The run's plans give their tasks `role`, `agent` and `attests`, and without the setting a release that holds those fields back refuses each plan.
+A release that reads no such setting ignores it.
 
 ## GitHub's deliveries: a stand-in
 

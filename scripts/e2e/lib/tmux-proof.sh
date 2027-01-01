@@ -166,7 +166,7 @@ write_legion_config() {
   write_legion_yaml '{review_on_github: comment}'
   said=$(timeout -k 5 60 "$work/legion" config check --config "$work/legion.yaml" 2>&1) && return
   while IFS= read -r line; do
-    if [[ $line =~ $refusal ]]; then reason=${BASH_REMATCH[1]}; fi
+    if [[ $line =~ $refusal ]]; then reason=${line#*comment is refused by this release: }; fi
   done <<<"$said"
   [ -n "$reason" ] || return 0
   note "the release under test refuses review_on_github: comment ($reason), so its project runs without the key; on the proxy route GitHub refuses the implement App's approval of its own pull request, so no review of this release's plans can pass here"
@@ -207,6 +207,10 @@ EOF
     printf 'runtime:\n  tmux:\n    pane_env:\n'
     printf '      %s\n' "${pane_env[@]}"
   } >>"$work/legion.yaml"
+}
+
+start_proof_dispatch() {
+  start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project" DISPATCH_CREATE_HELD_PLAN_FIELDS=on
 }
 
 
@@ -396,7 +400,10 @@ runs_of() {
 plan_tasks() {
   jq -c --argjson workflow "$2" '
     ($workflow.plan // null) as $plan
-    | if $plan == null then []
+    | if $plan == null or $plan.artifact_id == null then
+        [.tasks[] | select((.task | startswith("generated/") | not) and .document != null) | .task] as $documented
+        | if $documented == [] then []
+          else error("the workflow read gives no plan document, and the steps read gives a document to \($documented | tojson)") end
       else
         ($plan.tasks | if type == "array" then map(.id) else error("the workflow read gives no task list of its plan") end) as $ids
         | {artifact_id: $plan.artifact_id, version: $plan.version} as $document
@@ -734,7 +741,7 @@ proof_rig() {
   dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "${proof_name^} proof $project" '{key:$key,name:$name}')" >/dev/null
   dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
   stop_pid "$dispatch_pid"
-  start_dispatch "DISPATCH_PARENT_STATUS_RULE_PROJECTS=$project"
+  start_proof_dispatch
   pin=$(<"$release/.omp-pin")
   plugin_omp=()
   [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
