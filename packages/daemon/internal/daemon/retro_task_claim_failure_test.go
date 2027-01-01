@@ -337,16 +337,39 @@ func TestABootEndsTheRetroAnEarlierReleaseLeftOpenOnAFailedClaim(t *testing.T) {
 			if before.ended {
 				t.Fatalf("the retro is %+v after the earlier release applied its agent's failure, want it open", before)
 			}
-			if tc.failedBeforeTheRetro {
-				if _, err := r.st.Pool().Exec(r.ctx, `update claims set failed_at = $2 where token = $1`, string(r.agent),
-					before.openedAt.Add(-time.Minute)); err != nil {
-					t.Fatal(err)
+			// The daemon's supervisor keeps its claims in Postgres, where the workflow's boot reads them. This rig's
+			// supervisor keeps them in memory (outboxClaimStore), so the test stores the failed claim as the daemon's
+			// store does.
+			if _, err := r.st.PutClaim(r.ctx, failed); err != nil {
+				t.Fatalf("store the failed claim %s as the daemon's store does: %v", r.agent, err)
+			}
+			// The earlier release's outbox delivered the start of the retro after the close long ago.
+			if _, err := r.st.Pool().Exec(r.ctx, `delete from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
+				custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+			seed := func(what, query string, args ...any) {
+				t.Helper()
+				tag, err := r.st.Pool().Exec(r.ctx, query, args...)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("UNKNOWN: %s: %d rows, %v; want the claim's one row", what, tag.RowsAffected(), err)
 				}
 			}
+			if tc.failedBeforeTheRetro {
+				seed("move the claim's failure before the retro opened", `update claims set failed_at = $2 where token = $1`,
+					string(r.agent), before.openedAt.Add(-time.Minute))
+			}
 			if tc.relaunched {
-				if _, err := r.st.Pool().Exec(r.ctx, `update claims set state = 'queued', failed_at = null where token = $1`, string(r.agent)); err != nil {
-					t.Fatal(err)
-				}
+				seed("launch the claim again", `update claims set state = 'queued', failed_at = null where token = $1`, string(r.agent))
+			}
+			wantState := "failed"
+			if tc.relaunched {
+				wantState = "queued"
+			}
+			var stored string
+			if err := r.st.Pool().QueryRow(r.ctx, `select state from claims where token = $1`, string(r.agent)).Scan(&stored); err != nil ||
+				stored != wantState {
+				t.Fatalf("UNKNOWN: the claim %s is stored %q (%v), want %q", r.agent, stored, err, wantState)
 			}
 			died := r.workerDied()
 			var afterFirst failedRetroRow
