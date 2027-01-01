@@ -224,6 +224,13 @@ func (t *searchItemsTurn) list(item SearchItemKey) {
 	}
 }
 
+func (t *searchItemsTurn) unlist(item SearchItemKey) {
+	g := t.writer.group
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.listed[t.writer] = slices.DeleteFunc(g.listed[t.writer], func(listed SearchItemKey) bool { return listed == item })
+}
+
 type searchItemsClaim struct {
 	items []SearchItemKey
 	ids   []int64
@@ -244,6 +251,8 @@ func (t *searchItemsTurn) claim(ctx context.Context, tx pgx.Tx, form versions.Fo
 	if (ask.only == SearchItemKey{}) {
 		ask.Beside = w.group.besideOf(w, ask.Beside)
 		query = searchItemsChoiceOf(form, fileText).read
+	} else {
+		t.unlist(ask.only)
 	}
 	for {
 		if (ask.only == SearchItemKey{}) {

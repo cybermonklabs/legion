@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -360,6 +361,30 @@ func TestACommentIsWrittenWhileAnotherWriterWritesALongText(t *testing.T) {
 	requireComments(t, "while the long text is written search_items holds", commentsInTheSearchTable(t, database), "a comment")
 	requireBatchOf(t, "the long text's batch", long.goOn(), 1)
 	requireComments(t, "at the end search_items holds", commentsInTheSearchTable(t, database), "a comment", "the long one")
+}
+
+// An item that a limit ended alone stays out of every writer's batches until the writer that met it
+// tries it again, and is free for all of them from then on.
+//
+// Negative control: where the writers keep the item listed after that try, its next text waits for the
+// writer that listed it.
+func TestAnItemThatWasTriedAgainIsFreeForEveryWriter(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := searchItemsTheLimitEnds(t, 0, "slow")
+	writers := searchItemsProcess(t, database, 2, func(*pgxpool.Config) {}).NewSearchItemsWriters()
+	var alone *SearchItemEndedAloneError
+	if end := testwait.Receive(t, "the batch that a limit ends", startSearchItemsBatch(ctx, writers[1])); !errors.As(end.err, &alone) {
+		t.Fatalf("control: the batch ended with %v, want its item ended alone", end.err)
+	}
+	requireBatchOf(t, "another writer's batch beside the listed item", startSearchItemsBatch(ctx, writers[0]), 0)
+	seedSearchItemsExec(t, database, "the limit's end", `drop trigger limit_ends_a_batch on search_items`)
+	if _, err := writers[1].RetrySearchItem(ctx, versions.HeadForm, alone.Item); err != nil {
+		t.Fatal(err)
+	}
+	rewriteSearchItemsComment(t, database, "slow", "slow again")
+	requireBatchOf(t, "another writer's batch after the item was tried again", startSearchItemsBatch(ctx, writers[0]), 1)
+	requireComments(t, "at the end search_items holds", commentsInTheSearchTable(t, database), "slow again")
 }
 
 func holdUntil(t *testing.T, database *Store, statement string, args ...any) (pid uint32, release func()) {
