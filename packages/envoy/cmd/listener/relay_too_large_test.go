@@ -853,7 +853,12 @@ func TestATooLargeFrameOfAFollowedTopicOrAfterAGapBecomesItsNotice(t *testing.T)
 
 func registerPastItsStart(t *testing.T, rig *relayRig, sessionID string) {
 	t.Helper()
-	start := rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	registerPastItsStartAs(t, rig, consumerRegistration(sessionID, "epoch-1"))
+}
+
+func registerPastItsStartAs(t *testing.T, rig *relayRig, registration string) {
+	t.Helper()
+	start := rig.subscribe(t, registration)
 	if start.Delivery == nil || start.Delivery.ConsumerStart == 0 {
 		t.Fatalf("UNKNOWN: the registration answered %s, with no consumer start", start.raw)
 	}
