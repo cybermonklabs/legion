@@ -1689,6 +1689,8 @@ So this read leaves an open replacement open.
 A restart's or a registration's create finishes it at its saved start, and what the session confirmed since that start can then come a second time, until the next change.
 It takes more than 256 of these ranges, entries and messages, an open replacement of another listener and a confirmation in that time.
 A relay under the bound makes no such read.
+The read by a restart or a registration that cannot learn which path serves the session (`bus.SessionConsumers.Standing`) leaves it open too.
+A registration that does not know the session's place finishes the replacement while the consumer that it replaces stands, since the saved start was read from that consumer, and gives it up once that consumer is gone.
 A filter write or a read by the session, such as the walk for expired mail makes (`bus.SessionConsumers.Position`), can still give an open replacement up, with the same loss.
 The relay takes that floor only for the consumer its latest start left standing, by its creation time and the stream that start named (`relayConsumer`), since frames of a consumer created again since can still be queued for the pass, and a floor filed under another stream would take the place of its own; it keeps the first it took until a frame crosses it.
 A frame crosses it when the pass takes a message of the same stream above both the ack floor and that delivered position: the first message the consumer delivered after the read, so each copy delivered before that read was judged against the done ranges first.

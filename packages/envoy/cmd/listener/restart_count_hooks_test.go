@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -682,6 +683,7 @@ type failedRestartRow struct {
 	confirms   bool
 	elsewhere  bool
 	goesOn     bool
+	noSide     bool
 }
 
 // A restart puts its older filter on the consumer and then fails while it replaces that consumer.
@@ -705,10 +707,15 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 		{name: "the create is refused", mode: fresh},
 		{name: "the create is refused, and the other process confirms all that it took", mode: fresh, confirms: true},
 		{name: "the create gets no answer, and the other process confirms all that it took", mode: fresh, unanswered: true, confirms: true},
+		{name: "the create is refused, the other process confirms all, and a restart does not learn which side serves", mode: fresh, confirms: true, noSide: true},
 	} {
 		t.Run(fmt.Sprintf("%s names, %s", row.mode, row.name), func(t *testing.T) {
 			t.Parallel()
 			r := newRestartRig(t, row.mode)
+			var records *moveRecords
+			if row.noSide {
+				records = followMoves(t, r.sessionConsumerRig)
+			}
 			held, before, consumers, other := r.leavesMessage(t), r.info(t), r.deps.consumers.consumers, r.otherProcess(t, row.mode)
 			sent, came := map[string]uint64{"held": held}, map[uint64]bool{}
 			filters := append(slices.Clone(before.Config.FilterSubjects), heldAdded)
@@ -834,6 +841,15 @@ func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 				}
 				t.Cleanup(pull.Stop)
 			default:
+				if row.noSide {
+					records.reads.fail.Store(true)
+					r.fake.Advance(3 * time.Second)
+					between := r.restart(t)
+					if side := r.deps.consumers.askSide(testwait.Context(t), landedCreateSession, nil); side.Side != sessionpath.NotKnown || between.pull != nil {
+						t.Fatalf("the plant did not take: the side is %+v, and the restart = %+v", side, between)
+					}
+					records.reads.fail.Store(false)
+				}
 				if made = r.restart(t); made.pull == nil {
 					t.Fatalf("the restart after the failed one = %+v, want a pull", made)
 				}
