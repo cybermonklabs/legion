@@ -258,7 +258,7 @@ func TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID(t *testing.T) {
 		t.Fatalf("%d message rows hold the note (%v), want none", messages, err)
 	}
 
-	const subject = "notifications.dispatch.issue.T-1.comment.created"
+	const subject = "notifications.dispatch.issue.TT.T-1.comment.created"
 	arrived := subscribe(t, rig.conn, subject)
 	outbox.scan(ctx, unfenced{})
 	var created int64
@@ -266,9 +266,8 @@ func TestTheRoleUndeliveredNoteIsOneCommentUnderItsWindowsID(t *testing.T) {
 		t.Fatalf("read the note's comment.created: %v", err)
 	}
 	destinations, _ := publishedDestinations(t, rig.database, created)
-	slices.Sort(destinations)
-	if want := []string{subject, "notifications.dispatch.issue.TT.T-1.comment.created"}; !slices.Equal(destinations, want) {
-		t.Fatalf("the note was delivered to %v, want the issue's subjects %v alone", destinations, want)
+	if !slices.Equal(destinations, []string{subject}) {
+		t.Fatalf("the note was delivered to %v, want the issue's subject %s alone", destinations, subject)
 	}
 	if note := testwait.Receive(t, "a follower of T-1 to receive the note", arrived); !strings.Contains(string(note.Data), posted[0].id) {
 		t.Errorf("a follower of T-1 received %s, want the note %s", note.Data, posted[0].id)

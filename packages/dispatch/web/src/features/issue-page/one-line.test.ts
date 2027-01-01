@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
+import type { Actor, Agent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, screen } from "@testing-library/react";
 import { createElement, type ReactNode, StrictMode, useEffect, useMemo, useState } from "react";
 import { Route, Routes } from "react-router-dom";
-
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
 import { seedChunk } from "../../__tests__/registry-states";
-import type { Actor, Agent } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { AGENT_REGISTRY_POLL_MS, DraftNaming, namesValues } from "../refs/agent-registry";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";

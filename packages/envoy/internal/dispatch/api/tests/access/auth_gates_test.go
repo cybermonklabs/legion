@@ -394,7 +394,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's read of a head's checks", Gate: "delivery.(*Server).getCIVerification", Status: http.StatusNotFound, Send: by(apitest.ScopedToken, http.MethodGet, apitest.CiVerificationPath(own.Issue, apitest.CiVerificationHead()), nil)},
 		{What: "a person's rewrite of an ask", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusServiceUnavailable, Send: asPerson(http.MethodPut, "/api/v2/asks/"+own.Ask+"/rewrite", nil)},
 		{What: "a person's stream of an ask's rewrite at its replaced address", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks/"+own.Ask+"/rewrites/stream", nil)},
-		{What: "an approve-only token's answer to an ask", Gate: "requestkit.AskKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
+		{What: "an approve-only token's answer to an ask", Gate: "requestkit.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {
 			answer := caller.Presenting(t, http.MethodPost, "/api/v1/asks/"+own.Ask+"/answer", approver, map[string]any{"text": "This way.", "expected_edited_at": nil})
 			answer.Header.Set(contracts.IdempotencyKeyHeader, "an-approve-only-answer")
 			return rig.Serve(answer)

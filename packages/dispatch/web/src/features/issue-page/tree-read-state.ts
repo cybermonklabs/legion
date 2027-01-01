@@ -1,7 +1,6 @@
+import type { IssueDetails } from "@legion/contracts";
 import type { QueryObserverResult } from "@tanstack/react-query";
-
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import type { IssueDetails } from "../../api/types";
 import { standsFailed } from "../refs/reference-target";
 import { STATE_LINES } from "./page-words";
 

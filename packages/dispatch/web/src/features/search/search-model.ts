@@ -1,12 +1,7 @@
+import type { DisplayTree, SearchOperator, SearchResultKind } from "@legion/contracts";
 import { SEARCH_OPERATORS, SEARCH_RESULT_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { SearchOwner, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { snippetPlainText } from "@legion/contracts/dispatch-snippet";
-import type {
-  DisplayTree,
-  SearchOperator,
-  SearchOwner,
-  SearchResult,
-  SearchResultKind,
-} from "../../api/types";
 import { cutScope, type TaskCommentScope } from "../refs/task-comments";
 import { type TextSource, textSourceKind, textSourceOf } from "../refs/text-references";
 

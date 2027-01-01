@@ -1,4 +1,4 @@
-import type { Ask, Comment } from "../../api/types";
+import type { Ask, Comment } from "@legion/contracts";
 
 type CommentTurn = Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">;
 

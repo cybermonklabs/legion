@@ -5,8 +5,6 @@ package routes_test
 import (
 	"encoding/json"
 	"maps"
-	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -28,15 +26,6 @@ func keepsItsAnswer(route core.ApiRouteForTest, request testserver.TourRequest, 
 			strings.HasSuffix(route.Pattern, "/snippet")
 	}
 	return false
-}
-
-func withQueryValue(query url.Values, key, value string) url.Values {
-	with := url.Values{}
-	for name, values := range query {
-		with[name] = slices.Clone(values)
-	}
-	with.Add(key, value)
-	return with
 }
 
 const (

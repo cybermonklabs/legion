@@ -241,7 +241,7 @@ func (s *laneStateSender) requestTaken(index int) bool {
 }
 
 func laneStateTopic(owner string) string {
-	return "notifications.dispatch.issue." + owner + ".message.created"
+	return contracts.DispatchIssueSubject("TT", owner, "message.created")
 }
 
 func laneStateChainOf(owner string, dests ...destination) *chain {
@@ -436,7 +436,7 @@ func laneStateWakes(count int) ([]contracts.Envelope, *chain) {
 		wakes[index] = contracts.Envelope{
 			EventID: fmt.Sprintf("T-1-%d", index), SourceEventID: fmt.Sprint(index + 1),
 			DedupeKey: fmt.Sprintf("T-1-%d:dependency:T-9", index),
-			Topic:     contracts.LegacyDispatchIssueSubject("T-9", report.TaskDependencyChangedEvent),
+			Topic:     contracts.DispatchIssueSubject("TT", "T-9", report.TaskDependencyChangedEvent),
 			Payload:   fmt.Sprintf(`{"id":%d,"issue_key":"T-9"}`, index+1),
 		}
 		dests[index] = destination{subject: wakes[index].Topic, id: "T-9", envelope: &wakes[index]}

@@ -4,6 +4,14 @@ import (
 	"time"
 )
 
+// HeldRecordUnsaved is the reason a session holds messages while its own message records do not
+// answer.
+const HeldRecordUnsaved = "record_unsaved"
+
+// HeldMessageReasons is each reason that a session reports the messages it holds with (held_messages
+// of PATCH /api/v2/agents/{session_id}), and that the lists of agents and their states show.
+var HeldMessageReasons = []string{HeldRecordUnsaved}
+
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`

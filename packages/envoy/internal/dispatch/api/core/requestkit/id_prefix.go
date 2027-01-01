@@ -10,15 +10,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-func CanonicalizeUUIDPath(entry core.IdRoute, path core.PathValues, set func(name, value string)) {
+func CanonicalizeUUIDPath(entry routing.IDRoute, path core.PathValues, set func(name, value string)) {
 	if entry.Opaque {
 		return
 	}
@@ -36,7 +35,7 @@ func canonicalUUIDSpelling(value string) (string, bool) {
 	return canonical, canonical != value
 }
 
-func ShortIDs(entry core.IdRoute, path core.PathValues) (id, blockID string) {
+func ShortIDs(entry routing.IDRoute, path core.PathValues) (id, blockID string) {
 	if entry.Kind != "" {
 		if value := path.PathValue("id"); mentions.IsIDPrefix(value) {
 			id = value
@@ -53,7 +52,7 @@ func ShortIDs(entry core.IdRoute, path core.PathValues) (id, blockID string) {
 func ResolveShortIDs(
 	ctx context.Context,
 	q core.Queryer,
-	entry core.IdRoute,
+	entry routing.IDRoute,
 	path core.PathValues,
 	set func(name, value string),
 	id, blockID string,
@@ -84,7 +83,7 @@ func (s *Server) ResolveStepPrefixes(ctx context.Context, q core.Queryer, caller
 	if route.IDs == nil {
 		return true, nil
 	}
-	names := core.PatternWildcards(route.Pattern)
+	names := routing.PatternWildcards(route.Pattern)
 	resolved := make(core.StepPath, len(names))
 	for _, name := range names {
 		resolved[name] = step.Path.PathValue(name)
@@ -122,7 +121,7 @@ type prefixNotFound struct {
 }
 
 func resolvePathValue(
-	set func(name, value string), name, kind string, scope refs.Scope, prefix string, wholeID apicore.WholeIDRead, notFound prefixNotFound,
+	set func(name, value string), name, kind string, scope refs.Scope, prefix string, wholeID core.WholeIDRead, notFound prefixNotFound,
 ) (*apicode.Refused, error) {
 	whole, err := wholeID(kind, scope, prefix)
 	if err != nil {
@@ -142,7 +141,7 @@ func resolvePathValue(
 	return nil, nil
 }
 
-func itemNotFound(entry core.IdRoute, prefix string) prefixNotFound {
+func itemNotFound(entry routing.IDRoute, prefix string) prefixNotFound {
 	if !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}

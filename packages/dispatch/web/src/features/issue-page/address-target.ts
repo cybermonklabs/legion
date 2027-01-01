@@ -1,10 +1,9 @@
+import type { Ask, Comment, IssueDetails } from "@legion/contracts";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { notifyManager, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-
 import { ambiguousItems } from "../../api/client";
-import type { Ask, Comment, IssueDetails } from "../../api/types";
 import {
   type ItemLanding,
   type ItemRoute,

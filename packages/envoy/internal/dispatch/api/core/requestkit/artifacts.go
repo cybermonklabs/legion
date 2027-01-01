@@ -41,7 +41,7 @@ func (s *Server) RefuseUploadToAClosedIssue(route core.ApiRoute, handler http.Ha
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		readable, refusal := s.ClosedOwnerRefusal(r.Context(), pool, func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, actor) }, &mounted, r)
+		readable, refusal := s.closedOwnerRefusal(r.Context(), pool, func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, actor) }, &mounted, r)
 		if refusal == nil && !readable {
 			refusal = pgx.ErrNoRows
 		}
@@ -82,7 +82,7 @@ func (s *Server) RefuseUploadToAClosedIssue(route core.ApiRoute, handler http.Ha
 	}
 }
 
-func (s *Server) ClosedOwnerRefusal(ctx context.Context, q core.Queryer, viewer func(context.Context) (model.Viewer, error), route *core.ApiRoute, path core.PathValues) (readable bool, err error) {
+func (s *Server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer func(context.Context) (model.Viewer, error), route *core.ApiRoute, path core.PathValues) (readable bool, err error) {
 	if !route.RefusesClosedOwner {
 		return true, nil
 	}

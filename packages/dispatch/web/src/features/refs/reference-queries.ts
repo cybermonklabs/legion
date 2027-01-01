@@ -1,3 +1,14 @@
+import type {
+  Artifact,
+  ArtifactText,
+  ArtifactVersionContent,
+  ArtifactWithTrees,
+  DocumentReferenceSummary,
+  GraphReferences,
+  IssueReferenceSummary,
+  IssueReferenceSummaryDocument,
+  ReferenceQuestions,
+} from "@legion/contracts";
 import {
   type FetchStatus,
   type QueryClient,
@@ -13,23 +24,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-
 import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
-import type {
-  Artifact,
-  ArtifactText,
-  ArtifactVersionContent,
-  ArtifactWithTrees,
-  CommentRead,
-  DocumentReferenceSummary,
-  GraphReferences,
-  IssueReferenceSummary,
-  IssueReferenceSummaryDocument,
-  ReferenceQuestions,
-} from "../../api/types";
+import type { CommentRead } from "../../api/types";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
