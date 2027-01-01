@@ -1829,7 +1829,7 @@ export class DispatchClient {
       path,
       row,
       newDocument ? { ...body, new_document: true } : body,
-      ROUND_TRIP_REFUSALS
+      { refusals: ROUND_TRIP_REFUSALS }
     );
     return answer.markdown;
   }
@@ -1972,9 +1972,10 @@ export class DispatchClient {
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
     return this.#writingNothing(
       "POST",
-      ["api", "v1", "projects", project, "related"],
+      ["api", "v2", "projects", project, "related-searches"],
       WRITE_ROWS.related,
-      input
+      input,
+      { query: { include: "other_projects" } }
     );
   }
 
@@ -3741,11 +3742,11 @@ export class DispatchClient {
     path: readonly string[],
     row: WriteRow,
     body: unknown,
-    refusals: readonly RefusalWording[] = []
+    options: Pick<WriteOptions, "query" | "refusals"> = {}
   ): Promise<T> {
     for (let keys = 1; ; keys++) {
       try {
-        return await this.#write<T>(method, path, row, body, { refusals });
+        return await this.#write<T>(method, path, row, body, options);
       } catch (error) {
         if (!(error instanceof DispatchAnswerNotKeptError) || keys === 2) throw error;
       }
