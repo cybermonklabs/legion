@@ -28,11 +28,6 @@ exports_files(
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 
-exports_files(
-    ["using-dispatch/SKILL.md"],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests:__subpackages__"],
-)
-
 harness_test(
     name = "decision_support_validator_test",
     size = "small",

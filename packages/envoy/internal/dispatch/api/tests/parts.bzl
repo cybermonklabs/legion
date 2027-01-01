@@ -321,10 +321,7 @@ _PARTS = {
         ["managing_close"],
         check = _SKIPS_CHECK,
     ),
-    "no_database_test": _part(
-        ["no_database"],
-        **dict(_NO_DATABASE, data = _CONTRACTS_DATA + ["//skills:using-dispatch/SKILL.md"])
-    ),
+    "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
     "one_list_depth_test": _part(
         ["one_list_depth"],
@@ -441,6 +438,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
+    # Its test reads a skill: an edit under skills/ runs this part and no other.
+    "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,

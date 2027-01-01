@@ -1,4 +1,4 @@
-//go:build e2e
+//go:build e2e && testhooks
 
 package main
 
@@ -18,7 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
@@ -28,10 +27,7 @@ const unreadableOuterSightEnv = "UNREADABLE_ROWS_OUTER_SIGHT"
 const unreadableOuterSightOutEnv = "UNREADABLE_ROWS_OUTER_SIGHT_OUT"
 
 var unreadableDeployedRoutes = sync.OnceValues(func() (map[string]core.ApiRoute, error) {
-	composed, faults := app.Compose([]app.Module{
-		{Name: core.ModuleAPI, Bindings: api.Bindings},
-		{Name: core.ModuleV1Legacy, Bindings: api.V1LegacyBindings},
-	}, core.Deps{})
+	composed, faults := app.Compose(app.Modules(), core.Deps{})
 	if len(faults) > 0 {
 		return nil, fmt.Errorf("the composed routes cannot be served: %s", strings.Join(faults, "; "))
 	}
@@ -167,11 +163,12 @@ func unreadableRequiredRouteInventory(askKinds []string) (map[string][]unreadabl
 			required[name] = []string{"resolved", "retracted"}
 		case route.Version == core.ApiV1:
 			required[name] = []string{""}
-		case name == "PATCH /api/v2/asks/{id}" && route.Body.Kind == core.BodyJSON:
-			required[name] = []string{"question", "asked_of"}
 		default:
 			if required[name], err = unreadableBodyArms(route.Body); err != nil {
 				return nil, fmt.Errorf("required unreadable-row route %s: %w", name, err)
+			}
+			if name == "PATCH /api/v2/asks/{id}" && route.Body.Kind == core.BodyJSON {
+				required[name] = []string{"question", "asked_of"}
 			}
 		}
 		var kinds []string
