@@ -4,6 +4,8 @@ package legion_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -13,10 +15,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -212,6 +216,82 @@ func TestTheBindingsAreReadOnlyWhereAPodCanAddASession(t *testing.T) {
 			if asked != 0 || body != unknown {
 				t.Errorf("GET %s%s asks %d times which session runs in which pod and answers %s, want 0 and %s", read, id, asked, body, unknown)
 			}
+		}
+	}
+}
+
+// A session that joins the list during the read of the pods was not asked for, and one that leaves it takes what could not
+// be read with it.
+func TestUnreadNamesPodWhereAListedSessionWasNotAskedFor(t *testing.T) {
+	t.Parallel()
+	list := func(t *testing.T, read func(string) string) (answer agentsListAnswer) {
+		t.Helper()
+		body := read("/api/v2/agents?include=pod&ids=" + againLeaves + "," + againStays)
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("decode the list %s: %v", body, err)
+		}
+		return answer
+	}
+	t.Run("a session joins the list", func(t *testing.T) {
+		t.Parallel()
+		reader := &eventfulPodReader{}
+		f, read, turn := newAgainRig(t, reader, nil)
+		turn()
+		if before := list(t, read); !slices.Equal(before.sessionIDs(), []string{againStays}) || before.Unread != nil {
+			t.Fatalf("UNKNOWN: before the session joins, the list is %+v, want %s alone and nothing unread", before, againStays)
+		}
+		reader.atSeries = func() {
+			apitest.SeedExec(t, f.Rig.Database, "make SEEN public again", `update projects set visibility = 'public' where key = $1`, apitest.SightSeen)
+		}
+		after := list(t, read)
+		joined, listed := after.item(againLeaves)
+		stays, _ := after.item(againStays)
+		if !listed || joined["pod"] != nil || stays["pod"] == nil || !slices.Equal(after.Unread, []string{"pod"}) {
+			t.Errorf("the list is %+v, want %s without its pod, %s with its pod, and pod unread", after, againLeaves, againStays)
+		}
+	})
+	t.Run("the one session with a pod leaves the list of a failed read", func(t *testing.T) {
+		t.Parallel()
+		reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{Err: errors.New("Monitoring failed")}}
+		_, read, turn := newAgainRig(t, reader, nil)
+		delete(reader.BindingsField, againStays)
+		if before := list(t, read); before.Total != 2 || !slices.Equal(before.Unread, []string{"pod"}) {
+			t.Fatalf("UNKNOWN: before the session leaves, the list is %+v, want both and pod unread", before)
+		}
+		reader.atSeries = turn
+		if after := list(t, read); !slices.Equal(after.sessionIDs(), []string{againStays}) || after.Unread != nil {
+			t.Errorf("the list is %+v, want %s, which runs in no pod, and nothing unread", after, againStays)
+		}
+	})
+}
+
+func TestTheAgentsListReadsThePodsOfItsPageAlone(t *testing.T) {
+	t.Parallel()
+	var sessions []map[string]any
+	var ids []string
+	bindings := map[string]podview.Binding{}
+	for index := range contracts.KnownSessionsMax {
+		id := fmt.Sprintf("ses-many-%03d", index)
+		ids, sessions = append(ids, id), append(sessions, apitest.StatesSession(id, apitest.StatesSeen))
+		bindings[id] = podview.Binding{Pod: "pod-of-" + id}
+	}
+	reader := &eventfulPodReader{FakePodReader: apitest.FakePodReader{BindingsField: bindings}}
+	rig := newAgentsListRig(t, testserver.TestServerOptions{PodView: reader}, sessions...)
+	for query, want := range map[string][]string{
+		"ids=" + strings.Join(ids, ","):                   ids[:core.DefaultListLimit],
+		"limit=7&offset=90&ids=" + strings.Join(ids, ","): ids[90:97],
+		"offset=1&ids=" + ids[0]:                          nil,
+	} {
+		before, bindingReads := len(reader.Asked), reader.bindingReads
+		answer := rig.list(t, "include=pod&"+query)
+		var asked []string
+		for _, sessions := range reader.Asked[before:] {
+			for _, session := range sessions {
+				asked = append(asked, session.ID)
+			}
+		}
+		if !slices.Equal(asked, want) || (reader.bindingReads > bindingReads) != (want != nil) || answer.Unread != nil {
+			t.Errorf("GET /api/v2/agents?include=pod&%.40s… reads the pods of %v and could not read %v, want those of its page: %v", query, asked, answer.Unread, want)
 		}
 	}
 }

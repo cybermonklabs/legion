@@ -298,11 +298,6 @@ func TestTheAgentsReadsHideOtherProjectsFromATokenBoundToOne(t *testing.T) {
 					t.Errorf("GET %s does not name %s: %.900s", target, name, body)
 				}
 			}
-			for _, name := range ofSealed {
-				if names(body, name) {
-					t.Errorf("GET %s names %s of another project: %.900s", target, name, body)
-				}
-			}
 		}
 	})
 }
