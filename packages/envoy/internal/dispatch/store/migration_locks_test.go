@@ -276,6 +276,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261230170000_comments_direct_posts": {
 			"comments": {"AccessExclusiveLock"},
 		},
+		"20261230232000_search_upkeep_switch_functions": {},
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
@@ -404,7 +405,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 		return locks, rows.Err()
 	}
-	controlLocks, err := readRelationLocks(int32(control.Conn().PgConn().PID()))
+	controlLocks, err := readRelationLocks(int32(BackendPID(control)))
 	if err != nil {
 		t.Fatal(err)
 	}

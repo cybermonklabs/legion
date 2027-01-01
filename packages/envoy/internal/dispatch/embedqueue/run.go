@@ -40,7 +40,7 @@ func Run(ctx context.Context, deps Deps) {
 		return
 	}
 	for ctx.Err() == nil {
-		err := deps.checkActive(ctx)
+		err := deps.checkActive(ctx, deps.Leases)
 		if err == nil {
 			deps.Holder = uuid.New()
 			var hold *duty.Hold
@@ -67,8 +67,8 @@ func Run(ctx context.Context, deps Deps) {
 	}
 }
 
-func (d Deps) checkActive(ctx context.Context) error {
-	gate, err := upkeep.ReadGate(ctx, d.Leases)
+func (d Deps) checkActive(ctx context.Context, db upkeep.Leases) error {
+	gate, err := upkeep.ReadGate(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (d Deps) checkActive(ctx context.Context) error {
 		return errQueueGateOff
 	}
 	own := d.Embedder.Identity()
-	active, err := activeIdentity(ctx, d.Leases, own)
+	active, err := activeIdentity(ctx, db, own)
 	if err != nil {
 		return err
 	}
@@ -87,7 +87,7 @@ func (d Deps) checkActive(ctx context.Context) error {
 }
 
 func (d Deps) forHold() Deps {
-	d.proven, d.unrecorded = newProof(), newUnrecordedFailures()
+	d.proven, d.ready, d.unrecorded = newProof(), &readiness{}, newUnrecordedFailures()
 	if d.enqueued == nil {
 		d.enqueued = make(chan struct{}, 1)
 	}
@@ -108,12 +108,12 @@ func (d Deps) watchActive(ctx context.Context) error {
 		case <-ticker.C:
 		}
 		read, done := context.WithTimeout(ctx, holdTTL)
-		err := d.checkActive(read)
+		err := d.askReady(read, d.Leases)
 		done()
 		switch {
 		case err == nil:
 			passed = d.clock().Now()
-		case inactive(err) || ctx.Err() != nil:
+		case inactive(err) || errors.Is(err, duty.ErrHoldLost) || ctx.Err() != nil:
 			return err
 		case d.clock().Now().Sub(passed) >= holdTTL:
 			return fmt.Errorf("no gate check under the hold passed for %s: %w", holdTTL, err)

@@ -107,12 +107,18 @@ function renderSidebar(
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
-  railSpies.push(getAsksWaitingCount);
+  const readMyInbox = api.getMyInbox;
+  const getMyInbox = spyOn(api, "getMyInbox");
+  railSpies.push(getMyInbox);
   if (waiting instanceof Error) {
-    getAsksWaitingCount.mockRejectedValue(waiting);
+    getMyInbox.mockRejectedValue(waiting);
   } else {
-    getAsksWaitingCount.mockResolvedValue({ count: waiting });
+    getMyInbox.mockImplementation(async (query) => {
+      const { answer, asOf } = await readMyInbox(query);
+      const needsYou = waiting + answer.counts.threads_unread;
+      const counts = { ...answer.counts, asks_waiting: waiting, needs_you: needsYou };
+      return { answer: { ...answer, counts }, asOf };
+    });
   }
   const getCredentialPending = spyOn(api, "getCredentialPending");
   if (pending === "unreadable") {
@@ -158,8 +164,8 @@ function renderSidebar(
   );
   return {
     getCredentialPending,
-    getAsksWaitingCount,
     getIssue,
+    getMyInbox,
     listIssues,
     listPriorities,
     listProjects,
@@ -486,7 +492,7 @@ test("a count read that fails hides no navigation, and the rail draws the Inbox 
 
   try {
     await screen.findByRole("link", { name: /CORE.*Core/ });
-    await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
+    await waitFor(() => expect(sidebar.getMyInbox).toHaveBeenCalledWith({ shape: "counts" }));
     await waitFor(() =>
       expect(sidebar.queryClient.getQueryState(myInboxCountQuery().queryKey)?.status).toBe("error")
     );

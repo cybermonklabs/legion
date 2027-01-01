@@ -70,6 +70,7 @@ func run() error {
 }
 
 func serve(ctx context.Context, server *http.Server, listener net.Listener, relayStopped <-chan error) error {
+	defer endMaintenance(server.Handler)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -92,4 +93,18 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener, rela
 	}
 	<-drained
 	return nil
+}
+
+func endMaintenance(handler http.Handler) {
+	conflicts.EndMaintenance(handler)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		conflicts.WaitMaintenance(handler)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		slog.Warn("merge window: a maintenance pass had not ended 5 seconds after the worker ended it")
+	}
 }

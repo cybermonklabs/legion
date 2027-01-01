@@ -66,7 +66,7 @@ func ShapeInboxAsks(reads []InboxAskRead, resolveRoute func(*displaymodel.AskRea
 	return asks
 }
 
-func InboxAskOf(read asks.Shown) InboxAsk {
+func InboxAskOf(ctx context.Context, read asks.Shown) InboxAsk {
 	var ask InboxAsk
 	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
@@ -74,7 +74,7 @@ func InboxAskOf(read asks.Shown) InboxAsk {
 	}
 	if issue := read.Issue; issue != nil {
 		ask.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
-		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
+		ask.Priority, ask.ResolvedPriority, ask.PriorityFrom = issue.Priority, issue.ResolvedPriority, ShownIssueKey(ctx, issue.PriorityFrom)
 	}
 	if read.Document != nil {
 		ask.Document = new(displaymodel.InboxDocument(*read.Document))

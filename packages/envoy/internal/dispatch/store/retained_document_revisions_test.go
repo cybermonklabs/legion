@@ -142,7 +142,7 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Rollback(context.WithoutCancel(t.Context()))
-	if _, err := control.Exec(t.Context(), `do $control$
+	if _, err := pgxConnOf(control).Exec(t.Context(), `do $control$
 		declare source text := pg_get_functiondef('public.question_owner_bump(text, uuid)'::regprocedure);
 		begin
 			execute regexp_replace(source, '(where source\.key = \$1 for key share;\s+if not found then\s+)return;', '\1raise exception ''the issue is gone'';');
@@ -262,7 +262,7 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 
 	migrateAbove(t, database, release, latestVersion)
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, document, "", "deployment")
@@ -293,7 +293,7 @@ func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 	for _, table := range retainedDocumentRevisionTables {
 		changeRow(t, database, `set session_replication_role = replica; update public.`+table+` set project_key = null, owner = null, parties = null; reset session_replication_role`)
 	}
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, stored, "SEEDA", "")

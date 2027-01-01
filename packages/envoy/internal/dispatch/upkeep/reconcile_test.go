@@ -412,3 +412,24 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 		})
 	}
 }
+
+// A removal of the older upkeep takes the switch before it drops a column that the reconcile copies.
+func TestTheReconcileHoldsARemovalOff(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	f.api(t)
+	f.create(t, "Waiting in the old shape alone", "")
+	w, _ := f.worker(t)
+	writes := 0
+	w.BeforeReconcileWrite(func(ctx context.Context) error {
+		writes++
+		removal := begin(t, f, pgx.ReadCommitted)
+		_, err := removal.Exec(ctx, `lock table search_upkeep_switched in exclusive mode nowait`)
+		sqlState(t, err, "55P03")
+		return removal.Rollback(ctx)
+	})
+	must(t, w.Activate(t.Context()))
+	if writes == 0 {
+		t.Fatal("the activation reconciled nothing")
+	}
+}

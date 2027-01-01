@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -42,6 +43,6 @@ func mergeWindowTourSteps() []TourStep {
 
 func serveTourWindow(t *testing.T, tour *RouteTour) {
 	previous := api.ServerDepsForTest(tour.Served).MergeWindowRepos
-	api.ServerDepsForTest(tour.Served).MergeWindowRepos = []string{"cybermonklabs/legion"}
-	testcleanup.Add(t, func() { api.ServerDepsForTest(tour.Served).MergeWindowRepos = previous })
+	tour.Set(t, sidebyside.State{MergeWindow: &sidebyside.MergeWindow{Repositories: []string{"cybermonklabs/legion"}}})
+	testcleanup.Add(t, func() { tour.Set(t, sidebyside.State{MergeWindow: &sidebyside.MergeWindow{Repositories: previous}}) })
 }

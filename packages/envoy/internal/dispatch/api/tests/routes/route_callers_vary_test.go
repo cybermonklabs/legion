@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerValueCheck struct {
@@ -48,6 +49,15 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 // written to it, so a credential without the person scope reads them only for a session of its own
 // person (refuseAnswersOfAnotherPerson).
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
+
+const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+
+func takeBackFilledPairs(t *testing.T, w *callerWorld) {
+	t.Helper()
+	testcleanup.Add(t, func() {
+		apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+	})
+}
 
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
@@ -260,6 +270,20 @@ var callerValueChecks = []callerValueCheck{
 			const reassign = `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2::uuid`
 			v.Exec(t, reassign, issue, run, *actor.Project)
 			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.SessionScope, check: "the mark of an agent whose conversation the credential reads (requireMarkableSession)",
+		value: "the session the path names", why: "a person marks any agent at their own sign-in, and their token or their agent only one that it reads",
+		mounts:  []string{callerAgentMark},
+		witness: callerMounted{mount: callerAgentMark},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			const turn = `update projects set visibility = $2 where key = $1`
+			v.Exec(t, turn, callerOtherProject, model.ProjectPublic)
+			defer v.Exec(t, turn, callerOtherProject, model.ProjectPrivate)
+			ofPublic := "a-session-of-a-public-project-" + uuid.NewString()
+			v.w.placeSession(t, ofPublic, callerOtherProject)
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": ofPublic}, nil)
+			return v.Send(t, send, v.built.target)
 		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {

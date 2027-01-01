@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -590,7 +591,7 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return claudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return rolestart.ClaudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
 }
 
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
@@ -647,6 +648,7 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
 	clients         runtimeClients
@@ -988,6 +990,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
+	}
+	if g.podLogs != nil {
+		kube = probeLogKube{kube, g.podLogs}
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
@@ -1477,12 +1482,6 @@ func (g *rig) wantedRolesOf(name string) []claim.Token {
 	return reconnect
 }
 
-// connectPool is a fake pool launcher's connection from the warm pod name's pod uid, as the
-// launcher's --pool mode makes it: it records each launcher_adopt it reads as an action of the
-// rig's one sequence (verb "launcher_adopt", resource "pool", the issue as its patch), keeps the
-// frames under adoptions, answers each as the launcher does (the first issue it was adopted for
-// alone), and once it has first answered OK connects every role launcher the rig wants in that
-// pod, as the launcher builds its managers from the tokens it wrote.
 func (g *rig) connectPool(name string, uid types.UID) {
 	server, client := net.Pipe()
 	session := g.r.pool.accept(name, shimwire.LauncherHello{LauncherID: "pool-test-" + name, PodUID: string(uid), Pool: true})
@@ -1539,7 +1538,6 @@ func (g *rig) connectPool(name string, uid types.UID) {
 	}()
 }
 
-// adoptionsOf are the launcher_adopt frames the fake pool launcher of the warm pod name read.
 func (g *rig) adoptionsOf(name string) []shimwire.LauncherAdopt {
 	g.commandsMu.Lock()
 	defer g.commandsMu.Unlock()

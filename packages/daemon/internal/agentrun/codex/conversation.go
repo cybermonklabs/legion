@@ -30,56 +30,71 @@ type row struct {
 		Passed  struct {
 			Kinds []string `json:"content_item_kinds"`
 		} `json:"internal_chat_message_metadata_passthrough"`
+		Item struct {
+			ID string `json:"id"`
+		} `json:"item"`
 	} `json:"payload"`
 }
 
+const lostPicture = "images."
+
+var picture = part{Type: "input_image"}
+
 type part struct {
-	Type    string `json:"type"`
-	Text    string `json:"text"`
-	Picture string `json:"image_url"`
+	Type string `json:"type"`
+	Text string `json:"text"`
 }
 
 // Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
-func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
+func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	files, err := c.files(id)
-	found := false
-	for i := len(files) - 1; i >= 0 && !found && err == nil; i-- {
-		there, seen, before, turns := false, false, false, false
-		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			switch {
-			case line.starts():
-				before, turns = seen, true
-			case line.Type == "compacted":
-				seen = before
-			case line.seen():
-				if !turns {
-					before = seen
-				}
-				seen = seen || there
-			default:
-				there = there || line.is(sought)
-			}
-			return sought.Seen || !there
-		})
-		found = there && (seen || !sought.Seen)
+	kinds := marks
+	if sought.Seen {
+		kinds = append(slices.Clone(marks), after...)
 	}
-	return found, err
+	var places []agentrun.Place
+	for _, file := range files {
+		if err != nil {
+			break
+		}
+		seen, asked, newest := len(places), 0, false
+		_, err = rows.Read(file, 0, kinds, func(line row) bool {
+			switch {
+			case line.is(sought):
+				places, newest = append(places, line.place(sought)), true
+			case newest && line.Payload.Item.ID != "":
+				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
+			case line.isMessage():
+				newest = false
+			case line.answers():
+				asked = len(places)
+			case line.starts(), line.Type == "compacted":
+				asked = 0
+			case line.goesOn():
+				seen = max(seen, asked)
+			}
+			return true
+		})
+		if sought.Seen {
+			places = places[:seen]
+		}
+	}
+	return places, err
 }
 
-// seen says whether the model saw each message that is in the conversation before this row. At the end of a
-// turn, Codex writes what waits and asks the model nothing more, so a message alone does not say it. The answer
-// to a request after it does say it, and so does a person's stop after it: the request that was stopped had the
-// message, or else the next one has it. But a request of a compaction only wrote the summary, and the agent does
-// nothing on it. So the row of a compaction takes back what was seen since its turn began, or since the last request
-// where Codex writes no row for the start of a turn.
-func (r row) seen() bool {
-	return r.Type == "token_usage_record" || r.Payload.Type == "turn_aborted"
-}
+func (r row) answers() bool { return r.Type == "token_usage_record" }
 
 func (r row) starts() bool { return r.Payload.Type == "task_started" }
 
+func (r row) goesOn() bool {
+	return strings.HasSuffix(r.Payload.Type, "_output") || r.Payload.Type == "task_complete" || r.Payload.Type == "turn_aborted"
+}
+
+func (r row) seen() bool { return r.answers() || r.Payload.Type == "turn_aborted" }
+
 // Place looks only into the newest file and after its last compaction. The model can still see an older
-// message, and the runner then gives it the whole message again.
+// message, and the runner then gives it the whole message again. When Codex sends the conversation again,
+// it names a message by the ID of the item in the row after the message's own.
 func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error) {
 	files, err := c.files(id)
 	if err != nil || len(files) == 0 {
@@ -91,7 +106,9 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 		case line.Type == "compacted":
 			place = agentrun.Place{}
 		case line.is(sought):
-			place = agentrun.Place{Row: line.Payload.ID}
+			place = line.place(sought)
+		case place.Row != "" && place.Message == "" && place.Later == 0 && line.Payload.Item.ID != "":
+			place.Message = line.Payload.Item.ID
 		case place.Row != "" && line.isMessage():
 			place.Later++
 		}
@@ -125,8 +142,19 @@ func (c *Codex) files(id string) ([]string, error) {
 }
 
 func (r row) isMessage() bool {
-	return r.Type == "response_item" && r.Payload.Role == "user" && len(r.Payload.Passed.Kinds) > 0 &&
-		strings.HasPrefix(r.Payload.Passed.Kinds[0], "user.")
+	kinds := r.Payload.Passed.Kinds
+	return r.Type == "response_item" && r.Payload.Role == "user" && len(kinds) > 0 &&
+		(strings.HasPrefix(kinds[0], "user.") || strings.HasPrefix(kinds[0], lostPicture))
+}
+
+func (r row) content() []part {
+	content := slices.Clone(r.Payload.Content)
+	for i, kind := range r.Payload.Passed.Kinds {
+		if i < len(content) && strings.HasPrefix(kind, lostPicture) {
+			content[i] = picture
+		}
+	}
+	return content
 }
 
 func (r row) is(sought agentrun.Sought) bool {
@@ -138,24 +166,29 @@ func (r row) is(sought agentrun.Sought) bool {
 	case !sought.At(r.Timestamp):
 		return false
 	}
-	want, held := written(sought.Blocks), r.Payload.Content
-	return begins(held, want, sought.More) ||
-		len(held) > 0 && strings.HasPrefix(held[0].Text, agentrun.StoppedNote) && begins(held[1:], want, sought.More)
+	want, held := written(sought.Blocks), r.content()
+	return begins(held, want, sought.More) || r.noted() && begins(held[1:], want, sought.More)
+}
+
+func (r row) noted() bool {
+	return len(r.Payload.Content) > 0 && strings.HasPrefix(r.Payload.Content[0].Text, agentrun.StoppedNote)
+}
+
+func (r row) place(sought agentrun.Sought) agentrun.Place {
+	place, want := agentrun.Place{Row: r.Payload.ID}, written(sought.Blocks)
+	if len(want) > 0 && len(r.Payload.Content) > len(want) {
+		place.Blocks = len(want)
+		if r.noted() && !begins(r.content(), want, true) {
+			place.Block = 1
+		}
+	}
+	return place
 }
 
 func begins(held, want []part, more bool) bool {
 	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
 }
 
-// heard says of each job, a command that ended, whether the model heard of its end.
-//
-// With a request, Codex 0.180.0 tells the model which commands run on after their first answer and which of them
-// ended, where that changed, and writes the same into the conversation. What this list says of a command is right.
-// But it names 16 at the most, and Codex 0.171.0 has no such list. Of a command that no list names, the answers that
-// the model got say it (answer.tells).
-//
-// Codex writes the end of a command before it says that it ended. So one is missing here only when it had no such
-// end, or when nobody can read the conversation.
 func (c *Codex) heard(agent string) map[string]bool {
 	type line struct {
 		Timestamp time.Time `json:"timestamp"`
@@ -243,23 +276,17 @@ func (c *Codex) heard(agent string) map[string]bool {
 	return heard
 }
 
-// end is the end of a command. Script is the time when the script that started it began: the last one before the
-// command. It is zero when the model started the command with a call of its own.
 type end struct {
 	process              string
 	began, ended, script time.Time
 }
 
-// call is a call of the model. Script is the time when it began, if it is a script. Asks are the processes whose
-// output it collects.
 type call struct {
 	id     string
 	script time.Time
 	asks   []string
 }
 
-// answer is the last answer of a call. A script that runs on has it with a later call, which waits for the script.
-// Running are the processes of which it says that they run on.
 type answer struct {
 	call
 	at      time.Time
@@ -267,11 +294,6 @@ type answer struct {
 	exited  bool
 }
 
-// tells says whether this answer told the model of the end of a command. The answer to the command's own call says
-// that it runs on, that it ended, or that a person's stop took it from the model, which waited for it. The one to a call
-// that collects its output says that it ended, or that the call failed. Both can come some milliseconds before the end.
-// What a script answers are the model's own words. It had the end when it started the command, or collected its output,
-// and answered after the end.
 func (a answer) tells(id string, e end) bool {
 	asked := slices.Contains(a.asks, e.process)
 	switch {
@@ -284,7 +306,6 @@ func (a answer) tells(id string, e end) bool {
 	}
 }
 
-// all gives the first group of each match.
 func all(pattern *regexp.Regexp, text string) (groups []string) {
 	for _, match := range pattern.FindAllStringSubmatch(text, -1) {
 		groups = append(groups, match[1])
@@ -292,9 +313,6 @@ func all(pattern *regexp.Regexp, text string) (groups []string) {
 	return groups
 }
 
-// knows says whether the model has this many results of a subagent from after since, as the agent's own
-// files show it. Codex puts such a result into the conversation as a row whose author is the subagent's path,
-// which the first row of the subagent's own file gives.
 func (c *Codex) knows(agent, thread string, since time.Time, ends int) bool {
 	own, err := c.files(thread)
 	if err != nil || len(own) == 0 {
@@ -349,22 +367,17 @@ func written(blocks []acp.ContentBlock) []part {
 		case block.ResourceLink != nil:
 			content = append(content, part{Type: "input_text", Text: link(block.ResourceLink.Name, block.ResourceLink.Uri)})
 		case block.Image != nil:
-			content = append(content, picture(block.Image.MimeType, block.Image.Data))
+			content = append(content, picture)
 		case block.Resource != nil && block.Resource.Resource.TextResourceContents != nil:
 			file := block.Resource.Resource.TextResourceContents
 			content = append(content, part{Type: "input_text", Text: link("", file.Uri) + "\n<context ref=\"" + file.Uri + "\">\n" + file.Text + "\n</context>"})
 		case block.Resource != nil && block.Resource.Resource.BlobResourceContents != nil && block.Resource.Resource.BlobResourceContents.MimeType != nil:
-			file := block.Resource.Resource.BlobResourceContents
-			content = append(content, picture(*file.MimeType, file.Blob))
+			content = append(content, picture)
 		default:
 			return nil
 		}
 	}
 	return content
-}
-
-func picture(kind, data string) part {
-	return part{Type: "input_image", Picture: "data:" + kind + ";base64," + data}
 }
 
 func link(name, uri string) string {
@@ -380,11 +393,11 @@ func link(name, uri string) string {
 }
 
 var (
-	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"task_started"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
+	marks    = []string{`"role":"user"`, `"type":"compacted"`, `"type":"UserMessage"`, `"type":"token_usage_record"`, `"type":"task_started"`}
+	after    = []string{`_output"`, `"type":"task_complete"`, `"type":"turn_aborted"`}
 	results  = []string{`"type":"agent_message"`, `"type":"compacted"`, `"type":"task_started"`, `"type":"token_usage_record"`, `"type":"turn_aborted"`}
 	commands = []string{`"type":"world_state"`, `"type":"CommandExecution"`, `"type":"function_call`, `"type":"custom_tool_call`}
 	process  = regexp.MustCompile(`session(?:_id\W+| ID )(\d+)`)
-	// Only at the start of an answer: a command can print these words too.
-	runsOn = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
-	waits  = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
+	runsOn   = regexp.MustCompile(`^(?:\[\{"type":"input_text","text":)?"Script running with cell ID ([\w:.-]+)`)
+	waits    = regexp.MustCompile(`"cell_id"\s*:\s*"([^"]+)"`)
 )
