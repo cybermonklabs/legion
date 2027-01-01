@@ -267,6 +267,7 @@ filegroup(
     ]) + [
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
+        "fixtures/session-delivery-modes.json",
         "fixtures/short-thumbprint.json",
         ":files_fixtures_dispatch_api_all",
     ],
@@ -600,6 +601,7 @@ exports_files(
     visibility = [
         "//packages/cipher-client:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/internal/copyform:__pkg__",
         "//packages/envoy/internal/copyrules:__pkg__",
         "//packages/envoy/internal/fanout/route:__pkg__",
         "//packages/envoy/listenerwire/native:__pkg__",
@@ -785,6 +787,7 @@ exports_files(
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
         "fixtures/references-sections.json",
+        "fixtures/session-delivery-modes.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",

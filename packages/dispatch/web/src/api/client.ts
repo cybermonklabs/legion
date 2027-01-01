@@ -1137,6 +1137,7 @@ function statesOfList(
       return {
         capabilities: agent.capabilities,
         dir: agent.dir,
+        ...(agent.from_record === undefined ? {} : { from_record: agent.from_record }),
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
@@ -2627,7 +2628,8 @@ export class DispatchApiClient {
     return this.remove("/api/v2/me/push-subscriptions/{id}", { id }, bounds);
   }
 
-  logout(): Promise<{ ok: true }> {
+  logout({ sent }: Pick<WriteBounds, "sent"> = {}): Promise<{ ok: true }> {
+    sent?.({ method: "POST", path: "/auth/logout" });
     return this.json<{ ok: true }>("/auth/logout", { method: "POST" });
   }
 
