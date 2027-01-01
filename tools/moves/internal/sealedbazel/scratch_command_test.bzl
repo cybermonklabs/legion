@@ -1,10 +1,11 @@
 """Commands of go_test_action.bzl's scratch_command, in files that scratch-command.test.sh runs."""
 
-load(":go_test_action.bzl", "scratch_command")
+load(":go_test_action.bzl", "ARGUMENTS_COMMAND", "go_test_command", "scratch_command")
 
 _RUNS = {
-    "": '"$@"',
-    "-exec": 'root=/nonexistent scratch=/nonexistent\nexec "$@"',
+    "": ARGUMENTS_COMMAND,
+    "-exec": 'root=/nonexistent scratch=/nonexistent lock=/nonexistent\nexec "$@"',
+    "-go-test": go_test_command("TestFake", ["FAKE_OUT"], "-test.v"),
 }
 
 def _scratch_command_file_impl(ctx):
@@ -17,5 +18,5 @@ def _scratch_command_file_impl(ctx):
 
 scratch_command_file = rule(
     implementation = _scratch_command_file_impl,
-    doc = "Writes to <name>.sh the scratch_command that runs its arguments as a command, as registry_gazelle_cache runs gazellefill, and to <name>-exec.sh one whose run sets root and scratch and then execs its arguments.",
+    doc = "Writes three scratch_commands: <name>.sh runs its arguments as a command, as registry_gazelle_cache runs gazellefill; <name>-exec.sh sets the command's variables and then execs its arguments; <name>-go-test.sh runs go_test_command's TestFake, as run_go_test runs a test.",
 )

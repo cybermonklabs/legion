@@ -116,7 +116,6 @@ def _registry_gazelle_cache_impl(ctx):
     args.add_all([ctx.file.modules, disk_cache, vendor], expand_directories = False)
     run_in_scratch(
         ctx,
-        command = '"$@"',
         arguments = [ctx.executable._fill.path, args],
         inputs = depset([ctx.file.tree, ctx.file.bazel, ctx.file.repository_cache_listing, ctx.file.modules], transitive = [ctx.attr.repository_cache.files]),
         tools = [ctx.attr._fill[DefaultInfo].files_to_run],
