@@ -13,8 +13,9 @@ import (
 )
 
 // RefreshedAnchor is what a new version of a document leaves of the text that an ask quotes, and
-// the block that holds the text, or nil. Quiet says that the refresh changes nothing but the record of its torn words, which
-// no event tells.
+// the block that holds the text, or nil. TornParts is the record of its torn words, as JSON, or "".
+// Quiet says that no event tells the refresh: it changes nothing but that record, or it only sets the
+// orphaned flag of a closed ask.
 type RefreshedAnchor struct {
 	ID, Quote string
 	Orphaned  bool

@@ -13,8 +13,8 @@ import { QueryError } from "../../components/QueryError";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { invalidateGitHubSnippets } from "../refs/github-snippets";
-import { endedWithoutVerdict, stoppedWriteNote } from "../writes/keyed-write";
-import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
+import { doubtedNote, endedWithoutVerdict } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 function signInAgainAddress(): string {
   const query = copyAddress();
@@ -60,6 +60,7 @@ export function GitHubAccountSection(): ReactNode {
         </a>
       ) : account.isError ? (
         <QueryError
+          error={account.error}
           message={apiErrorMessage(account.error, "Couldn't read the GitHub account.")}
           onRetry={() => account.refetch()}
           retrying={account.isFetching}
@@ -90,12 +91,12 @@ export function GitHubAccountSection(): ReactNode {
           {disconnect.isError ? (
             <QueryError
               message={
-                endedStopped(disconnect)
-                  ? stoppedWriteNote("the disconnect", "made", {
-                      anew: "Pressing Disconnect GitHub again sends a new disconnect, so check first which account is connected now.",
-                      stopped: disconnect.error,
-                    })
-                  : apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")
+                doubtedNote(
+                  disconnect.error,
+                  "the disconnect",
+                  "made",
+                  "Pressing Disconnect GitHub again sends a new disconnect, so check first which account is connected now."
+                ) ?? apiErrorMessage(disconnect.error, "Couldn't disconnect GitHub.")
               }
             />
           ) : null}

@@ -13,7 +13,11 @@ import {
   connectNats,
   NATS_DIAL_PLAN,
   type NatsDialClock,
+  NatsListHeldError,
+  type NatsServers,
   natsConnectionOptions,
+  natsDialFailure,
+  natsServersForLog,
 } from "../nats-connection";
 import {
   brokerNatsCredential,
@@ -34,7 +38,7 @@ export interface BrokerSignInOptions {
   readonly env: BrokerEnvironment;
   readonly session: BrokerSessionName;
   readonly tokens?: NatsTokenFunctions;
-  readonly servers: readonly string[];
+  readonly servers: NatsServers;
   readonly connectionName: string;
   readonly warn: (text: string) => void;
   readonly dial?: (options: ConnectionOptions) => Promise<NatsConnection>;
@@ -49,7 +53,8 @@ interface Rights {
 export function brokerSignIn(
   options: BrokerSignInOptions
 ): (signal?: AbortSignal, need?: PathNeed) => Promise<SignedIn> {
-  const { env, session, servers, connectionName, dial = connect } = options;
+  const { env, session, connectionName, dial = connect } = options;
+  const { urls: servers, setting } = options.servers;
   const shared = options.tokens ?? sharedTokenFunctions(env, session);
   const warn = (text: string) => {
     try {
@@ -72,25 +77,30 @@ export function brokerSignIn(
       return refusal;
     };
     const credential = { kind: "broker", broker: { ...broker, refused } } as const;
-    return connectNats(
-      (opened) => {
-        const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
-        if (signal !== undefined) {
-          dialOptions.abandonSignal = AbortSignal.any([
-            signal,
-            ...(dialOptions.abandonSignal === undefined ? [] : [dialOptions.abandonSignal]),
-          ]);
+    try {
+      return await connectNats(
+        (opened) => {
+          const dialOptions = opened as ConnectionOptions & { abandonSignal?: AbortSignal };
+          if (signal !== undefined) {
+            dialOptions.abandonSignal = AbortSignal.any([
+              signal,
+              ...(dialOptions.abandonSignal === undefined ? [] : [dialOptions.abandonSignal]),
+            ]);
+          }
+          return dial(dialOptions);
+        },
+        natsConnectionOptions({ servers, name: connectionName, credential }),
+        { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
+        {
+          credential,
+          clock: dialClock(clock),
+          stopped: () => signal?.aborted === true || isOver() || isListHeld,
         }
-        return dial(dialOptions);
-      },
-      natsConnectionOptions({ servers, name: connectionName, credential }),
-      { ...NATS_DIAL_PLAN, budgetMs: TRADE_DEADLINE_MS },
-      {
-        credential,
-        clock: dialClock(clock),
-        stopped: () => signal?.aborted === true || isOver() || isListHeld,
-      }
-    );
+      );
+    } catch (error) {
+      if (error instanceof NatsListHeldError) throw error;
+      throw new LoggableError(natsDialFailure(natsServersForLog(setting, servers.length), error));
+    }
   };
   let hasDropped = false;
   return async (signal, need) => {

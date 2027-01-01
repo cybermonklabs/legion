@@ -23,9 +23,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -502,7 +502,13 @@ func newUnsubscribeRig(t *testing.T, options testserver.TestServerOptions) unsub
 	key := testserver.CreateTestIssue(t, rig.handler, "TEST", "Issue")
 	rig.contract = testserver.NewTourContract(t)
 	rig.places = unsubscribePlaces(t, key, testserver.CreateProjectDocument(t, rig.handler, "TEST", "Design notes", "# Design notes\n"))
-	rig.removals = rig.places[2:]
+	for _, name := range []string{"v2 issue", "v2 document"} {
+		at := slices.IndexFunc(rig.places, func(place unsubscribePlace) bool { return place.name == name })
+		if at < 0 {
+			t.Fatalf("the rig holds no place %q to unsubscribe a session from: %+v", name, rig.places)
+		}
+		rig.removals = append(rig.removals, rig.places[at])
+	}
 	return rig
 }
 
@@ -1180,6 +1186,42 @@ func TestTheReportOfTheOnlyRequestTakesTheSessionOutOfTheList(t *testing.T) {
 				t.Fatalf("a press after the report: status=%d body=%s, want 404 SUBSCRIBER_NOT_FOUND", again.Code, again.Body.String())
 			}
 		})
+	}
+}
+
+// The unsubscribe routes took each session id that RequestSessionID takes before check-ins came,
+// and a colon is no character of the native wire's session ids.
+func TestAnUnsubscribeRequestOfASessionWhoseIDHoldsAColonIsListedAndReported(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	const session = "session:prior"
+	place, requests := rig.places[0], "/api/v2/agents/"+session+"/unsubscribe-requests"
+	rig.register(session, "planner", 200)
+	rig.Follow(session, place.topic)
+	rig.requireUnsubscribeTaken(t, "unsubscribe", place, session, rig.press(t, place, session))
+	want := fmt.Sprintf("dispatch-%d", rig.requireRequests(t, place, session, []string{place.topic})[0].ID)
+	open := func() []string {
+		t.Helper()
+		listed := apitest.AgentRequest(t, rig.handler, http.MethodGet, requests, nil, "agent-token")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("list the requests of %s: status=%d body=%s, want 200", session, listed.Code, listed.Body.String())
+		}
+		var ids []string
+		for _, item := range apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, listed).Items {
+			ids = append(ids, item.EventID)
+		}
+		return ids
+	}
+	if ids := open(); !slices.Equal(ids, []string{want}) {
+		t.Fatalf("the open requests of %s are %v, want [%s]", session, ids, want)
+	}
+	reported := apitest.AgentRequest(t, rig.handler, http.MethodPut, requests+"/"+want+"/report",
+		map[string]any{"actor": map[string]any{"kind": "session", "id": session}}, "agent-token")
+	if reported.Code != http.StatusNoContent {
+		t.Fatalf("report the request of %s: status=%d body=%s, want 204", session, reported.Code, reported.Body.String())
+	}
+	if ids := open(); len(ids) != 0 {
+		t.Fatalf("the open requests of %s after the report are %v, want none", session, ids)
 	}
 }
 
@@ -2011,7 +2053,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		ofIssue := 0
 		for _, item := range sent(t) {
 			switch {
-			case strings.HasPrefix(item.Topic, contracts.LegacyDispatchIssueSubject(fixture.Issue, "")):
+			case strings.HasPrefix(item.Topic, contracts.DispatchIssueSubject(apitest.BrokerTestProject, fixture.Issue, "")):
 				ofIssue++
 			case item.Topic == contracts.LegacyAgentSubject(session):
 				t.Errorf("the session was sent %+v", item)

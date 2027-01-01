@@ -15,6 +15,34 @@ load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_NORACE_TES
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # keep
+_CI_WAIT_CLI = "TestCIWaitReportsDeliveryLossAndTimeoutToLegion"
+
+# keep
+_CI_WAIT = [
+    "TestCIWaitChecksTheCurrentAttemptBeforeReturningRetainedSettlement",
+    "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
+    "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
+    "TestCIWaitDrainsHTTPWhenAnAccountReadStalls",
+    "TestCIWaitIgnoresAnExactReplayAcrossGenerationReset",
+    "TestCIWaitKeepsAppVerdictAcrossGenerationReset",
+    "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
+    "TestCIWaitMergesRetainedCheckRuns",
+    "TestCIWaitOrdersSettlementsForOneSHA",
+    "TestCIWaitPreservesIndependentSettlementEvidence",
+    "TestCIWaitRechecksTheAttemptAfterBrokerRefresh",
+    "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
+    "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
+    "TestCIWaitRefusesAnObsoleteRecordUnderAnotherSpelling",
+    "TestCIWaitReportsADeniedConsumerGrant",
+    "TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply",
+    "TestCIWaitReportsShortWaitAdmissionRefusals",
+    "TestCIWaitReturnsUnavailableWhenListenerStops",
+    "TestCIWaitSelectsCurrentSnapshotWhenTheAttemptIDsAreEqual",
+    "TestCIWaitStopsAtDirectCredentialExpiry",
+    "TestCIWaitUpdatesBorrowedConclusionAfterGenerationReset",
+]
+
+# keep
 _MISSING_STORE_LINE = [
     "TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute",
     "TestTheAgentRegistryNamesAMissingBucketAgainEachMinute",
@@ -48,6 +76,9 @@ _DISPATCH_CONTRACT = [
     "TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
+
+# keep
+_PUBLISH_ORDER_DELIVERY_MODEL = ["TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain"]
 
 # keep
 _FANOUT_SIZE = [
@@ -185,6 +216,7 @@ go_library(
         "ci_lane.go",
         "ci_repairs.go",
         "ci_verify.go",
+        "ci_wait.go",
         "claim_wiring.go",
         "clickhouse_durable.go",
         "confirmed.go",
@@ -303,6 +335,8 @@ go_library(
         "role_service.go",
         "role_sides.go",
         "role_takeover.go",
+        "run_origin_nohooks.go",
+        "run_origin_testhooks.go",
         "send_role.go",
         "send_target.go",
         "sender_limit.go",
@@ -316,7 +350,10 @@ go_library(
         "session_presence.go",
         "session_reading.go",
         "session_relay.go",
+        "session_relay_stop.go",
         "session_relay_term.go",
+        "session_return.go",
+        "session_return_letter.go",
         "session_rewrites.go",
         "session_successors.go",
         "sessions_select.go",
@@ -748,8 +785,9 @@ _OBSERVATION_DEFS = {
     ],
     "event_lines": [
         ("main.storeRequestWaitBuild", "150s"),
-        ("main.roleKeepWindowBuild", "10s"),
-        ("main.eventMarkIntervalBuild", "2s"),
+        ("main.roleKeepWindowBuild", "5s"),
+        ("main.eventMarkIntervalBuild", "500ms"),
+        ("main.relayPauseFirstBuild", "250ms"),
     ] + _IDENTITY_ARMED_DEFS,
     "held_exits": [
         ("main.stopHTTPGraceBuild", "3s"),
@@ -1026,6 +1064,7 @@ go_test(
         "ci_repairs_fold_test.go",
         "ci_repairs_test.go",
         "ci_verify_test.go",
+        "ci_wait_test.go",
         "claim_authority_record_hooks_test.go",
         "claim_wiring_test.go",
         "clean_stop_conditions_test.go",
@@ -1411,6 +1450,7 @@ go_test(
         "publish_in_process_reconnect_test.go",
         "publish_in_process_test.go",
         "publish_lanes_test.go",
+        "publish_order_delivery_model_test.go",
         "publish_payload_after_budget_test.go",
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
@@ -1477,10 +1517,12 @@ go_test(
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_answered_test.go",
+        "relay_clean_stop_test.go",
         "relay_client_entry_test.go",
         "relay_detach_wait_test.go",
         "relay_detached_receipt_hooks_test.go",
         "relay_detached_receipt_test.go",
+        "relay_filter_lost_hooks_test.go",
         "relay_frame_header_test.go",
         "relay_landed_create_hooks_test.go",
         "relay_landed_create_test.go",
@@ -1501,6 +1543,7 @@ go_test(
         "relay_receipt_hooks_test.go",
         "relay_receipt_result_test.go",
         "relay_receipt_test.go",
+        "relay_reconnect_log_hooks_test.go",
         "relay_record_bound_test.go",
         "relay_restart_closed_test.go",
         "relay_scope_header_test.go",
@@ -1586,6 +1629,7 @@ go_test(
         "role_grant_deadline_test.go",
         "role_grant_guard_pods_test.go",
         "role_grant_guard_test.go",
+        "role_grant_unread_claim_test.go",
         "role_guard_remote_work_test.go",
         "role_handoff_copy_behind_test.go",
         "role_handoff_failure_test.go",
@@ -1676,6 +1720,8 @@ go_test(
         "role_sides_release_test.go",
         "role_sides_rig_test.go",
         "role_sides_router_test.go",
+        "role_sides_silence_hub_test.go",
+        "role_sides_silence_test.go",
         "role_sides_split_test.go",
         "role_sides_successor_test.go",
         "role_sides_test.go",
@@ -1743,6 +1789,7 @@ go_test(
         "session_consumer_private_row_test.go",
         "session_consumer_reap_test.go",
         "session_consumer_reap_wiring_test.go",
+        "session_consumer_restore_hooks_test.go",
         "session_consumer_restore_test.go",
         "session_consumer_sweep_hooks_test.go",
         "session_consumer_sweep_test.go",
@@ -1799,6 +1846,8 @@ go_test(
         "session_relock_test.go",
         "session_resume_past_end_test.go",
         "session_resume_test.go",
+        "session_return_letter_test.go",
+        "session_return_test.go",
         "session_rewrites_async_test.go",
         "session_rewrites_clock_rows_test.go",
         "session_rewrites_filter_rows_test.go",
@@ -1888,7 +1937,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -2001,7 +2050,9 @@ go_test(
         "//packages/envoy/presence",
         "//packages/envoy/roleholder",
         "//packages/envoy/rolelease",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/topology",
@@ -2397,6 +2448,44 @@ go_tagged_test(
 )
 
 # keep
+go_test_part(
+    name = "listener_ci_wait_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_CI_WAIT),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["manual"],
+)
+
+# keep
+go_test_part(
+    name = "listener_ci_wait_cli_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored([_CI_WAIT_CLI]),
+    ],
+    data = ["//packages/daemon/cmd/legion"],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "legion",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/daemon/cmd/legion)",
+        }],
+    })},
+    services = [],
+)
+
+# keep
 listener_test_parts(
     name = "listener_group1_test",
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
@@ -2653,6 +2742,28 @@ _EXPIRY_JOIN_PARTS = [
 test_suite(
     name = "listener_expiry_join_test",
     tests = [":" + name for name in _EXPIRY_JOIN_PARTS],
+)
+
+# keep
+go_test_part(
+    name = "listener_publish_order_delivery_model_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_PUBLISH_ORDER_DELIVERY_MODEL),
+        "-test.v",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//packages/envoy/internal/dispatch/outbox:publish_order_model",
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tools = ["quint"],
+    visibility = ["//tests/models:__pkg__"],
 )
 
 # keep

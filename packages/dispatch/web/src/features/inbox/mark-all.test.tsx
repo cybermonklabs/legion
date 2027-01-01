@@ -4,11 +4,10 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerInboxReads, answerInboxReadsByType } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import {
@@ -28,13 +27,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import type { InboxFilters } from "./grouping";
 import type { InboxListRow } from "./list-row";
-import {
-  MARK_ALL_REFUSED_TEXT,
-  MARK_ALL_STOPPED_TEXT,
-  markAllReadBody,
-  marksThread,
-  useMarkAllRead,
-} from "./mark-all";
+import { MARK_ALL_REFUSED_TEXT, markAllReadBody, marksThread, useMarkAllRead } from "./mark-all";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -74,15 +67,15 @@ function Bar({ filters = {} }: { filters?: InboxFilters }): ReactNode {
           markAll.offered ? [{ label: "Mark all read", more: true, onPress: markAll.markAll }] : []
         }
       />
-      {markAll.failure === "refused" ? (
+      {markAll.refused ? (
         <p className={dangerText} data-inbox-mark-all-refused="" role="alert">
           {MARK_ALL_REFUSED_TEXT}
         </p>
-      ) : markAll.failure === "stopped" ? (
+      ) : markAll.doubt === undefined ? null : (
         <p className={dangerText} data-inbox-mark-all-stopped="" role="alert">
-          {MARK_ALL_STOPPED_TEXT}
+          {markAll.doubt}
         </p>
-      ) : null}
+      )}
     </>
   );
 }
@@ -517,33 +510,37 @@ test("a refused press's word goes once the reader narrows the list another way",
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-test("a stopped press reads the list again rather than saying nothing was marked", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  answerInboxReads().mockRejectedValue(
-    new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
-  );
-  const reread = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
-    page.limit === 1
-      ? threadsRead([])
-      : threadsRead([replyRow("c1", { unread: false }), replyRow("c2", { unread: false })])
-  );
-  const { client } = renderBar([replyRow("c1"), replyRow("c2")], 2);
-  try {
-    await markAllFromMore(user);
-    await stopTheLateWrite(client);
-
-    expect(screen.getByRole("alert").textContent).toBe(
-      stoppedWriteNote("the read mark", "saved", {
-        anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
-      })
+test.each(lateEndings)(
+  "a press %s reads the list again rather than saying nothing was marked",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const marks = answerInboxReads().mockRejectedValue(
+      new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
     );
-    expect(reread).toHaveBeenCalled();
-    expect(unread()).toBe("0");
-    expect(inboxCount()).toBe("0");
-    expect(listed()).toBe("2");
-  } finally {
-    reread.mockRestore();
-    realClock();
+    const reread = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
+      page.limit === 1
+        ? threadsRead([])
+        : threadsRead([replyRow("c1", { unread: false }), replyRow("c2", { unread: false })])
+    );
+    const { client } = renderBar([replyRow("c1"), replyRow("c2")], 2);
+    try {
+      await markAllFromMore(user);
+      await end(client, marks);
+
+      expect(screen.getByRole("alert").textContent).toBe(
+        stoppedWriteNote("the read mark", "saved", {
+          anew: "The Inbox is read again from Dispatch, and Mark all read sends a new mark for any thread still unread.",
+          stopped,
+        })
+      );
+      expect(reread).toHaveBeenCalled();
+      expect(unread()).toBe("0");
+      expect(inboxCount()).toBe("0");
+      expect(listed()).toBe("2");
+    } finally {
+      reread.mockRestore();
+      realClock();
+    }
   }
-});
+);

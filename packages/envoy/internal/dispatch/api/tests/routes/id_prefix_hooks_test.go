@@ -66,7 +66,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 					t.Fatalf("%s answers %d for %s nothing carries, not the 404 its ID names (%s): %s",
 						name, answer.Code, each.what, each.want.V1Name(), answer.Body.String())
 				}
-				if code := apitest.DecodeBody[apitest.RefusedAnswer](t, answer).Code; code != each.want.V1Name() {
+				if code := apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code; code != each.want.V1Name() {
 					t.Fatalf("%s answers 404 %q for %s nothing carries; its ID names %q, which is what a prefix nothing carries gets",
 						name, code, each.what, each.want.V1Name())
 				}

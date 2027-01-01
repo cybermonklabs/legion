@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestAForwardMergeReadWhoseWorkerDoesNotAnswerEndsAtItsDeclaredBound(t *testing.T) {
@@ -25,7 +26,7 @@ func TestAForwardMergeReadWhoseWorkerDoesNotAnswerEndsAtItsDeclaredBound(t *test
 	githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{baseSHA: strings.Repeat("a", 40), mintedToken: "ghs_forward_merge_token"})
 	release := make(chan struct{})
 	ended := make(chan error, 1)
-	silent := apitest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+	silent := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		select {
 		case <-r.Context().Done():
 			ended <- context.Cause(r.Context())
