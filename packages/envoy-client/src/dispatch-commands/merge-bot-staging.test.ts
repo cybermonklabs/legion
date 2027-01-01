@@ -17,6 +17,7 @@ const report: MergeBotStagingsV2 = {
       tree: "tree",
       started_at: "2026-12-07T00:00:00Z",
       ended_at: null,
+      tested_at: null,
       verdict: "",
       members: [
         {

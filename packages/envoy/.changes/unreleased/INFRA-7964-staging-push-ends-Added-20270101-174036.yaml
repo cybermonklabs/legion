@@ -7,8 +7,10 @@ body: |-
   earlier build stored no reason), `named` (the pull requests its departures name) and `works`,
   each lost work with its `run` and `observed_at`, ordered by work. A staging that holds a pull
   request the reader does not see gives these works and jobs with empty names, as its `cancels`
-  already do. Dispatch already stored these values, so the release needs no migration.
-  `merge-bot-check` reads the three members in its mirror of the staging answer.
+  already do. Each staging also gives `tested_at`, the database time at which the bot stored a
+  passed verdict (`merge_bot_stagings.tested_at`) as stored, or null. Dispatch already stored
+  these values, so the release needs no migration. `merge-bot-check` reads the new members in its
+  mirror of the staging answer.
 time: 2027-01-01T17:40:36Z
 custom:
   Issue: INFRA-7964

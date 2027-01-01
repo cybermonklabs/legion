@@ -4,7 +4,7 @@ body: |-
   `completed_at` (a date-time or null), `timed_out` (a list of job names) and `cancel`
   (`MergeBotStagingPushCancelV2` or null). `MergeBotStagingPushCancelV2` holds `reason`, `named`
   (pull request numbers) and `works`, a list of `MergeBotStagingPushCancelWorkV2`, each with
-  `work`, `run` and `observed_at`.
+  `work`, `run` and `observed_at`. `MergeBotStagingV2` requires `tested_at`, a date-time or null.
 time: 2027-01-01T17:40:36Z
 custom:
   Issue: INFRA-7964
