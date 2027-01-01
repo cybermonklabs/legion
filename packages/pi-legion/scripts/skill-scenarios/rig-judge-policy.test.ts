@@ -127,13 +127,16 @@ describe("judge-omp command policy", () => {
     expect(refusals(result)[0]).toContain("137 (deadline,");
     expect(refusals(result)[0]).toContain("SKILL_SCENARIOS_DOCKER_TIMEOUT=2");
     expect(refusals(result)[0]).toContain("SKILL_SCENARIOS_TIMEOUT=1");
+    // The judge pins its image by digest: it must inspect and run that one reference.
+    const inspected = docker.calls()[1]?.[2] ?? "";
+    expect(inspected).toMatch(/^[^\s@]+@sha256:[0-9a-f]{64}$/);
     const calls = docker.calls().map((args) =>
       args[0] === "run" ? [...args.slice(0, 2), dockerRunImage(args)] : args
     );
     expect(calls).toEqual([
       ["version", "--format", "{{.Server.Version}}"],
-      ["image", "inspect", judgeImage],
-      ["run", "--rm", judgeImage],
+      ["image", "inspect", inspected],
+      ["run", "--rm", inspected],
     ]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
     const keys = keyDirectory(docker.calls().find(([command]) => command === "run") ?? []);
@@ -166,15 +169,15 @@ describe("judge-omp command policy", () => {
     };
   }
 
-  const [, judgeImage, judgeImageRepository, judgeDigestStart] =
-    /^judge_image=(([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(
-      readFileSync(rig, "utf8")
-    ) ?? [];
-  if (!judgeImage || !judgeImageRepository || !judgeDigestStart) {
-    throw new Error("rig.sh assigns judge_image no digest reference");
-  }
-
   test("a judge inspects and runs the loaded tag SKILL_SCENARIOS_JUDGE_IMAGE names", () => {
+    // The fixture's tag must end in the start of judge_image's digest, which rig.sh checks.
+    const [, judgeImageRepository, judgeDigestStart] =
+      /^judge_image=([^\s@]+)@sha256:([0-9a-f]{8})[0-9a-f]{56}$/m.exec(
+        readFileSync(rig, "utf8")
+      ) ?? [];
+    if (!judgeImageRepository || !judgeDigestStart) {
+      throw new Error("rig.sh assigns judge_image no digest reference");
+    }
     const docker = recordingDocker();
     const tag = `${judgeImageRepository}:ubuntu-${judgeDigestStart}`;
     const dir = judgeDir();
