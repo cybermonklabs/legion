@@ -2,15 +2,18 @@ import { describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
+import { pathGrant } from "@legion/envoy-client/test/native-modules";
 import { wssServers } from "@legion/envoy-client/test/path-token";
 import { HOST_RECORD_ENTRY, hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -30,6 +33,7 @@ import {
 import {
   configDirectory,
   onPassClock,
+  type PassClock,
   rowProbe,
   settle,
   settleUntil,
@@ -138,47 +142,134 @@ describe("which paths the session names", () => {
 describe("the servers of each path", () => {
   const RELAY = ["nats://nats-under-test:4222"];
 
+  interface ReleasedSession {
+    readonly address?: string;
+    readonly isLeftOut?: boolean;
+    readonly journal?: ConfirmedJournal;
+  }
+
+  const released = async (
+    label: string,
+    answers: readonly object[],
+    { address, isLeftOut = false, journal = new ConfirmedJournal() }: ReleasedSession = {}
+  ) => {
+    if (isLeftOut) {
+      delete process.env.NATS_AUTH;
+      const envoy = { natsAuth: "broker", natsUrls: RELAY };
+      writeFileSync(join(configDirectory, "envoy.json"), JSON.stringify({ envoy }));
+    } else if (address === undefined) delete process.env.ENVOY_NATIVE_NATS_URL;
+    else process.env.ENVOY_NATIVE_NATS_URL = address;
+    const asked: (string | null)[] = [];
+    const left = [...answers];
+    const dispatch = new RecordedDispatch();
+    const answer = dispatch.answer.bind(dispatch);
+    const trade = async (form: string): Promise<Response> => {
+      const paths = new URLSearchParams(form).get("envoy_paths");
+      asked.push(paths);
+      const said = paths === null ? {} : (left.shift() ?? {});
+      return Response.json(pathGrant(fixtureSecret("nats"), said));
+    };
+    dispatch.answer = (url, init) =>
+      url.host === "broker.test"
+        ? new Response(init?.body ?? null).text().then(trade)
+        : answer(url, init);
+    const host = await bootRecordedHost(`released-${label}`, journal, { dispatch });
+    const told = () => host.shown("ENVOY_NATIVE_NATS_URL").length;
+    return { asked, host, told };
+  };
+  const takesMail = async (host: RecordedTestHost): Promise<void> => {
+    await until(
+      "the registration at the listener",
+      rowProbe(() => host.registrations.length > 0)
+    );
+    await settlement(host, host.relay(1, sessionMail("from the relay")));
+    expect(host.shown("words from the relay")).toHaveLength(1);
+  };
+  const goesOnByRelay = async (
+    clock: PassClock,
+    { asked, host }: Awaited<ReturnType<typeof released>>
+  ): Promise<void> => {
+    const dialledBefore = dialled().length;
+    expect(asked).toEqual(["legacy"]);
+    await clock.advance(PATH_ASK_EVERY_MS);
+    await host.beat();
+    await clock.wait("the relay's dial", () => dialled().length > dialledBefore);
+    expect(asked).toEqual(["legacy", "legacy"]);
+    expect(dialled().slice(dialledBefore)).toEqual([RELAY]);
+  };
+
   test.each([
-    { who: "a program without a server for the native path", isFilesBroker: false },
+    { who: "without a server for the native path", isLeftOut: false },
     {
-      who: "a program whose file asks for the broker's token and names no such server as its environment does",
-      isFilesBroker: true,
+      who: "whose file asks for the broker's token and names no such server as its environment does",
+      isLeftOut: true,
     },
   ])(
-    "$who names only the relay, and takes its mail there",
-    async ({ isFilesBroker }) =>
+    "the released program $who names only the relay, and takes its mail there",
+    async ({ isLeftOut }) =>
       await inRow(async () => {
-        if (isFilesBroker) {
-          delete process.env.NATS_AUTH;
-          const envoy = { natsAuth: "broker", natsUrls: RELAY };
-          writeFileSync(join(configDirectory, "envoy.json"), JSON.stringify({ envoy }));
-        } else delete process.env.ENVOY_NATIVE_NATS_URL;
-        const label = `no-native-server-${isFilesBroker}`;
-        const { host, envoy } = await start(label, new StandInEnvoy("legacy"));
-        await until(
-          "the registration at the listener",
-          rowProbe(() => host.registrations.length > 0)
-        );
-        await settlement(host, host.relay(1, sessionMail("from the relay")));
-        expect(host.shown("words from the relay")).toHaveLength(1);
-        expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
-        expect(dialled()).toEqual([RELAY]);
+        const answers = [{ envoy_path: "legacy" }];
+        const session = await released(`relay-${isLeftOut}`, answers, { isLeftOut });
+        await takesMail(session.host);
+        expect([session.asked, dialled(), session.told()]).toEqual([["legacy"], [RELAY], 0]);
       })()
   );
 
   test(
-    "where an answer names the native path and no server for it is set, neither path starts and the agent hears once why",
+    "the released program with such a server names both paths",
     inRow(async () => {
-      delete process.env.ENVOY_NATIVE_NATS_URL;
-      const { host, envoy } = await start("no-native-server-answered");
-      const told = () => host.journal().cards("ENVOY_NATIVE_NATS_URL").filter(isLine).length;
-      await until(
-        "the agent to hear why",
-        rowProbe(() => told() > 0)
-      );
-      expect(told()).toBe(1);
-      expect(envoy.requests.map(({ paths }) => paths)).toEqual([["legacy"]]);
-      expect([envoy.libraries, dialled(), host.registrations]).toEqual([[], [], []]);
+      const address = "nats://native-under-test:4222";
+      const { asked, host } = await released("both", [{ envoy_path: "legacy" }], { address });
+      await takesMail(host);
+      expect([asked, dialled()]).toEqual([["legacy native"], [RELAY]]);
+    })
+  );
+
+  test.each([
+    { how: "without one", isLeftOut: false },
+    { how: "with one that is left out", isLeftOut: true },
+  ])(
+    "$how, a session whose token says native hears once why, and goes on by the relay once it may",
+    async ({ isLeftOut }) =>
+      await inRow(async () => {
+        await onPassClock(async (clock) => {
+          const answers = [{ envoy_path: "native" }, { envoy_path: "legacy" }];
+          const started = released(`native-${isLeftOut}`, answers, { isLeftOut });
+          const session = await clock.waitOn("the start", started);
+          await clock.wait("the agent to hear why", () => session.told() > 0);
+          await session.host.beat();
+          expect(dialled()).toEqual([]);
+          await goesOnByRelay(clock, session);
+          expect(session.told()).toBe(1);
+        });
+      })()
+  );
+
+  const TRY_AGAIN = { envoy_path_problem: "try_again" };
+
+  test(
+    "without one, a session whose token says to try again takes one more trade, and the relay at once",
+    inRow(async () => {
+      const { asked, host } = await released("try-again", [TRY_AGAIN]);
+      await takesMail(host);
+      expect([asked, dialled()]).toEqual([["legacy", null], [RELAY]]);
+    })
+  );
+
+  test(
+    "without one, a session that was on the native path waits for its path instead, and then takes the relay",
+    inRow(async () => {
+      const { host: before, envoy } = await start("was-native");
+      await envoy.library.save({ list: FIRST_LIST });
+      const journal = before.journal().reopened("all");
+      await before.kill();
+      await onPassClock(async (clock) => {
+        const answers = [TRY_AGAIN, { envoy_path: "legacy" }];
+        const session = await clock.waitOn("the start", released("waits", answers, { journal }));
+        await clock.wait("the first trade", () => session.asked.length > 0);
+        await session.host.beat();
+        await goesOnByRelay(clock, session);
+      });
     })
   );
 
@@ -262,6 +353,46 @@ describe("a start whose records take long to read", () => {
 });
 
 describe("mail on the native path", () => {
+  test(
+    "sixteen messages that another session handled leave a running turn room for a person's message, and each shows once after it",
+    inRow(async () => {
+      const { host, envoy } = await start("handled-elsewhere");
+      await host.startTurn();
+      const mail = Array.from({ length: 16 }, (_, index) => `elsewhere ${index + 10}`);
+      const words: HostWord[] = [];
+      for (const name of mail) {
+        const item = { mail: { handled_elsewhere: "yes" } } as const;
+        void envoy.library.give(name, sessionMail(name), item).then((word) => words.push(word));
+      }
+      await until(
+        "an answer to all but four",
+        rowProbe(() => words.length === 12)
+      );
+      const raw = personMail();
+      host.dispatch.stores(raw);
+      const person = envoy.library.give("m-1", raw);
+      await until(
+        "Oh My Pi to queue the person's message",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      expect(words).toHaveLength(12);
+
+      await host.endTurn();
+      expect(await person).toBe("handled");
+      await host.beat();
+      await until(
+        "every message to show",
+        rowProbe(() => mail.every((name) => host.shown(`words ${name}`).length > 0))
+      );
+      for (const name of mail) expect(host.shown(`words ${name}`)).toHaveLength(1);
+      await until(
+        "every answer",
+        rowProbe(() => words.length === mail.length)
+      );
+      expect(new Set(words)).toEqual(new Set(["handled"]));
+    })
+  );
+
   test(
     "an agent's message shows once, and Envoy hears that it is handled",
     inRow(async () => {
@@ -1744,6 +1875,45 @@ describe("a move from the relay to the native path", () => {
   );
 
   test(
+    "a skill that the native path queued runs, or its person hears that it did not, after two moves in one turn",
+    inRow(async () => {
+      const envoy = new StandInEnvoy("native");
+      const { host } = await start("skill-over-two-moves", envoy);
+      const raw = personMail({ body: "/skill:summary" });
+      host.dispatch.stores(raw);
+      await host.startTurn();
+      void envoy.library.give("m-1", raw).catch(() => undefined);
+      await until(
+        "Oh My Pi to queue the skill",
+        rowProbe(() => host.queued(RECORDED_MESSAGE))
+      );
+      await envoy.moveToRelay();
+      await until(
+        "the registration at the listener",
+        rowProbe(() => host.registrations.length > 0)
+      );
+      const [first] = envoy.libraries;
+      await envoy.moveToNative();
+      await until(
+        "the next native path to open",
+        rowProbe(() => envoy.library !== first)
+      );
+
+      const word = envoy.library.give("m-1", raw);
+      const outcomes = (): number =>
+        typedRows(host.journal()).length + host.dispatch.replies.length;
+      await host.endTurn();
+      expect(await word).toMatch(/^handled/);
+      await until(
+        "the skill to run or its person to hear of it",
+        rowProbe(() => outcomes() > 0)
+      );
+      await settle();
+      expect(outcomes()).toBe(1);
+    })
+  );
+
+  test(
     "the list moves whole, a message that was handled does not come back, and a new one shows",
     inRow(async () => {
       const envoy = new StandInEnvoy("legacy");
@@ -1799,6 +1969,35 @@ function subagentOf(
   };
   return { relay, child, mail };
 }
+
+test(
+  "a new conversation gets what the one before it left open or unread, and nothing that it handled",
+  inRow(async () => {
+    const { host, envoy } = await start("new-conversation");
+    const left = envoy.library;
+    expect(await left.give("m-1", sessionMail("handled"))).toBe("handled");
+    await host.startTurn();
+    const open = sessionMail("open");
+    void left.give("m-2", open);
+    await until(
+      "Oh My Pi to queue the card",
+      rowProbe(() => host.queuedCards() > 0)
+    );
+    await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "new");
+    await until(
+      "the next session to open its mail",
+      rowProbe(() => envoy.libraries.length === 2)
+    );
+    const { start: next } = envoy.library.options;
+    expect(next.replaced).toEqual([{ session: RECORDED_SESSION }]);
+    expect(await next.handledBefore).toEqual(["m-1"]);
+    expect(left.endedFor).toBe("replaced");
+    const from = { from: RECORDED_SESSION };
+    expect(await envoy.library.give("m-2", open, from)).toBe("handled");
+    expect(await envoy.library.give("m-3", sessionMail("unread"), from)).toBe("handled");
+    expect(["open", "unread"].map((words) => host.shown(`words ${words}`).length)).toEqual([1, 1]);
+  })
+);
 
 describe("task subagents on the native path", () => {
   test(

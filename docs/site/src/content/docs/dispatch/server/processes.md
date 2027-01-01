@@ -15,21 +15,14 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v90.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
-A release before `legion-envoy-v81.0.0` does not know the recipients that a write records.
-One before `legion-envoy-v65.6.0` can also lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
+Before deploying this version, deploy `legion-envoy-v91.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+An earlier release cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
-Nothing in a running server enforces this floor: a process of an earlier build can start and serve beside this one, so keep each one off the database yourself.
-A build without cybermonklabs/legion#11527 does not know the recipients that a write records, and sends each event to those its own lookups name ([An event's static recipients](#two-builds-at-once)).
-This version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
-A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
-A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
-Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
-A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
-A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
+Those rows stay as they are after a rollback.
+This version also keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -479,8 +472,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **An event's static recipients.**
   A write records who its event reaches and marks the event, and the outbox sends a marked event to the recipients recorded for it; it chooses those of an event with no mark by its lookups as it publishes.
-  A build without cybermonklabs/legion#11527 ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups, so a session that lost its claim or its route since the write misses the copy, and another can get it.
-  Set `DISPATCH_RECIPIENTS_AT_COMMIT` to `off` and wait until the outbox has published every marked event before such a build serves: no running server refuses it.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`, a write marks no event.
+  Each build that the rollback floor lets serve knows the mark, which `legion-envoy-v81.0.0` was the first release to hold (cybermonklabs/legion#11527).
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
   A role's row holds when the event's copy was first tried and why its last try failed.
   `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
