@@ -514,7 +514,6 @@ func TestALandingFinishesWithoutAMemberThatLeftItAlone(t *testing.T) {
 					tree = "tested-tree"
 				}
 				if end == "merged-outside" {
-					// The other member merged, with the tested tree, but not as the bot's merge lands it.
 					outside := []mergebot.MergeLayer{{Number: stays.Number, Head: stays.Head, Commit: "outside-landed", Parent: g.BaseSHA, Tree: "tested-tree"}}
 					if _, err := p.Exec(ctx, `update merge_bot_merges set action='failure_posted',refused_kind=$2,refused_reason='unconfirmed merge: no trailers',
 						refused_at=now(),failure_posted_at=now(),layers=$3::jsonb where id=$1`, id, mergebot.RefusedMergedOutside, outside); err != nil {

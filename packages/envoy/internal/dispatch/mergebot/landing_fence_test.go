@@ -46,8 +46,6 @@ func (s failingThen) RecordLandingDeparture(ctx context.Context, left ...mergebo
 	return s.landingStore.RecordLandingDeparture(ctx, left...)
 }
 
-// stopsAtTheFirstFailure stops the process at the landing's first failure, before the failure is
-// written.
 type stopsAtTheFirstFailure struct {
 	landingStore
 	stopped *bool
