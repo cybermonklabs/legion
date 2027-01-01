@@ -49,9 +49,10 @@ const (
 	byNight     = "2026-12-30T04:00:00Z"
 )
 
-// kubeAPI is the Kubernetes API of the hub's StatefulSets and of the one ConfigMap. between is another
+// kubeAPI is the Kubernetes API of one namespace: its StatefulSets and its one ConfigMap. between is another
 // writer's change, which lands once, between the command's next read and its write.
 type kubeAPI struct {
+	namespace    string
 	mu           sync.Mutex
 	statefulSets map[string]int32
 	version      int
@@ -81,7 +82,7 @@ func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: metav1.StatusFailure, Reason: reason, Message: string(reason), Code: int32(code)})
 	}
-	if name, is := strings.CutPrefix(request.URL.Path, "/apis/apps/v1/namespaces/hub/statefulsets/"); is {
+	if name, is := strings.CutPrefix(request.URL.Path, "/apis/apps/v1/namespaces/"+k.namespace+"/statefulsets/"); is {
 		replicas, declared := k.statefulSets[name]
 		if !declared {
 			refuse(http.StatusNotFound, metav1.StatusReasonNotFound)
@@ -90,7 +91,7 @@ func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		_ = json.NewEncoder(w).Encode(appsv1.StatefulSet{TypeMeta: metav1.TypeMeta{Kind: "StatefulSet", APIVersion: "apps/v1"}, Spec: appsv1.StatefulSetSpec{Replicas: &replicas}})
 		return
 	}
-	if k.data == nil || request.URL.Path != "/api/v1/namespaces/hub/configmaps/"+topology.LackingServers {
+	if k.data == nil || request.URL.Path != "/api/v1/namespaces/"+k.namespace+"/configmaps/"+topology.LackingServers {
 		refuse(http.StatusNotFound, metav1.StatusReasonNotFound)
 		return
 	}
@@ -122,14 +123,17 @@ func (k *kubeAPI) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 	_ = json.NewEncoder(w).Encode(corev1.ConfigMap{
 		TypeMeta:   metav1.TypeMeta{Kind: "ConfigMap", APIVersion: "v1"},
-		ObjectMeta: metav1.ObjectMeta{Name: topology.LackingServers, Namespace: "hub", ResourceVersion: strconv.Itoa(k.version)},
+		ObjectMeta: metav1.ObjectMeta{Name: topology.LackingServers, Namespace: k.namespace, ResourceVersion: strconv.Itoa(k.version)},
 		Data:       k.data,
 	})
 }
 
 // rig is a hub with one or two sets of three servers, where the operator signs in with its released grant.
+// Each set has the namespace of its own name. kube is that of the log's set, and mailKube that of the
+// mailboxes' set where it is another.
 type rig struct {
 	kube     *kubeAPI
+	mailKube *kubeAPI
 	clusters []*testnats.Cluster
 	env      map[string]string
 	args     []string
@@ -147,9 +151,17 @@ func startRig(t *testing.T, statefulSets ...string) *rig {
 	t.Helper()
 	const token = "operators-token"
 	grant := natsgrant.Operator(natsgrant.OperatorPhaseReleased)
-	r := &rig{kube: &kubeAPI{data: map[string]string{}, statefulSets: map[string]int32{"lone": 1}}}
+	r := &rig{}
+	namespaces := http.NewServeMux()
 	for _, name := range statefulSets {
-		r.kube.statefulSets[name] = 3
+		kube := &kubeAPI{namespace: name, data: map[string]string{}, statefulSets: map[string]int32{"lone": 1, name: 3}}
+		namespaces.Handle("/api/v1/namespaces/"+name+"/", kube)
+		namespaces.Handle("/apis/apps/v1/namespaces/"+name+"/", kube)
+		if r.kube == nil {
+			r.kube = kube
+		} else {
+			r.mailKube = kube
+		}
 		r.clusters = append(r.clusters, testnats.StartClusterNamed(t, name, 3, fmt.Sprintf(`
 no_auth_user: admin
 authorization { users: [
@@ -168,7 +180,7 @@ authorization { users: [
 	defer conn.Close()
 	mail.CreateKeyValue(t, conn, &nats.KeyValueConfig{Bucket: native.FanoutBucket, Replicas: 3})
 
-	api := httptest.NewServer(r.kube)
+	api := httptest.NewServer(namespaces)
 	t.Cleanup(api.Close)
 	dir := t.TempDir()
 	tokenFile, kubeconfig := filepath.Join(dir, "token"), filepath.Join(dir, "kubeconfig")
@@ -176,10 +188,10 @@ authorization { users: [
 	require.NoError(t, os.WriteFile(kubeconfig, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Config","current-context":"hub",
 "clusters":[{"name":"hub","cluster":{"server":%q}}],"users":[{"name":"operator","user":{"token":"x"}}],
 "contexts":[{"name":"hub","context":{"cluster":"hub","user":"operator"}}]}`, api.URL), 0o600))
-	r.args = []string{"--token-file", tokenFile, "--kubeconfig", kubeconfig, "--namespace", "hub", "--statefulset", statefulSets[0]}
+	r.args = []string{"--token-file", tokenFile, "--kubeconfig", kubeconfig, "--namespace", statefulSets[0], "--statefulset", statefulSets[0]}
 	r.env = map[string]string{logURLsSetting: r.clusters[0].URL()}
 	if len(statefulSets) == 2 {
-		r.args = append(r.args, "--native-statefulset", statefulSets[1])
+		r.args = append(r.args, "--native-namespace", statefulSets[1], "--native-statefulset", statefulSets[1])
 		r.env[nativeURLsSetting] = r.clusters[1].URL()
 	}
 	return r

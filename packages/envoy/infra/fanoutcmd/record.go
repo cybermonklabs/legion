@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,7 +22,13 @@ import (
 // run that is not over, and no comparison may end it.
 const ownEntry = topology.ByCompare + ".fanout-sign"
 
-// record is topology.LackingServers in the hub's namespace. servers are those that an entry may name.
+// wrongEntry comes before a server's name in the key of the entry that the command writes for it. It is a
+// person's entry: a comparison finds such a server equal to the others, since it compares no message. The
+// key is not that of an entry which a person writes for the server's disk.
+const wrongEntry = topology.ByPerson + ".fanout-sign."
+
+// record is topology.LackingServers in the namespace of one set of servers. servers are those of the set,
+// the only ones that an entry there may name.
 type record struct {
 	client    kubernetes.Interface
 	namespace string
@@ -34,6 +41,10 @@ type entries struct {
 	stand  map[string]topology.LackingEntry
 }
 
+func (r record) String() string {
+	return topology.LackingServers + " in the namespace " + r.namespace
+}
+
 // read refuses a record that it cannot read or understand whole, since an entry that nobody understands
 // can name any server.
 func (r record) read(ctx context.Context) (entries, error) {
@@ -41,10 +52,13 @@ func (r record) read(ctx context.Context) (entries, error) {
 	defer cancel()
 	object, err := r.client.CoreV1().ConfigMaps(r.namespace).Get(ctx, topology.LackingServers, metav1.GetOptions{})
 	if err != nil {
-		return entries{}, fmt.Errorf("it is unknown which servers lack messages: read %s: %w", topology.LackingServers, kubeclient.WithoutAddress(err))
+		return entries{}, fmt.Errorf("it is unknown which servers lack messages: read %s: %w", r, kubeclient.WithoutAddress(err))
+	}
+	if object.Data == nil {
+		object.Data = map[string]string{}
 	}
 	if _, err := topology.StopsRestarts(object.Data, r.servers); err != nil {
-		return entries{}, fmt.Errorf("it is unknown which servers lack messages: %w", err)
+		return entries{}, fmt.Errorf("it is unknown which servers lack messages, by %s: %w", r, err)
 	}
 	found := entries{object: object, stand: map[string]topology.LackingEntry{}}
 	for key, value := range object.Data {
@@ -53,7 +67,7 @@ func (r record) read(ctx context.Context) (entries, error) {
 		}
 		entry, err := topology.ReadLackingEntry(value, r.servers)
 		if err != nil {
-			return entries{}, fmt.Errorf("it is unknown which servers lack messages: the entry %q: %w", key, err)
+			return entries{}, fmt.Errorf("it is unknown which servers lack messages, by %s: the entry %q: %w", r, key, err)
 		}
 		if entry.Explained == nil {
 			found.stand[key] = entry
@@ -62,9 +76,8 @@ func (r record) read(ctx context.Context) (entries, error) {
 	return found, nil
 }
 
-// against gives the entries that count for the servers of s, and those of its servers that they name. An
-// entry that names neither a server nor a store counts everywhere, and so does one with a store of which
-// nobody knows where it stands.
+// against gives the entries of the record of s that count, and the servers that they name. One without a
+// server counts unless all its stores stand on the other set.
 func (e entries) against(s *side) (keys, named []string) {
 	for _, key := range slices.Sorted(maps.Keys(e.stand)) {
 		entry := e.stand[key]
@@ -72,9 +85,6 @@ func (e entries) against(s *side) (keys, named []string) {
 		case key == ownEntry:
 			continue
 		case entry.Server != "":
-			if !slices.Contains(s.servers, entry.Server) {
-				continue
-			}
 			named = append(named, entry.Server)
 		case len(entry.Stores) != 0 && !slices.ContainsFunc(entry.Stores, s.mayHold):
 			continue
@@ -95,21 +105,33 @@ func (r record) begin(ctx context.Context, entry topology.LackingEntry) error {
 		if err != nil || found.object.Data[ownEntry] == value {
 			return false, err
 		}
-		if found.object.Data == nil {
-			found.object.Data = map[string]string{}
-		}
 		found.object.Data[ownEntry] = value
 		return true, nil
 	})
 }
 
-// end takes the command's own entry out, and gives the record as it stood then.
-func (r record) end(ctx context.Context) (last entries, err error) {
-	err = r.change(ctx, func(found entries) (bool, error) {
+// end takes the command's own entry out where isOver says so of it, writes the entries of wrong in the same
+// write, and gives the record as it stands then. An entry that stands for such a server gains the streams.
+func (r record) end(ctx context.Context, isOver func(own topology.LackingEntry) bool, wrong []topology.LackingEntry) (last entries, err error) {
+	err = r.change(ctx, func(found entries) (changed bool, err error) {
 		last = found
-		_, stands := found.object.Data[ownEntry]
-		delete(found.object.Data, ownEntry)
-		return stands, nil
+		if own, stands := found.stand[ownEntry]; stands && isOver(own) {
+			delete(found.object.Data, ownEntry)
+			delete(found.stand, ownEntry)
+			changed = true
+		}
+		for _, entry := range wrong {
+			key := wrongEntry + entry.Server
+			if old, stands := found.stand[key]; stands {
+				entry.Since, entry.Stores = old.Since, withEach(old.Stores, entry.Stores...)
+				entry.Note = strings.TrimPrefix(old.Note+"; "+entry.Note, "; ")
+			}
+			if found.object.Data[key], err = topology.WriteLackingEntry(entry, r.servers); err != nil {
+				return false, err
+			}
+			found.stand[key], changed = entry, true
+		}
+		return changed, nil
 	})
 	return last, err
 }
@@ -126,13 +148,13 @@ func (r record) change(ctx context.Context, edit func(entries) (bool, error)) er
 		ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 		defer cancel()
 		if _, err = r.client.CoreV1().ConfigMaps(r.namespace).Update(ctx, found.object, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("write %s: %w", topology.LackingServers, kubeclient.WithoutAddress(err))
+			return fmt.Errorf("write %s: %w", r, kubeclient.WithoutAddress(err))
 		}
 		return nil
 	})
 }
 
-// declaredServers are the names of the servers of the hub's StatefulSet.
+// declaredServers are the names of the servers of a StatefulSet.
 func declaredServers(ctx context.Context, client kubernetes.Interface, namespace, statefulSet string) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
