@@ -3,6 +3,7 @@
 # must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_person_loses_a_project
 # must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_person_becomes_limited
 # must fail: TestALossHidesTheProjectThatAKeptAnswerShows/a_project_becomes_private
+# must fail: TestARevokeWithNoTimeToAskAgainGoesByNoAnswerFromBeforeTheLoss
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
 @@ -138,7 +138,6 @@

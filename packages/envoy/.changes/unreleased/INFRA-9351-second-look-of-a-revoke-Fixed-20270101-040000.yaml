@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An approver who loses a project while the secrets broker checks their revoke of a grant or their dismissal of a request can no longer complete it.
+  A caller who may not know of a request is told "no such request" also when the database fails during that check, where it could be `503` before.
+  While Dispatch does not answer, a slow database holds a list of requests or grants for one second more in all, not for a second for each round of rows.
+time: 2027-01-01T04:00:00.000000000Z
+custom:
+    Issue: INFRA-9351
