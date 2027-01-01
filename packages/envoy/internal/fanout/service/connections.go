@@ -54,14 +54,15 @@ type Servers struct{ Write, Read jetstream.JetStream }
 
 // Stores are fan-out's stores on connections that have passed every check. Log and Mailboxes can stand
 // on the same servers, which nothing but this package knows. State remembers its unanswered writes, which
-// the State of other Stores does not know of. Records reads the session records. QuietCopies is how many copies
-// the process may have open for quiet sessions on the server of Mailboxes.Write.
+// the State of other Stores does not know of. Records, Presences and Agents read the session records, the
+// sessions' presences and Legion's registry of its agents. QuietCopies is how many copies the process may have
+// open for quiet sessions on the server of Mailboxes.Write.
 type Stores struct {
 	*Life
-	Log, Mailboxes Servers
-	Records        jetstream.JetStream
-	State          *state.State
-	QuietCopies    int
+	Log, Mailboxes             Servers
+	Records, Presences, Agents jetstream.JetStream
+	State                      *state.State
+	QuietCopies                int
 
 	liveness bus.KeyValue
 	private  *privateList
@@ -281,12 +282,16 @@ func (s *Service) openStores(life *Life, pairs map[*servers]*pair) (_ *Stores, e
 		s.logger.Warn("the server of the mailboxes does not keep each subject's newest number in memory, so fewer copies for quiet sessions are open at once than the setting allows",
 			"setting", quietlimit.Setting, "allowed", s.quiet, "in_force", on.QuietCopies, "version", mailboxes.build.Version)
 	}
-	records, err := pairOf("KV_" + topology.SessionRecordsBucket)
-	if err != nil {
-		return nil, err
-	}
-	if on.Records, err = jetstream.New(records.read.Conn); err != nil {
-		return nil, err
+	for name, reads := range map[string]*jetstream.JetStream{
+		topology.SessionRecordsBucket: &on.Records, native.PresenceBucket: &on.Presences, bus.LegionAgentBucket: &on.Agents,
+	} {
+		p, err := pairOf("KV_" + name)
+		if err != nil {
+			return nil, err
+		}
+		if *reads, err = jetstream.New(p.read.Conn); err != nil {
+			return nil, err
+		}
 	}
 	keys, err := bucket(native.FanoutBucket)
 	if err != nil {
