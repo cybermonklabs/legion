@@ -147,7 +147,7 @@ func TestWriteMatrixDeployRecorder(t *testing.T) {
 			beforeGitHub := len(github.Requests())
 			rig.Run(t, each)
 			requests := github.Requests()[beforeGitHub:]
-			if want := each.want(rig.class); !want.Taken {
+			if want := each.want(rig.class); want.Code != "" {
 				if rows := apitest.CountRows(t, rig.Database, `select count(*) from deploys`); rows != beforeRows {
 					t.Errorf("the refused recorder left %d deploy rows, want %d", rows, beforeRows)
 				}
