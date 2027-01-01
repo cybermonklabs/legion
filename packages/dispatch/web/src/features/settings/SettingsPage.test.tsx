@@ -255,9 +255,8 @@ test("a member's kind that nobody confirmed says so, and its Retry sends the sam
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(
       "Dispatch has not confirmed the member change: it may have been saved. Retry sends it " +
-        "again. If you retry within 24 hours of the first try, Dispatch makes this change only " +
-        "once. After 24 hours, a Retry is a new write, so check first that nobody has made a " +
-        "newer change."
+        "again. If you retry within 24 hours of the first try, Dispatch keeps it only once. " +
+        "After 24 hours, a Retry is a new write, and it can be saved twice."
     );
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
