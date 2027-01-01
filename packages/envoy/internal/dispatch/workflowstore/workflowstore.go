@@ -182,7 +182,8 @@ func RecordFields(set []string) []string {
 
 // The two sources of a plan: the owner's document, or the plan the Legion daemon selects itself:
 // the project's default steps or, for an owner-alone issue, its owner's implementer and acceptance
-// tasks.
+// tasks, or, for one opened from a pull request, only its owner's acceptance, which merges that
+// pull request.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"
@@ -227,7 +228,6 @@ var (
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
 // MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
-// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -344,6 +344,7 @@ type PlanDocument struct {
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
 // CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
+// PassesOverOwner lets a default plan replace an owner's plan, as PutPlan says.
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
@@ -354,6 +355,7 @@ type PlanWrite struct {
 	TextEditBaseVersion *int
 	Tasks               []PlanTask
 	CancelAll           bool
+	PassesOverOwner     bool
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it

@@ -194,11 +194,11 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			return *a.ConfigPath
 		}},
 		{input: "natsImage", set: func(a *A, s bool) string {
-			a.NatsImage = "example.registry/" + pick(s, lowerSeed, "nats-other") + ":placeholder"
+			a.NatsImage = "example.registry/" + pick(s, lowerSeed, "nats-other") + "@sha256:" + strings.Repeat("1", 64)
 			return a.NatsImage
 		}},
 		{input: "tailscaleImage", set: func(a *A, s bool) string {
-			a.TailscaleImage = "example.registry/" + pick(s, lowerSeed, "tailscale-other") + ":placeholder"
+			a.TailscaleImage = "example.registry/" + pick(s, lowerSeed, "tailscale-other") + "@sha256:" + strings.Repeat("2", 64)
 			return a.TailscaleImage
 		}},
 		{input: "tailnetHostname", set: func(a *A, s bool) string {
@@ -339,7 +339,7 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			return a.MachineID
 		}},
 		{input: "image", set: func(a *A, s bool) string {
-			a.Image = "example.registry/" + pick(s, lowerSeed, "envoy-other") + ":placeholder"
+			a.Image = "example.registry/" + pick(s, lowerSeed, "envoy-other") + "@sha256:" + strings.Repeat("3", 64)
 			return a.Image
 		}},
 		{input: "region", set: func(a *A, s bool) string { a.Region = pick(s, testSeed, "example-region-2"); return a.Region }},

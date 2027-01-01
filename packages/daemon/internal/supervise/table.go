@@ -128,6 +128,7 @@ const (
 	TimerReread         TimerKind = "reread"
 	TimerWindowEnd      TimerKind = "window_end"
 	TimerRestoredResult TimerKind = "restored_result"
+	TimerExitRead       TimerKind = "exit_read"
 )
 
 type Timer struct {
@@ -173,35 +174,6 @@ type PodUpdateOpen struct {
 	Reasons    string
 	Repository ghrepo.Repository
 	Restate    bool
-}
-
-func UpdateTask(round, reasons string, endsAt time.Time) string {
-	ends := endsAt.UTC().Format(time.RFC3339)
-	return "The daemon must replace the pod that runs this issue's roles. " +
-		fmt.Sprintf("The reasons are: %s.", reasons) +
-		fmt.Sprintf(`
-
-The round is %[1]s. The round ends at %[2]s (UTC). The daemon does not inspect your checkout before replacement. If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.
-
-If every role answers, the round can end before that moment. It then ends once each role's last report names no subagent and no background job that runs, and no role is in a turn. Your plugin sends that report at the end of each turn. If a role does not answer, the round still ends at %[2]s. A turn in progress does not delay that moment. A subagent or a background job that runs does not delay it either: when the daemon replaces the pod, the pod goes, whatever runs in it.
-
-This message can arrive while you are in a turn. Do these five steps, in this order:
-
-1. `+saveWorkBeforePodEnds+`
-2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Follow step 1 for work you want to keep and have each subagent do the same for its own work.
-3. Attach other files that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
-4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
-5. End your turn.
-
-If a subagent or a background job finishes after you answer, follow step 2. Then call `+"`ready_for_update`"+` again with round: "%[1]s" before you end that turn.
-
-A service that you started with a name is not in the report. It does not delay the round, and it goes with the pod.
-
-If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1, 2 and 3 now. Then end your turn. The round ends at %[2]s whatever you do.
-
-Replacing the pod ends the running turn, subagents, background jobs and named services. A new volume also starts without the old volume's test database and caches.
-
-The daemon holds your next task while the round is open. After replacement, your process starts on the new pod in this same session. Do not start new work now.`, round, ends)
 }
 
 type PodUpdateEnded struct {
@@ -474,6 +446,7 @@ const (
 	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
 	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
 	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
+	onExitReadTimer         eventKind = timerPrefix + eventKind(TimerExitRead)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -798,6 +771,11 @@ func fillTable(t *builder) {
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateFailed)
 
+	t.row(onExitReadTimer, "the read of what an architect's exit left open on its issue failed: read it again, and launch the architect again if nothing is open", exitReadAgain,
+		[]ClaimState{StateQueued, StateLaunching}, StateQueued)
+	t.ignore(onExitReadTimer, "a start or an end after the failed read let the read go: a start writes a new generation and an end disarms every timer (letGo)",
+		slices.Concat(live, gone)...)
+
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now", wakeNow,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, live...)
 	t.row(onWakeTimer, "the turn of the task process start the pacing held asks the task roster to start it: that start waits with its claim queued, since the roster's pass owns it", taskStartTurn,
@@ -805,7 +783,7 @@ func fillTable(t *builder) {
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
 		StateFailed)
 
-	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: end the claim's session for the pause, or let the launch out if the pause is over", pauseStopDue,
+	t.row(onPauseTimer, "the gate held this claim's launch: check whether its pause still holds, or let the launch out", pauseStopDue,
 		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)
@@ -930,8 +908,8 @@ func fillTable(t *builder) {
 	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onDeliver, failedClaim, StateFailed)
 
-	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session", exit,
-		[]ClaimState{StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
+	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session; an architect whose exit leaves its issue nothing open is launched again",
+		exit, []ClaimState{StateQueued, StateLaunching}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
 	t.ignore(onExit, notRegistered, StateLaunching, StateShimConnected)
 
@@ -2134,9 +2112,16 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)
 	}
-	m.claim.Budgets.LaunchFailures, m.claim.PendingCause = 0, ""
-	m.clearLaunchFailures()
-	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	m.claim.PendingCause = ""
+	// An architect that starts and then exits with nothing open fails again at its exit, not at its launch; its
+	// count runs on past ready so that the backoff grows and its issue is told at the limit.
+	m.claim.Budgets.LaunchFailures = m.claim.ArchitectExitStreak
+	if m.claim.ArchitectExitStreak == 0 {
+		m.clearLaunchFailures()
+	}
+	if m.claim.ArchitectExitStreak == 0 || m.claim.LastStartFailure != UnproductiveExit {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -2372,9 +2357,129 @@ func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func exit(m *Machine, ctx context.Context, ev Event) error {
-	m.log.Info("supervise: the agent reported its exit", "reason", ev.(RequestExit).Reason)
+	reason := ev.(RequestExit).Reason
+	m.log.Info("supervise: the agent reported its exit", "reason", reason)
 	m.askEnd(askedEnd(ev))
+	switch m.exitLeaves(ctx) {
+	case exitLeavesNothing:
+		return m.unproductiveExit(ctx, reason)
+	case exitLeavesWork:
+		m.forgetUnproductiveExits()
+	case exitReadFailed:
+		m.claim.ArchitectExitStep = ArchitectExitRead
+		m.awaitRecord(afterRecord{architectExit: true})
+	}
 	return m.ended(ctx, exitEnd, releaseAfter)
+}
+
+// exitReadAgain reads again, at the probe interval, what an architect's exit left open after the read at the
+// exit failed. The claim waits queued, so a start that comes meanwhile launches it as at any other time.
+func exitReadAgain(m *Machine, ctx context.Context, _ Event) error {
+	if m.claim.ArchitectExitStep != ArchitectExitRead {
+		return nil
+	}
+	switch m.exitLeaves(ctx) {
+	case exitLeavesNothing:
+		m.chargeUnproductiveExit("")
+		m.awaitRecord(afterRecord{architectExit: true})
+		return m.persist(ctx)
+	case exitLeavesWork:
+		m.forgetUnproductiveExits()
+		return m.persist(ctx)
+	case exitReadFailed:
+		m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+	}
+	return nil
+}
+
+// UnproductiveExit is the start failure an architect's exit records when the exit leaves its issue with no
+// task, child, ask or wait open: nothing would start the architect again, so the exit counts as a failed
+// launch and the architect is launched again.
+const UnproductiveExit = "the architect exited with no task, child, ask or wait open on its issue"
+
+// ArchitectExitStep is the next decision owed after an architect reports an exit.
+type ArchitectExitStep string
+
+const (
+	ArchitectExitRead     ArchitectExitStep = "read"
+	ArchitectExitRelaunch ArchitectExitStep = "relaunch"
+)
+
+type exitLeft int
+
+const (
+	exitLeavesUnread exitLeft = iota
+	exitReadFailed
+	exitLeavesWork
+	exitLeavesNothing
+)
+
+func (m *Machine) exitLeaves(ctx context.Context) exitLeft {
+	if m.claim.Role != claim.RoleArchitect || m.deps.ExitAwaits == nil {
+		return exitLeavesUnread
+	}
+	awaits, err := m.deps.ExitAwaits(ctx, m.claim)
+	switch {
+	case err != nil:
+		m.log.Warn("supervise: the read of what the architect's exit leaves open on its issue failed; it is read again at the probe interval",
+			"error", err, "retry", m.deps.Timeouts.Probe)
+		return exitReadFailed
+	case awaits:
+		return exitLeavesWork
+	}
+	return exitLeavesNothing
+}
+
+func (m *Machine) unproductiveExit(ctx context.Context, reason string) error {
+	m.chargeUnproductiveExit(reason)
+	m.awaitRecord(afterRecord{architectExit: true})
+	return m.ended(ctx, exitEnd, releaseAfter)
+}
+
+func (m *Machine) chargeUnproductiveExit(reason string) {
+	m.claim.ArchitectExitStreak++
+	m.claim.ArchitectExitStep = ArchitectExitRelaunch
+	m.log.Warn("supervise: the architect exited with nothing open on its issue; the exit counts as a failed launch and the architect is launched again",
+		"reason", reason, "launchFailures", m.claim.Budgets.LaunchFailures+1)
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = UnproductiveExit, m.deps.Clock.Now()
+	m.chargeLaunch(runtime.OutcomeLaunchFailed)
+}
+
+// ResumeArchitectExit arms the step recorded by a daemon that stopped after the exit.
+func (m *Machine) ResumeArchitectExit() bool {
+	m.mu.Lock()
+	defer m.unlock()
+	return m.resumeArchitectExit()
+}
+
+func (m *Machine) resumeArchitectExit() bool {
+	c := m.claim
+	if c.Role != claim.RoleArchitect || c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() {
+		return false
+	}
+	switch c.ArchitectExitStep {
+	case ArchitectExitRead:
+		if _, armed := m.timers[TimerExitRead]; !armed && m.deps.ExitAwaits != nil {
+			m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+		}
+	case ArchitectExitRelaunch:
+		m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
+	default:
+		return false
+	}
+	return true
+}
+
+// forgetUnproductiveExits ends a run of unproductive exits at an exit that leaves work open. An architect that
+// reached ready counts failed launches only in such a run, so the count goes whether or not a restore cleared
+// the run's start failure.
+func (m *Machine) forgetUnproductiveExits() {
+	m.claim.ArchitectExitStep, m.claim.ArchitectExitStreak = "", 0
+	m.claim.Budgets.LaunchFailures = 0
+	m.clearLaunchFailures()
+	if m.claim.LastStartFailure == UnproductiveExit {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
@@ -2391,7 +2496,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.UpdateRound == open.Round {
 		return nil
 	}
-	m.log.Info("supervise: an update round is open on this claim; the sweep asks its role to do the steps of the update message (UpdateTask) and answer",
+	m.log.Info("supervise: an update round is open on this claim; a task its agent has not begun waits for the new pod",
 		"round", open.Round, "reasons", open.Reasons)
 	if err := m.dropUpdateTask(ctx); err != nil {
 		return err
@@ -2499,7 +2604,23 @@ func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	return m.sendPending(ctx)
+	if err := m.sendPending(ctx); err != nil {
+		return err
+	}
+	m.wakeHeldTaskLaunch()
+	return nil
+}
+
+// wakeHeldTaskLaunch tells the daemon that the live process of this claim is out of its update round.
+// While the round was open, the daemon bound no new task to that process (the workflow's
+// runSelectedTask), and only an end of the process would have woken that launch again. A round that
+// ends with no replacement ends no process, so this report wakes the launch in the same step.
+func (m *Machine) wakeHeldTaskLaunch() {
+	c := m.current()
+	if c.Locator == nil || !c.ProcessEndedAt().IsZero() || c.State != StateReady && c.State != StateIdle {
+		return
+	}
+	m.report(c, StateIdle)
 }
 
 func (m *Machine) endCurrentPluginRound(ctx context.Context) error {

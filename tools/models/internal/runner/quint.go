@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,7 +18,13 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-func quintTypecheckFiles(m manifest.Model, depth manifest.Depth) []string {
+func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
+	tree, err := s.quintTree(ctx, m, treeOptions{})
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tree)
+	dir := filepath.Join(tree, m.Dir)
 	files := []string{filepath.Clean(m.Quint.Main)}
 	add := func(main string) {
 		if file := filepath.Clean(main); main != "" && !slices.Contains(files, file) {
@@ -37,19 +42,9 @@ func quintTypecheckFiles(m manifest.Model, depth manifest.Depth) []string {
 	if depth.Faults != nil {
 		add(depth.Faults.Main)
 	}
-	return files
-}
-
-func (s *session) typecheck(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
-	tree, err := s.quintTree(ctx, m, treeOptions{})
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tree)
-	dir := filepath.Join(tree, m.Dir)
 	result := filepath.Join(tree, "typecheck.json")
 	backend := "quint " + s.env["QUINT_VERSION"]
-	for _, file := range quintTypecheckFiles(m, depth) {
+	for _, file := range files {
 		if err := interruptErr(ctx); err != nil {
 			return err
 		}
@@ -111,22 +106,7 @@ func (r quintTestRun) run(ctx context.Context, s *session, m manifest.Model, tre
 	return out, seed
 }
 
-const scriptedTypecheckModule = "legion_scripted_typecheck"
-
-func (s *session) canTypecheckScript(m manifest.Model, depth manifest.Depth) bool {
-	if filepath.Ext(m.Quint.Main) != ".qnt" || strings.ContainsAny(m.Quint.Main, "\"\\") ||
-		len(m.Quint.Tests) != 1 || filepath.Clean(m.Quint.Tests[0]) == filepath.Clean(m.Quint.Main) ||
-		len(quintTypecheckFiles(m, depth)) != 1 {
-		return false
-	}
-	test := m.Quint.Tests[0]
-	source, err := os.ReadFile(filepath.Join(s.Root, m.Dir, test))
-	main := strings.TrimSuffix(filepath.Base(test), ".qnt")
-	return err == nil && manifest.HasQuintModule(source, main) &&
-		!manifest.HasQuintModule(source, scriptedTypecheckModule)
-}
-
-func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifest.Depth, withTypecheck bool) error {
+func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifest.Depth) error {
 	inputs := s.inputs(m, "quint-test")
 	files := make([]string, 0, len(m.Quint.Tests)+len(inputs))
 	for _, file := range m.Quint.Tests {
@@ -143,31 +123,6 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 		return err
 	}
 	defer os.RemoveAll(tree)
-	typecheck := report.Row{
-		Model: m.ID, Stage: "typecheck", Backend: "quint " + s.env["QUINT_VERSION"],
-		Bounds: "main=" + m.Quint.Main, Verdict: noResult("Quint did not parse the model entry"),
-	}
-	if withTypecheck && tree != "" {
-		dir := filepath.Join(tree, m.Dir)
-		out, used := measure(ctx, func(ctx context.Context) checker.Output {
-			return s.capture(ctx, checker.Command{Args: []string{s.env["QUINT"], "parse", filepath.Join(dir, m.Quint.Main)}, Dir: dir, Env: s.env})
-		})
-		if err := interruptErr(ctx); err != nil {
-			return err
-		}
-		s.time(m.ID, "typecheck", "parse "+typecheck.Bounds, out.Elapsed, used)
-		switch {
-		case out.Incomplete():
-			typecheck.Verdict = verdict.Unavailable(out, "Quint did not finish parsing the model entry")
-		case out.Code != 0:
-			typecheck.Verdict = verdict.Verdict{Status: verdict.Fail, Detail: "Quint could not parse the model entry", Trace: out.Text + out.Stderr}
-		default:
-			typecheck.Verdict = verdict.Verdict{Status: verdict.Pass}
-		}
-		if err := includeScriptedTypecheck(filepath.Join(tree, files[0]), filepath.Join(tree, m.Dir, m.Quint.Main), m.Quint.Module); err != nil {
-			return err
-		}
-	}
 	settings := s.quintTestSettings(m, depth)
 	seen := map[string]bool{}
 	unique := files[:0]
@@ -188,22 +143,9 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 				file := unique[i]
 				out, seed := settings.run(ctx, form, m, tree, file, "")
 				bounds := "file=" + file + " samples=" + settings.samples
-				result := verdict.QuintTest(out)
-				if withTypecheck && i == 0 && out.Code != 0 && result.Status == verdict.Pass {
-					result = verdict.Unavailable(out, "Quint did not finish the combined typecheck and test")
-				}
-				return report.Row{Model: m.ID, Stage: "test", Verdict: result, Backend: settings.backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
+				return report.Row{Model: m.ID, Stage: "test", Verdict: verdict.QuintTest(out), Backend: settings.backend, Bounds: bounds, Seed: seed, Elapsed: out.Elapsed}
 			}, func(row report.Row) bool { return unfinishedRows([]report.Row{row}) }, func(i int, row report.Row, used report.Usage) {
 				passed[i] = row.Verdict.Status == verdict.Pass
-				if withTypecheck && i == 0 {
-					if typecheck.Verdict.Status == verdict.Pass {
-						typecheck.Verdict = noResult("the clean scripted check did not pass")
-						if passed[i] || row.Verdict.Status == verdict.Fail {
-							typecheck.Verdict = verdict.Verdict{Status: verdict.Pass, Detail: "Quint checked types and effects in the clean scripted run"}
-						}
-					}
-					form.record(typecheck)
-				}
 				form.time(m.ID, "test", row.Bounds, row.Elapsed, used)
 				form.record(row)
 			})
@@ -234,23 +176,6 @@ func (s *session) quintTest(ctx context.Context, m manifest.Model, depth manifes
 			return interruptErr(ctx)
 		},
 	)
-}
-
-func includeScriptedTypecheck(script, main, module string) error {
-	rel, err := filepath.Rel(filepath.Dir(script), main)
-	if err != nil {
-		return err
-	}
-	if err := os.Chmod(script, 0o600); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(script, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		return err
-	}
-	spec := "./" + strings.TrimSuffix(filepath.ToSlash(rel), ".qnt")
-	_, err = fmt.Fprintf(file, "\nmodule %s { import %s as Model from %q }\n", scriptedTypecheckModule, module, spec)
-	return errors.Join(err, file.Close())
 }
 
 type testedFault struct {

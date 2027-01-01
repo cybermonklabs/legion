@@ -241,8 +241,8 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 				t.Fatalf("fixture identity pod=%q read=%t absent=%t failed=%t terminating=%t", pod, read, tc.gone, tc.failed, tc.terminating)
 			}
 			_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-			if lost := unansweredRoundWorkers(groups[podUpdateIssue], podUpdateRound); len(lost) != 1 || lost[0].Token != token {
-				t.Fatalf("fixture has no unanswered pod work to report: %+v", lost)
+			if lost := roundWorkers(groups[podUpdateIssue], podUpdateRound); len(lost) != 1 || lost[0].Token != token {
+				t.Fatalf("fixture has no role in the pod to report: %+v", lost)
 			}
 			if tc.foreign {
 				rig.s.plan.enqueue = (&workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "EXAMPLE", log: rig.log}).enqueueOutbox
@@ -264,9 +264,9 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 						found, held.UpdateRound, held.UpdateOpenedAt, held.UpdateSignalledAt, err)
 				}
 				_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-				lost := unansweredRoundWorkers(groups[podUpdateIssue], podUpdateRound)
+				lost := roundWorkers(groups[podUpdateIssue], podUpdateRound)
 				if len(lost) != 1 || lost[0].Token != token {
-					t.Errorf("the failed enqueue erased the unanswered work evidence: %+v", lost)
+					t.Errorf("the failed enqueue erased the role in the pod: %+v", lost)
 				}
 			}
 

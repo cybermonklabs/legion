@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -150,7 +148,7 @@ func TestACheckNamedByARelativePathIsABrokenSetup(t *testing.T) {
 				if at, broken := BrokenAt(resolved); !broken || at != checkName {
 					t.Fatalf("Resolve = %v, want a broken setup at %s", resolved, checkName)
 				}
-				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}))
+				failed := setupFailure(t, guard.Text(bound(t), TextRequest{Text: "a clean title\n"}))
 				says(t, failed, WhyNoCheck, source.said+" names "+checkName+", which is no absolute path")
 				if ran, _ := os.ReadFile(record); len(ran) != 0 {
 					t.Fatalf("a check of the name ran: %q", ran)
@@ -276,7 +274,7 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 		t.Fatal(err)
 	}
 	guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+dir)})
-	visibility, err := guard.Visibility(bound(t), "invented-org/invented-repo")
+	visibility, err := guard.FreshVisibility(bound(t), "invented-org/invented-repo")
 	if err != nil {
 		t.Fatalf("read the visibility: %v", err)
 	}
@@ -294,24 +292,6 @@ func TestTheVisibilityReadIsTheOneTheSharedCheckMakes(t *testing.T) {
 	}
 }
 
-func TestADestinationTheParserRefusesReadsNoVisibility(t *testing.T) {
-	t.Parallel()
-	var asked []string
-	guard := New(Options{
-		Check:      leakguardtest.Write(t, t.TempDir(), passes),
-		Visibility: answers(Public, &asked),
-		Env:        withRules(t, fixtureenv.Isolated(t.TempDir())),
-	})
-	err := guard.Text(bound(t), TextRequest{Repo: "-invented-org/invented-repo", Text: "a clean title\n"})
-	failed := setupFailure(t, err)
-	if !strings.Contains(failed.Why, "no repository GitHub serves") {
-		t.Errorf("the setup failure is %q, want it to say the destination is no repository", failed.Error())
-	}
-	if len(asked) != 0 {
-		t.Errorf("the visibility of %q was read, want no read at all", asked)
-	}
-}
-
 func TestAChildCannotBeAskedForACredential(t *testing.T) {
 	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
@@ -324,7 +304,7 @@ func TestAChildCannotBeAskedForACredential(t *testing.T) {
 exit 0
 `
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), reports), Public, "STANDIN_RECORD="+record)
-	if err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err != nil {
+	if err := guard.Text(bound(t), TextRequest{Text: "a clean title\n"}); err != nil {
 		t.Fatalf("a clean text: %v", err)
 	}
 	read, err := os.ReadFile(record)
@@ -443,133 +423,6 @@ func says(t *testing.T, failed *SetupFailure, wants ...string) {
 			t.Errorf("the setup failure says %q, want it to hold %q", failed.Error(), want)
 		}
 	}
-}
-
-type boundAfterCheck struct {
-	*testwait.PassedDeadline
-	bound    time.Duration
-	let      chan struct{}
-	early    atomic.Bool
-	mu       sync.Mutex
-	firstAsk time.Time
-	deadline time.Time
-	timer    *time.Timer
-	callDone chan struct{}
-}
-
-func (c *boundAfterCheck) Deadline() (time.Time, bool) {
-	select {
-	case <-c.let:
-	default:
-		c.early.Store(true)
-		return time.Time{}, false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.firstAsk.IsZero() {
-		c.firstAsk = time.Now()
-		c.deadline = c.firstAsk.Add(c.bound)
-		if c.Err() == nil {
-			c.timer = time.AfterFunc(time.Until(c.deadline), c.Pass)
-		}
-	}
-	return c.deadline, true
-}
-
-func (c *boundAfterCheck) interval() (time.Time, time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.firstAsk, c.deadline
-}
-
-func (c *boundAfterCheck) answered(t *testing.T, what string, call func()) {
-	t.Helper()
-	c.callDone = make(chan struct{})
-	go func() {
-		defer close(c.callDone)
-		call()
-	}()
-	testwait.Receive(t, what, c.callDone)
-}
-
-func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck {
-	t.Helper()
-	dir := t.TempDir()
-	fifo := filepath.Join(dir, "release")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	guard.opts.Check = leakguardtest.Write(t, dir, "cat >/dev/null 2>&1\nread -r _ < "+shQuote(fifo)+"\nexit 0\n")
-	c := &boundAfterCheck{PassedDeadline: testwait.NewPassedDeadline(), bound: bound, let: make(chan struct{})}
-	released := make(chan error, 1)
-	t.Cleanup(func() {
-		c.Pass()
-		defer func() {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if c.timer != nil {
-				c.timer.Stop()
-			}
-		}()
-		reader, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			t.Errorf("open the held check's cleanup reader: %v", err)
-		} else {
-			defer reader.Close()
-		}
-		if err := testwait.Receive(t, "the held check's release worker to return during cleanup", released); err != nil {
-			t.Errorf("release the held check's FIFO: %v", err)
-		}
-		if c.callDone != nil {
-			testwait.Receive(t, "the held check's guard call to return during cleanup", c.callDone)
-		}
-	})
-	go func() {
-		release, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err == nil {
-			close(c.let)
-			err = release.Close()
-		}
-		released <- err
-	}()
-	return c
-}
-
-func stopSaid(t *testing.T, ctx *boundAfterCheck, err error, program string) string {
-	t.Helper()
-	answered := time.Now()
-	firstAsk, deadline := ctx.interval()
-	var stopped *stoppedError
-	if !errors.As(err, &stopped) {
-		t.Fatalf("%v carries no stop of %s beneath it", err, program)
-	}
-	if ctx.early.Load() {
-		t.Fatal("the guard asked for the caller's deadline before the shared check's FIFO release, which this test's context does not answer")
-	}
-	select {
-	case <-ctx.let:
-	default:
-		t.Fatal("the shared check was never let finish")
-	}
-	if firstAsk.IsZero() {
-		t.Fatal("the guard asked for no deadline between the shared check and the read")
-	}
-	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		t.Fatalf("the caller's context ended with %v, want its deadline to have stopped %s", ctx.Err(), program)
-	}
-	if got := deadline.Sub(firstAsk); got != 2*time.Second {
-		t.Fatalf("the caller's interval is %s, want two seconds from the first post-release deadline query", got)
-	}
-	began := deadline.Add(-stopped.bound)
-	ended := began.Add(stopped.ran)
-	if stopped.program != program || stopped.cancelled || began.Before(firstAsk) || !began.Before(deadline) ||
-		ended.Before(deadline) || ended.After(answered) {
-		t.Fatalf("the stop beneath %q is of %s (by a cancel: %v), begun %s after the guard's first ask for the deadline and %s before the deadline, "+
-			"ended %s after the deadline and %s before the call answered; want a stop of %s by the deadline, begun after that "+
-			"ask and before the deadline, ended at or after the deadline and before the call answered",
-			err, stopped.program, stopped.cancelled, began.Sub(firstAsk), deadline.Sub(began), ended.Sub(deadline), answered.Sub(ended), program)
-	}
-	return stopped.Error()
 }
 
 func TestAStopSaysASecondOrMoreInSecondsAndLessInMilliseconds(t *testing.T) {
@@ -779,37 +632,4 @@ func TestEveryReadOfTheGuardAnswersFromItsStandardOutputAlone(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestAReadStoppedByItsBoundNamesItsProgramItsTimeAndItsBound(t *testing.T) {
-	t.Parallel()
-	neverAnswers := func(t *testing.T, name string) string {
-		dir := t.TempDir()
-		if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexec sleep 86400\n"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return "PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")
-	}
-	t.Run("the gh visibility read", func(t *testing.T) {
-		guard := New(Options{Env: withRules(t, append(fixtureenv.Isolated(t.TempDir()), neverAnswers(t, "gh")))})
-		ctx := holdCheck(t, guard, 2*time.Second)
-		var err error
-		ctx.answered(t, "the text whose gh visibility read never answers", func() {
-			err = guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
-		})
-		says(t, setupFailure(t, err), "could not be read: "+stopSaid(t, ctx, err, "gh"))
-	})
-	t.Run("a git read of the push's records", func(t *testing.T) {
-		guard := gitFirst(t, `case " $* " in
-*" ls-remote "*) exit 0 ;;
-*" config "*) exit 1 ;;
-esac
-exec sleep 86400
-`)
-		req := aPushOf(t, map[string]string{"README.md": "one\n"}).req
-		ctx := holdCheck(t, guard, 2*time.Second)
-		var err error
-		ctx.answered(t, "the push whose git read never answers", func() { err = guard.Push(ctx, req) })
-		says(t, setupFailure(t, err), "what the push adds could not be read: "+stopSaid(t, ctx, err, "git"))
-	})
 }

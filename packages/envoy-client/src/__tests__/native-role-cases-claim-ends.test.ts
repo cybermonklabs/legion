@@ -7,11 +7,13 @@ import {
   free,
   held,
   heldWithOpen,
+  holdOf,
   isFree,
   newBench,
   runTo,
   THIRD_SESSION,
   takeOver,
+  told,
   waits,
 } from "../../test/native/role-cases";
 
@@ -25,10 +27,6 @@ const ME = {
   last_seen: null,
   handed_back: false,
 } as const;
-const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
-});
-const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
 const lossesIn = (bench: Bench) => bench.hears().filter((word) => word.startsWith(LOST));
 const about = (seconds: readonly number[]) => seconds.map((wait) => expect.closeTo(wait, 0));
 const lostReads = (bench: Bench) =>

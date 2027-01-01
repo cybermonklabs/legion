@@ -38,12 +38,13 @@ type RewriteWordingRead struct {
 }
 
 type AskRewriteRead struct {
-	State        string             `json:"state"`
-	By           string             `json:"by"`
-	At           time.Time          `json:"at"`
-	Original     RewriteWordingRead `json:"original"`
-	Reason       string             `json:"reason,omitempty"`
-	Instructions string             `json:"instructions,omitempty"`
+	State        string                     `json:"state"`
+	By           string                     `json:"by"`
+	At           time.Time                  `json:"at"`
+	Original     RewriteWordingRead         `json:"original"`
+	Reason       string                     `json:"reason,omitempty"`
+	Instructions string                     `json:"instructions,omitempty"`
+	BlockReceipt *model.BlockRewriteReceipt `json:"block_receipt,omitempty"`
 }
 
 type ShapedAsk struct {

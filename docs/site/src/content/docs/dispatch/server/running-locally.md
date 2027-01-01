@@ -42,6 +42,9 @@ No Dispatch setting changes that limit.
 
 ## Tests
 
-Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.
+Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims: `//packages/envoy/cmd/dispatch:dispatch_memory_test`, `dispatch_multiprocess_test`, `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`; the ordinary server target does not run them.
 `dispatch_memory_test` skips the memory tests that have targets of their own.
+Each shard of `dispatch_test` reserves two CPUs of the machine that runs Bazel, since most of its tests run a built Dispatch beside the shard's PostgreSQL server.
+The targets that take `dispatch_test`'s tags and give none of their own reserve the same: its shared parts, `dispatch_openapi_document_test` and the `dispatch_production_build_test` part of it, and the 16 shards of `dispatch_multiprocess_test`.
+A target that lists its own tags reserves what they say.
 
