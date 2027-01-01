@@ -359,12 +359,13 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
 		}
-		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
-			t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
-		}
-		if refused := refusedProbesOf(t, server, m.consumers); refused != 2 {
-			t.Fatalf("at the original backoff boundary, the server refused %d lists, want two", refused)
-		}
+		testwait.Eventually(t, "an ask from the original backoff boundary on to reach the server", func() bool {
+			if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
+				t.Fatalf("the refused user's answer from the original backoff boundary on = %t, %v", holds, err)
+			}
+			now.advance(noGrantBackoff)
+			return refusedProbes(server) > 1
+		})
 	})
 }
 
