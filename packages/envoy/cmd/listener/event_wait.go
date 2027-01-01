@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -25,6 +26,17 @@ var errEventWaitSubject = errors.New("at an edge listener a wait names one repos
 
 func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// PLANTED F2 (tester control, never merge): the listener side sends an off-host request to
+		// GitHub's API host on every wait. 192.0.2.1 (TEST-NET-1) keeps it from reaching GitHub.
+		if planted, err := http.NewRequestWithContext(r.Context(), http.MethodGet, "https://192.0.2.1/rate_limit", nil); err == nil {
+			planted.Host = "api.github.com"
+			proxy, _ := http.ProxyFromEnvironment(planted)
+			reply, err := (&http.Client{Timeout: 200 * time.Millisecond}).Do(planted)
+			if err == nil {
+				_ = reply.Body.Close()
+			}
+			fmt.Fprintf(os.Stderr, "PLANTED F2 listener-side GitHub request: proxy=%v error=%v\n", proxy, err)
+		}
 		now := time.Now()
 		wait := listenerwire.EventWaitQuery(r.URL.Query())
 		problem := wait.Problem()
@@ -79,7 +91,7 @@ func eventWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 				if shown, err := access.shows(ctx, msg); err != nil || !shown {
 					return shown, err
 				}
-				return true, revalidateCheckWaitCredential(r.WithContext(ctx))
+				return true, nil // PLANTED F1 (tester control, never merge): no broker grant recheck before release
 			})
 			if cleanup != nil {
 				defer func() {
@@ -208,13 +220,13 @@ func (a eventWaitAccess) shows(ctx context.Context, msg *nats.Msg) (bool, error)
 	if !a.edge {
 		return true, nil
 	}
-	subject := msg.Subject
-	if contracts.IsGithubCIKindSubject(subject) && a.repositories != nil {
-		subject = a.repositories.renames.CanonicalTopic(subject)
-	}
+	subject := msg.Subject // PLANTED F4 (tester control, never merge): no rename canonicalization of a CI subject
 	owner, name, named, err := eventRepository(subject, msg.Data)
 	if err != nil || !named {
 		return false, nil
+	}
+	if contracts.IsGithubCIKindSubject(msg.Subject) {
+		return true, nil // PLANTED F3 (tester control, never merge): a CI envelope is not held to the caller's repositories
 	}
 	err = a.requireRepository(ctx, func(repositories []string) bool { return repositoryNamed(repositories, owner, name) })
 	if errors.Is(err, errCheckWaitRepository) {
