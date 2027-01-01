@@ -619,9 +619,12 @@ func TestAnAnswerAfterAGroupsUnansweredReadQueuesThatRepository(t *testing.T) {
 // A flapping label outage, the review's trace: the first repository answers and the second does
 // not until second 365, then the first stops answering and the rest answer. Head confirms the
 // first repository in its first recovery probe and does not read it again, so its next probe reads
-// the rest of the group where main's probes stop at the first repository: by second 485 head
-// sends at most 33 repository reads (main at most 28). Over the trace's 2 hours head sends no
-// more than main's least count, as main probes until every repository answers at once.
+// the rest of the group where main's probes stop at the first repository: by second 485 head has
+// confirmed every repository with at most 33 repository reads, where main sends at most 28. Over
+// the trace's 2 hours head sends no more than main's least count: main sleeps at most 1, 2, 4, 8,
+// 16, 32 and then 60 seconds after each probe, so with immediate replies it starts at least 125
+// probes in 2 hours, each reading the first repository, as it probes until every repository
+// answers at once.
 func TestAFlappingLabelOutageReadsNoMoreThanMainOverItsTrace(t *testing.T) {
 	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
 		const first, second = "acme/a", "acme/b"
@@ -655,19 +658,15 @@ func TestAFlappingLabelOutageReadsNoMoreThanMainOverItsTrace(t *testing.T) {
 		}
 		time.Sleep(time.Until(start.Add(485 * time.Second)))
 		synctest.Wait()
-		if reads := len(stand.probeCalls()); reads > 33 {
-			t.Fatalf("by 485s head sent %d repository reads, want at most the named 33 (main at most 28)", reads)
+		if reads, left := len(stand.probeCalls()), parkedLabelRepositories(probes); reads > 33 || len(left) != 0 {
+			t.Fatalf("by 485s head sent %d repository reads with %v parked, want every repository confirmed with at most the named 33 (main at most 28)", reads, left)
 		}
-		window := 2 * time.Hour
+		const window, mainLeast = 2 * time.Hour, 125
 		time.Sleep(time.Until(start.Add(window)))
 		synctest.Wait()
-		mainLeast, at := 0, time.Duration(0)
-		for backoff := brokerBackoff(); at <= window; at += backoff.Next() {
-			mainLeast++
-		}
 		if reads, left := len(stand.probeCalls()), parkedLabelRepositories(probes); reads > mainLeast || len(left) != 0 {
-			t.Fatalf("over %s head sent %d repository reads with %v parked, want every repository confirmed and at most main's least %d: main probes until every repository answers at once, and each of its probes reads %s",
-				window, reads, left, mainLeast, first)
+			t.Fatalf("over %s head sent %d repository reads with %v parked, want every repository confirmed and at most main's least %d",
+				window, reads, left, mainLeast)
 		}
 	})
 }
