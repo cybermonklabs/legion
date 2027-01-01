@@ -1549,7 +1549,7 @@ Transient expiry and sweep preserve that evidence too.
 
 A release revokes no access token. A token minted before the release commits, or by an exchange
 that read the registration just before, lives to its own expiry, at most
-`BROKER_ACCESS_TOKEN_SECONDS` (900 seconds by default) after the release.
+`BROKER_ACCESS_TOKEN_SECONDS` (540 seconds by default) after the release.
 
 The token exchange does not read `BROKER_POD_REGISTRARS`: it honours a registration written while
 its entry stood until the registration lapses or its registrar releases it. So removing an entry

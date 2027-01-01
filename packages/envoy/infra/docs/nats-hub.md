@@ -348,7 +348,7 @@ broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
 On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
-On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and updates `ENVOY_NOTIFICATIONS`, and a create or update carries a configuration of its holder's choosing.
+On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, updates `ENVOY_NOTIFICATIONS`, and deletes `ENVOY_CI_REVISIONS`, and a create or update carries a configuration of its holder's choosing.
 A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
@@ -479,18 +479,20 @@ user and the session user are named by their inputs in the same refusals, as
 as the listener's user repeating it, as `listener "<h>": name repeats users[<index>]`, naming
 `users`, since that entry is the one to rename.
 
-Last, a hub refuses a user whose publish rules admit either stream barrier,
-`notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, which only the
-held operator publishes, or either flow-control form of the retired store `envoy_context_records`,
+Last, a hub refuses a user whose publish rules admit a stream barrier,
+`notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` or, for `<n>` from 0
+to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which only the held operator publishes, or
+either flow-control form of the retired store `envoy_context_records`,
 `$JS.FC.KV_envoy_context_records.>` and `$JS.FC._.*.KV_envoy_context_records.>`, as
-`users[1]: its publish rules admit notifications.envoy.hold.barrier, notifications.envoy.mailbox.hold.barrier, $JS.FC.KV_envoy_context_records.>, $JS.FC._.*.KV_envoy_context_records.>, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
-naming the listener's input or `sessionUser` for those two users. An allow that overlaps one of
-them passes beside an explicit deny of each it admits, judged by nats-server's own matcher: a deny
-that covers only part of a subject leaves the rest of it admitted. Every user the hub builds from a
-kind passes; a `permissions` user that publishes `>` needs all four denies (the example in
-[A NATS hub, in YAML](#a-nats-hub-in-yaml)). So every render a hub applies, and the one a refused
-reload leaves a server on, refuses all four to every static user. No hub refuses a user over the
-three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
+`users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+naming each subject that they admit, and the listener's input or `sessionUser` for those two users.
+An allow that overlaps one of them passes beside an explicit deny of each it admits, judged by
+nats-server's own matcher: a deny that covers only part of a subject leaves the rest of it admitted.
+Every user the hub builds from a kind passes; a `permissions` user that publishes `>` needs a deny of
+each (the example in [A NATS hub, in YAML](#a-nats-hub-in-yaml)), where
+`notifications.envoy.mailbox.role.*.hold.barrier` covers the barriers of role mail. So every render a
+hub applies, and the one a refused reload leaves a server on, refuses each of them to every static
+user. No hub refuses a user over the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
 (`envoy-infra barrier-read` and `step-read`).
@@ -600,7 +602,7 @@ subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
 whole, and of the logins that the auth service answers, only it and the operator can create or update
 a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
-which it can update and not create, and it can delete none. A
+which it can update and not create. It can delete `ENVOY_CI_REVISIONS` and no other stream. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
 input true, the render takes the stream calls out of every static user's rules but the auth service's
 own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
@@ -620,11 +622,11 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for six stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the stream
-`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
+make them. The same holds for nine stores of the role service: the buckets `envoy_role_leases`,
+`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the streams
+`ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`. Before you set the two settings to `true`, the hub must hold every store that
 a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's six is missing later:
+service's nine is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -646,7 +648,7 @@ No program's start makes `envoy_session_consumers`, with the settings on or off:
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
 
-Nor does a program's start make the role service's six stores, and no grant in this repository holds
+Nor does a program's start make the role service's nine stores, and no grant in this repository holds
 their create, the operator's while the hold is held included. So make them with a login of your
 deployment that may, before the role service starts
 ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
@@ -687,6 +689,15 @@ The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION
 `envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
 A listener keeps the added lanes at its start.
 To take a lane out again, an operator updates the stream: a run that no longer names the lane leaves it.
+
+Where a run takes fan-out's readers of `ENVOY_NOTIFICATIONS`, `apply` also deletes the stream `ENVOY_CI_REVISIONS`, if it was never used.
+No release makes or reads this stream any more, and its byte limit still counts toward each server's store limit.
+It stays if a message was ever stored in it, if a program waits on its consumer `dispatch-ci-revisions`, or if it has another consumer.
+`apply` prints one line that says which, and `check` prints one while the stream stands.
+Neither run fails for it.
+An `apply` that fails never looks for this stream, so a change that needs the freed bytes has to come in a later run than the delete.
+Update each auth service that answers the hub before the Job: an earlier one refuses these calls, and the Job then says so in one line on standard error and leaves the stream.
+On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -2020,8 +2031,9 @@ A user that needs the bare create keeps that reach.
 
 ### The stream barriers' release
 
-The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
-So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit a stream barrier or either flow-control form of `envoy_context_records` without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of these subjects, such as one that publishes `>`, an explicit deny of each.
+The release that lays role mail into four streams adds the barriers of role mail, so such a user whose allow covers one of those needs an explicit deny of `notifications.envoy.mailbox.role.*.hold.barrier` too.
 The upgrade:
 
 - replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
@@ -2322,7 +2334,7 @@ tailnet auth key from a secret config value. `example-hub`, `example-project`, t
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener the module's YAML example
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
-those its seven denies name: the two stream barriers and both flow-control forms of `envoy_context_records`, each of which
+those its eight denies name: the stream barriers, where one deny covers those of role mail, and both flow-control forms of `envoy_context_records`, each of which
 the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
 which `envoy-infra barrier-read --role-lease-keys` holds every static user to; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
@@ -2378,6 +2390,7 @@ resources:
               deny:
                 - "notifications.envoy.hold.barrier"
                 - "notifications.envoy.mailbox.hold.barrier"
+                - "notifications.envoy.mailbox.role.*.hold.barrier"
                 - "$JS.FC.KV_envoy_context_records.>"
                 - "$JS.FC._.*.KV_envoy_context_records.>"
                 - "$KV.envoy_role_leases.dropped.rebuilt.>"
@@ -2672,7 +2685,7 @@ A step refuses the hub's own session listener, given by `listener` or `tailnet` 
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
 It refuses in the same way a static user whose publish rules admit one of the operator's three calls to the read service, `envoy.catchup.v1.report.operator`, `envoy.catchup.v1.give_again.operator` and `envoy.catchup.v1.set_place.operator`, which only the operator's login may publish on, or a subject under `envoy.catchup.v1.move_end.>`, which only the move tool's may.
-So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
+So on a hub with a step, a `permissions` user that publishes `>` needs a deny of these subjects beside the denies every hub requires, and `envoy.catchup.v1.>` denies them all; a hub with no step asks for no such deny.
 A hub that has a step already needs these denies before it takes a release that asks for them.
 A step also refuses a static user whose publish rules, less their denies, admit a call that changes what fan-out keeps or takes a message from it.
 What fan-out keeps is its two stores, `envoy_fanout` and `envoy_fanout_liveness`, and its 24 readers: `fanout-rows-<slice>` on `KV_envoy_fanout`, and `fanout-log-<slice>` and `fanout-oldlog-<slice>` on `ENVOY_NOTIFICATIONS`, with the slices 0 to 7.
@@ -2713,10 +2726,12 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
+Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
+Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
-Those four streams do not exist yet: `MAILBOXES` answers so, and a listener on a hub without a role service needs that answer.
+On a hub without a role service those four streams do not exist: `MAILBOXES` answers so, and a listener needs that answer.
 A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
+While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
 
 `MOVETOOL` is the account of the tool that moves a session between message paths, and it holds that tool's login alone.
 It has no JetStream: each call of the login on a store (`natsgrant.SessionMove`) is a same-name service import into it from the account that holds that store, and it imports `$JS.API.INFO`, which the login does not hold, as each account without JetStream does.
@@ -2962,6 +2977,7 @@ This refusal ends with the change that moves that stream to the new servers.
 |`serviceName`|A Service that selects the hub's pods. Its Endpoints say where each server is.|
 |`accounts`|The output `accounts` of `gcp:ClusteredNatsHub`. It is `none` for a hub whose file declares no accounts, with a login level or without one, and else what `envoy-infra:index:declaredGraphDigest` gives of the file.|
 |`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
+|`chartValuesHash`|The output `chartValuesHash` of `gcp:ClusteredNatsHub`: a hash of all that the component gives the NATS chart in this deploy. A hub without `accountLayout` does not set it. A preview refuses a hub with accounts without it.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
 |`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release or a later one, pinned by digest, and `podLabels`.|
 |`storesJob`|The Job that makes the stores: `namespace`, `name`, `image` and `hash`. The image is the one that this Job runs, pinned by digest, and holds `/bin/sh` and the `envoy-infra` of the plugin's release or a later one. Its type calls `image` optional, since a state of an earlier release has none, but a preview refuses a `storesJob` without it. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
@@ -3044,11 +3060,19 @@ For about a second after all servers of a hub have started at one time, `Account
 After a pass, the deploy writes the key `layout`.
 A failed run leaves no key and no state, so the next deploy compares again.
 
-**It fails where the StatefulSet names another file than this deploy gave it,** also where nothing is due.
-A deploy that did not end can have written that file, and Pulumi's record does not show it, so a deploy back to the file before changes no server.
+**It fails where the StatefulSet is not as this deploy gave it,** also where nothing is due.
+A deploy that did not end can have written another one, and Pulumi's record does not show it, so a deploy back to the configuration before changes no server.
+The resource compares two things:
+
+- The name of the ConfigMap with `auth.conf`.
+
+- The StatefulSet's annotation `envoy-infra.sjawhar.dev/chart-values`, which holds `chartValuesHash` of the deploy that wrote it.
+  So another `nats.conf` shows, another image, and each other value that the component gives the chart.
+  The annotation does not stand in the pod template, so no server restarts for it.
+
 The error names the refresh that comes first ("After a deploy that was cancelled or killed" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
-A deploy that did not end and changed only `nats.conf` or an image gives no error here, since the file with the accounts has the same name.
-No account differs then, and the same refresh comes first.
+A deploy that did not end and changed only a Pulumi transform of your stack gives no error here, since the hash does not hold what a transform changes.
+The same refresh comes first there.
 
 **It waits for the servers that start.**
 While the StatefulSet still gives its pod template to a server, the update waits for that server, 100 minutes at most, as a deploy of the StatefulSet itself does, and names it in one line.
@@ -3066,8 +3090,7 @@ The component does this with a Pulumi resource hook.
 The hook asks the cluster with the kubeconfig of the component's own providers.
 So where such a hub gives `kubeconfig`, that input has to hold the text of the file, and not its path.
 Where it gives `gkeCluster`, the hook runs `gke-gcloud-auth-plugin`, as they do.
-A Pulumi CLI without resource hooks fails the update before the write.
-So does an account that may not `get` the ConfigMap, and one that may not `update` it while the key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
+The update fails before the write where the account may not `get` the ConfigMap, and where it may not `update` it while the key stands or once a comparison has begun on that hub, which leaves the key `layout-run`.
 
 **A transform of your stack that touches the StatefulSet or `<name>-config` passes `args.Opts` on.**
 It may change properties, and options in a copy of `args.Opts`.
@@ -3129,16 +3152,17 @@ Start a planned change only while every server is ready: Kubernetes 1.36 restart
 
 Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
 On a hub that started with its layout step under release 22.2.0 or later, `<name>-config` never holds `auth.conf`.
-Where a hub with a layout step still has the text there, the component refuses each deploy of it.
-Release 24.21.0 still has the input that takes the text out, and the changelog says how.
 
 **A hub has its accounts from its first start, or never.**
 No deploy gives `accountLayout` to a hub that runs without it, and none takes it from a hub that runs with it.
 To have accounts, make a new hub with a layout step.
 The component refuses both changes in the preview and in the update, and the error names the one that it found.
+Where it says that the hub has none, unset `accountLayout` only if the servers run without them: a hub that got its accounts while it ran can look the same there (below).
 A running server without accounts reads `auth.conf` in `<name>-config`, and could not start again once the deploy had taken the text away.
 The component reads which of the two a hub is in Pulumi's record of `<name>-config` and of the StatefulSet, so this needs no right in the cluster.
-It needs version 3.183.0 or later of the Pulumi CLI, the first that runs a hook which a transform sets.
+
+**Each clustered hub needs version 3.217.0 or later of the Pulumi CLI,** and refuses an older one before it writes an object of the hub.
+An older version does not know the call with which the component asks for it, and those before 3.183.0 do not run the hook that compares the two forms.
 
 A preview that does not know the `kubeconfig`, or a value of `gkeCluster`, yet shows nothing of the chart's objects and runs no hook, so only the update refuses then.
 An update that no preview came before can write the new `<name>-config-<hash>` before it is refused.
@@ -3146,6 +3170,29 @@ No server reads that object.
 
 A transform of your stack that returns options of its own for the StatefulSet or for `<name>-config` drops the refusal there ("A transform of your stack" in [The comparison in a deploy](#the-comparison-in-a-deploy)).
 On `<name>-config` that is worse: the deploy then takes `auth.conf` out of it before the StatefulSet's hook can refuse.
+
+**A hub with accounts whose `<name>-config` still holds `auth.conf`** counts as one without accounts there, so the component refuses each deploy of it with `accountLayout`.
+Such a hub got its accounts while it ran, or had them under a release from before 22.2.0.
+
+Do not unset `accountLayout` there.
+On a hub that a release from 22.2.0 on has deployed, the StatefulSet's own hook refuses that deploy.
+On any other one the component finds no sign of the accounts, and the deploy takes them away.
+
+Take the text out with release 24.25.0 of the plugin, the last one that has the input `dropSharedAuthConf`:
+
+1. Where no release from 22.2.0 on has deployed the hub yet, deploy it with release 24.25.0 and without that input.
+   Its servers restart one after another.
+
+2. Once every server has the StatefulSet's pod template of now, have the servers' accounts compared with the file.
+   A deploy with release 24.25.0 waits for the servers and compares where the stack has [`AccountGate`](#the-comparison-in-a-deploy).
+   Without it, run a program that calls `natsproof.Prove` ([The file that each server runs](#the-file-that-each-server-runs)).
+   `Prove` does not make the ConfigMap `envoy-deny-proofs`: where the hub's namespace has none, make an empty one first.
+   Both write the key `layout` into `envoy-deny-proofs` when the comparison passes.
+
+3. Deploy the hub with release 24.25.0 and `dropSharedAuthConf: true`.
+   That release refuses the input while the key is missing or the roll has not ended.
+
+4. Take the input out of your program, and deploy with this release.
 
 The first start counts from the moment that Pulumi has recorded `<name>-config`, also where the first deploy was cut off after that and no server ran.
 Finish such a deploy in the same form, or destroy the hub and begin again in the other one.
@@ -3211,7 +3258,7 @@ A server that still runs that file does not restart.
 **After a deploy that was cancelled or killed** while the servers restarted, Pulumi's record still holds the earlier file.
 Without [`AccountGate`](#the-comparison-in-a-deploy), a deploy of the earlier file then passes and leaves the servers on the later one.
 With it, that deploy fails and names the refresh.
-It does not see a cut-off deploy that changed only `nats.conf` or an image, since the servers' `auth.conf` is then the same.
+It does not see a cut-off deploy that changed only a Pulumi transform of your stack.
 So always go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.

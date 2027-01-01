@@ -235,6 +235,8 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			takesInfo = true
 		case !strings.HasPrefix(entry, jsSubjects):
 			n.publish(to, entry)
+		case stream == topology.LeftoverStream:
+			// It stands only on today's servers, and no table of theirs names it.
 		case n.account(stream) != "":
 			response, err := nativeResponse(entry)
 			if err != nil {
@@ -285,12 +287,10 @@ func (n *nativeBuilder) streamAs(from, to, subject, local string) {
 
 const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answer"
 
-const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
-
-var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), liveMailOfTheRoleServicesStoreLogin, natsgrant.LoginSubject)
+var subjectsWithoutAStore = append(natsgrant.CatchupOperatorCalls(), natsgrant.LoginSubject)
 
 func todaysSubjects(stores []nativeStore) []string {
-	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects(), native.RoleMailboxPrefix + "*.*.*"}
+	subjects := []string{native.SessionListPrefix + ">", native.DeadLetterPrefix + ">", bus.PrivateLegionWakeSubjects()}
 	captures := declaredCaptures(Inputs{})
 	for _, stream := range slices.Sorted(maps.Keys(captures)) {
 		if !slices.ContainsFunc(stores, func(st nativeStore) bool { return st.stream == stream }) {

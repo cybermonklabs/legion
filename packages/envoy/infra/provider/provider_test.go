@@ -341,14 +341,14 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
 	}
 
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName", "chartValuesHash"},
 		slices.Collect(maps.Keys(hub.Properties)))
 	for name, out := range hub.Properties {
 		require.False(t, out.Secret, "%s is no secret", name)
 	}
 	require.Equal(t, "object", hub.Properties["podSelector"].Type)
 	require.Equal(t, "string", hub.Properties["tailnetNatsUrl"].Type)
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName", "chartValuesHash"},
 		hub.Required)
 }
 

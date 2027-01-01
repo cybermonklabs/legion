@@ -6,16 +6,37 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func operatorHeldRows() []string {
+<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
 	return []string{
 		bus.NotificationsHoldBarrier,
 		bus.MailboxHoldBarrier,
 		bus.RoleMailboxHoldBarrier,
 		native.AgentInputCutSubject,
 		bus.RoleLeaseAccountsMovedKey,
+=======
+	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, RoleMailBarriers()...)
+	for n := range topology.RoleMailStreams {
+		rows = append(rows, jsAPI+"STREAM.PURGE."+n.Name())
+>>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
 	}
+	return append(rows,
+		native.AgentInputCutSubject,
+		jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		bus.RoleLeaseAccountsMovedKey,
+	)
+}
+
+// RoleMailBarriers is the barrier of each stream of role mail, which the held operator alone publishes.
+func RoleMailBarriers() []string {
+	var barriers []string
+	for n := range topology.RoleMailStreams {
+		barriers = append(barriers, n.HoldBarrier())
+	}
+	return barriers
 }
 
 func heldPublishStream(subject string) string {
@@ -24,8 +45,11 @@ func heldPublishStream(subject string) string {
 		return bus.Stream
 	case bus.MailboxHoldBarrier:
 		return native.MailboxStream
-	case bus.RoleMailboxHoldBarrier:
-		return native.RoleMailboxStream
+	}
+	for n := range topology.RoleMailStreams {
+		if subject == n.HoldBarrier() {
+			return n.Name()
+		}
 	}
 	return ""
 }
