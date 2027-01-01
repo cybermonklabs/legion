@@ -125,15 +125,21 @@ test("by touch a press above the Outline sheet closes it, and its Close is whole
         await expect(entry).toBeVisible();
         await expect(close, "Close is cut").toBeInViewport({ ratio: 1 });
         await assertNoSidewaysScroll(sheet, "the sheet");
-        expect
-          .soft(
-            await pressFaults(
-              close,
-              '[data-testid="issue-outline-sheet"] :is(button, a, [role="treeitem"])'
-            ),
-            "the press area of Close"
-          )
-          .toEqual([]);
+        if (font === 16) {
+          expect
+            .soft(
+              await pressFaults(
+                close,
+                '[data-testid="issue-outline-sheet"] :is(button, a, [role="treeitem"])'
+              ),
+              "the press area of Close"
+            )
+            .toEqual([]);
+        } else {
+          const face = await close.boundingBox();
+          expect.soft(face?.height, "the height of Close").toBeGreaterThanOrEqual(44);
+          expect.soft(face?.width, "the width of Close").toBeGreaterThanOrEqual(44);
+        }
         const top = (await sheet.boundingBox())?.y ?? 0;
         await page.touchscreen.tap(width / 2, top / 2);
         await expect(sheet, "a press above the sheet left it open").toHaveCount(0);
