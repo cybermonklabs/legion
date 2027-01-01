@@ -337,9 +337,12 @@ func SingleReadForm(values []string, key, value string) (bool, error) {
 	return false, core.Errorf(apicode.InvalidQuery, "%s must be given once, as %s", key, value)
 }
 
+// LoadIssue reads the issue that a write is about to change. Every caller writes, so an issue whose
+// stored parent chain is past the limit, or loops, gets the limit's refusal and a log line
+// (core.RefuseChainPastLimit) in place of a 500; reads keep their own answer.
 func (s *Server) LoadIssue(ctx context.Context, q core.Queryer, key string) (model.Issue, error) {
 	issue, _, err := s.LoadIssueWithProgress(ctx, q, key)
-	return issue, err
+	return issue, core.RefuseChainPastLimit(s.Log(), err)
 }
 
 func (s *Server) loadIssues(ctx context.Context, q core.Queryer, keys []string) (map[string]model.Issue, error) {
