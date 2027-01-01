@@ -9,14 +9,13 @@ import (
 
 const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
-// budgetVariables are what a bubble takes its span from (OuterBudget) before -test.timeout: Bazel
-// sets TEST_TIMEOUT, and bazel/sh/deadline.sh the other two.
 var budgetVariables = []string{"LEGION_DEADLINE_END", "LEGION_DEADLINE_BUDGET", "TEST_TIMEOUT"}
 
 // TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs itself as a child, because a wait that
 // gives up fails the test it is in. The child's last wait is on a test whose deadline is Margin from
-// now, so it gives up at its first ask and no row lasts as long as its timeout. The bubble row clears
-// budgetVariables for its child, so under -timeout 0 its bubble is as unbounded as a plain go test's.
+// now, so it gives up at its first ask and no row lasts as long as its timeout. The bubble row starts
+// its child with -test.timeout=0s and no outer budget (it unsets budgetVariables), so its bubble has
+// no bound.
 func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 	switch os.Getenv(marginChildEnv) {
 	case "1":
@@ -100,8 +99,6 @@ func readTheMarginAsAChild(t *testing.T) {
 	Until(dueNow{t}, "a fact that never holds", func() (struct{}, bool) { return struct{}{}, false })
 }
 
-// readABubblesGiveUpAsAChild reads where a wait in a bubble gives up when the child has neither a
-// -test.timeout nor a budget: never, so GiveUpContext reports no deadline while Context shows one.
 func readABubblesGiveUpAsAChild(t *testing.T) {
 	Bubble(t, func(t testing.TB) {
 		_, givesUp := GiveUpAt(t)
