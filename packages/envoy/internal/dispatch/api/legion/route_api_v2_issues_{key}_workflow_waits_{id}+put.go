@@ -18,16 +18,22 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight:    routing.SightPath,
 		Description: "Declare a wait on the named revision of an ask of this issue. The issue's current architect, " +
 			"using its proven session, names the exact ask and revision. The first matching action or the optional deadline ends the wait. " +
-			"A person can answer before registration. A retry must match the original declaration, including its deadline. A daemon can declare a wait for an exact current task launch. " +
+			"A person can answer before registration. A retry must match the original declaration, including its deadline. " +
+			"A daemon or the worker whose key is bound to the launch can declare a wait for an exact current task launch. " +
+			"A worker supplies the wait UUID in Idempotency-Key and repeats the same body to recover the original reply. " +
 			"Such a wait can say with own_job whether the agent waits for a background job of its own.",
 		Handler: (&Server{Server: s}).putWorkflowWait, Resource: "waits", Kind: routing.KindItem, Key: "{id}",
-		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowWaitRequest{}},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.WorkflowWait{}},
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		KeyedFor:            (&Server{Server: s}).workerTaskWaitKeyed,
+		AuthorizeBeforeRun:  (&Server{Server: s}).authorizeWorkerWaitBeforeRun,
+		AuthorizeRequestKey: (&Server{Server: s}).authorizeWorkerWaitKey,
+		Body:                routing.RequestBody{Kind: routing.BodyJSON, Type: workflowWaitRequest{}},
+		Shape:               core.RouteShape{Status: http.StatusOK, Response: workflowstore.WorkflowWait{}},
+		Scope:               routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-wait",
-		IDs:       &routing.IDRoute{Reason: "an exact issue wait UUID supplied by its architect"},
+		IDs:       &routing.IDRoute{Reason: "an exact issue wait UUID supplied by its architect, daemon or worker"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.AskInvalidRefusal,
+			core.ProjectNotCoveredRefusal,
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			{Condition: apicode.QuestionEditedSinceRead, Code: apicode.AskEdited},
 			{Condition: apicode.WorkflowWaitNotOnPerson, Code: apicode.AskNotOpen},

@@ -63,6 +63,8 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
+	"workflow_task_waits.worker_reply",
+	"workflow_task_waits.worker_request_digest",
 }, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld)
 
 var readerWorkerReportWithheld = []string{
@@ -102,6 +104,8 @@ var readerTaskWorkflowWithheld = []string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
+	"workflow_task_waits.worker_reply",
+	"workflow_task_waits.worker_request_digest",
 }
 
 const readerColumnCensus = `
