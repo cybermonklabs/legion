@@ -78,7 +78,6 @@ func HeldCloseJudged(ctx context.Context, issue string, revision int64) bool {
 type TaskIssueLifecycle struct {
 	ParentChanged bool
 	RemovedLabel  bool
-	AddedLabel    bool
 	Parked        bool
 	Resumed       bool
 	Reopened      bool
@@ -531,9 +530,8 @@ type TaskChildFold struct {
 	Reopen           TaskChildReopen
 	Close            TaskCloseObservation
 	Stops            []TaskMissedEvent
-	EarlierNotices   []TaskStopNotice
+	EarlierStops     []TaskMissedEvent
 	CheckEvents      []int64
-	SupersededLabels []int64
 	Terminal         bool
 	OwnershipChanged bool
 }
@@ -548,9 +546,9 @@ func ReadTaskChildFold(ctx context.Context, pages func(context.Context, string, 
 	if local.Status == record.DoneStatus {
 		after = max(0, after-1)
 	}
-	fold, err := readTaskChildFold(ctx, pages, snapshot, local, after)
-	if err == nil && fold == nil && after > 0 && local.ClosedOnChecksAt != nil {
-		fold, err = readTaskChildFold(ctx, pages, snapshot, local, 0)
+	fold, err := readTaskChildFold(ctx, pages, snapshot, local, max(after, local.ReadmittedSeq))
+	if err == nil && fold == nil && after > local.ReadmittedSeq && local.ClosedOnChecksAt != nil {
+		fold, err = readTaskChildFold(ctx, pages, snapshot, local, local.ReadmittedSeq)
 	}
 	if err != nil || fold == nil || fold.Reopen.Hint.Revision <= local.LastDispatchSeq {
 		return nil, err
@@ -575,9 +573,15 @@ func readTaskChildFold(ctx context.Context, pages func(context.Context, string, 
 			closed := fact.(DispatchIssue)
 			status = closed.Status
 			if closed.VerifiedCloseAt != nil && closed.Parent == snapshot.Parent.Issue && event.Actor.Kind != "" && event.Actor.ID != "" {
+				var earlier []TaskMissedEvent
+				if fold != nil {
+					earlier = append(fold.EarlierStops, fold.Stops...)
+				}
+				earlier = append(earlier, TaskMissedEvent{Lifecycle: &TaskStopEvent{Hint: hint, Issue: closed}})
 				fold = &TaskChildFold{
-					Close:  TaskCloseObservation{Event: event.ID, Fact: fact},
-					Reopen: TaskChildReopen{project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision},
+					Close:        TaskCloseObservation{Event: event.ID, Fact: fact},
+					Reopen:       TaskChildReopen{project: local.Project, tree: local.Tree, generation: local.Generation, through: snapshot.Revision},
+					EarlierStops: earlier,
 				}
 				closedAt = closed.VerifiedCloseAt
 			}
@@ -597,8 +601,8 @@ func readTaskChildFold(ctx context.Context, pages func(context.Context, string, 
 			}
 			if change.ParentChanged || issue.Parent != "" && issue.Parent != snapshot.Parent.Issue {
 				fold.OwnershipChanged = true
-				fold.EarlierNotices = nil
-				fold.SupersededLabels, fold.CheckEvents = nil, nil
+				fold.EarlierStops, fold.Stops = nil, nil
+				fold.CheckEvents = nil
 				fold.Reopen.Failures, fold.Reopen.Retractions = nil, nil
 				closedAt = nil
 			}
@@ -608,30 +612,13 @@ func readTaskChildFold(ctx context.Context, pages func(context.Context, string, 
 				fold.Terminal = status == record.DoneStatus || TaskIssueParked(status)
 			}
 			if change.Resumed && issue.Parent == snapshot.Parent.Issue && (change.Reopened || fold.Reopen.Hint.Event != 0 || fold.OwnershipChanged) {
-				if !fold.OwnershipChanged {
-					for _, stopped := range fold.Stops {
-						if stopped.Notice != nil {
-							fold.EarlierNotices = append(fold.EarlierNotices, *stopped.Notice)
-						}
-					}
-				}
+				fold.EarlierStops = append(fold.EarlierStops, fold.Stops...)
 				fold.Reopen.Hint, fold.Reopen.Issue, fold.Reopen.Change = hint, issue, change
 				fold.Stops = nil
 				fold.OwnershipChanged = false
 			}
 			if fold.OwnershipChanged || fold.Reopen.Hint.Event == 0 {
 				return nil
-			}
-			if change.AddedLabel {
-				kept := fold.Stops[:0]
-				for _, stop := range fold.Stops {
-					if stop.Lifecycle != nil && stop.Lifecycle.Change.RemovedLabel {
-						fold.SupersededLabels = append(fold.SupersededLabels, stop.Lifecycle.Hint.Event)
-					} else {
-						kept = append(kept, stop)
-					}
-				}
-				fold.Stops = kept
 			}
 			if change.Stops(issue.Status, issue.HandedOver) && (!change.Parked || !wasParked || issue.ExplicitStop) {
 				fold.Stops = append(fold.Stops, TaskMissedEvent{Lifecycle: &TaskStopEvent{Hint: hint, Change: change, Issue: issue}})
@@ -675,7 +662,7 @@ func (reopen *TaskChildReopen) addFoldedCheck(result DispatchResultChanged, clos
 			return retractsCheckResult(result, failure.result)
 		})
 		return true
-	} else if result.Verdict == "fail" {
+	} else if result.Verdict == "fail" && reopen.Hint.Event == 0 {
 		reopen.Failures = append(reopen.Failures, TaskChildClose{result: result, project: reopen.project,
 			parent: parent, tree: reopen.tree, generation: reopen.generation, through: reopen.through})
 		return true
@@ -724,11 +711,7 @@ func decodeTaskIssueLifecycle(event dispatchEvent) (TaskIssueLifecycle, Dispatch
 	if !ok {
 		return TaskIssueLifecycle{}, DispatchIssue{}, fmt.Errorf("Dispatch lifecycle event %d carries no issue fact", event.ID)
 	}
-	change := TaskIssueLifecycle{
-		ParentChanged: slices.Contains(payload.Changed, "parent"),
-		AddedLabel: payload.LegionLabelChange == "added" ||
-			slices.Contains(payload.Changed, "labels") && dispatch.CarriesLegionLabel(payload.Labels),
-	}
+	change := TaskIssueLifecycle{ParentChanged: slices.Contains(payload.Changed, "parent")}
 	actor := event.Actor.Actor
 	if payload.LegionLabelChange == "removed" {
 		change.RemovedLabel = true

@@ -1490,7 +1490,7 @@ func TestTheChildFoldClassifiesEveryLifecycleAndStopField(t *testing.T) {
 	t.Parallel()
 	want := map[reflect.Type][]string{
 		reflect.TypeFor[intake.TaskIssueLifecycle](): {
-			"Actor", "AddedLabel", "OwnTodo", "ParentChanged", "ParentParked", "Parked", "RemovedLabel", "Reopened", "Resumed", "SessionResume",
+			"Actor", "OwnTodo", "ParentChanged", "ParentParked", "Parked", "RemovedLabel", "Reopened", "Resumed", "SessionResume",
 		},
 		reflect.TypeFor[intake.TaskMissedEvent](): {"Lifecycle", "Notice"},
 	}
@@ -1628,8 +1628,8 @@ func TestAChildFoldAccountsForStopsAfterTheLastTodo(t *testing.T) {
 	}{
 		{name: "label removed after Todo, exact event", status: "in_progress", history: []json.RawMessage{inProgress, remove}},
 		{name: "label removed after Todo, missed event", status: "in_progress", missed: true, history: []json.RawMessage{inProgress, remove}},
-		{name: "label restored, exact event", status: "in_progress", labeled: true, history: []json.RawMessage{inProgress, remove, add}, todo: 4},
-		{name: "label restored, missed event", status: "in_progress", labeled: true, missed: true, history: []json.RawMessage{inProgress, remove, add}, todo: 4},
+		{name: "label restored, exact event", status: "in_progress", labeled: true, history: []json.RawMessage{inProgress, remove, add}, todo: 4, heldBy: foldEffectsChild},
+		{name: "label restored, missed event", status: "in_progress", labeled: true, missed: true, history: []json.RawMessage{inProgress, remove, add}, todo: 4, heldBy: foldEffectsChild},
 		{name: "label removed before the last Todo", status: "todo", history: []json.RawMessage{inProgress, remove,
 			foldEffectsMove(7, "todo", map[string]any{"labels": []string{}})}, todo: 7},
 		{name: "label removed before the last Todo, missed event", status: "todo", missed: true, history: []json.RawMessage{inProgress, remove,
@@ -1686,7 +1686,7 @@ func TestAChildFoldAccountsForStopsAfterTheLastTodo(t *testing.T) {
 				t.Errorf("expected one generation on Todo %d held by %q: issue=%+v commits=%+v", tc.todo, tc.heldBy, got, commits)
 			}
 			if tc.heldBy != "" && (!r.applied(t, 6) || got.StopSeq != 6) {
-				t.Errorf("the ancestor Stop must take effect with the new generation: %+v", got)
+				t.Errorf("Stop 6 must take effect with the new generation: %+v", got)
 			}
 			if tc.unhandled && r.applied(t, 6) {
 				t.Error("MARKED_UNWRITTEN_EFFECT: the fold consumed an event outside its effects")

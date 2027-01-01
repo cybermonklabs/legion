@@ -1414,13 +1414,11 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	if err != nil || local == nil {
 		return false, err
 	}
-	// An ordinary listing proves its admission or replays a held Todo on its own path.
-	// Look for an unseen verified close only when the stored Todo actually reopens this child.
-	if local.ClosedOnChecksAt == nil && (todo == nil || !todo.Change.Reopened || todo.Change.ParentChanged ||
-		todo.Issue.Parent != snapshot.Parent.Issue) {
+	if local.ClosedOnChecksAt == nil && (todo == nil || !todo.Change.Resumed || todo.Change.ParentChanged ||
+		todo.Issue.Parent != snapshot.Parent.Issue || local.StoppedBy != "" && !todo.Change.Reopened) {
 		return false, nil
 	}
-	_, resumed, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local)
+	_, resumed, err := q.readAndApplyTaskChildFold(ctx, snapshot, *local, true)
 	return resumed, err
 }
 
@@ -1432,15 +1430,22 @@ func (q *taskIssueQueue) foldTaskChildTodo(ctx context.Context, snapshot dispatc
 	if err != nil || local == nil || !checkHistory && local.ClosedOnChecksAt == nil {
 		return false, false, err
 	}
-	return q.readAndApplyTaskChildFold(ctx, snapshot, *local)
+	return q.readAndApplyTaskChildFold(ctx, snapshot, *local, false)
 }
 
-func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue) (bool, bool, error) {
+func (q *taskIssueQueue) readAndApplyTaskChildFold(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue, listing bool) (bool, bool, error) {
 	fold, err := intake.ReadTaskChildFold(ctx, q.work.dispatch.EventsPage, snapshot, local)
 	if err != nil || fold == nil {
 		return false, false, err
 	}
 	if foldedChildTodoSuperseded(fold) {
+		return true, false, nil
+	}
+	if listing && !fold.Terminal && slices.ContainsFunc(fold.Stops, func(stop intake.TaskMissedEvent) bool {
+		return stop.Notice != nil && stop.Notice.Fact.By == local.StoppedBy
+	}) {
+		// The holder's later notice belongs to the issue worker, which can
+		// settle it against the original hold in event order.
 		return true, false, nil
 	}
 	resumed, err := q.applyTaskChildFold(ctx, snapshot, local, fold)
@@ -1484,9 +1489,24 @@ func (q *taskIssueQueue) applyTaskChildFold(ctx context.Context, snapshot dispat
 		}
 		return false, q.applyTaskCloseFact(ctx, snapshot, fold.Close.Event, close)
 	}
-	if len(fold.EarlierNotices) != 0 && !workflow.ClosedHere(local) {
-		for _, notice := range fold.EarlierNotices {
-			if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
+	if len(fold.EarlierStops) != 0 && !workflow.ClosedHere(local) {
+		for _, stop := range fold.EarlierStops {
+			if notice := stop.Notice; notice != nil {
+				if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
+					return false, err
+				}
+				continue
+			}
+			life := stop.Lifecycle
+			if life.Hint.Kind == "issue.closed" {
+				if err := q.applyTaskCloseFact(ctx, snapshot, life.Hint.Event, life.Issue); err != nil {
+					return false, err
+				}
+				continue
+			}
+			atStop := missedEventSnapshot(snapshot, life.Issue)
+			atStop.Revision = life.Issue.Seq
+			if _, err := q.applyTaskLifecycleFact(ctx, atStop, life.Hint, life.Change, life.Issue, false, taskLifecycleApply{}); err != nil {
 				return false, err
 			}
 		}
@@ -1499,6 +1519,7 @@ func (q *taskIssueQueue) applyTaskChildFold(ctx context.Context, snapshot dispat
 	ordinary := func() (bool, error) {
 		return q.applyTaskLifecycleFact(ctx, snapshot, reopen.Hint, reopen.Change, reopen.Issue, false, taskLifecycleApply{})
 	}
+	var seen map[string]record.StopSeen
 	if local.StoppedBy != "" {
 		heldAt := local.StopSeq
 		if heldAt == 0 {
@@ -1513,12 +1534,28 @@ func (q *taskIssueQueue) applyTaskChildFold(ctx context.Context, snapshot dispat
 		if heldAt == 0 || heldAt >= reopen.Issue.Seq {
 			return ordinary()
 		}
+		if slices.ContainsFunc(fold.Stops, func(stop intake.TaskMissedEvent) bool { return stop.Notice != nil }) {
+			var err error
+			seen, err = store.ReadOnly(ctx, q.work.pool, "read existing Stop receipts before folding a child reopen",
+				func(ctx context.Context, tx pgx.Tx) (map[string]record.StopSeen, error) {
+					return record.NewStore().StopsSeen(ctx, tx, local.Key)
+				})
+			if err != nil {
+				return false, err
+			}
+		}
 	}
 	var noticeIDs []string
 	prepared := make(map[int64]*taskLifecycleStop)
 	for _, stop := range fold.Stops {
 		if notice := stop.Notice; notice != nil {
 			if notice.Fact.By == local.StoppedBy {
+				return ordinary()
+			}
+			if receipt, ok := seen[notice.Fact.By]; ok && receipt.BySeq >= notice.Fact.BySeq {
+				if err := q.applyStopNotice(ctx, notice.Event, notice.Fact); err != nil {
+					return false, err
+				}
 				return ordinary()
 			}
 			noticeIDs = append(noticeIDs, intake.DispatchEventID(notice.Event))
@@ -1591,7 +1628,7 @@ func (q *taskIssueQueue) applyTaskChildFold(ctx context.Context, snapshot dispat
 				return errTaskChildFoldMoved
 			}
 		}
-		for _, event := range slices.Concat(fold.CheckEvents, fold.SupersededLabels) {
+		for _, event := range fold.CheckEvents {
 			if _, err := record.NewStore().MarkProcessed(ctx, tx, "dispatch", intake.DispatchEventID(event)); err != nil {
 				return err
 			}
