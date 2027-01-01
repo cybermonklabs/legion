@@ -21,9 +21,9 @@ func CountTreeWorkForTest(report func(nodes int)) (stop func()) {
 
 func countToken() { countWork(&tokensMade, 1) }
 
-// CountTokensForTest calls made for each edit token that this process makes of a document or of one
-// of its blocks, until stop is called. It counts for the whole process, as CountBlockWorkForTest
-// does.
+// CountTokensForTest calls made each time this process encodes a document, or one of its blocks, for
+// an edit token, until stop is called. One encoding that gives the tokens of a document and of all
+// of its blocks counts once. It counts for the whole process, as CountBlockWorkForTest does.
 func CountTokensForTest(made func(int)) (stop func()) {
 	previous := tokensMade.Swap(&made)
 	return func() { tokensMade.Store(previous) }

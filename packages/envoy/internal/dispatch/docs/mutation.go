@@ -2065,10 +2065,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		if err != nil {
 			return EditOutcome{}, err
 		}
-		if err := checkEditPrecondition(tree, *precondition); err != nil {
-			return EditOutcome{}, err
-		}
-		token, err := nodeToken(tree)
+		token, err := checkedToken(tree, *precondition)
 		if err != nil {
 			return EditOutcome{}, err
 		}
@@ -2103,7 +2100,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
 				return
 			}
-			if mutationErr = checkReviewedDocument(ctx, read); mutationErr != nil {
+			if mutationErr = checkReviewedDocument(ctx, read, precondition.Document); mutationErr != nil {
 				return
 			}
 			stamped := stampAskBlockIDs(tree)
@@ -3125,14 +3122,16 @@ func reviewedDocumentChanged(expected, current string) error {
 	}
 }
 
-func checkReviewedDocument(ctx context.Context, tree *pmdoc.Node) error {
+func checkReviewedDocument(ctx context.Context, tree *pmdoc.Node, current string) error {
 	expected := reviewedDocument(ctx)
 	if expected == "" {
 		return nil
 	}
-	current, err := nodeToken(tree)
-	if err != nil {
-		return err
+	if current == "" {
+		var err error
+		if current, err = nodeToken(tree); err != nil {
+			return err
+		}
 	}
 	if current != expected {
 		return reviewedDocumentChanged(expected, current)
@@ -3156,10 +3155,7 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if tree == nil {
 		return "", "", "", &ErrInvalidOp{Field: "ops", Reason: "the document has no live content"}
 	}
-	if err := checkEditPrecondition(tree, base); err != nil {
-		return "", "", "", err
-	}
-	token, err = nodeToken(tree)
+	token, err = checkedToken(tree, base)
 	if err != nil {
 		return "", "", "", err
 	}

@@ -406,6 +406,7 @@ go_test(
         "title_lines_test.go",
         "token_stream_test.go",
         "token_test.go",
+        "token_work_hooks_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_hooks_test.go",
         "typed_blocks_test.go",

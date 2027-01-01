@@ -52,24 +52,41 @@ func (n *Node) WriteToken(out io.Writer) error {
 
 // WriteToken is Node.WriteToken for the document.
 func (d ValidDocument) WriteToken(out io.Writer) error {
-	return d.WriteBlockToken(d.doc, out)
-}
-
-// WriteBlockToken is Node.WriteToken for block, which stands in the document.
-func (d ValidDocument) WriteBlockToken(block *Node, out io.Writer) error {
 	if d.doc == nil {
 		return (*Node)(nil).WriteToken(out)
 	}
-	return writeToken(block, out)
+	return writeToken(d.doc, out)
+}
+
+// BlockTokenJSON is ValidDocument.TokenJSON for block, which stands in the document.
+func (ValidDocument) BlockTokenJSON(block *Node, blocks *[]TokenSpan) ([]byte, error) {
+	return encodeTokenJSON(block, blocks)
+}
+
+// BlockTokenWriter answers a Node.WriteToken for blocks that stand in the document. It writes one
+// after another in one buffer, so that many small blocks cost no buffer each.
+func (ValidDocument) BlockTokenWriter() func(block *Node, out io.Writer) error {
+	return new(tokenWriter).write
 }
 
 func writeToken(n *Node, out io.Writer) error {
+	writer := tokenWriter{buffer: make([]byte, 0, 2*tokenPiece)}
+	return writer.write(n, out)
+}
+
+type tokenWriter struct {
+	encoder tokenEncoder
+	buffer  []byte
+}
+
+func (w *tokenWriter) write(n *Node, out io.Writer) error {
 	countToken()
-	encoder := tokenEncoder{out: out}
-	rest, err := encoder.node(make([]byte, 0, 2*tokenPiece), n)
+	w.encoder.out = out
+	rest, err := w.encoder.node(w.buffer[:0], n)
 	if err != nil {
 		return err
 	}
+	w.buffer = rest
 	_, err = out.Write(rest)
 	return err
 }
@@ -86,21 +103,17 @@ type tokenComparison struct {
 }
 
 func (c *tokenComparison) same(left, right *Node) (bool, error) {
-	if left.Equal(right) {
+	if left == right {
 		return true, nil
 	}
 	if left == nil || right == nil || len(left.Children) != len(right.Children) {
 		return false, nil
 	}
-	var err error
-	if c.left, err = c.encoder.node(c.left[:0], withoutChildren(left)); err != nil {
-		return false, err
-	}
-	if c.right, err = c.encoder.node(c.right[:0], withoutChildren(right)); err != nil {
-		return false, err
-	}
-	if !bytes.Equal(c.left, c.right) {
-		return false, nil
+	countTreeWork(1)
+	if !equalOutsideChildren(left, right, func(a, b *Node) bool { return attrsEqualButBlockID(a.Attrs, b.Attrs) }, sameMark) {
+		if same, err := c.sameOutsideChildren(left, right); err != nil || !same {
+			return false, err
+		}
 	}
 	for index := range left.Children {
 		if same, err := c.same(left.Children[index], right.Children[index]); err != nil || !same {
@@ -108,6 +121,17 @@ func (c *tokenComparison) same(left, right *Node) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+func (c *tokenComparison) sameOutsideChildren(left, right *Node) (bool, error) {
+	var err error
+	if c.left, err = c.encoder.node(c.left[:0], withoutChildren(left)); err != nil {
+		return false, err
+	}
+	if c.right, err = c.encoder.node(c.right[:0], withoutChildren(right)); err != nil {
+		return false, err
+	}
+	return bytes.Equal(c.left, c.right), nil
 }
 
 func withoutChildren(n *Node) *Node {
