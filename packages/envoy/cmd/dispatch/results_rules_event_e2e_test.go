@@ -466,7 +466,6 @@ func TestResultsRulesResolveARenamedJobThroughTheMapInEventMode(t *testing.T) {
 	server.serveHead(t, rulesRepoEvent, unitHead, 34, rulesCheckRunEvent(3401, unitJob, "success", rulesActionsAppEvent, rulesActionsAppSlugEvent))
 	server.serveHead(t, rulesRepoEvent, failHead, 35, rulesCheckRunEvent(3501, unitJob, "failure", rulesActionsAppEvent, rulesActionsAppSlugEvent))
 
-	// A later live read can lack receipt coverage while the settler keeps its published verdict.
 	passing := rulesCheckStateEvent{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
 	failing := rulesCheckStateEvent{Answer: "no", Reason: "fail", CICase: "failure"}
 	absent := rulesCheckStateEvent{Answer: "no", Reason: "no_result", CICase: "absent"}

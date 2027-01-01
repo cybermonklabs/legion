@@ -370,7 +370,7 @@ func readHeadsAtReceiptBoundary(ctx context.Context, q store.Queryer, refs []Hea
 
 func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef, checkpoint receiptCheckpoint) ([]Head, error) {
 	asked := askHeads(refs)
-	lanes, err := lanesOf(ctx, q, asked, checkpoint)
+	lanes, err := lanesAtReceiptBoundary(ctx, q, asked, checkpoint)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
