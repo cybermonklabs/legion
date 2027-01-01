@@ -1437,3 +1437,68 @@ func (rig *readinessRunTest) awaitRepairs(t *testing.T, want int) {
 		return got, got >= want
 	})
 }
+
+// TestReadinessWaitAfterAFailedReadArmsItsMinute refuses each targeted read of #7, so the repair
+// backs acme/widgets off for the wake gap. Before that retry the window's row of the repository is
+// deleted, as before the window's first read: at the retry the repair reads nothing from GitHub and
+// arms its next pass a minute later, not at the refused read's retry, which has then passed.
+func TestReadinessWaitAfterAFailedReadArmsItsMinute(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	seedDueReadinessPulls(t, r, fake, 7, 7)
+	var refusing, refuse atomic.Bool
+	refusing.Store(true)
+	fake.beforeDirectOf = func(repo string) {
+		if repo == "acme/widgets" && refusing.Load() {
+			refuse.Store(true)
+		}
+	}
+	fake.reply = func(w http.ResponseWriter, _, _ string) bool {
+		if refuse.Swap(false) {
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+		return false
+	}
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.clock = censusPacingClock{r.clock.(*clocktest.Fake)}
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	passes := func(want int) {
+		t.Helper()
+		testwait.Until(t, "the readiness repair's pass to release its lease", func() (int, bool) {
+			runs := 0
+			for _, record := range loggedRecords(&logs) {
+				if record["msg"] == "dispatch duty: leased pass ran" && record["lease"] == windowReadinessRepairLease {
+					runs++
+				}
+			}
+			return runs, runs >= want
+		})
+	}
+	passes(1)
+	retry := clock.AwaitArmed(t, "the retry of the refused read", 1)[0]
+	if delay := retry.Sub(clock.Now()); delay != windowWakeGap || scaleReadinessStored(t, r, 7) {
+		t.Fatalf("control: the refused read armed a %s retry and stored #7 %t, want the %s backoff and #7 unread",
+			delay, scaleReadinessStored(t, r, 7), windowWakeGap)
+	}
+	refusing.Store(false)
+	if _, err := r.pool.Exec(ctx, `delete from merge_window_repositories where repo = 'acme/widgets'`); err != nil {
+		t.Fatal(err)
+	}
+	requests := fake.requests.Load()
+	clock.Set(retry)
+	passes(2)
+	next := clock.AwaitArmed(t, "the pass after the wait for the window's first read", 1)[0]
+	if delay := next.Sub(clock.Now()); delay != windowReadinessRetryAfter {
+		t.Fatalf("after a refused read, a repository that waits for the window's first read armed its next pass %s later, want %s",
+			delay, windowReadinessRetryAfter)
+	}
+	if got := fake.requests.Load() - requests; got != 0 {
+		t.Fatalf("the repair sent %d GitHub requests while it waited for the window's first read, want none", got)
+	}
+}
