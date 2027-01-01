@@ -925,19 +925,20 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 	return confirmation, err
 }
 
-func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {
+// RecordTaskRoleType reports whether a launch's role kind was newly recorded.
+func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) (bool, error) {
 	recorded := w.byAttempt[attempt.ID].launchRoleTypes[launch]
 	if roleType == "" || recorded == roleType {
-		return nil
+		return false, nil
 	}
 	if recorded != "" {
-		return ErrTaskStale
+		return false, ErrTaskStale
 	}
-	_, err := tx.Exec(ctx, `update workflow_task_attempts
+	written, err := tx.Exec(ctx, `update workflow_task_attempts
 		set task = jsonb_set(task, '{launch_role_types}', coalesce(task->'launch_role_types', '{}'::jsonb)
 			|| jsonb_build_object($3::bigint::text, $4::text))
 		where issue_key = $1 and id = $2`, w.Issue, attempt.ID, launch, roleType)
-	return err
+	return written.RowsAffected() == 1, err
 }
 
 // TaskLaunchAgent uses the exact executing agent when supplied, otherwise the saved role assignment.

@@ -27,6 +27,7 @@ const TaskFixFindingIntentPrefix = "task-ci-finding:"
 
 type TaskNoticeMessage struct {
 	Session   string `json:"-" dispatch:"private"`
+	Role      string `json:"-" dispatch:"private"`
 	Body      string `json:"-" dispatch:"private"`
 	sourceID  int64
 	sourceSeq int64
@@ -173,6 +174,32 @@ func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, is
 	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, graphstore.LatestEvent, notices)
 }
 
+// RepositoryRoleAttestationNotices tells the architect which work needs a checker after a role resolves.
+func RepositoryRoleAttestationNotices(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, kind string) ([]TaskNoticeMessage, error) {
+	missing := workflow.MissingRepositoryRoleAttestations(attempt, kind)
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	plan := workflow.Plan
+	document := ""
+	if plan.Document != nil {
+		document = fmt.Sprintf("%s/%d", plan.Document.ArtifactID, plan.Document.Version)
+	}
+	key := fmt.Sprintf("task-repository-role:%s:%s:%d:%s:%s", workflow.Issue, plan.ID, plan.Generation, document, attempt.TaskKey)
+	var sent bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from delivery_intents where dedupe_id = $1)`, key).Scan(&sent)
+	if err != nil || sent {
+		return nil, err
+	}
+	for i, task := range missing {
+		missing[i] = fmt.Sprintf("%q", task)
+	}
+	selected := plan.TaskByKey(attempt.TaskKey)
+	body := fmt.Sprintf("Task %q uses repository role %q, which resolved to %q. Add a testing or review task whose `attests` names %s.",
+		selected.ID, selected.Role, kind, strings.Join(missing, ", "))
+	return []TaskNoticeMessage{{Role: LegionRoleTokenOf(workflow.Issue, "architect"), Body: body, DedupeID: key}}, nil
+}
+
 func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue *string, cause int64, notices []TaskNoticeMessage) ([]model.Event, error) {
 	if len(notices) == 0 {
 		return nil, nil
@@ -195,6 +222,9 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	nodes := make([]graphstore.Uncaused, len(notices))
 	for i, notice := range notices {
 		target := "session:" + notice.Session
+		if notice.Role != "" {
+			target = "role:" + notice.Role
+		}
 		message := model.Message{
 			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
 			Body: notice.Body, CreatedAt: createdAt,
@@ -232,7 +262,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		}
 		intent := conversationkit.DeliveryIntentInsert{
 			PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: 1,
-			EventOwner: conversationkit.MessageEventOwnerKey(message, target), Addressee: notice.Session,
+			EventOwner: conversationkit.MessageEventOwnerKey(message, target), Addressee: conversationkit.IntentAddressee(target),
 			Reason: model.IntentReasonDirect, Delivery: delivery, DedupeID: model.MessageIdempotencyKey(message.ID, delivery),
 		}
 		if notice.DedupeID != "" {

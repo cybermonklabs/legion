@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -85,6 +86,48 @@ func TestANeedByAMovedFixsBlockBelongsToTheNextChange(t *testing.T) {
 			}
 			if held, _ := w.currentChangeUnfinished(); held != tc.held {
 				t.Fatalf("the next change is held %t, want %t: fix key %s, need key %s", held, tc.held, fix.TaskKey(), fix.BlockID)
+			}
+		})
+	}
+}
+
+func TestRepositoryRoleNoticeUsesTheCorrectedCheckerAfterItsUnreportedLaunchRetires(t *testing.T) {
+	t.Parallel()
+	work := PlanTask{ID: "work", Role: "implementer"}
+	check := PlanTask{ID: "check", Role: "repository-check", Attests: []string{"work"}}
+	alternate := PlanTask{ID: "alternate", Role: "alternate-review", Type: "review", Attests: []string{"work"}}
+	corrected := alternate
+	corrected.RolePrompt = new("Review the work independently.")
+	verify := PlanTask{ID: "verify", Role: "reviewer", Attests: []string{"check"}}
+	for _, tc := range []struct {
+		name    string
+		retired bool
+		receipt *report.Receipt
+		want    []string
+	}{
+		{name: "previous launch still running", want: []string{"work"}},
+		{name: "previous launch retired without a report", retired: true},
+		{name: "result was made by an implementation launch", retired: true, receipt: &report.Receipt{Launch: 1}, want: []string{"work"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &TaskWorkflow{
+				Plan:      &Plan{Tasks: []PlanTask{work, check, corrected, verify}},
+				byTaskKey: map[string]taskSlotState{},
+				byAttempt: map[string]taskAttemptState{"alternate-run": {index: 0}},
+			}
+			w.Open = true
+			for i, task := range w.Plan.Tasks {
+				w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: task.TaskKey()})
+				w.byTaskKey[task.TaskKey()] = taskSlotState{index: i}
+			}
+			w.Tasks[2].Attempt = "alternate-run"
+			w.Attempts = []TaskAttempt{{
+				ID: "alternate-run", TaskKey: alternate.TaskKey(), Definition: report.AttemptPlanTask(alternate), Report: tc.receipt,
+				Launches: []AttemptLaunch{{Number: 1, RoleType: "implementation", Retired: tc.retired}},
+			}}
+			input := &TaskAttempt{TaskKey: check.TaskKey(), Definition: report.AttemptPlanTask(check)}
+			if got := w.MissingRepositoryRoleAttestations(input, "implementation"); !slices.Equal(got, tc.want) {
+				t.Errorf("notice names %v, want %v", got, tc.want)
 			}
 		})
 	}

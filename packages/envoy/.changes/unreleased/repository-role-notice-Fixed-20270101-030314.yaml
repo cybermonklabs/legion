@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Dispatch tells an issue's architect when a repository role's launch leaves work without an independent checker.
+  The notice identifies the task, role and resolved kind, and names the work a test or review should attest.
+  Dispatch sends it once per plan version and task while the worker continues.
+time: 2027-01-01T03:03:14Z

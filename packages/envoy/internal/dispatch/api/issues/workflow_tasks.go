@@ -325,7 +325,7 @@ func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attemp
 	return capability.Repository, nil
 }
 
-func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
+func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, binding string) (any, error) {
 	ctx := legionkit.TaskDependencyContext(write.request.Context(), write.writer.CallerProject)
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, write.tx, write.Issue)
 	if err != nil {
@@ -429,7 +429,8 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}
-	if err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType); err != nil {
+	recorded, err := workflow.RecordTaskRoleType(ctx, write.tx, a, number, input.RoleType)
+	if err != nil {
 		return nil, legionkit.TaskWriteError(err)
 	}
 	if comparison := confirmation.ReviewComparison; comparison != nil && comparison.PreviousReceipt != "" {
@@ -443,6 +444,17 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	confirmation.TaskText, err = bindTaskText(ctx, write.tx, workflow, a.ID, number, input.TaskText, confirmation)
 	if err != nil {
 		return nil, err
+	}
+	if recorded {
+		notices, err := legionkit.RepositoryRoleAttestationNotices(ctx, write.tx, workflow, a, input.RoleType)
+		if err != nil {
+			return nil, err
+		}
+		events, err := legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue, notices)
+		if err != nil {
+			return nil, err
+		}
+		write.events = append(write.events, events...)
 	}
 	return confirmation, nil
 }

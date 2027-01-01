@@ -22,6 +22,60 @@ type TaskDependentNotice struct {
 	Fix string
 }
 
+// MissingRepositoryRoleAttestations returns work left without a checker by a resolved repository role.
+// The daemon records the kind on repository launches rather than built-in or inline roles.
+func (w *TaskWorkflow) MissingRepositoryRoleAttestations(attempt *TaskAttempt, kind string) []string {
+	if kind == "" || !w.Open || !w.Plan.TaskForm() || w.Plan.Group == "owner-alone" {
+		return nil
+	}
+	selected := w.Plan.TaskByKey(attempt.TaskKey)
+	_, generated := generatedTaskOf(attempt.TaskKey)
+	if selected == nil || selected.Role != attempt.Definition.Role || selected.RolePrompt != nil || generated {
+		return nil
+	}
+	resolved := selected.WithLaunchRoleType(kind)
+	if !w.NeedsIndependentPass(resolved) && (resolved.Checking() || len(resolved.Attests) == 0) {
+		return nil
+	}
+
+	plan := w.MergePlan()
+	attested := make(map[string]bool)
+	for i, checker := range plan.Tasks {
+		key := checker.TaskKey()
+		slot := w.Slot(key)
+		if slot == nil || slot.Cancelled || checker.ChildIssue != "" {
+			continue
+		}
+		if key == resolved.TaskKey() {
+			checker = resolved
+		} else if prior := w.TaskResultAttempt(slot); prior != nil && prior.Report == nil {
+			if launch := prior.LatestLaunch(); launch != nil && launch.Retired {
+				checker = w.Plan.Tasks[i]
+			}
+		}
+		if checker.Role == RoleAcceptance || !checker.Checking() {
+			continue
+		}
+		for _, id := range checker.Attests {
+			attested[id] = true
+		}
+	}
+
+	var missing []string
+	for _, work := range plan.Tasks {
+		if work.TaskKey() == resolved.TaskKey() {
+			work = resolved
+		} else if resolved.Checking() || !slices.Contains(resolved.Attests, work.ID) {
+			continue
+		}
+		slot := w.Slot(work.TaskKey())
+		if slot != nil && !slot.Cancelled && work.ChildIssue == "" && w.NeedsIndependentPass(work) && !attested[work.ID] {
+			missing = append(missing, work.ID)
+		}
+	}
+	return missing
+}
+
 type taskNoticeAttempt struct {
 	current   bool
 	standing  bool
