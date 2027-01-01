@@ -1,6 +1,7 @@
 package github
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -352,4 +354,39 @@ func TestGitHubAuthoritySharedCacheBoundsAndRefLifetime(t *testing.T) {
 	if _, _, held, err := BranchForNobody(t.Context(), database.Pool, repo, "main/new.go", at.Add(SnippetBranchFresh)); err != nil || held {
 		t.Fatalf("ref valid at equality: %v %v", held, err)
 	}
+}
+
+func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
+	t.Parallel()
+	database, requests, ctx, reader := snippetsClosedToRequests(t)
+	exec(t, database, `alter table github_connections disable row level security`)
+	claim, won, err := Claim(ctx, requests, "acme/widgets", "file")
+	if err != nil || !won {
+		t.Fatalf("claim: %t %v", won, err)
+	}
+	if published, err := Publish(ctx, requests, claim, Publication{
+		Reader: &reader.Key, Proof: &Proof{Granted: true, MadeAt: claim.StartedAt},
+	}); err != nil || !published {
+		t.Fatalf("publish the proof: %t %v", published, err)
+	}
+	connections := NewConnections(requests, testSigningKey)
+	person := auth.Principal{Issuer: reader.Key.Issuer, Subject: reader.Key.Subject}
+	want := func(when string, state string, proofs int) {
+		t.Helper()
+		var stored string
+		if err := database.Pool.QueryRow(t.Context(), `select state from github_connections`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if rows := countSnippetRows(t, t.Context(), database.Pool); stored != state || rows.proofs != proofs {
+			t.Errorf("%s the account is %s with %d proofs, want %s with %d", when, stored, rows.proofs, state, proofs)
+		}
+	}
+	if _, err := connections.Unlink(ctx, person, nil); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Errorf("a route without the rule disconnects the account: %v", err)
+	}
+	want("after the refused disconnect", "connected", 1)
+	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []store.OwnerRule{OwnerEndsReaderProofs}), person, nil); err != nil {
+		t.Error(err)
+	}
+	want("after the disconnect", "unlinked", 0)
 }
