@@ -290,6 +290,9 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	other := documents + ` and d.id <> $2`
 	switch {
 	case owner.IssueKey != nil:
+		if atCut {
+			asks = `(with all_asks as materialized (select * from ` + asks + ` all_rows) select * from all_asks)`
+		}
 		source = asks + ` a
 		cross join lateral (select * from artifacts d where d.id = a.block_artifact_id offset 0) d`
 		other = `a.issue_key = $3 and a.block_id = any($1) and ` + other
