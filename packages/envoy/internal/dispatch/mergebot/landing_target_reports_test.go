@@ -52,13 +52,13 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 	requireDatabaseInCI(t)
 
 	for _, row := range []struct {
-		name        string
-		proof       mergebot.GroupTargetEvidence
-		wantMerges  []int
-		wantOwnFail bool
+		name       string
+		proof      mergebot.GroupTargetEvidence
+		wantMerges []int
+		wantLeft   bool
 	}{
-		{name: "reached_missing", proof: landingTargetProof(false), wantMerges: []int{1, 3}, wantOwnFail: true},
-		{name: "target_omitted", proof: unselectedLandingTargetProof{}, wantMerges: []int{1, 3}, wantOwnFail: true},
+		{name: "reached_missing", proof: landingTargetProof(false), wantMerges: []int{1, 3}, wantLeft: true},
+		{name: "target_omitted", proof: unselectedLandingTargetProof{}, wantMerges: []int{1, 3}, wantLeft: true},
 		{name: "all_proved_pass", proof: landingTargetProof(true), wantMerges: []int{1, 2, 3}},
 		{name: "batch_incomplete"},
 	} {
@@ -80,7 +80,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 				staging := finishPostRuleBuild(t, r, finish, nil)
 				result, _ := testerBuildResult(t, r, records, staging, "passed", "")
 				deliverPostRuleReports(t, r, staging, result, records)
-				if row.wantOwnFail {
+				if row.wantLeft {
 					r.landSteps(t, github, 3)
 					requirePostRuleLeftAlone(t, r, github, staging, 2)
 				} else {
@@ -118,18 +118,18 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			if merges := github.merges(); !slices.Equal(merges, want) {
 				t.Fatalf("merges = %v, want %v; logs=%s", merges, want, r.logs.String())
 			}
-			if row.wantOwnFail {
+			if row.wantLeft {
 				requirePostRuleLeftAlone(t, r, github, staging, 2)
 			} else if len(row.wantMerges) == 0 && len(github.posts()) != 0 {
 				t.Fatalf("posted before every member had group proof: %v", github.posts())
 			}
 			var excluded bool
 			if err := r.p.QueryRow(t.Context(), `select exists(select from merge_bot_staging_left
-where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='own_failure' and test='c-exact')`, stagingRepo, staging.ID).Scan(&excluded); err != nil {
+where repo=$1 and staging=$2 and number=2 and head='head-2' and reason='check_not_proven' and test='c-exact')`, stagingRepo, staging.ID).Scan(&excluded); err != nil {
 				t.Fatal(err)
 			}
-			if excluded != row.wantOwnFail {
-				t.Fatalf("group check c-exact recorded as own failure: %t, want %t", excluded, row.wantOwnFail)
+			if excluded != row.wantLeft {
+				t.Fatalf("group check c-exact recorded as check_not_proven: %t, want %t", excluded, row.wantLeft)
 			}
 		})
 	}
@@ -673,7 +673,7 @@ func hasPostRuleSuccess(g *landingGitHub) bool {
 	return slices.ContainsFunc(g.posts(), func(post string) bool { return strings.HasSuffix(post, " success") })
 }
 
-// requirePostRuleLeftAlone requires that member number alone left staging, as its own failure of
+// requirePostRuleLeftAlone requires that member number alone left staging, as check_not_proven with
 // c-exact, the check of its issue that the staging run did not prove, and that each other member
 // merged at its tested head from that same staging commit: one staging with its one run, no new
 // test, no success on number's head, and the full run on main at the last merge.
@@ -810,8 +810,8 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 	}
 }
 
-// notReadyFirst records each own failure first as the member's not-ready departure, as failFor
-// leaves it when the process stops before the landing fails.
+// notReadyFirst records each check_not_proven departure first as the member's not-ready departure,
+// as a process that wrote the two apart could leave it when it stopped before the landing failed.
 type notReadyFirst struct {
 	landingStore
 }
