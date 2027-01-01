@@ -72,7 +72,7 @@ func TestAHistoryWhoseHeldBackPartDoesNotJoinIsUnloadable(t *testing.T) {
 	history, persist := makeGuardedHistory(t, false), NewPgVersioned(database)
 	appendUpdates(t, persist, artifactID, history.base)
 	for _, update := range [][]byte{history.update, history.later} {
-		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, update); err != nil {
+		if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, BrowserUpdate{Update: update}); err != nil {
 			t.Fatalf("append an edit that the server holds back: %v", err)
 		}
 	}
