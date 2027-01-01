@@ -732,7 +732,7 @@ def holds(path, packages, modules, closure):
 def read_text(path):
     """The text of the file at path, with its carriage returns as they are: go drops one in a raw string
     literal, and keeps a line's end at its line feed alone (Reviewer19718's n2 of round 3)."""
-    with open(path, encoding="utf-8", newline="") as file:
+    with open(path, encoding="utf-8") as file:
         return file.read()
 
 
