@@ -1,0 +1,15 @@
+# nats-loss-private-names-people-alone: a project turned private is noted for the people whose listed place it had, and not for everybody
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_project_turns_private
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_public_project_is_restored_as_private
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -362,7 +362,7 @@
+ 		return access, model.Event{}, err
+ 	}
+ 	if visibility == model.ProjectPrivate {
+-		if err := noteTurnedPrivate(ctx, tx, key); err != nil {
++		if _, err := tx.Exec(ctx, `insert into access_losses (person, project) select email, $1 from people`, key); err != nil {
+ 			return model.ProjectAccess{}, model.Event{}, err
+ 		}
+ 	}
