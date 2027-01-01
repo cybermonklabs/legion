@@ -708,15 +708,30 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: own, Project: r.cfg.Project, Revision: revision, Repository: new(liveRepo), Open: true, Labeled: true, Status: "in_progress",
 		Admission: dispatch.WorkflowAdmission{Eligible: true}, Plan: plan,
-		Attempts: []dispatch.WorkflowAttempt{delivered, {
-			ID: checking, Task: production, TaskKey: production, TeamRun: team, TeamProject: r.cfg.Project,
-			PlanID: plan.ID, Definition: tester, Current: true, Inputs: []dispatch.WorkflowInput{{Attempt: implemented}},
-		}}, PullRequests: []dispatch.WorkflowPull{merged},
+		Attempts: []dispatch.WorkflowAttempt{delivered}, PullRequests: []dispatch.WorkflowPull{merged},
 		Tasks: []dispatch.WorkflowTaskSlot{
 			{ID: "implement", Key: "implement", Role: "implementer", TeamRun: team, Attempt: implemented, ReadinessRevision: 2, DeliveryReady: new(true)},
 			legacySlot,
 		},
 	}
+	productionAttempt := dispatch.WorkflowAttempt{
+		ID: checking, Task: production, TaskKey: production, TeamRun: team, TeamProject: r.cfg.Project,
+		PlanID: plan.ID, Definition: tester, Current: true, Inputs: []dispatch.WorkflowInput{{Attempt: implemented}},
+	}
+	agent := taskAgentKey(snapshot, productionAttempt)
+	worker, err := claim.AgentToken(r.project, own, claim.Agent(taskSlotName(agent)))
+	if err != nil {
+		t.Fatalf("identify the reserved production worker: %v", err)
+	}
+	prior, err := r.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: own, Task: production, Attempt: checking, Launch: 1}, team, worker)
+	if err != nil {
+		t.Fatalf("reserve the old production launch: %v", err)
+	}
+	placement := report.Placement{Workspace: "issue", PlaceKey: own, Repository: liveRepo, Revision: merge, PullRequest: 1,
+		RepositoryID: repositoryID, PullID: pullID}
+	productionAttempt.Launches = []dispatch.WorkflowLaunch{{Number: prior.Launch, BindingID: prior.BindingID,
+		Agent: agent, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute}}
+	snapshot.Attempts = append(snapshot.Attempts, productionAttempt)
 	r.board.showWorkflow(own, snapshot)
 
 	var mu sync.Mutex
@@ -740,15 +755,13 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			mu.Lock()
 			bindings = append(bindings, binding)
 			mu.Unlock()
-			if binding.TeamRun != team || binding.ReadinessRevision != readiness+1 {
-				t.Errorf("the launch binding of %s's production attempt = %+v, want team run %s at readiness revision %d, the slot's after the take",
-					own, binding, team, readiness+1)
+			if binding.TeamRun != team || binding.ReadinessRevision != readiness+1 || binding.BindingID != prior.BindingID {
+				t.Errorf("the launch binding of %s's production attempt = %+v, want team run %s, readiness revision %d and the prior binding %s",
+					own, binding, team, readiness+1, prior.BindingID)
 				answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
 				return true
 			}
-			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &report.Placement{
-				Workspace: "issue", PlaceKey: own, Repository: liveRepo, Revision: merge, PullRequest: 1,
-				RepositoryID: repositoryID, PullID: pullID}})
+			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement})
 			return true
 		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/close":
 			answerRefusal(w, http.StatusConflict, "CLOSE_CHECK_PENDING", own+" stays open: its check smoke has no standing pass.")
