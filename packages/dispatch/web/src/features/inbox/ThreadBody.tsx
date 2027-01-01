@@ -100,7 +100,12 @@ import { RepliesHead } from "../threads/RepliesHead";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
-import { newestAskWrite, type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
+import {
+  askRepliesOwner,
+  newestAskWrite,
+  type RepliesOwner,
+  useMarkThreadRead,
+} from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
@@ -942,10 +947,14 @@ function AskThreadBody({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
-  const newestDrawnAt =
-    read.data === undefined
-      ? undefined
-      : newestAskWrite(read.data.ask, read.data.replies ?? [])?.at;
+  const newestWrite =
+    read.data === undefined ? undefined : newestAskWrite(read.data.ask, read.data.replies ?? []);
+  const newestDrawnAt = newestWrite?.at;
+  const markQuestion = useThreadRead(
+    thread,
+    read.data === undefined ? undefined : askRepliesOwner(read.data.ask),
+    read.data === undefined || newestWrite !== undefined ? undefined : read.data.ask.created_at
+  );
   const document = threadDocument(thread);
   const issueHead = useReplyAskIssueHead(thread);
   const pane = usePaneScroll();
@@ -978,7 +987,11 @@ function AskThreadBody({
     );
   }
   return (
-    <div className={pane === null ? "mt-2" : PANE_FILL} data-inbox-thread={thread.thread_id}>
+    <div
+      className={pane === null ? "mt-2" : PANE_FILL}
+      data-inbox-thread={thread.thread_id}
+      ref={markQuestion}
+    >
       <HeadedQuestion question={read.data.ask.question} threadId={thread.thread_id}>
         {}
         <AskCard
