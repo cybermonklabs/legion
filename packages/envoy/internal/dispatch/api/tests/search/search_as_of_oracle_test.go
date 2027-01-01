@@ -1689,6 +1689,7 @@ func cutReadsAskThatChanges(t *testing.T, database *store.Store, project string,
 		  from public.embeddings
 		 where kind = 'ask_part' and project_key = $1
 		   and hashtext(split_part(substr(id, 5), '#', 1)) % $2 = 0
+		   and exists (select from public.asks a where a.id::text = split_part(substr(embeddings.id, 5), '#', 1) and a.issue_key is not null)
 		 order by id limit 1`, project, every).Scan(&ask, &block); err != nil {
 		t.Fatalf("find an ask whose version will change in the one-in-%d case: %v", every, err)
 	}

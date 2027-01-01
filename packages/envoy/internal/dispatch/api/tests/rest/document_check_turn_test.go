@@ -167,9 +167,10 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	check, release := process.sendWhileReadsHang(t, document, turnReplace(document, turnParagraph(0), "checked"), "checked")
 	checkRemoved, releaseRemoved := process.sendWhileReadsHang(t, removed, turnReplace(removed, turnParagraph(0), "checked"), "checked")
 	waiting := process.sendAll(t, writes)
-	if places := process.awaitPlaces(t, "each write of the document to wait", waiting...); places.InMemory != len(waiting) {
-		t.Errorf("while the documents' texts are checked, of %d writes that change one %s; want all in memory", len(waiting), places)
-	}
+	testwait.Until(t, "each write of the document to wait in memory", func() (turnCount, bool) {
+		places := process.count(t, waiting)
+		return places, places.InMemory == len(waiting)
+	})
 	for _, write := range []turnRequest{
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},

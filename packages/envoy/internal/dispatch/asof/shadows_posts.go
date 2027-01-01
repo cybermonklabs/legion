@@ -317,11 +317,11 @@ func commentsShadow(cut string) string {
 		c.broadcast_position as broadcast_position,
 		c.moved as moved,
 		c.answer_target as answer_target,
-		c.note as note,
 		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
 		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
 		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
-		c.recipient_project, c.recipient_person, c.recipient_decided
+		c.recipient_project, c.recipient_person, c.recipient_decided,
+		c.note as note
 	from public.comments c
 	cross join lateral (
 		select 1 from (` + postEvents("c.id", commentCreatedList) + `) r

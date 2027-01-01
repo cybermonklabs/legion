@@ -826,7 +826,7 @@ func (s *Server) addHumanWriteRecipients(ctx context.Context, event model.Event,
 			with asked as materialized (
 				select root.*, `+access.RecordedPersonSQL("lower(root.author->>'id')")+` as asker
 				from comments post
-				join comments root on root.id = coalesce(post.reply_to, post.id)
+				join comments root on root.id = case when post.reply_to is null then post.id else post.reply_to end
 				where post.id = $1::uuid and `+rootFilter+`
 			)
 			select lower(asked.author->>'id') from asked join comments reply on reply.id = $1::uuid
