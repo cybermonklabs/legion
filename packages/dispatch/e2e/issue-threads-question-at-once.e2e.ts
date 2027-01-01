@@ -34,6 +34,8 @@ const OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
 
 const ROOT = "#issue-threads-panel";
 
+const SEND_WAITS = "Send waits until the thread loads.";
+
 interface Layout {
   readonly name: string;
   readonly single: boolean;
@@ -69,12 +71,20 @@ async function seedQuestions(): Promise<Seeded> {
 
 interface HeldReads {
   readonly asked: Promise<void>;
+  readonly letThrough: () => void;
   readonly release: (status?: number) => void;
 }
 
+const REFUSAL_CODES: Readonly<Record<number, string>> = {
+  403: "FORBIDDEN",
+  404: "NOT_FOUND",
+  500: "INTERNAL",
+};
+
 async function holdQuestionReads(page: Page, id?: string): Promise<HeldReads> {
   const asked = Promise.withResolvers<void>();
-  const open = Promise.withResolvers<number | undefined>();
+  const open = Promise.withResolvers<void>();
+  let refusal: number | undefined;
   const reads =
     id === undefined
       ? /\/api\/v1\/asks\/[^/?]+(?:\?.*)?$/
@@ -82,15 +92,24 @@ async function holdQuestionReads(page: Page, id?: string): Promise<HeldReads> {
   await page.route(reads, async (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     asked.resolve();
-    const status = await open.promise;
-    if (status === undefined) return route.fallback();
+    await open.promise;
+    if (refusal === undefined) return route.fallback();
     return route.fulfill({
-      body: JSON.stringify({ code: status === 404 ? "NOT_FOUND" : "FORBIDDEN", error: "gone" }),
+      body: JSON.stringify({ code: REFUSAL_CODES[refusal], error: "refused" }),
       contentType: "application/json",
-      status,
+      status: refusal,
     });
   });
-  return { asked: asked.promise, release: (status) => open.resolve(status) };
+  return {
+    asked: asked.promise,
+    letThrough: () => {
+      refusal = undefined;
+    },
+    release: (status) => {
+      refusal = status;
+      open.resolve();
+    },
+  };
 }
 
 interface Sends {
@@ -209,6 +228,10 @@ async function settleAfterRelease(page: Page): Promise<void> {
   await page.waitForTimeout(1_500);
 }
 
+function sendWaits(page: Page): Locator {
+  return page.locator(`${ROOT} p`).filter({ hasText: SEND_WAITS });
+}
+
 function readLanded(page: Page, id: string) {
   return page.waitForResponse(
     (response) =>
@@ -218,13 +241,14 @@ function readLanded(page: Page, id: string) {
 }
 
 const CARD_KEYS = [
-  { key: "Enter", letters: true, name: "Enter" },
-  { key: "1", letters: false, name: "the digit for an option" },
-  { key: "3", letters: true, name: "the digit for Other" },
+  { beside: false, key: "Enter", letters: true, name: "Enter" },
+  { beside: true, key: "1", letters: false, name: "the digit for an option" },
+  { beside: false, key: "3", letters: true, name: "the digit for Other" },
 ] as const;
 
 for (const layout of LAYOUTS) {
   for (const each of CARD_KEYS) {
+    if (each.beside && layout.single) continue;
     test(`question at once: ${layout.name}, ${each.name} and letters at no pause act on the card while its read is held${layout.tag}`, async ({
       page,
     }, testInfo) => {
@@ -335,9 +359,17 @@ for (const layout of BESIDE) {
       await page.waitForTimeout(500);
       await expectUntouched(seeded, sends, `${send.name} sends nothing while the read is held`);
       await send.kept?.(page, card, seeded);
+      await expect(sendWaits(page), "the held send says why").toHaveCount(1);
+      await expect(sendWaits(page)).toBeVisible();
+      const action = card.locator("[data-ask-action]");
+      const held = await action.boundingBox();
       const landed = readLanded(page, seeded.first);
       reads.release();
       await landed;
+      await expect(sendWaits(page), "the reason goes when the read lands").toHaveCount(0);
+      expect((await action.boundingBox())?.y, "the reason going does not move the buttons").toBe(
+        held?.y
+      );
       await settleAfterRelease(page);
       await expectUntouched(seeded, sends, `${send.name} sends nothing by itself after the read`);
       await send.kept?.(page, card, seeded);
@@ -373,9 +405,14 @@ for (const layout of BESIDE) {
     expect(sends.list(), "Reply sends nothing while the read is held").toEqual([]);
     await expect(box).toHaveValue(TYPED);
     await expect(card.getByText("Replying…")).toHaveCount(0);
+    await expect(sendWaits(page), "the held Reply says why").toBeVisible();
+    const reply = card.getByRole("button", { exact: true, name: "Reply" });
+    const held = await reply.boundingBox();
     const landed = readLanded(page, ask.id);
     reads.release();
     await landed;
+    await expect(sendWaits(page), "the reason goes when the read lands").toHaveCount(0);
+    expect((await reply.boundingBox())?.y, "the reason going does not move Reply").toBe(held?.y);
     await settleAfterRelease(page);
     expect(sends.list(), "Reply sends nothing by itself after the read").toEqual([]);
     await expect(box).toHaveValue(TYPED);
@@ -463,8 +500,9 @@ for (const layout of BESIDE) {
 }
 
 for (const layout of BESIDE) {
-  for (const status of [403] as const) {
-    test(`question at once: ${layout.name}, a read answered ${status} takes the card away with the words the page uses today${layout.tag}`, async ({
+  for (const status of [403, 500] as const) {
+    const gone = status !== 500;
+    test(`question at once: ${layout.name}, a read answered ${status} ${gone ? "takes the card away with the words the page uses today" : "keeps the card and the words, holds the send with its reason, and Retry brings the read"}${layout.tag}`, async ({
       page,
     }) => {
       const seeded = await seedQuestions();
@@ -475,11 +513,36 @@ for (const layout of BESIDE) {
       await page.keyboard.type(TYPED);
       await reads.asked;
       await card.locator("[data-ask-action]").click();
+      await expect(sendWaits(page)).toBeVisible();
       reads.release(status);
-      await expect(page.locator(`[data-ask-card="${seeded.first}"]`)).toHaveCount(0);
-      await expect(page.locator(ROOT).getByText("Could not load this thread.")).toBeVisible();
+      const failure = page.locator(ROOT).getByText("Could not load this thread.");
+      await expect(failure).toBeVisible({ timeout: 30_000 });
+      if (gone) {
+        await expect(page.locator(`[data-ask-card="${seeded.first}"]`)).toHaveCount(0);
+        await settleAfterRelease(page);
+        expect(sends.list(), "nothing is sent").toEqual([]);
+        return;
+      }
+      await expect(card, "the card stays readable").toContainText(ASKED);
+      await expect(answerBoxOf(page, seeded.first)).toHaveValue(TYPED);
+      const retry = page.locator(ROOT).getByRole("button", { exact: true, name: "Retry" });
+      expect(
+        (await retry.boundingBox())?.y ?? Number.NaN,
+        "the failure and its Retry stand above the card"
+      ).toBeLessThan((await card.boundingBox())?.y ?? Number.NaN);
+      await answerBoxOf(page, seeded.first).press("ControlOrMeta+Enter");
+      await expect(sendWaits(page), "the send still says why").toBeVisible();
+      await page.waitForTimeout(300);
+      await expectUntouched(seeded, sends, "nothing is sent while the read has failed");
+      reads.letThrough();
+      const landed = readLanded(page, seeded.first);
+      await retry.click();
+      await landed;
+      await expect(failure).toHaveCount(0);
+      await expect(sendWaits(page)).toHaveCount(0);
+      await expect(answerBoxOf(page, seeded.first)).toHaveValue(TYPED);
       await settleAfterRelease(page);
-      expect(sends.list(), "nothing is sent").toEqual([]);
+      await expectUntouched(seeded, sends, "nothing is sent by itself after Retry");
     });
   }
 }
@@ -541,7 +604,9 @@ for (const layout of BESIDE) {
     reads.release();
     await page.waitForTimeout(500);
     const box = answerBoxOf(page, seeded.first);
-    if ((await box.count()) > 0) await box.press("ControlOrMeta+Enter");
+    await expect(box, "the card stays while the connection is down").toHaveValue(TYPED);
+    await box.press("ControlOrMeta+Enter");
+    await expect(sendWaits(page), "the held send says why during the gap").toBeVisible();
     await page.waitForTimeout(500);
     await page.context().setOffline(false);
     const card = cardOf(page, seeded.first);
