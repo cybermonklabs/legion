@@ -930,7 +930,7 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	}
 	joined, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
-	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, "", false, true); err != nil {
+	if err := service.refreshAnchorsOf(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, anchorRefreshing{}); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
 	}
 	if err := ledger.writes.Send(joined); err != nil {

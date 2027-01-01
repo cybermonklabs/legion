@@ -205,11 +205,14 @@ func storeBranchRead(ctx context.Context, pool *store.Pool, repoFull, sha string
 // row stays as it was. Read is false where the comparison read no row, as when the branch did not
 // resolve or the read failed; Stored is true where it stored GitHub's answer.
 // Found says that the database lookup found a row, even when its negative answer expired.
+// Reused says that the comparison answered from that row, or from a merge the caller learned, and
+// asked GitHub nothing.
 type BranchObservation struct {
 	Answer BranchAnswer
 	Read   bool
 	Stored bool
 	Found  bool
+	Reused bool
 }
 
 func effectiveStoredBranchAnswer(row BranchCommit, found bool, now time.Time) BranchAnswer {
@@ -292,6 +295,7 @@ func (c *Branches) readCommitOnBranch(
 		}
 	}
 	if found && stored.stands(now) {
+		observed.Reused = true
 		return branchRead{answer: branchAnswerOf(stored.OnBranch), learned: learned, branch: branch, onBranch: stored.OnBranch, observed: observed}
 	}
 	if read != RepositoryReadable {
@@ -306,6 +310,13 @@ func (c *Branches) readCommitOnBranch(
 		compared = &BranchComparison{onBranch: answer, err: err}
 	}
 	if err != nil {
+		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != "" && held.branch != branch {
+				if exists, refErr := RepositoryHasBranch(ctx, client, repoFull, branch, held.branch); refErr == nil && !exists {
+					return branchRead{answer: BranchDoesNotCarry, compared: compared, observed: observed}
+				}
+			}
+		}
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", append([]any{"repo", repoFull, "branch", branch, "commit", sha}, apirefusal.LogFields(err)...)...)
 			return branchRead{answer: BranchUnknown, compared: compared, observed: observed}
@@ -502,6 +513,27 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 		return githubapp.RepositoryAnswer{}, err
 	}
 	return client.Repository(ctx, token, owner, repo)
+}
+
+// RepositoryHasBranch checks an exact ref and confirms visibility before treating a 404 as absence.
+func RepositoryHasBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, defaultBranch string) (bool, error) {
+	head, err := RepositoryBranchHead(ctx, client, repoFull, branch, defaultBranch)
+	return head != "", err
+}
+
+// RepositoryBranchHead returns an empty head without error when the exact ref is
+// missing and the known default branch is still visible.
+func RepositoryBranchHead(ctx context.Context, client *githubapp.Client, repoFull, branch, defaultBranch string) (string, error) {
+	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	if err != nil {
+		return "", err
+	}
+	head, err := client.Branch(ctx, token, owner, repo, branch)
+	if errors.Is(err, githubapp.ErrBranchRefNotFound) && defaultBranch != "" && defaultBranch != branch {
+		_, err = client.Branch(ctx, token, owner, repo, defaultBranch)
+		return "", err
+	}
+	return head, err
 }
 
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {

@@ -943,10 +943,11 @@ func (s *Server) VerifiedCloseReader(ctx context.Context, issueKey string, input
 	}
 	release := func() {}
 	if s.Deps.ResultsGitHubForAPI() != nil {
-		if err := s.TakeResultsRead(ctx); err != nil {
+		taken, err := s.checkReads.take(ctx)
+		if err != nil {
 			return ctx, nil, release, err
 		}
-		release = func() { <-s.ResultsReads }
+		release = taken
 	}
 	var repo *string
 	if inputs.basis.repo != "" {

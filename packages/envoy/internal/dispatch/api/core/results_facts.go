@@ -208,6 +208,7 @@ type liveFacts struct {
 	eventsArrive      *bool
 	Observed          map[delivery.CloseBranchQuery]delivery.BranchAnswer `json:"-" dispatch:"private"`
 	branchRows        map[delivery.CloseBranchQuery]bool
+	reused            map[[3]string]bool
 	holdRows          map[[3]string]delivery.HoldAnswer
 	predicates        map[[2]string]predicateAnswer
 	unstored          map[[2]string]bool
@@ -331,6 +332,9 @@ func (f *liveFacts) OnBranch(ctx context.Context, repo, branch, sha string) deli
 	}
 	if observed.Stored {
 		f.requestOf(ctx).storedShared = true
+	}
+	if observed.Reused {
+		keepAnswer(&f.reused, key, true)
 	}
 	return answer
 }

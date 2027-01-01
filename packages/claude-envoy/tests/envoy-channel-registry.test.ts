@@ -1602,16 +1602,14 @@ test("an unsubscribe of an explicit empty topic list removes nothing, and one wi
   }
 })
 
-test("a followed topic the record keeps in its old form is never unsubscribed, where a rewritten one would be", async () => {
+test("a followed topic is never unsubscribed, in whichever form the record keeps it", async () => {
   const followed = legacyDispatchIssueSubject("INFRA-12", ">")
-  const rewritten = canonicalTopic(followed).canonical
-  expect(rewritten).toBe("notifications.dispatch.issue.INFRA.INFRA-12.>")
-  for (const { name, store, unsubscribed } of [
-    { name: "as the caller wrote it", store: (topic: string) => topic, unsubscribed: false },
+  expect(canonicalTopic(followed).canonical).toBe("notifications.dispatch.issue.INFRA.INFRA-12.>")
+  for (const { name, store } of [
+    { name: "as the caller wrote it", store: (topic: string) => topic },
     {
       name: "rewritten to the new form",
       store: (topic: string) => canonicalTopic(topic).canonical,
-      unsubscribed: true,
     },
   ]) {
     const stateDirectory = scratchState()
@@ -1643,8 +1641,7 @@ test("a followed topic the record keeps in its old form is never unsubscribed, w
       await session.follow([followed])
       const followedAt = reads
       await waitFor(async () => reads >= followedAt + 3, `three heartbeats with the record ${name}`)
-      expect(unsubscribes.includes(rewritten), name).toBe(unsubscribed)
-      if (!unsubscribed) expect(unsubscribes, name).toEqual([])
+      expect(unsubscribes, name).toEqual([])
       expect(session.topics(), name).toContain(followed)
     } finally {
       await session.shutdown()
