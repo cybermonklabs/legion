@@ -86,7 +86,7 @@ var contentRelations = []string{
 	"user_issue_state",
 	"issue_sessions", "spec_sources", "near_copy_checks", "related_checks",
 	"session_moves", "text_tree_rebuild", "text_trees", "text_trees_legacy",
-	"word_records_cursor", "writing_check_events",
+	"writing_check_events",
 	"session_projects", "session_reached_projects", "route_roster_session_projects",
 }
 
@@ -254,8 +254,7 @@ func init() {
 	RowSecurityClasses["request_keys"] = replay
 	heads := RowSecurityClasses["pull_request_heads"]
 	heads.JudgedTriggers = map[string]string{
-		"pull_request_heads_older_read": "it owes a read where the read mark is set anew or a fact (head, base, state, title, url) changes, " +
-			"skips an update of an older read order, and otherwise returns the row as it is",
+		"pull_request_heads_older_read":   "it skips an update of an older read order, and otherwise returns the row as it is",
 		"pull_request_heads_unread_write": "it takes the read mark away only where a fact changes, and otherwise returns the row as it is",
 	}
 	RowSecurityClasses["pull_request_heads"] = heads
@@ -287,6 +286,9 @@ func init() {
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	documentRevisionSources(RowSecurityClasses)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
 }
 
 func visibleToWriter(column string) string {

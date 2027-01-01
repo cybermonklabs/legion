@@ -294,7 +294,13 @@ end if;
 `
 
 func contentSQLTables() []string {
-	return slices.DeleteFunc(slices.Clone(contentRelations), func(name string) bool {
+	names := slices.Clone(contentRelations)
+	for name, table := range droppedTables {
+		if table.Surface == "content" {
+			names = append(names, name)
+		}
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})
 }
@@ -553,9 +559,16 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 // declaredRowSecurityClasses is the registry before its init functions change it.
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
+var droppedTables = RowSecurityList{
+	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+}
+
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	return beforeLaterStages(RowSecurityClasses)
+	classes := beforeLaterStages(RowSecurityClasses)
+	maps.Copy(classes, droppedTables)
+	return classes
 }
 
 // contentMigrationRegistry is the registry that the files of the content stages are rendered from.
@@ -571,6 +584,7 @@ func contentMigrationRegistry() RowSecurityList {
 		classes[name] = table
 	}
 	classes = beforeLaterStages(beforeIssueNames(classes))
+	maps.Copy(classes, droppedTables)
 	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
 	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}

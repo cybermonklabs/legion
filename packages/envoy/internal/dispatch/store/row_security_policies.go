@@ -14,9 +14,7 @@ import (
 // RowSecurityPolicyName is the policy that judges the rows of a request.
 const RowSecurityPolicyName = "dispatch_row_security"
 
-const (
-	notARequest = "not (select public.dispatch_request_role())"
-)
+const notARequest = "not (select public.dispatch_request_role())"
 
 // openRolePolicy stands on each table that requests use. PostgreSQL drops a condition that is always true before it
 // plans, so OpenRole keeps every index that the tables' owner has, as long as no restrictive policy reaches it.

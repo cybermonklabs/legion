@@ -426,15 +426,20 @@ type catalogRelation struct {
 	Columns     []string
 }
 
+func (relation catalogRelation) holdsRows() bool {
+	return relation.Name != "" && !relation.View && relation.PartitionOf == ""
+}
+
 func readCatalogRelations(t *testing.T, database *Store) map[string]catalogRelation {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname, c.relkind in ('v', 'm'), coalesce(parent.relname, ''),
+		select case when n.nspname = 'public' then '' else n.nspname || '.' end || c.relname, c.relkind in ('v', 'm'), coalesce(parent.relname, ''),
 			array(select a.attname::text from pg_attribute a where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped)
 		from pg_class c
-		left join pg_inherits i on i.inhrelid = c.oid
+		join pg_namespace n on n.oid = c.relnamespace
+		left join pg_inherits i on i.inhrelid = c.oid and c.relispartition
 		left join pg_class parent on parent.oid = i.inhparent
-		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f')
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and c.relkind in ('r', 'p', 'v', 'm', 'f')
 			and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`)
 	if err != nil {
 		t.Fatalf("read the catalog: %v", err)

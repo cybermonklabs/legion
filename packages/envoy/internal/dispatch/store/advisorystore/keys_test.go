@@ -264,12 +264,12 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		case pullRequestLinkReadPairsSQL:
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
-		return linkReadTake(in["repo"], number)
+		return LockPullRequestLinkRead(in["repo"], number)
 	case &RepositoryDefaultBranch:
 		if mode == Shared {
-			return take(&RepositoryDefaultBranch, Shared, Transaction, strings.ToLower(in["repo"]), []string{in["repo"]})
+			return LockRepositoryHeadWrites([]string{in["repo"]})
 		}
-		return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(in["repo"]), in["repo"])
+		return LockRepositoryDefaultBranch(in["repo"])
 	case &MergeWindowPostBudget:
 		return LockMergeWindowPostBudget(in["installation"])
 	case &GitHubGraphQLSlot:
@@ -606,6 +606,28 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	}
 }
 
-func linkReadTake(repo string, number int) Take {
+// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
+// write does before it reads the head's row.
+func LockPullRequestLinkRead(repo string, number int) Take {
 	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
+}
+
+// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
+// repository's default branch does before it records the branch.
+func LockRepositoryDefaultBranch(repo string) Take {
+	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
+}
+
+// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
+// statement that takes each repository's key once, its name in lower case, in the order of the
+// keys, as a pull request's head write does for its repository and the walk of stored merged pull
+// requests does for the repositories it writes, before their link-read locks.
+func LockRepositoryHeadWrites(repos []string) Take {
+	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
+	t.keys = make([]string, 0, len(repos))
+	for _, repo := range repos {
+		t.keys = append(t.keys, strings.ToLower(repo))
+	}
+	t.keys = distinctKeys(t.keys)
+	return t
 }

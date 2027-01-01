@@ -684,3 +684,9 @@ func TxStatus(tx pgx.Tx) byte {
 	}
 	return 'I'
 }
+
+// ConnClosed is whether tx's connection is gone. A stand-in that has no connection answers false.
+func ConnClosed(tx pgx.Tx) bool {
+	conn := pgxConnOf(tx)
+	return conn != nil && conn.IsClosed()
+}

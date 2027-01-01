@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func requireInstalledRowSecurity(t *testing.T, database *Store) {
@@ -125,14 +127,21 @@ func TestEveryTableIsClassedForRowSecurity(t *testing.T) {
 			if !RowSecurityClasses[parent.Table].Keyed() {
 				t.Errorf("%s takes its project from %s, whose rows hold none", name, parent.Table)
 			}
-			if _, err := database.Pool.Exec(context.Background(), `explain select from public.`+name+` t join public.`+parent.Table+` p on `+parent.On); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `explain select from `+name+` t join `+parent.Table+` p on `+parent.On); err != nil {
 				t.Errorf("%s cannot be joined to its parent %s: %v", name, parent.Table, err)
 			}
 		}
 		if table.Owner != "" {
-			if _, err := database.Pool.Exec(context.Background(), `explain select (`+table.Owner+`)::text from public.`+name+` t`); err != nil {
+			if _, err := database.Pool.Exec(context.Background(), `explain select (`+table.Owner+`)::text from `+name+` t`); err != nil {
 				t.Errorf("the owner of a row of %s cannot be read: %v", name, err)
 			}
 		}
+	}
+
+	if _, err := database.Pool.Exec(context.Background(), `create schema elsewhere; create table elsewhere.added (id bigint)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := readCatalogRelations(t, database)["elsewhere.added"]; !read {
+		t.Error("control, a table of another schema: the catalog was read without it")
 	}
 }

@@ -292,7 +292,7 @@ func TestAFailedDescribeInATransactionRecoversAtItsSavepoint(t *testing.T) {
 	faults.answerDescribeWith(t, missingPreparation()...)
 	var answer int
 	requireFailedDescribe(t, savepoint.QueryRow(ctx, failedPreparationSQL, 1).Scan(&answer), missingPreparationState, "does not exist")
-	if closed, status := connClosed(tx), TxStatus(tx); closed || status != 'E' {
+	if closed, status := ConnClosed(tx), TxStatus(tx); closed || status != 'E' {
 		t.Fatalf("the failed statement left its connection closed %t with transaction status %q, want it open in a failed transaction", closed, status)
 	}
 	if err := savepoint.Rollback(ctx); err != nil {
@@ -612,9 +612,4 @@ func TestARefusedPreparationCloseCannotWaitForTLSShutdown(t *testing.T) {
 		t.Error("the refused cleanup answered before its transport closed")
 	}
 	aborttest.RequireBackendGone(t, database.Pool, backend)
-}
-
-func connClosed(tx pgx.Tx) bool {
-	conn := pgxConnOf(tx)
-	return conn != nil && conn.IsClosed()
 }
