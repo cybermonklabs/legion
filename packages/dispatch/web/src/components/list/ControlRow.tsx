@@ -38,7 +38,7 @@ import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
 const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}`;
 
-export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
+export type FilterTriggerProps = Omit<ViewPanelOptions, "label"> & { readonly count?: number };
 
 const FILTER_WORD = "Filter";
 

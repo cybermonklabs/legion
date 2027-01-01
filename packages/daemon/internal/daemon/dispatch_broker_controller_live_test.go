@@ -133,7 +133,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Helper()
 		write := r.commandWrite(role, r.environment(role, ""), "set P0", "issue-update", "--issue", issue, "--priority", "0")
 		mutations := write.mutations()
-		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v1/issues/"+issue || mutations[0].Scheme != "DPoP" {
+		if len(mutations) != 1 || mutations[0].Method != http.MethodPatch || mutations[0].Route != "/api/v2/issues/"+issue || mutations[0].Scheme != "DPoP" {
 			t.Fatalf("set P0 as %s: %s, requests %+v, want one broker-authenticated PATCH", role.session, write.outcome, mutations)
 		}
 		request := mutations[0]
@@ -151,7 +151,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		var got struct {
 			Priority *int `json:"priority"`
 		}
-		r.call(http.MethodGet, "/api/v1/issues/"+issue, true, nil, http.StatusOK, &got)
+		r.call(http.MethodGet, "/api/v2/issues/"+issue, true, nil, http.StatusOK, &got)
 		if (allowed && (got.Priority == nil || *got.Priority != 0)) || (!allowed && got.Priority != nil) {
 			t.Fatalf("issue %s has priority %v after PATCH (allowed=%t), want P0 on success and no change on refusal", issue, got.Priority, allowed)
 		}
