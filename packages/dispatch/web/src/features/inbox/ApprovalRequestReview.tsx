@@ -1,11 +1,10 @@
+import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
-import type { Artifact, Ask, AskApprovalDocument, InboxRow } from "../../api/types";
 import { armHeldClick, pressState } from "../../components/held-press";
 import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
@@ -48,7 +47,7 @@ import {
 import { LateStatus } from "../writes/LateStatus";
 import { readAfterRefusal, useAskSubmitGuard } from "../writes/second-press";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
 import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
