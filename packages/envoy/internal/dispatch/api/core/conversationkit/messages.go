@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func MessageBody(body string, blank apicode.Code) (string, error) {
@@ -140,10 +141,6 @@ func ValidMessageUrgency(value string) bool {
 	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
-func ValidDelivery(value string) bool {
-	return value == "btw" || value == "aside" || value == "steer"
-}
-
 func ValidateMessageDelivery(target *string, delivery *string) (*string, string, error) {
 	if target == nil && delivery == nil {
 		return nil, "", nil
@@ -151,7 +148,7 @@ func ValidateMessageDelivery(target *string, delivery *string) (*string, string,
 	if target == nil || strings.TrimSpace(*target) == "" {
 		return nil, "", core.Errorf(apicode.MessageInput, "delivery requires target")
 	}
-	if delivery == nil || !ValidDelivery(*delivery) {
+	if delivery == nil || !listenerwire.IsDeliveryMode(*delivery) {
 		return nil, "", core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)

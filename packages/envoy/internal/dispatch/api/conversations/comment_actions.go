@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -294,7 +293,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	var parties threads.Parties
-	threads.ReadParties(&parties, map[string]struct{}{}, conversationkit.MentionedInBody(r.Context(), text.ExtractAt(input.Body, s.Deps.Origins)))
+	threads.ReadParties(&parties, map[string]struct{}{}, conversationkit.MentionedInBody(r.Context(), pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins)))
 	if !s.requireCommentReads(w, r) {
 		return
 	}

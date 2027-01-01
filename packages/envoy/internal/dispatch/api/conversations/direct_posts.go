@@ -60,7 +60,7 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 		return
 	}
-	seen, err := s.SeesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), w, session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -98,7 +98,7 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 	if !ok {
 		return model.Comment{}, false, false
 	}
-	comment, unseen, err := s.directPostAsItsWriterSees(r.Context(), who, point.Post(), r.PathValue("session_id"))
+	comment, unseen, err := s.directPostAsItsWriterSees(r.Context(), w, who, point.Post(), r.PathValue("session_id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Comment{}, false, false
@@ -110,11 +110,11 @@ func (s *Server) repeatedDirectPost(w http.ResponseWriter, r *http.Request, poin
 	return comment, unseen, true
 }
 
-func (s *Server) directPostAsItsWriterSees(ctx context.Context, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
+func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseWriter, who model.Actor, id, session string) (comment model.Comment, unseen bool, err error) {
 	if comment, err = conversationkit.Of(s.Server).FreshComment(ctx, s.Deps.Store.Pool, who, id); err != nil {
 		return model.Comment{}, false, err
 	}
-	seen, err := s.SeesAgent(ctx, session)
+	seen, err := s.SeesAgent(ctx, w, session)
 	if err != nil {
 		return model.Comment{}, false, err
 	}

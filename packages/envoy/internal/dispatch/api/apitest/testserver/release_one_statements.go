@@ -40,9 +40,6 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 	if _, err := documents.ReconcileMovedPosts(ctx); err != nil {
 		t.Errorf("the moved posts' tick: %v", err)
 	}
-	if err := docs.NewDecisionStep(rig.Database, "", nil).Boot(ctx); err != nil {
-		t.Errorf("the decisions step's boot phase: %v", err)
-	}
 	subject, err := reviewer.AskSubject(ctx, rig.Database, rig.writerAsk(t, apitest.RewriteQuestion))
 	if err != nil {
 		t.Fatalf("the reviewer's subject of an ask: %v", err)

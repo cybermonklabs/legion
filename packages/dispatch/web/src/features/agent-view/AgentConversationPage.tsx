@@ -146,6 +146,9 @@ export const LEFT_LIST_TEXT = `${LEFT_LIST_WORDS}.`;
 
 export const NOTHING_YET_TEXT = "Nothing yet. This session's next turn appears here as it happens.";
 
+export const WAITING_TEXT =
+  "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does.";
+
 interface SilenceTexts {
   readonly empty: string;
   readonly notice: string;
@@ -568,7 +571,7 @@ export function AgentConversationPage({
           activityShown={listsDrawn !== "pills"}
           commands={commands}
           conversation={conversation}
-          empty={texts?.empty ?? NOTHING_YET_TEXT}
+          empty={texts?.empty ?? (replays > 0 ? NOTHING_YET_TEXT : WAITING_TEXT)}
           firstScreenReady={replays > 0 || status === "not-answering" || status === "unavailable"}
           front={threadFront}
           history={history}

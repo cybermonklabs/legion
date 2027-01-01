@@ -1030,6 +1030,10 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		}
 	}
 	for _, issue := range backlinks {
+		send([]string{"v2"}, ReferencesAccessRead{
+			Name: "references within " + issue, Of: "node " + issue,
+			Path: "references?within=true&kind=prevented_by,part_of&to=" + url.QueryEscape(w.address(issue)), Readable: true,
+		}, false, false)
 		key := w.keys[issue]
 		type route struct {
 			name, path string

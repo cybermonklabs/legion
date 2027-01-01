@@ -230,6 +230,7 @@ test("question-map requests for each event, by event class, and the entry chunk 
       );
       await eventArrived(events, from, eventOf("comment.created", closing.id, `${when}'s close`));
       await page.clock.runFor(SETTLE_MS);
+      await drainOwed(page, traffic.quietFor);
       await page.clock.resume();
       await expect(
         page.locator(`[data-turn="comment:${closing.id}"]`),
@@ -639,6 +640,19 @@ function strippedKinds(): SourceKind[] {
   return kinds as SourceKind[];
 }
 
+async function drainOwed(page: Page, quietFor: (ms: number) => boolean): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const owed = await page.evaluate(() => window.__dispatchQueryActivity?.().owed ?? 0);
+        if (owed > 0 && quietFor(0)) await page.clock.runFor(SETTLE_MS);
+        return owed;
+      },
+      { intervals: [20], message: "the page starts every read it owes", timeout: 60_000 }
+    )
+    .toBe(0);
+}
+
 async function drainMaps(
   page: Page,
   requests: readonly MapRequest[],
@@ -651,6 +665,7 @@ async function drainMaps(
     const step = elapsed < WHOLE_CACHE_REFRESH_MS + SETTLE_MS ? SETTLE_MS : 1;
     await page.clock.runFor(step);
     elapsed += step;
+    await drainOwed(page, quietFor);
     await expect.poll(() => quietFor(0), { message: "all issued page reads answer" }).toBe(true);
     await everyMapAnswered(requests, "the count window");
     stable = before === requests.length ? stable + 1 : 0;

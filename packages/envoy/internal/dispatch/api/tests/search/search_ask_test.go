@@ -67,7 +67,7 @@ func retractSearchAsk(t *testing.T, database *store.Store, id string) {
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, id, retracted)
+	apitest.SettleAskAsRecorded(t, database, id, retracted)
 }
 
 // If this test fails because it is brittle, delete it.

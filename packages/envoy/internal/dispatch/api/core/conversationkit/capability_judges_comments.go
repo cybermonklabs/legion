@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
@@ -60,7 +61,7 @@ func (s *Server) JudgeCommentWrite(
 			return nil, err
 		}
 	}
-	_, parties, err := ValidateCommentMentions(input, MentionedInBody(ctx, pmdoc.ReadBodyReferences(input.Body, s.Deps.Origins)))
+	_, parties, err := ValidateCommentMentions(input, MentionedInBody(ctx, pmdoc.ReadBodyPartyReferences(input.Body, s.Deps.Origins)))
 	if direct != nil {
 		_, parties, err = direct.mentions(input)
 	}
@@ -82,7 +83,7 @@ func (s *Server) JudgeCommentWrite(
 		return nil, err
 	}
 	if input.Anchor != nil {
-		return s.AnchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
+		return s.AnchorAtCall(ctx, q, owner, input.Anchor, core.CommentMarkKind(input))
 	}
 	if _, err := treePlaceKey(ctx, q, core.Deref(owner.IssueKey), core.Deref(input.Under), input.After, responds,
 		graphstore.KindComment, CommentRowID(), time.Now()); err != nil {
@@ -128,17 +129,24 @@ func AnchorDocumentAtCall() *core.RuleAtCall {
 		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands")
 }
 
-func (s *Server) AnchorAtCall(ctx context.Context, q core.Queryer, owner core.Owner, anchor *model.AnchorInput, suggestion bool) (*core.RuleAtCall, error) {
-	if _, err := s.anchorDocument(ctx, q, owner, anchor); err != nil {
+func (s *Server) AnchorAtCall(ctx context.Context, q core.Queryer, owner core.Owner, anchor *model.AnchorInput, kind docs.MarkKind) (*core.RuleAtCall, error) {
+	if _, err := s.anchorDocument(ctx, q, owner, anchor, kind); err != nil {
 		return nil, err
 	}
-	const markFound = "the anchor's mark is found in the live document, which only the call itself reads"
 	switch {
+	case anchor.SourceSnapshot != nil:
+		if _, err := core.QuoteSnapshotBytes(*anchor.SourceSnapshot); err != nil {
+			return nil, err
+		}
+		return core.RuleAtCallOf(apicode.AnchorOrphaned,
+			"the call itself verifies the quoted source snapshot against the live document"), nil
+	case anchor.BlockRange != nil:
+		return core.RuleAtCallOf(apicode.AnchorOrphaned,
+			"the call itself verifies and marks the exact range in the live document"), nil
 	case anchor.Quote != nil:
 		return core.RuleAtCallOf(apicode.TargetNotFound,
 			"the anchor's quote is marked in the live document, which only the call itself writes"), nil
-	case suggestion:
-		return core.RuleAtCallOf(apicode.AnchorMissing, markFound), nil
 	}
-	return core.RuleAtCallOf(apicode.AnchorMissing, markFound), nil
+	return core.RuleAtCallOf(apicode.AnchorMissing,
+		"the anchor's mark is found in the live document, which only the call itself reads"), nil
 }

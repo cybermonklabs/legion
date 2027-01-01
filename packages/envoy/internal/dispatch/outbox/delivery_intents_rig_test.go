@@ -1154,7 +1154,7 @@ func (r standInRoles) Holder(_ context.Context, session string) (roleresolution.
 	return entry, nil
 }
 
-func (standInRoles) LastSeen(string) int64 { return 0 }
+func (standInRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 // errHeldBack is the failure a test's publisher answers a copy it holds back with: a send that
 // failed, which backs its event off and holds its key's later events.

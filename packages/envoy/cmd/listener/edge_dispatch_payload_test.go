@@ -45,6 +45,16 @@ func withPayload(t *testing.T, frame []byte, payload string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+func protectedBy(t *testing.T, frame []byte, list string) []byte {
+	t.Helper()
+	const opening = `{"event":{`
+	payload, before := payloadOf(t, frame), "{"
+	if strings.HasPrefix(payload, opening) {
+		before = opening
+	}
+	return withPayload(t, frame, strings.Replace(payload, before, before+`"`+contracts.ProtectedProjectsField+`":`+list+`,`, 1))
+}
+
 func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	t.Helper()
 	var item contracts.Envelope
@@ -226,6 +236,8 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 	unread := frameDrops(withheldDispatchProjectUnread)
 	conversation := dispatchFrame(t, "a person's message in the session's own conversation")
 	otherSessions := dispatchFrame(t, "a message on no issue aimed at another session")
+	mention := dispatchFrame(t, "mention, the API's send: PRIV's comment")
+	roleCopy := dispatchFrame(t, "role forward: PRIV's issue event on the token's role's lane")
 
 	for _, tc := range []struct {
 		name    string
@@ -242,6 +254,15 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"the same message on the session's Dispatch form of no project", ownForm, conversation, framePasses()},
 		{"the same message on the session's Dispatch form, its topic the session's agent subject of no project", ownForm,
 			withTopic(t, conversation, contracts.AgentSubject(contracts.NoProject, payloadSession)), framePasses()},
+		{"the same message while the token's project protects it", own, protectedBy(t, conversation, `["PRIV"]`), framePasses()},
+		{"the same message while another project protects it", own, protectedBy(t, conversation, `["PUB"]`), frameDrops(withheldProjectNotHeld)},
+		{"the same message while another project protects it too", own, protectedBy(t, conversation, `["PRIV","PUB"]`), frameDrops(withheldProjectNotHeld)},
+		{"the same message with a list of protecting projects that cannot be read", own, protectedBy(t, conversation, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"a mention in the token's project while that project protects it", own, protectedBy(t, mention, `["PRIV"]`), framePasses()},
+		{"a mention in the token's project while another project protects it too", own, protectedBy(t, mention, `["PRIV","PUB"]`), frameDrops(withheldProjectNotHeld)},
+		{"a mention in the token's project with a list of protecting projects that cannot be read", own, protectedBy(t, mention, `"PRIV"`), frameDrops(withheldFrameUnread)},
+		{"a role's copy of an event of the token's project while that project protects it", own, protectedBy(t, roleCopy, `["PRIV"]`), framePasses()},
+		{"a role's copy of an event of the token's project while another project protects it too", own, protectedBy(t, roleCopy, `["PRIV","PUB"]`), frameDrops(withheldProjectNotHeld)},
 
 		{"a message on no issue aimed at another session", own, otherSessions, unread},
 		{"a reply in another session's thread", own, dispatchFrame(t, "a reply in another session's thread"), unread},
@@ -417,6 +438,7 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		{"whose event names an issue by the empty string", own, "", eventSet("issue_key", ""), unread},
 		{"whose event is of another type", own, "", eventSet("type", "comment.answered"), unread},
 		{"whose event names a project the token does not list", own, "", eventSet("project", "PUB"), notHeld},
+		{"while the token's project and another one protect it", own, "", eventSet(contracts.ProtectedProjectsField, []string{"PRIV", "PUB"}), notHeld},
 		{"whose event names an issue of a project the token does not list", own, "", eventSet("issue_key", "PUB-1"), notHeld},
 		{"whose event has a key no such frame carries", own, "", eventSet("thread_logins", "alice"), unread},
 		{"whose event has a key no such frame carries, valued null", own, "", eventSet("comment", nil), unread},

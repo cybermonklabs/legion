@@ -134,8 +134,6 @@ type EventListOptionsFieldsForTest struct {
 	Limit      int
 }
 
-var GzipListAnswerForTest = gzipListAnswer
-
 func HeldRequestKeyStatusForTest(v *HeldRequestKey) **int { return &v.Status }
 
 var HeldRequestKeyStoredSuccessForTest = HeldRequestKey.StoredSuccess

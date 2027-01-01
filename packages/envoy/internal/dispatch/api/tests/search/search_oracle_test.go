@@ -191,22 +191,31 @@ func searchResultsVectorSQL(dimension, n string) string {
 		"0.9 - 0.0002 * ("+n+")")
 }
 
-const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
-
-var searchResultsProjects = [2]string{"ANSA", "BETA"}
-
-func newSearchResultsFixture(t *testing.T) searchResultsFixture {
-	t.Helper()
+func searchResultsEmbedder() *apitest.FakeEmbedder {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{}}
 	for dimension, kind := range searchResultsKinds {
 		vector := make([]float32, embed.Dimension)
 		vector[dimension] = 1
 		embedder.Vectors[kind.word] = vector
 	}
-	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
-		writeSearchResultsCorpus(t, database, embedder)
+	return embedder
+}
+
+func searchResultsFilled(t testing.TB) storetest.Filled {
+	t.Helper()
+	requireEagerUser(t, searchResultsUsers)
+	return storetest.Filled{Key: "R3's corpus (writeSearchResultsCorpus)", Fill: func(_ context.Context, database *store.Store) error {
+		writeSearchResultsCorpus(t, database, searchResultsEmbedder())
 		return nil
-	}})
+	}}
+}
+
+var searchResultsProjects = [2]string{"ANSA", "BETA"}
+
+func newSearchResultsFixture(t *testing.T) searchResultsFixture {
+	t.Helper()
+	embedder := searchResultsEmbedder()
+	database := storetest.OpenFilled(t, searchResultsFilled(t))
 	fixture := searchResultsFixture{
 		database: database, embedder: embedder, projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
@@ -224,7 +233,7 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	return fixture
 }
 
-func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder) {
+func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()

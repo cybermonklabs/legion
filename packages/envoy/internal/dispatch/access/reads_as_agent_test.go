@@ -48,7 +48,7 @@ func TestARunResolvesAlikeWithWhatItReadsAs(t *testing.T) {
 	})
 	lost := commandBarRun(func(a *model.Actor) {
 		a.Act, a.Credential.TokenID = &model.ActorAct{TokenID: "a-token", Scopes: model.Scopes}, "a-token"
-		a.Credential.LostProjects = true
+		a.Credential.LostProjects = []string{"PRIV"}
 	})
 	for _, pair := range []struct {
 		name  string

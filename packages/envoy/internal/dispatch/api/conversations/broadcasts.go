@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type broadcast struct {
@@ -115,7 +117,13 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return
 	}
-	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), requested)
+	visibility, err := s.AgentRosterVisibility(r.Context(), w, requested, false)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	visible := slices.DeleteFunc(slices.Clone(requested), func(sessionID string) bool { return !visibility.Seen[sessionID] })
+	sessions, err := conversationkit.Of(s.Server).ResolveBroadcastSessions(r.Context(), visible)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
@@ -126,12 +134,16 @@ func (s *Server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	visibility, err := s.AgentRosterVisibility(r.Context(), requested, false)
+	ctx, _, err := s.ViewerAfterWait(r.Context())
+	if err == nil {
+		visibility, err = s.AgentRosterVisibility(ctx, w, visible, false)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := resolveBroadcastTargets(requested, delivery, sessions, visibility.Seen)
+	maps.DeleteFunc(sessions, func(sessionID string, _ dispatchenvoy.Session) bool { return !visibility.Seen[sessionID] })
+	targets := resolveBroadcastTargets(requested, delivery, sessions)
 	recipients := make([]BroadcastTarget, 0, len(targets))
 	excluded := make([]core.BroadcastExclusion, 0)
 	for _, target := range targets {
@@ -166,7 +178,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !conversationkit.ValidDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		return nil, core.Errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))
@@ -247,13 +259,13 @@ func (s *Server) excludedNow(r *http.Request, caller model.Actor, stored []core.
 }
 
 func resolveBroadcastTargets(
-	requested []string, delivery string, live map[string]dispatchenvoy.Session, seen map[string]bool,
+	requested []string, delivery string, live map[string]dispatchenvoy.Session,
 ) []BroadcastTarget {
 	targets := make([]BroadcastTarget, 0, len(requested))
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, !seen[sessionID], session.State == dispatchenvoy.StateGone:
+		case !ok, session.State == dispatchenvoy.StateGone:
 			targets = append(targets, BroadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !apiaccess.AdvertisesDelivery(session, delivery):
 			targets = append(targets, BroadcastTarget{

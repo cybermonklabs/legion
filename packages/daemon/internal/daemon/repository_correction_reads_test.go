@@ -210,7 +210,7 @@ func deliverCorrection(t *testing.T, w *workflowRuntime, client *repositoryDispa
 func handOverCorrection(t *testing.T, w *workflowRuntime, _ *repositoryDispatch) {
 	t.Helper()
 	ctx := context.Background()
-	handover, err := w.prepareHandover(ctx, intake.Handover{Issue: "LEGION-1041", ResolvedRepo: strangerRepo})
+	handover, err := w.prepareHandover(ctx, intake.Handover{Issue: "LEGION-1041", ResolvedRepo: strangerRepo}, false)
 	if err != nil {
 		t.Fatalf("prepare the hand-over: %v", err)
 	}

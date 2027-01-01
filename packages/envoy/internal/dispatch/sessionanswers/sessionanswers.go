@@ -340,9 +340,9 @@ func receiptTarget(receipt string) string {
 // is one row. Every row is then read at its current words: an ask's current answer as every read
 // of an answer shows it (R3, askrows.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
 // answered, null on an ask it holds otherwise, and the row's own answer where the row names no
-// node, its answer's one record until the boot step's backfill marks it - when that answer's own
-// time is in the window; a comment's current body, with its edit time and deletion mark. The
-// answer is read in the statement rather than through the decoder every reader in Go
+// node, its answer's one record - when that answer's own time is in the window; a comment's current
+// body, with its edit time and deletion mark. The answer is read in the statement rather than
+// through the decoder every reader in Go
 // shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
 // `(a.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, of which
@@ -885,7 +885,7 @@ func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session 
 var unfoundQuery = `select ` + access.UnfoundSessionClause("$1::text", "$2")
 
 // Unfound reports whether session is one that OutOfSight reports, or one that Dispatch has no record of
-// for a viewer that names a person (access.UnfoundSessionClause).
+// (access.UnfoundSessionClause).
 func Unfound(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
 	return judgeSession(ctx, q, unfoundQuery, viewer, session)
 }
