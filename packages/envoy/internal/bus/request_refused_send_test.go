@@ -220,10 +220,13 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 		atFlush bool
 		atReply bool
 		ack     string
+		inTurn  bool
 	}{
 		{name: "own refusal before another subject at flush", atFlush: true},
 		{name: "unrelated refusal alone with an answered request", ack: "answer"},
 		{name: "own refusal during the reply wait after another subject", atReply: true},
+		{name: "own refusal of a search in turn before another subject at flush", atFlush: true, inTurn: true},
+		{name: "own refusal of a search in turn during the reply wait after another subject", atReply: true, inTurn: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -269,8 +272,12 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 				err   error
 			}
 			answers := make(chan answer, 1)
+			var try readTry
+			if row.inTurn {
+				try.turn = make(chan struct{}, 1)
+			}
 			go func() {
-				reply, err := client.requestConfirmed(ctx, subject, nil)
+				reply, err := client.requestRead(ctx, subject, nil, try)
 				answers <- answer{reply, err}
 			}()
 			got := testwait.Receive(t, "the request's answer without its caller ending", answers)
@@ -291,6 +298,9 @@ func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError
 			}
 			if err := client.deniedPublish(other, time.Time{}); !errors.Is(err, ErrPublishDenied) {
 				t.Fatalf("the other subject's recorded refusal = %v, want it left for its own request", err)
+			}
+			if row.inTurn {
+				testwait.Eventually(t, "the refused search to give its turn back", func() bool { return len(try.turn) == 0 })
 			}
 		})
 	}

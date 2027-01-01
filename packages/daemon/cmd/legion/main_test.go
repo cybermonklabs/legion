@@ -98,13 +98,6 @@ func TestMain(m *testing.M) {
 		serveClaudeDescriptionMCP(os.Stdin, os.Stdout)
 		os.Exit(0)
 	}
-	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
-		if err := privateNamesGraphQLStdin(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		os.Exit(0)
-	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}
@@ -114,9 +107,6 @@ func TestMain(m *testing.M) {
 	legiontest.Hermetic()
 	leakguardCurl, leakguardLsRemoteOrigin = leakguardtest.NoCurl, leakguardtest.NoGitHub
 	if os.Getenv(testMainEnv) == "1" {
-		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
-			ghProvenCheckSHA256 = proven
-		}
 		if after := os.Getenv(testConfigChangeEnv); after != "" {
 			ghReadConfig = ghConfigChangedAfter(after)
 		}
@@ -199,6 +189,9 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("GORACE", copyGORACE); err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		os.Exit(1)
+	}
+	if os.Getenv("TEST_GH_RELAY_LOCK_PATH") == "" {
+		testwait.SkipChildTests("TestTheCacheLockHolder")
 	}
 	os.Exit(testpg.Main("legion_cmd_test", func() int { return runWithoutTheOperatorsJJConfig(m) }))
 }

@@ -226,6 +226,30 @@ func TestAPatchRefusesAVerdictItCannotStore(t *testing.T) {
 	}
 }
 
+func TestAPutRefusesAVerdictThatIsNoBooleanBeforeItReadsTheWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLegionStatusRig(t)
+	key := publishGates(t, rig, putGates, apitest.LegionDaemonToken, map[string]any{"gates": []any{}, "open": true})
+	another := map[string]any{"kind": "session", "id": "another-session"}
+	for _, tc := range []struct {
+		name   string
+		body   map[string]any
+		status int
+		code   string
+	}{
+		{"a word from the daemon", map[string]any{"gates": []any{}, "open": "yes"}, http.StatusBadRequest, "INVALID_JSON"},
+		{"a verdict in the name of another session", map[string]any{"gates": []any{}, "open": false, "actor": another}, http.StatusForbidden, "ACTOR_SESSION_MISMATCH"},
+		{"a word in the name of another session", map[string]any{"gates": []any{}, "open": "yes", "actor": another}, http.StatusBadRequest, "INVALID_JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			apitest.RequireRefused(t, putGates.send(t, rig, apitest.LegionDaemonToken, key, tc.body), tc.status, tc.code)
+			if open, present := storedVerdict(t, rig.Database, key); open != "true" || !present {
+				t.Errorf("after the refusal the stored verdict is open=%s open_present=%t, want the published true true", open, present)
+			}
+		})
+	}
+}
+
 func TestOnlyTheDaemonChangesAStoredGateVerdict(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLegionStatusRig(t)
