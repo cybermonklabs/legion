@@ -642,6 +642,35 @@ func (s *Store) TaskClaimsHeld(ctx context.Context, tokens []claim.Token) (map[c
 	})
 }
 
+// OpenRetroAgents reads which of tokens are the agent of an open retro, a retro after the close or the retro of a plan
+// task that has not ended, as the workflow reads open retros (retro_lifecycles). It maps each such token to the time
+// that its first open retro opened. Only the failure fact of the agent's claim ends such a retro without its report
+// (workflow's endRetroOfFailedClaim).
+func (s *Store) OpenRetroAgents(ctx context.Context, tokens []claim.Token) (map[claim.Token]time.Time, error) {
+	names := make([]string, len(tokens))
+	for i, token := range tokens {
+		names[i] = string(token)
+	}
+	return ReadOnly(ctx, s.pool, "read the claims that work an open retro", func(ctx context.Context, tx pgx.Tx) (map[claim.Token]time.Time, error) {
+		rows, err := tx.Query(ctx, `select agent, min(opened_at) from retro_lifecycles
+			where agent = any($1::text[]) and opened_at is not null and ended_at is null group by agent`, names)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		agents := map[claim.Token]time.Time{}
+		for rows.Next() {
+			var agent string
+			var opened time.Time
+			if err := rows.Scan(&agent, &opened); err != nil {
+				return nil, err
+			}
+			agents[claim.Token(agent)] = opened
+		}
+		return agents, rows.Err()
+	})
+}
+
 func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim) error {
 	_, err := s.PutClaim(ctx, c)
 	return err

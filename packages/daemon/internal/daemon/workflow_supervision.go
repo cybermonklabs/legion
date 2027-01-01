@@ -59,7 +59,7 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if stopsChildArchitect(c) {
 		w.terminal(c, architectStopped)
 	}
-	if w.taskClaimObservation(c, state) {
+	if w.taskClaimObservation(c, state) && !w.failsAnOpenRetro(c, state) {
 		return
 	}
 	if state == supervise.StateWorking || supervise.IsGone(state) {
@@ -68,6 +68,29 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if state == supervise.StateReady || supervise.IsGone(state) {
 		w.terminal(c, state)
 	}
+}
+
+// failsAnOpenRetro reads whether a claim in task custody failed as the agent of a retro that was open at its failure.
+// The daemon leaves the terminal facts of such claims to their task observation, but only the claim's ClaimFailed ends
+// the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow. The claim can be both: the
+// retro after the close runs on the implementer's own claim (retroAgent), which an implementer task launches on too.
+func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.ClaimState) bool {
+	if !supervise.IsGone(state) || w.bootStore == nil || w.life == nil {
+		return false
+	}
+	open, err := w.bootStore.OpenRetroAgents(pg.Worker(w.life, pg.ClassSupervise), []claim.Token{c.Token})
+	if err != nil {
+		w.log.Warn("read whether a failed claim in task custody works an open retro", "claim", c.Token, "error", err)
+		return false
+	}
+	return retroOpenAtFailure(open, c)
+}
+
+// retroOpenAtFailure says whether a retro that open names c as its agent opened before c failed. A claim stored
+// with no failure time failed before the daemon kept one; nothing else ends its retro.
+func retroOpenAtFailure(open map[claim.Token]time.Time, c supervise.Claim) bool {
+	opened, found := open[c.Token]
+	return found && (c.FailedAt.IsZero() || !opened.After(c.FailedAt))
 }
 
 const architectStopped supervise.ClaimState = "stopped"
