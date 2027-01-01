@@ -106,15 +106,17 @@ func previousReads(found []daemonString, targets []columnChange) (map[column]str
 // its tests (daemonStrings), gives relations and types in public at run time: each that a statement of
 // one of them creates, or renames or moves a relation or type to, with no schema or in public
 // (publicNames), such as the indexes of claims that store.BuildClaimIndexes builds, which no migration
-// creates. It first reads the table of each index that a CREATE INDEX of any string names, so a string
-// that moves a table to public also moves an index that another string created on it. Each string then
-// keeps its names and indexes from one statement to the next, so a later statement sees what an earlier
-// one made, and the names it has after each statement join the result, so a DROP in the source takes no
-// name away, since the daemon runs such a statement only in some cases and can stop between two
-// statements. The check cannot read a string that the daemon puts together at run time.
+// creates. Each string keeps its names and indexes from one statement to the next, so a later statement
+// sees what an earlier one made, and the names it has after each statement join the result, so a DROP
+// in the source takes no name away, since the daemon runs such a statement only in some cases and can
+// stop between two statements. The check reads each string once from no indexes, and once from the
+// indexes that each string makes, kept as they were after each of its statements: so a string that
+// moves a table to public also moves an index that another string created on it, and an index of a
+// name that two strings create on two tables keeps each table. The check cannot read a string that the
+// daemon puts together at run time.
 func runtimeNames(found []daemonString) map[string]bool {
 	var parsed [][]*pgquery.RawStmt
-	tables := map[[2]string]string{}
+	seeds := []map[[2]string]string{{}}
 	for _, s := range found {
 		if !nameWord.MatchString(s.text) {
 			continue
@@ -124,27 +126,27 @@ func runtimeNames(found []daemonString) map[string]bool {
 			continue
 		}
 		parsed = append(parsed, result.GetStmts())
+		seed, indexes := map[[2]string]string{}, map[[2]string]string{}
 		for _, statement := range result.GetStmts() {
-			index := statement.GetStmt().GetIndexStmt()
-			table := index.GetRelation()
-			if index == nil || index.GetIdxname() == "" || table.GetRelpersistence() == "t" {
-				continue
+			publicNames(statement.GetStmt(), map[string]bool{}, indexes)
+			for index, table := range indexes {
+				if _, ok := seed[index]; !ok {
+					seed[index] = table
+				}
 			}
-			schema := table.GetSchemaname()
-			if schema == "" {
-				schema = "public"
-			}
-			if _, ok := tables[[2]string{schema, index.GetIdxname()}]; !ok {
-				tables[[2]string{schema, index.GetIdxname()}] = table.GetRelname()
-			}
+		}
+		if len(seed) > 0 {
+			seeds = append(seeds, seed)
 		}
 	}
 	names := map[string]bool{}
 	for _, statements := range parsed {
-		given, indexes := map[string]bool{}, maps.Clone(tables)
-		for _, statement := range statements {
-			publicNames(statement.GetStmt(), given, indexes)
-			maps.Copy(names, given)
+		for _, seed := range seeds {
+			given, indexes := map[string]bool{}, maps.Clone(seed)
+			for _, statement := range statements {
+				publicNames(statement.GetStmt(), given, indexes)
+				maps.Copy(names, given)
+			}
 		}
 	}
 	return names
