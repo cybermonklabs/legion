@@ -73,6 +73,9 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	for _, role := range []string{"planner", "implementer", "joiner", "tester", "reviewer", "merger"} {
 		c := taskTextOf(role)
+		if role == "merger" {
+			c.snapshot.Tasks = []dispatch.WorkflowTaskSlot{{Key: c.attempt.TaskKey, Role: role, Serves: new("default/prepare")}}
+		}
 		today, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -85,7 +88,7 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		task := taskway.Task{Role: role, Revision: head, Repository: "acme/widgets", PullRequest: 17, Judges: []string{"prepare"}}
+		task := taskway.Task{Role: role, Revision: head, Repository: "acme/widgets", PullRequest: 17, Judges: []string{"prepare"}, Delivers: role == "merger"}
 		rules, ends := strings.CutSuffix(got, "\n\n"+task.ReportSection())
 		rules, starts := strings.CutPrefix(rules, work)
 		if !starts || !ends || (rules != "") != (role == "merger") {

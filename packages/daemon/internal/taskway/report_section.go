@@ -26,6 +26,8 @@ type Task struct {
 	PullRequest int
 	// Judges are the IDs of the tasks whose work this task passes or fails.
 	Judges []string
+	// Delivers says that Dispatch made this task to merge the work of another one.
+	Delivers bool
 }
 
 // reportField is one field of a report: its name, a value to show and what the agent puts there.
@@ -69,7 +71,7 @@ func (t Task) form() reportForm {
 	switch {
 	case t.Production:
 		return t.productionForm()
-	case t.Role == "merger":
+	case t.Role == "merger" && t.Delivers && t.PullRequest != 0:
 		return t.mergerForm()
 	case t.Role == "planner":
 		return t.judgedForm(plannerForm())
@@ -77,6 +79,8 @@ func (t Task) form() reportForm {
 		return t.testForm()
 	case report.IsReviewTaskRole(t.Role, t.Type):
 		return t.reviewForm()
+	case t.Role == "merger":
+		return t.judgedForm(t.otherMergerForm())
 	}
 	return t.judgedForm(workForm())
 }
@@ -163,22 +167,37 @@ func (t Task) productionForm() reportForm {
 	return form
 }
 
+// mergerForm is the report of a merger that Dispatch made for the pull request of a delivered task. Dispatch
+// takes a merge commit from no other.
 func (t Task) mergerForm() reportForm {
-	repository, number := shownRepository, shownPull
-	if t.PullRequest != 0 {
-		repository, number = t.Repository, t.PullRequest
-	}
 	return reportForm{
 		before: "Report when GitHub shows that the pull request is merged. A place in a merge queue is no merge.\n\n",
 		fields: []reportField{
-			{"summary", fmt.Sprintf("Merged %s#%d through the merge queue.", repository, number), "what you merged, and what you changed to merge it."},
+			{"summary", fmt.Sprintf("Merged %s#%d through the merge queue.", t.Repository, t.PullRequest), "what you merged, and what you changed to merge it."},
 			{"commit", shownCommit, "the full ID of the pull request's head that was merged. If you pushed a merge of the base, it is that newer head."},
-			{"pull_request", shownPullRequest{Repository: repository, Number: number, MergeCommit: shownMerge},
+			{"pull_request", shownPullRequest{Repository: t.Repository, Number: t.PullRequest, MergeCommit: shownMerge},
 				"the pull request of your task. `merge_commit` is the full ID of the commit on the base branch: `merge_commit_sha` in GitHub's answer."},
 		},
 		after: "\nTo return the work instead of merging it, where your role's text allows that, send only `summary`, `\"verdict\": \"fail\"` and `commit` with the pull request's head. " +
 			"In `summary`, name the required check that failed and each defect.\n\n" +
 			"Dispatch takes the report of a merge only after GitHub has told it of the merge. If it has not recorded the merge yet, wait one minute in the shell and send the same report again.\n",
+	}
+}
+
+// otherMergerForm is the report of a merger that the plan itself names, or whose work has no pull request.
+func (t Task) otherMergerForm() reportForm {
+	commit := reportField{"commit", cmp.Or(t.Revision, shownCommit),
+		"the full ID of the head that was merged. If there was nothing to merge, give the commit that you worked on."}
+	if len(t.Judges) != 0 {
+		commit = t.checkedCommit("checked")
+	}
+	return reportForm{
+		before: "If your task merges a pull request, report when GitHub shows that it is merged. A place in a merge queue is no merge.\n\n",
+		fields: []reportField{
+			{"summary", fmt.Sprintf("Merged %s#%d through the merge queue as %s.", shownRepository, shownPull, shownMerge),
+				"what you merged and its commit on the base branch, or why there was nothing to merge. Dispatch takes no `merge_commit` for this task."},
+			commit,
+		},
 	}
 }
 

@@ -71,7 +71,11 @@ func TestTheShownReportCommandSendsAReportThatDispatchTakesFromTheRole(t *testin
 		"a tester with no commit of its launch": {task: Task{Role: "tester", Judges: []string{"retry"}}, verdict: true},
 		"a reviewer": {commit: head, verdict: true,
 			task: Task{Role: "reviewer", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}},
-		"a merger": {task: Task{Role: "merger", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}},
+		"a merger of delivered work":   {task: Task{Role: "merger", Revision: head, Repository: "acme/gears", PullRequest: 31, Delivers: true}},
+		"a merger that the plan names": {task: Task{Role: "merger", Revision: head, Repository: "acme/gears", PullRequest: 31}},
+		"a merger that the plan names and that checks another task": {commit: head, verdict: true,
+			task: Task{Role: "merger", Revision: head, Repository: "acme/gears", Judges: []string{"retry"}}},
+		"a merger of work with no pull request": {task: Task{Role: "merger", Revision: head, Repository: "acme/gears", Delivers: true}},
 		"a check in production": {commit: merge, verdict: true,
 			task: Task{Role: "tester", Type: "production", Production: true, Revision: merge, Repository: "acme/gears", PullRequest: 31}},
 	} {
@@ -122,12 +126,20 @@ func TestTheShownPullRequestIsTheOneThatTheRoleReports(t *testing.T) {
 	if pull := opened.PullRequest; pull == nil || pull.Repository == "" || pull.Number < 1 || pull.RepositoryID < 1 || pull.PullID < 1 || pull.MergeCommit != "" {
 		t.Errorf("an implementer's shown pull request is %+v, want an opened one with its repository, number and both IDs", pull)
 	}
-	merged, _, prose := shownReport(t, Task{Role: "merger", Repository: "acme/gears", PullRequest: 31}.ReportSection())
+	merged, _, prose := shownReport(t, Task{Role: "merger", Repository: "acme/gears", PullRequest: 31, Delivers: true}.ReportSection())
 	if pull := merged.PullRequest; pull == nil || pull.Repository != "acme/gears" || pull.Number != 31 || !commitid.Valid(pull.MergeCommit) {
 		t.Errorf("a merger's shown pull request is %+v, want the one of its task with the commit of its merge", pull)
 	}
 	if !strings.Contains(prose, `"verdict": "fail"`) {
 		t.Error("the merger's section does not say how it returns work that it cannot merge")
+	}
+	for name, other := range map[string]Task{
+		"that the plan names":            {Role: "merger", Repository: "acme/gears", PullRequest: 31},
+		"whose work has no pull request": {Role: "merger", Repository: "acme/gears", Delivers: true},
+	} {
+		if facts, _, _ := shownReport(t, other.ReportSection()); facts.PullRequest != nil {
+			t.Errorf("a merger %s is shown the pull request %+v, and Dispatch takes no merge from it", name, facts.PullRequest)
+		}
 	}
 	for _, role := range []string{"planner", "tester", "reviewer"} {
 		if facts, _, _ := shownReport(t, (Task{Role: role, Repository: "acme/gears", PullRequest: 31}).ReportSection()); facts.PullRequest != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -166,6 +167,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, definition dispatch.WorkflowTask, p report.Placement) taskway.Task {
 	task := taskway.Task{Role: definition.Role, Type: definition.Type, Production: checksProduction(definition),
 		Revision: p.Revision, Repository: p.Repository, PullRequest: p.PullRequest}
+	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Key == attempt.TaskKey && slot.Serves != nil
+	})
 	for _, input := range attempt.Inputs {
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && input.Attests {
 			task.Judges = append(task.Judges, source.Task)
