@@ -97,6 +97,29 @@ From then on the topology Job still makes the redelivery bucket, but no program'
 So the hub must hold every store that a running program needs before you turn the setting on.
 The [hub guide](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-auth-service) says how to make such a store later ("The stores that the Job does not make").
 
+`DISPATCH_ROLE_DELIVERY` says how Dispatch sends a comment, a message or an event to a role: `listener`, the default, through the Envoy listener and the notification stream, or `service`, through Envoy's role service.
+At `service` Dispatch needs a running role service, and `ENVOY_MACHINE_ID` as the broker's `dispatch/<machine id>` entry writes it, with no dot in it: the outbox takes an id with a dot, the role service does not.
+Without the id, with a dot in it, or with `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting.
+Give each process of the server the same value: the one with the `worker` role sends, and the one with the `api` role takes the replies and records whom they came from.
+Update the listeners first: each one that the role service hands messages to needs the release of this Dispatch or a later one. An earlier listener can hand a kept message to a role's holder twice.
+While nobody serves, messages to roles wait, and they go out once the role service answers. None goes to the listener instead.
+A comment or a direct message that is too large for the role service is not delivered, and a comment on its issue says so. At `listener` it arrives without its text. An event that is too large goes out without its payload at either value.
+An agent that was away can read a message that the role service kept, give the role up and only then reply. Dispatch refuses that reply with 403, since nothing tells it who took the message; the agent can comment on the issue. At `listener` the reply is taken.
+While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
+The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
+Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
+It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
+
+- `right_refused`: NATS refuses the request or the subscription for its answer. The auth service has no entry for `machine_id`, or its release gives no such right.
+- `forbidden_caller`: the role service does not accept what Dispatch states about itself, so the two run releases that do not match.
+- `topic_not_in_project`: Dispatch's rights do not cover the role's project.
+- `outage`: a message has waited since `since`, at least five minutes, and the role service has taken no message in that time.
+
+Dispatch writes each of these lines once a minute at most.
+`count` is how many sends the line stands for: its own, and those since the line before it with the same reason. Sends that no later line follows are not counted anywhere.
+To go back, set `listener`: the waiting messages then go out that way.
+After that, the comment on an undelivered event that Dispatch first sent at `service` can say that the event did not arrive when it did: at `listener` Dispatch does not count a `service` try whose answer it lost.
+
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead
@@ -518,6 +541,7 @@ The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PU
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
 Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
@@ -617,7 +641,8 @@ does not check the release prerequisites again, and the file store does not deci
 
 ### The outbox's inbox and readiness
 
-NATS decides readiness only through the outbox's reply path: the outbox's own connection, its inbox and
+NATS decides readiness only through the outbox's reply path and, at `DISPATCH_ROLE_DELIVERY=service`,
+through the role service's answers (below). The reply path is the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -651,6 +676,12 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+The process waits up to five seconds for that answer at its start.
+Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
+Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
+Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
+
 ### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
@@ -659,7 +690,7 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
 the outbox's reply path is ready, as `/readyz` reads it:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
 - `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
@@ -693,6 +724,10 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
+- `role_delivery` is the value of `DISPATCH_ROLE_DELIVERY`, in every role.
+- `role_service_replies` is whether NATS admits the subscription that the role service's answers arrive on: `not_connected`, `pending`, `confirmed` or `refused`.
+  It is `null` in a process that asks the role service nothing: at `listener`, without the `worker` role, or with NATS turned off.
+  It never decides `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -732,9 +767,8 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries. Each pass also runs the
-  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
-  no event brought.
+  nowhere, which no event reaches.
+  The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -750,15 +784,25 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`. Judge by it how old the
   attempt is, rather than treating a stored success as a check made now.
-- `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
-  cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
+- `cause` is one fixed sentence for the kind of the attempt's first failure. It is `null` unless the
+  state is `failed`. The kinds are:
+  - `not_found`: GitHub did not find what the read asked for.
+  - `refused`: GitHub refused a request, or the App lacks the access that the read needs.
+  - `rate_limited`: a GitHub rate limit stopped the read.
+  - `no_answer`: GitHub gave no usable answer: none, one of a server error, or one cut short or too
+    large.
+  - `database`: Dispatch's database refused a statement of the read, or was out of reach.
+  - Any other failure says only that the read failed, as does one that a server of an earlier release
+    recorded.
 
 `github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
 Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
-A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
-needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
-on a private network.
+`/healthz` never gives the words of the failure, because they can name an issue, a branch or a file
+of a private project, and it needs no credential. The server that made the read logs them, in the
+line `dispatch: a GitHub read failed`. Its `read` is the entry's name, its `kind` is one of the words
+above, or empty for any other failure, and its `cause` is the text, at most 1,024 bytes. A longer
+text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
@@ -807,10 +851,6 @@ The second kind is a part of its read that a loop gives up:
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
 - The legacy CI reconcile: a project's default repository without a live App installation (looked for about once an hour, so an attempt between two looks can read `succeeded`), an unreadable head, workflow-run or commit-status read, or a rate limit that ends the pass.
-- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
-  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for about once an hour), or a rate limit ends the repair, also one already in force when it
-  starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -823,11 +863,13 @@ The second kind is a part of its read that a loop gives up:
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
+  The hourly App coverage check also reports default repositories with a missing or suspended installation.
+  Its warnings name missing repositories in `repositories_without_app` and defaults on suspended accounts in `defaults_unchecked`.
 
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
-the first error that the attempt recorded.
+of the first error that the attempt recorded.
 
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
@@ -839,10 +881,6 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI-results
-  repair passes over it);
-- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
-  its listing of that workflow's runs (the CI-results repair lists nothing there);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
@@ -870,9 +908,11 @@ No deployment configuration in this repository scrapes it.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
-`unanswered` a forward NATS took whose stored copy the stream did not acknowledge - which is the
-whole of a forward's answer, for every holder alike - and `failed` any other failure. A denied
-publish also logs at ERROR, naming the subject: `dispatch outbox: publish event` for an event, and
+`unanswered` a forward NATS took whose stored copy the stream did not acknowledge (which is the
+whole of a forward's answer, for every holder alike), `role_service` a copy that the role service
+did not take, which waits and logs at INFO (`dispatch outbox: event waits for the role service`),
+and `failed` any other failure. A denied publish also logs at ERROR, naming the subject:
+`dispatch outbox: publish event` for an event, and
 `dispatch outbox: publish expired copy` for an expired copy.
 
 `envoy_dispatch_outbox_publish_round_trip_seconds` is a histogram, with no label, of the seconds from each acknowledged publish of the outbox's NATS client, to a topic or to a session's subject, to its answer, leaving out role forwards: a one-at-a-time publish counts once, and a fast batch counts twice, its first message and its commit.
@@ -928,7 +968,9 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
-`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 50 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, live pages, the outbox and the private-projects list can lag. The first failure logs at WARN and the read that ends them at INFO.
+`envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the Legion facts, the search worker, the file text extractor, the keyword fill, the suggestion outcomes and the private-projects list. The first failure logs at WARN and the read that ends them at INFO.
+
+`envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 500 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. Only the search worker and the file text extractor can lag then, until the next event wakes them. It logs as the counter above does.
 
 `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest change of the Legion facts has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#legion-facts), 0 when none waits. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages and the Legion facts do not wait for that move.
 
@@ -983,10 +1025,11 @@ The `github_api_rate_limit_*` series show the budgets of GitHub's installations 
 each request and each socket upgrade spends resolving its credential and deciding what its caller
 sees and what its credential covers. Reads that run side by side count once, for the time they took
 together. It leaves out the handler's other work, rules on who may make one change to a record (its
-assignee, a role that approves), waits on GitHub (the refresh of a linked account's token, and the
-recheck of what GitHub lets a snippet's reader see, with the recheck's own statements), reads and
-writes inside an agent's run, an open socket's later checks, a stream's polls, and access conditions
-inside a statement that reads content, with the grants that such a statement resolves itself.
+assignee, a role that approves), waits on GitHub (the refresh of a linked account's token and the
+authority recheck of what GitHub lets a snippet's reader see, including both calls' database
+statements), reads and writes inside an agent's run, an open socket's later checks, a stream's
+polls, and access conditions inside a statement that reads content, with the grants that such a
+statement resolves itself.
 For example, `GET /api/v1/inbox` and `GET /api/v1/asks/open` have such a statement, and so do `GET /api/v2/asks`
 when it names no `source` and `POST /api/v2/me/push-subscriptions` when it enrolls a first device.
 It counts a socket upgrade once its admission ends, and an event stream once it is admitted and
@@ -1027,6 +1070,12 @@ Four series show how writes wait for their turn on an issue, a document or a pro
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
+
+Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
+`envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
+`envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
+The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+`envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1075,7 +1124,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
@@ -1238,9 +1287,7 @@ unfinished or unpriced judged-caller attempts and unbounded timeout penalties le
 `UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
 amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
 budget with complete evidence. Sampled installation usage is never a caller charge or budget,
-and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
-publishes the complete schemas, membership rules, JSON result fields and reusable
-PASS/FAIL/UNKNOWN fixtures.
+and reading-only historical inputs remain `UNKNOWN`.
 
 ## GitHub API use
 
@@ -1603,7 +1650,7 @@ Three kinds of maintenance work show a name of their own without the ID while th
 
 - a step of the search index compaction: `dispatch-search-index-compaction`
 
-- a session that builds indexes: `dispatch-maintenance:index-build`, or `dispatch-index-build` for the owed index build
+- a session that builds indexes: `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build
 
 - a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
@@ -1720,7 +1767,6 @@ Below-threshold heaps get no run line.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
 Neither belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
-The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
 ## Embedding write counts
 
@@ -2261,9 +2307,9 @@ With the step off, it comes once the server's migrations have run.
 The search task also records each missing index at its first try, before checking advisory keys or other builds, and the meaning-vector task records each missing graph at its first turn to be built.
 The overdue check counts six hours from that first try, across later tries and process restarts.
 An overdue line for `public.meaning_vectors_*_hnsw` names no single index: graphs of the meaning vectors have waited that long and none has had a turn, for example because no `worker` process runs.
-A release that does not know the row behind that line never deletes it.
-So where the line goes on after a rollback, delete the row with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`.
-Those rows go once their index is valid, while migration declarations stay until retirement.
+A first-try row goes once its index is valid, while a migration's declaration stays until retirement.
+A release that writes no first tries deletes none of them.
+After a rollback to one, delete them all with the statement in `packages/envoy/internal/dispatch/store/background-index-builds.md`: a graph's row holds its project's key, which `dispatch_reader` could otherwise still read after the project turns private there, and the overdue line can go on for others.
 A search build other than `bm25`, a meaning-vector build and an index retirement give way to a migration that needs their table and retry at a later pass.
 A `bm25` scan cannot be cancelled before its table scan ends, so a migration that uses up its tries fails naming that build and the other `bm25` builds still owed; the running version keeps serving.
 Start the release again after the named builds finish, or immediately if the running build can finish within the next run's approximately three minutes of tries.
@@ -2563,5 +2609,6 @@ browser's, so the access log names the web app at most by its build, in `web_bui
 
 The routes of `/api/v1` go one by one. A request under `/api/v1` that no route serves answers
 `410 API_V1_ENDED`. Its `error` names the request, points to `GET /api/v2` and says how to update
-the `dispatch` command. The access log writes a line for it under the route `unmatched`, whose
+the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells
+the person to reload the page. The access log writes a line for it under the route `unmatched`, whose
 `address` and `user_agent` show what still sends it.

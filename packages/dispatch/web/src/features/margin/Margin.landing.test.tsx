@@ -34,8 +34,8 @@ import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { DetailsControl } from "../issue-page/DetailsControl";
 import { useDrawerPage } from "../issue-page/drawer-page";
-import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
@@ -1268,7 +1268,7 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
       <MarginSlotProvider drawer={choice === "outline" ? drawer : undefined} drawsSlot>
         <button type="button">Persistent opener</button>
         <Link to="/issues/CORE-2/spec">Reader navigation</Link>
-        <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
+        <DetailsControl variant="secondary" />
         {authenticated ? (
           <ErrorBoundary region="the margin">
             {choice === "outline" ? <NewPageRoot fills /> : null}

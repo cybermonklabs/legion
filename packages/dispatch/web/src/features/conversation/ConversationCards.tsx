@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
@@ -654,17 +655,19 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex justify-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
-          <button
-            aria-expanded={currentExpanded}
-            className={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${linkText}`}
-            disabled={currentExpanded && replySending}
-            onClick={toggleThread}
-            type="button"
-          >
-            {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </button>
+          <div className="flex min-h-9 self-center md:min-h-7 any-pointer-coarse:min-h-11">
+            <Button
+              aria-expanded={currentExpanded}
+              onClick={toggleThread}
+              pending={currentExpanded && replySending}
+              variant="link"
+              wrap
+            >
+              {currentExpanded ? "Collapse thread" : "Expand thread"}
+            </Button>
+          </div>
         )}
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (

@@ -354,7 +354,7 @@ shows that issue and offers **Create anyway**. A new issue opens as soon as it i
 
 ## The issue page
 
-![An issue page: the header, the Spec tab with its document, and the margin](/legion/media/dispatch/issue-spec.png)
+![An issue page: the header, the Spec view of its Conversation with the document, and the margin](/legion/media/dispatch/issue-spec.png)
 
 ### The header
 
@@ -485,6 +485,46 @@ stop working at once.
 
 ### The tabs
 
+- **Conversation** holds the issue's whole conversation. The buttons **All**, **Spec**,
+  **Verification**, **Plan** and **Decisions** above it each show one part of it
+  ([The views of the Conversation](#the-views-of-the-conversation)).
+- **Children** lists the issue's child issues, each with its status, how much of its own tree is
+  done, and its latest activity.
+- **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
+  tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
+  new version. **References** and **Referenced by** show their totals when closed. Open either list
+  to see its first page, then choose **Show more references** for the next page.
+- **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
+  message as it was posted, and everything else that happened to the issue — status moves,
+  claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
+  older** at the bottom, a divider for each day, and a mark where your last read ends.
+- **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
+  newest session first and a superseded session naming the one that replaced it; then every other
+  agent session, the most recently active first; then the people, with why each is a collaborator
+  and when they last worked it. Every agent is one click from its conversation and shows whether
+  it is running. When Legion's record of this issue's agents cannot be read, the tab says so
+  instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
+  yet.**
+
+Press `t` and then `c`, `h`, `a`, `v`, or `o` to switch to Conversation, Children, Artifacts,
+Activity, or Collaborators.
+
+### The views of the Conversation
+
+Each button above the Conversation opens a view with an address of its own: **All** opens
+`/issues/<key>/conversation`, and **Spec**, **Verification**, **Plan** and **Decisions** open
+`/issues/<key>/spec`, `/issues/<key>/verification`, `/issues/<key>/plan` and
+`/issues/<key>/decisions`. The Conversation tab stays selected in every view. Choose the open view
+again, or the Conversation tab, to return to **All**.
+
+- **All** is the issue's conversations, one card each: every ask with its replies and its answer,
+  every comment thread with its replies, every message thread with its replies. The conversation
+  with the newest reply is at the top, so a thread rises when someone answers it, and the whole
+  list is there however old a conversation is. **All**, **Open** and **Closed** filter it: an ask
+  is Closed once it is answered, resolved or retracted, a comment thread once it is resolved or its
+  suggestion is accepted or rejected, and a message thread is never closed. The filter opens on
+  **All** every visit. A conversation holding something you have not read is marked **New**, and
+  **Jump to latest** counts those and takes you to the top.
 - **Spec** is the issue's main document. [Documents](/legion/dispatch/documents/) covers it. Each
   requirement block of the spec shows what it lacks: a requirement no check serves reads
   `has no check`, and one no plan task serves reads `has no plan task` once the issue has a plan
@@ -501,15 +541,26 @@ stop working at once.
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
   read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
-  reached a repository's default branch through a merge. After-merge checks use the newest such
-  merge in each repository. A newer merge into a side branch does not change the comparison until
-  a pull request lands that work on the default branch. Each result carries the whole commit, the
-  reading its role recorded, whether that commit is one of the compared commits, and whether the
-  check's words moved after the result was recorded. Adding, changing or removing only the check's
-  `branches` does not move its words.
+  reached a repository's default branch through a merge. After-merge and default-branch checks
+  keep the newest default-branch landing in each repository when a later merge goes to a side
+  branch. They use that later work once a pull request lands it on the default branch.
+  If a complete read finds no landing, an after-merge result can be current at the newest
+  recorded merge or a descendant on its base or the default branch. After a verified landing,
+  the original merges and their descendants on the recorded bases of the landing's proven
+  sources can still read current. The exact recorded merge can also stay current when its base
+  has been deleted, including after a squash. An after-merge pass still needs the issue's work
+  to land on the default branch.
+  Each result carries the whole commit, the reading its role recorded, where the commit stands,
+  and whether the check's words moved after the result was recorded. Adding, changing or
+  removing only the check's `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
+  A result can name the request its attempt answered (`dispatch result --request-id step/<id>` or
+  `delivery/<id>`); Dispatch then numbers the attempt under that request and check
+  (`attempt_id`, `<request id>/<check issue>/<check block id>/<n>`). A result recorded with
+  `--no-ran` says the check did not run: its verdict is fail and it carries `ran: false`.
+  `result.recorded` carries each of these where the result has it.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.
-  These same answers decide whether an issue with merged work can [close](#statuses).
+  The check verdict helps decide whether an issue with merged work can [close](#statuses).
 
   The results routes and the check-state settler compare the check's words in the same way. If
   neither the result's digest nor its version matches and Dispatch has no record of the earlier
@@ -552,42 +603,26 @@ stop working at once.
   result. A task with no runs says so. Open **Other task runs** to see records that do not match
   a card in the current plan. A saved Steps address opens Plan at the task it names or at the
   task of the newest run.
-- **Conversation** is the issue's conversations, one card each: every ask with its replies and
-  its answer, every comment thread with its replies, every message thread with its replies. The
-  conversation with the newest reply is at the top, so a thread rises when someone answers it,
-  and the whole list is there however old a conversation is. **All**, **Open** and **Closed**
-  filter it: an ask is Closed once it is answered, resolved or retracted, a comment thread once
-  it is resolved or its suggestion is accepted or rejected, and a message thread is never
-  closed. The filter opens on **All** every visit. A conversation holding something you have
-  not read is marked **New**, and **Jump to latest** counts those and takes you to the top.
-- **Children** lists the issue's child issues, each with its status, how much of its own tree is
-  done, and its latest activity.
-- **Artifacts** lists the issue's documents and files, with a count. Pick a file, or drop one on the
-  tab, add an optional summary, and choose **Upload**. Uploading a file with the same name adds a
-  new version. **References** and **Referenced by** show their totals when closed. Open either list
-  to see its first page, then choose **Show more references** for the next page.
-- **Activity** is the issue's whole history, one line each, newest first: every comment, ask and
-  message as it was posted, and everything else that happened to the issue — status moves,
-  claims, document versions, uploads, subscriptions, changes to child issues. It has **Load
-  older** at the bottom, a divider for each day, and a mark where your last read ends.
 - **Decisions** lists the issue's decisions as Dispatch stores them, in order: the open questions
   its spec asks, the agent decisions waiting for your review, each with **Keep** and **Change**,
   your own decisions, and the ones since replaced. An agent's decision is a `decision` block in a
   document of the issue, and yours is a question you answered. Each decision links the spec
   blocks it shaped.
-- **Collaborators** lists everyone who has worked the issue: Legion's agents by role, each role's
-  newest session first and a superseded session naming the one that replaced it; then every other
-  agent session, the most recently active first; then the people, with why each is a collaborator
-  and when they last worked it. Every agent is one click from its conversation and shows whether
-  it is running. When Legion's record of this issue's agents cannot be read, the tab says so
-  instead of listing nothing. An issue nobody has worked reads **No one has worked this issue
-  yet.**
 
-Press `t` and then `s`, `k`, `p`, `c`, `h`, `a`, `v`, `d`, or `o` to switch to Spec,
-Verification, Plan, Conversation, Children, Artifacts, Activity, Decisions, or Collaborators.
+Press `t` and then `s`, `k`, `p`, or `d` to open Spec, Verification, Plan, or Decisions from any
+tab. `t e` opens Plan too, and `t c` opens All.
 
-An issue with no Verification document, or no plan document, shows on that tab the
-`dispatch artifact` command that makes one.
+The issue's own address, `/issues/<key>`, opens the Spec view. Where the Conversation draws the
+issue's conversation tree and neither the spec nor the Verification document holds words yet, it
+opens All instead. A link to a comment, an ask or a block of the spec still opens the Spec view.
+
+Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
+list the requirements, checks and answered questions of the tree first. A written document stands
+below them, and the open questions stand below the answered ones.
+
+An issue with no Verification document, or no plan document, shows in that view the
+`dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
+Verification view shows the tree instead: the checks are written there, under their requirements.
 
 ### Writing in the Conversation
 

@@ -31,10 +31,9 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		return nil, fmt.Errorf("%w: %w: block %q is a %s; retype accepts a paragraph or a typed block", ErrSchema, ErrBlockNotRetypable, blockID, target.Type)
 	}
 
-	out := cloneNode(doc)
-	body := nodeAtPath(out, targetPath)
-	children := body.Children
+	children := target.Children
 	if !typed {
+		body := shallowCopy(target)
 		body.Attrs = body.Attrs.withoutID()
 		children = []*Node{body}
 	}
@@ -46,7 +45,8 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 		attrs[name] = decodeBlockValue(typ.Attributes.Get(name), value, true)
 	}
 	retyped := &Node{Type: typeName, Attrs: Attrs{BlockID: Some(blockID), Block: attrs}, Children: children}
-	replaceNodeAtPath(out, targetPath, retyped)
+	out, parent := pathCopy(doc, targetPath[:len(targetPath)-1])
+	parent.Children[targetPath[len(targetPath)-1]] = retyped
 	if err := validateTransformed(out, doc); err != nil {
 		return nil, err
 	}

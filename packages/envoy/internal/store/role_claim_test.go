@@ -178,7 +178,7 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 		{
 			name: "initial guard API failure", detail: "initial guard unavailable", reads: 1,
 			answers: map[string][]string{
-				claimStreamInfo: {`{"error":{"code":503,"err_code":10008,"description":"initial guard unavailable"}}`},
+				claimStreamInfo: {`{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"initial guard unavailable"}}`},
 			},
 		},
 		{
@@ -191,14 +191,14 @@ func TestAConditionalClaimKeepsItsGuardRefusalWhenAnotherGrantCommitsBeforeClean
 		{
 			name: "10164 followed by reread API failure", detail: "guard reread unavailable", reads: 2, writes: 1,
 			answers: map[string][]string{
-				claimStreamInfo: {claimToServer, `{"error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
+				claimStreamInfo: {claimToServer, `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
 			},
 		},
 		{
 			name: "10071 above zero followed by reread API failure", detail: "guard reread unavailable", reads: 2, writes: 1,
 			refusal: &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"},
 			answers: map[string][]string{
-				claimStreamInfo: {claimToServer, `{"error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
+				claimStreamInfo: {claimToServer, `{"type":"io.nats.jetstream.api.v1.stream_info_response","error":{"code":503,"err_code":10008,"description":"guard reread unavailable"}}`},
 			},
 		},
 		{

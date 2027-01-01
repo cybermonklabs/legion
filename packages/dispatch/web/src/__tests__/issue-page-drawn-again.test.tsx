@@ -123,7 +123,6 @@ function drawnAgainStubs(
       total: 0,
     }),
     spyOn(api, "getCredentialPending").mockResolvedValue(null),
-    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 0 }),
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The extension declares no carry rules to Oh My Pi: from 19.9 on, Oh My Pi writes no resume record that needs them.
+time: 2026-12-30T02:25:00Z
+custom:
+  Issue: INFRA-7923

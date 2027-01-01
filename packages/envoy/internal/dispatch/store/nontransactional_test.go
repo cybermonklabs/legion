@@ -74,7 +74,7 @@ func migrationKeyLocks(t *testing.T, store *Store) int {
 }
 
 // migrationKeyWaitingRunners counts the runners that have said they are waiting for
-// migrationLockKey. lockMigrations writes one record the first time its try for the key is
+// migrationLockKey. pollSessionKey writes one record the first time its try for the key is
 // refused, and none at all for a runner granted the key straight away, so one such record is one
 // runner that is in the poll rather than still on its way to its first try. They are read by the
 // "key" attribute every record this runner writes about the key carries, the way
@@ -83,7 +83,7 @@ func migrationKeyLocks(t *testing.T, store *Store) int {
 //
 // The log is all a waiting runner leaves behind here. A poll holds nothing open between two
 // tries, so a runner waiting for the key shows in no catalog of the server at all: pg_locks has
-// an ungranted advisory row only for the blocking wait lockMigrations refuses.
+// an ungranted advisory row only for the blocking wait pollSessionKey refuses.
 func migrationKeyWaitingRunners(records []slog.Record) int {
 	waiting := 0
 	for _, record := range records {
@@ -425,7 +425,7 @@ func waitForGoneBackend(t *testing.T, store *Store, pid int32, stayed string) {
 	})
 }
 
-// waitForPollingBackend waits for the backend lockMigrations is polling the key on and returns
+// waitForPollingBackend waits for the backend pollSessionKey is polling the key on and returns
 // its pid. Its one bound is the test binary's deadline less testwait's margin (testwait.Until).
 //
 // The statement it looks for is spelled in two halves on purpose: this query's own text reaches
@@ -518,13 +518,13 @@ func TestAnUnlockThatDoesNotLandLogsAtErrorAndEndsItsConnection(t *testing.T) {
 	waitForGoneBackend(t, store, pid, "the connection whose unlock answered false went back to the pool instead of being closed out of it")
 }
 
-// inMigrationLockTx's failed-lock path, the one no test reached: lockMigrations fails where the
+// inMigrationLockTx's failed-lock path, the one no test reached: pollSessionKey fails where the
 // key may already have been granted, so the connection's lock state is unknown and it is closed
 // out of the pool rather than unlocked or released. A boot cancelled inside the poll is the
 // ordinary way in - the pod stopped while queued behind another runner's migration.
 //
 // The test's own session holds the key throughout, so the boot can only ever be inside
-// lockMigrations, and the cancel lands there. What the path promises is what this asserts: the
+// pollSessionKey, and the cancel lands there. What the path promises is what this asserts: the
 // cancellation reaches the caller, the boot leaves no lock on the key behind (the test's holder
 // keeps the only one), and the connection it may have been granted the key on serves nobody
 // else, which is its session ending. Nothing is logged at ERROR about the key here: this path
@@ -654,7 +654,7 @@ func TestWindowOwnerMigrationBuildsAValidPartialIndex(t *testing.T) {
 // the key goes only once Postgres has ended the closed session, which can come after the runner
 // has armed its pause (awaitTheMigrationKeyFree), so the test waits until no session holds the key
 // before it moves the store's clock past the pause: the retry's try for the key is then granted,
-// and it arms no pause of lockMigrations that the test would not move.
+// and it arms no pause of pollSessionKey that the test would not move.
 //
 //nolint:paralleltest // it swaps the default logger (captureLogs, logtest.SetDefault) to read the runner's attempt and INVALID-index lines.
 func TestMigrateRecordsTheVersionAfterATimedOutConcurrentBuild(t *testing.T) {
@@ -799,7 +799,7 @@ const bootRaces = 20
 // and a concurrent index build waits for every older snapshot, so the holder would wait for the
 // waiter and the waiter for the holder: PostgreSQL 18.6 answers that cycle with "deadlock
 // detected" (SQLSTATE 40P01), which ends one of the two attempts. Polling for the key
-// (lockMigrations) leaves nothing open between two tries, so both boots finish.
+// (pollSessionKey) leaves nothing open between two tries, so both boots finish.
 //
 // The second runner is a Store of its own on the same database, not a goroutine on the first
 // one's pool, because two booting processes are what this is about.
@@ -939,18 +939,18 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 // whose snapshot is older than the build's phase, which the build must therefore see out, while
 // the loser waits for the key the builder holds. PostgreSQL 18.6 ends that cycle with "deadlock
 // detected" (SQLSTATE 40P01), which ends the attempt that gets it. Polling for the key
-// (lockMigrations) keeps no snapshot between two tries, so both runners finish.
+// (pollSessionKey) keeps no snapshot between two tries, so both runners finish.
 //
 // The two runners call applyMigration rather than migrate because migrate's first wait for the
-// key is prepareVersionTable's: with a third session holding the key both boots would queue
+// key is prepareVersionTableWith's: with a third session holding the key both boots would queue
 // there instead, and the winner would then hold the key from that wait right through its build,
 // so the loser could never be waiting at the site this test is about.
 //
 // Both runners wait for the key on one fake clock (Store.locking), on which each arms its pause
-// between two tries (lockMigrations), so the test, not the machine, sets the order: both runners
+// between two tries (pollSessionKey), so the test, not the machine, sets the order: both runners
 // have armed their first pause when the key comes free, one move fires both, and the loser's next
 // pause is moved past only once the winner has returned, so the build runs while the loser waits
-// in the poll. That order holds whatever lockMigrations' pauses are: no length of
+// in the poll. That order holds whatever pollSessionKey's pauses are: no length of
 // KeyPollMaxPause lets the key come free on fewer than two runners in the poll, and no
 // runner waits a pause out on the wall clock.
 //

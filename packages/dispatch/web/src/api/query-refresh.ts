@@ -532,7 +532,16 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
   for (const query of accepted) {
     if (discard.has(query)) {
       state.deferred.delete(query.queryHash);
-      query.reset();
+      const dataUpdateCount = Math.max(query.state.dataUpdateCount, Number(query.isFetched()));
+      void query.cancel({ silent: true });
+      // Keep isFetched true for settled reads so a loaded view can still draw its other reads.
+      query.setState({
+        ...query.resetState,
+        data: undefined,
+        dataUpdateCount,
+        dataUpdatedAt: 0,
+        status: "pending",
+      });
     }
     owe(state, query, requestedAt);
     drive(state, queryClient, query.queryHash);

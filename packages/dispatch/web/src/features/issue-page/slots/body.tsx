@@ -278,7 +278,7 @@ function NotFoundLine({
   const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus);
   return (
     <section>
-      <h2 className="mb-2 text-2xl font-semibold" ref={title} tabIndex={-1}>
+      <h2 className="mb-2 text-xl font-semibold" ref={title} tabIndex={-1}>
         {heading}
       </h2>
       <p className={textSecondaryOnCanvas}>{`${line.before}${issueKey}${line.after}`}</p>
