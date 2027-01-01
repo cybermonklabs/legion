@@ -57,7 +57,6 @@ var openReadsOfNoProject = map[string]string{
 	"/api/v2/members":                                      openRowsOfPeople,
 	"/api/v2/users":                                        openRowsOfPeople,
 	"/api/v2/merge-bot/journal":                            openRowsOfRepositories,
-	"/api/v2/merge-bot/tree-checks":                        openRowsOfRepositories,
 	"/api/v2/merge-window/decisions":                       openRowsOfRepositories,
 	"/api/v2/merge-window/labels":                          openRowsOfRepositories,
 	"/api/v2/merge-window/tail":                            openRowsOfRepositories,
