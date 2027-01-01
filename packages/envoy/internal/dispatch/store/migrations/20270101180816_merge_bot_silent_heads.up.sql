@@ -13,8 +13,9 @@
 --
 -- The release before this one neither reads nor writes the table, so it serves beside this one while
 -- the release rolls (internal/dispatch/store/README.md, "Rolling releases"). The way back is an image
--- rollback, or the .down.sql file. The read role (dispatch_reader) reads the columns, which hold no
--- credential.
+-- rollback, or the .down.sql file. No request reads or writes the table: its policy for dispatch_app
+-- is false, and dispatch_app holds no right on it. The read role (dispatch_reader) reads the columns,
+-- which hold no credential.
 create table merge_bot_silent_heads (
     repo text not null,
     -- Pull-request numbers already use integer in pull_request_heads.number.
@@ -26,6 +27,10 @@ create table merge_bot_silent_heads (
     since timestamptz not null default clock_timestamp(),
     primary key (repo, number, head)
 );
+alter table only public.merge_bot_silent_heads enable row level security;
+create policy dispatch_row_security on public.merge_bot_silent_heads to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.merge_bot_silent_heads using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on public.merge_bot_silent_heads from dispatch_app;
 
 do $$
 begin
