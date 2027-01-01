@@ -20,6 +20,9 @@ func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) nat
 	if s.RequestWait == 0 {
 		s.RequestWait = AnsweredWait(t)
 	}
+	if s.GiveUp.IsZero() {
+		s.GiveUp, _ = testwait.GiveUpAt(t)
+	}
 	type provisioned struct {
 		config natsgo.StreamConfig
 		err    error
