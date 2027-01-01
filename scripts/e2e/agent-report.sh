@@ -179,6 +179,8 @@ judge_lost() {
         (if ($saved.facts[3]? | type) != "number" or ($g.head | id | not)
           then "UNKNOWN the pull request of the saved report, or its head at the loss, is missing" else empty end),
         (if $receipts != [] and ($g.status | id | not) then "UNKNOWN nobody compared the new commit with the last pushed one" else empty end),
+        (if ($end.pod | id | not) or ($end.reports | type) != "array"
+          then "UNKNOWN the disk of the pod after the loss cannot be read" else empty end),
         (if any($end.reports[]?; .key == $saved.key)
           then "UNKNOWN the saved report is on the disk of the new pod, so the disk was not lost" else empty end)
       end),
@@ -405,6 +407,7 @@ self_test() {
     put pod-after '{"name":"p","uid":"u2"}'
     put matched '{"pod":2,"report":1}'
     put branch '{"pull":3,"head":"c1","commit":"c2","status":"ahead"}'
+    put disk-end '{"pod":"q","reports":[]}'
     case $of in
       lost-disk-counted)
         put during later "$counts"
@@ -458,6 +461,12 @@ self_test() {
   lost lost-disk "UNKNOWN nobody compared" branch.json '{"pull":3,"head":"c1"}'
   lost lost-disk "UNKNOWN the saved report is on the disk of the new pod" disk-end.json '{"pod":"q","reports":['"${saved1/'"answer":null'/'"answer":"{}"'}"']}'
   lost lost-disk "" disk-end.json '{"pod":"q","reports":[{"key":"m","attempt":"a","launch":2,"facts":["s","","c2",3],"answer":"{}"}]}'
+  for each in lost-disk lost-disk-unread; do
+    lost "$each" "UNKNOWN the disk of the pod after the loss cannot be read" disk-end.json null
+    lost "$each" "UNKNOWN the disk of the pod after the loss cannot be read" disk-end.json '{"pod":"q"}'
+    lost "$each" "UNKNOWN the disk of the pod after the loss cannot be read" disk-end.json '{"reports":[]}'
+  done
+  lost lost-disk-counted "" disk-end.json null
   lost lost-disk "Dispatch has 0 reports" branch.json '{"pull":3,"head":"c1"}' later.json '[{"id":"a","launches":2,"receipt":null}]'
   lost lost-disk "UNKNOWN the status, the launch" later.json "$(jq -c 'del(.[0].from)' <<<"$anew")"
   lost lost-disk-unread "an agent started while Dispatch could not be read" between.json "[{\"work\":$unsent,\"agents\":0},{\"work\":${unsent/'"launches":1'/'"launches":2'},\"agents\":0}]"
