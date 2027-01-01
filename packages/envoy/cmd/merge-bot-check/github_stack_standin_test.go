@@ -84,6 +84,8 @@ type stackStandIn struct {
 	cancelOn  func(request string) bool
 	cancel    context.CancelFunc
 	cancelled bool
+	// callStatus answers a merge-async call on pull request n with that HTTP status alone.
+	callStatus map[int]int
 
 	commits   map[string]standCommit
 	trees     map[string][]string
@@ -550,6 +552,10 @@ func (s *stackStandIn) handler() http.HandlerFunc {
 			n := number()
 			body["number"] = n
 			s.asyncCalls = append(s.asyncCalls, body)
+			if status := s.callStatus[n]; status != 0 {
+				answer(status, map[string]string{"message": http.StatusText(status)})
+				return
+			}
 			_, layers, i := s.stackOf(n)
 			if i < 0 {
 				answer(http.StatusUnprocessableEntity, map[string]string{"message": "Validation Failed"})
@@ -1391,6 +1397,36 @@ func TestGithubStackStandInBypass(t *testing.T) {
 			}
 			if got := fmt.Sprint(record.Bypass); got != tc.recorded {
 				t.Errorf("the record keeps the bypass reads %s, want %s", got, tc.recorded)
+			}
+		})
+	}
+}
+
+// A merge call GitHub does not judge (HTTP 429 or 5xx) leaves its heads open, so the run fails the
+// merge-bot success it posted for that call.
+func TestGithubStackStandInFailsItsPostsAfterAnUnjudgedCall(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		number, status int
+		pulls          []int
+	}{
+		{"the group's call answered HTTP 429", 4, http.StatusTooManyRequests, []int{2, 3, 4}},
+		{"the group's call answered HTTP 502", 4, http.StatusBadGateway, []int{2, 3, 4}},
+		{"a negative case's call answered HTTP 429", 6, http.StatusTooManyRequests, []int{5, 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStackStandIn(t)
+			s.callStatus = map[int]int{tc.number: tc.status}
+			code, out, _ := runStackAgainst(t, s)
+			if code != 3 {
+				t.Fatalf("live exit %d, want 3: %s", code, out)
+			}
+			for _, n := range tc.pulls {
+				head := s.prs[n].head
+				checks := s.checks[head]
+				if len(checks) == 0 || checks[len(checks)-1].conclusion != "failure" || s.appPassed(head) {
+					t.Errorf("#%d's head %s holds %v; want merge-bot failure last", n, head, checks)
+				}
 			}
 		})
 	}
