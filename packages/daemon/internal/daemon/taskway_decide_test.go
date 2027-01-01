@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -118,6 +120,19 @@ func TestABootedDaemonDecidesItsAgentRuns(t *testing.T) {
 	}
 }
 
+func TestABootedDaemonHearsOfARegistration(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.ACPRoles = []claim.Role{claim.RoleImplementer} })
+	r.o.runtime = fakeRuntime(agentProgramRuntime{Runtime: r.rt}, r.built).runtime
+	heard := make(chan claim.Token, 10)
+	r.o.bootAgentRuns = func(runs *taskwayRuns) { runs.registers(func(token claim.Token) { heard <- token }) }
+	r.boot()
+	r.controllerUp()
+	if token := testwait.Receive(t, "the registration of the controller's session", heard); token != r.controller() {
+		t.Fatalf("the daemon heard of a registration of %s, want %s", token, r.controller())
+	}
+}
+
 func TestARunOrderedWithAnAgentProgramTakesNoDelivery(t *testing.T) {
 	t.Parallel()
 	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
@@ -200,9 +215,14 @@ func TestTheBootWiresTheNoticesOfAWaitingTask(t *testing.T) {
 	runs.AgentStateTold(worker, "pod-1", 1, shimwire.LauncherChild{Generation: c.Generation, PID: 42,
 		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session}})
 	sent := make(chan notify.Message, 10)
+	var tries atomic.Int32
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: rig.project, releaseMark: &projectRelease{},
 		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, current: rows}},
 		outbox: &outbox{supervisor: rig.sup, reportSender: func(_ context.Context, msg notify.Message) error {
+			if tries.Add(1) == 1 {
+				runs.sessionRegistered(worker)
+				return errors.New("no live session")
+			}
 			sent <- msg
 			return nil
 		}}}
@@ -214,8 +234,8 @@ func TestTheBootWiresTheNoticesOfAWaitingTask(t *testing.T) {
 		if msg.Target != c.Session {
 			t.Fatalf("the message went to %s, want %s", msg.Target, c.Session)
 		}
-	case <-time.After(time.Minute):
-		t.Fatal("a task waits for its agent, and after a minute no message went out")
+	case <-time.After(taskNoticeRetry - taskNoticePace):
+		t.Fatalf("a task waits for its agent, and no message went out soon after its session registered: %d tries", tries.Load())
 	}
 }
 
