@@ -712,11 +712,6 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	return tokens
 }
 
-// ValidateEditPrecondition is the refusal of a malformed precondition.
-func ValidateEditPrecondition(precondition model.EditPrecondition) error {
-	return validateEditPrecondition(precondition)
-}
-
 func validateEditPrecondition(precondition model.EditPrecondition) error {
 	hasDocument := precondition.Document != ""
 	hasBlocks := len(precondition.Blocks) > 0
