@@ -19,13 +19,11 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -241,8 +239,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		Broker:     broker,
 		Pushes:     appCtx.Architecture(),
 		Attributor: attributor,
-	},
-		delivery.WithMergedHeadClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -469,24 +466,31 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Eventually(t, "the push's import to record its sync", func() bool { return synced().After(before) })
 			importer.Close()
 		}},
-		{"delivery_reconcile", "the delivery reconcile's leased pass, including its App coverage check", "delivery_reconcile", func(t *testing.T) {
-			if _, err := database.Pool.Exec(t.Context(), `
-				update projects set default_repo = 'acme/widgets' where key = 'CALL'`); err != nil {
-				t.Fatalf("set the caller test project's default repository: %v", err)
-			}
-			client, err := githubapp.New(app, server.URL, githubapp.WithRateCounter(counter))
-			if err != nil || client == nil {
-				t.Fatalf("build the delivery reconcile's GitHub client: %v", err)
-			}
-			installations, repositories := sentTo("/app/installations"), sentTo("/installation/repositories")
+		{"delivery_reconcile", "the delivery reconcile's leased pass", "delivery_reconcile", func(t *testing.T) {
 			reconcileLeases := leases(t, "delivery reconcile")
 			leasedPass(t, "the delivery reconcile", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(database.Pool, client, broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
+				delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(record).FirstPassAtStart().
 					Run(ctx, reconcileLeases)
 			})
-			if sentTo("/app/installations") == installations || sentTo("/installation/repositories") == repositories {
-				t.Fatal("the delivery reconcile did not read GitHub App coverage for the configured repository")
+		}},
+		{"app_coverage", "the App coverage check of the delivery reconcile's leased pass, with no delivery settings row (delivery.ProjectAppCoverage)", delivery.AppCoverageCaller, func(t *testing.T) {
+			coverageDatabase := storetest.Open(t)
+			if _, err := coverageDatabase.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee, default_repo) values ('APP', 'APP', 'alice', 'acme/web')`); err != nil {
+				t.Fatalf("seed the project whose default repository the check looks for: %v", err)
 			}
+			coverageCallers, err := coverageDatabase.Pool.Leases()
+			if err != nil {
+				t.Fatalf("open the lease pool of the row's database: %v", err)
+			}
+			coverageLeases, err := coverageCallers.For("delivery reconcile")
+			if err != nil {
+				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
+			}
+			leasedPass(t, "the delivery reconcile with the App coverage check", func(ctx context.Context, record githubreads.Recorder) {
+				delivery.NewReconcile(coverageDatabase.Pool, appCtx.GitHub(), broker, attributor).
+					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, coverageLeases)
+			})
 		}},
 		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
 			const fork, parent = "acme/parent-pull-requests-fork", "acme-upstream/widgets"
@@ -639,7 +643,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		}},
 		{"merge_bot_results", func(t *testing.T) {
-			reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), nil)
+			reader := apidelivery.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
 			answer, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4)
 			if err != nil || !answer.Read || len(answer.Failing) != 1 || answer.Failing[0] != "c2" {

@@ -385,8 +385,7 @@ func (s *Server) markInboxReadUnder(
 // the going_events foreign key takes, appends the frame value tuple and writes the going_events
 // row. No frame takes the revision fence. A run is readable for one hour; then the sweep states it
 // gone in a transaction of its own (goRunGone), in the frame's order: the run's interaction node
-// row `for no key update` (lockGoingRun, which writes the node of a run with no node first, as a
-// frame does), one graphstore.WriteState of that node, and then the delete of the run's
+// row `for no key update` (lockGoingRun), one graphstore.WriteState of that node, and then the delete of the run's
 // going_requests row, whose foreign key cascades to its going_events rows. It deletes no row of
 // graph_nodes or graph_tuples.
 //

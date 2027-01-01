@@ -1,0 +1,14 @@
+# nats-mailrules-age-counts-above-the-place: a question above the place goes after 72 hours, so the next page puts it back and waits for ten minutes more.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAQuestionLeavesOnceItsCopyHasEnded/those_up_to_the_place_after_72_hours
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -23,7 +23,7 @@
+ // place that time does not count, since the next page would ask for the number anew and wait for it once more.
+ func StillToAsk(saved []CopyQuestion, ended []uint64, place uint64, now int64) []CopyQuestion {
+ 	return slices.DeleteFunc(slices.Clone(saved), func(question CopyQuestion) bool {
+-		return slices.Contains(ended, question.Seq) || question.Seq <= place && question.endedBy(now)
++		return slices.Contains(ended, question.Seq) || question.endedBy(now)
+ 	})
+ }
+ 

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,6 +38,10 @@ func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 			forwarded := testwait.Receive(t, "the producer's kept role copy to reach its holder", frames)
 			if forwarded.DedupeKey != wantKey || len(forwarded.MentionDedupeKeys) != 2 {
 				t.Fatalf("the actual forward did not select the holder's key from both mentions: %+v", forwarded)
+			}
+			taken := buildTakenRoleCopy(role, forwarded, 41, bus.Keep{}).item
+			if next := (roleForward{item: taken, sessionID: "ses_recipient_metadata_next"}).forwarded(); strings.Contains(next.DedupeKey, reader) {
+				t.Errorf("the session that takes the role over gets the key %s, which names the earlier holder", next.DedupeKey)
 			}
 			for _, payloadUnchanged := range []bool{false, true} {
 				item := forwarded

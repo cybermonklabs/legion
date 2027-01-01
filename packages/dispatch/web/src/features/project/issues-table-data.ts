@@ -1,15 +1,13 @@
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
+import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
-import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
-
-const PARENT_READS_IN_FLIGHT = 8;
+import { buildItems } from "./issues-table-model";
 
 export type IssueListing = { readonly project: string } | AdvancesListing;
 
@@ -89,7 +87,6 @@ export function useIssueTableItems(
     wantsDone,
   }: { openRead: ListingRead | undefined; readsRegistry: boolean; wantsDone: boolean }
 ) {
-  const queryClient = useQueryClient();
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
   const openIssues = useListingRead(listing, true, openRead === undefined && !doneLoaded);
@@ -100,72 +97,23 @@ export function useIssueTableItems(
   const text = useAgentText(all);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
-  const missingParents = useMemo(() => {
-    const keys = new Set(all.map((issue) => issue.key));
-    return [
-      ...new Set(
-        all.flatMap((issue) => (issue.parent && !keys.has(issue.parent) ? [issue.parent] : []))
-      ),
-    ];
-  }, [all]);
-  const ancestry = useQuery({
-    queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
-    enabled: missingParents.length > 0 && issues.allIn,
-    retry: false,
-    queryFn: async () => {
-      const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
-      const ancestors: EpicAncestor[] = [];
-      const unreadable = new Set<string>();
-      for (;;) {
-        const missing = [
-          ...new Set(
-            [...known.values()].flatMap((issue) =>
-              issue.parent && !known.has(issue.parent) && !unreadable.has(issue.parent)
-                ? [issue.parent]
-                : []
-            )
-          ),
-        ];
-        if (missing.length === 0) return { ancestors, unreadable: [...unreadable] };
-        for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
-          const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
-          const answers = await Promise.allSettled(
-            slice.map((key) => queryClient.fetchQuery({ ...issueQuery(key), staleTime: Infinity }))
-          );
-          answers.forEach((answer, index) => {
-            const key = slice[index];
-            if (answer.status === "fulfilled") {
-              known.set(answer.value.key, answer.value);
-              ancestors.push(answer.value);
-            } else if (key !== undefined) unreadable.add(key);
-          });
-        }
-      }
-    },
-  });
-  const epics = useMemo(() => all.filter(isEpic), [all]);
   const allItems = useMemo(
     () =>
       buildItems(
         all,
         text.label,
-        ancestry.data?.ancestors,
         (issue) =>
           issue.claim === null ||
           claimIsTakeable(issue.claim, registry, undefined, issue.claim_liveness)
       ),
-    [all, text, ancestry.data, registry]
+    [all, text, registry]
   );
   return {
-    all,
     allItems,
-    ancestry,
     doneLoaded,
-    epics,
     everyIssue,
     issues,
     listingError,
-    missingParents,
     registry,
   };
 }

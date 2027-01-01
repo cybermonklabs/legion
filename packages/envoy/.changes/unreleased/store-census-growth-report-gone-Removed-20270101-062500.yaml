@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  `envoy-dispatch census --store` no longer takes `--sizing`, the report of the node and tuple
+  store's growth and backlog, and refuses it as it refuses any unknown flag: exit 2, before it reads
+  the database. Without the flag, `census --store` and `census --issue-lists` answer as before. The
+  server measures each table and index itself, as `envoy_dispatch_db_table_bytes` and
+  `envoy_dispatch_db_index_bytes`, and its log line `dispatch: block index` gives the documents that
+  still owe a block index as `owed_documents`, with `oldest_owed_at`.
+time: 2027-01-01T06:25:00Z
+custom:
+  Issue: store-census-growth-report-gone

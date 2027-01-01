@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -441,6 +440,18 @@ func (g *Guard) lsRemote(ctx context.Context, origin, slug string) (Visibility, 
 	return Public, nil
 }
 
+var gitPins = []string{
+	"--no-replace-objects",
+	"-c", "core.quotePath=false",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+	"-c", "i18n.logOutputEncoding=UTF-8",
+}
+
+func gitArgv(args ...string) []string {
+	return append(append([]string{"git"}, gitPins...), args...)
+}
+
 func anonymousGit(url string, args ...string) (child, func(), error) {
 	home, err := os.MkdirTemp("", "legion-anonymous-git-")
 	if err != nil {
@@ -559,55 +570,4 @@ func visibilityBody(printed string) string {
 		}
 	}
 	return printed
-}
-
-func RepoFromURL(url string) string {
-	rest, ok := afterHost(url)
-	if !ok {
-		return ""
-	}
-	rest = strings.TrimPrefix(rest, "/")
-	rest = strings.TrimSuffix(rest, "/")
-	rest = strings.TrimSuffix(rest, ".git")
-	repo, err := ghrepo.Parse("", rest)
-	if err != nil {
-		return ""
-	}
-	return repo.String()
-}
-
-func afterHost(url string) (string, bool) {
-	scheme, host, path, ok := SplitRemoteURL(url)
-	if !ok || (scheme != "" && !gitSchemes[strings.ToLower(scheme)]) {
-		return "", false
-	}
-	return path, IsGitHub(host)
-}
-
-func SplitRemoteURL(url string) (scheme, host, path string, ok bool) {
-	if before, rest, found := strings.Cut(url, "://"); found {
-		end := strings.IndexAny(rest, "/?#")
-		if before == "" || end < 0 || rest[end] != '/' {
-			return "", "", "", false
-		}
-		scheme, host, path = before, rest[:end], rest[end+1:]
-	} else {
-		host, path, found = strings.Cut(url, ":")
-		if !found || strings.Contains(host, "/") {
-			return "", "", "", false
-		}
-	}
-	if at := strings.LastIndex(host, "@"); at >= 0 {
-		host = host[at+1:]
-	}
-	return scheme, host, path, true
-}
-
-var gitSchemes = map[string]bool{"https": true, "http": true, "ssh": true, "git": true, "git+ssh": true, "ssh+git": true}
-
-func IsGitHub(host string) bool {
-	if portless, _, ok := strings.Cut(host, ":"); ok {
-		host = portless
-	}
-	return strings.EqualFold(host, "github.com")
 }
