@@ -795,7 +795,7 @@ func TestARepositoryNameReusedBeforeLaunchCannotDeliverFromThePreviousRepository
 		t.Errorf("report with only the previous repository's observation = %d %s, want 503", first.Code, first.Body)
 	} else {
 		apitest.RequireRefused(t, first, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
-		reason := apitest.DecodeBody[core.ErrorBodyForTest](t, first).Error
+		reason := apitest.DecodeBody[apitest.RefusalAnswer](t, first).Error
 		if !strings.Contains(reason, "different repository") || !strings.Contains(reason, "pull_request webhook") {
 			t.Errorf("pending report does not explain the stale observation and the event it needs: %s", reason)
 		}

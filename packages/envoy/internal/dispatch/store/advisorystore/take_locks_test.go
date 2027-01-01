@@ -2,10 +2,8 @@ package advisorystore
 
 import "strings"
 
-var spell = func(t Take, _ string) Take { return t }
-
 func LockMachineLoginApprovals(email string, mode Mode) Take {
-	return spell(take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email), email)
+	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
 }
 
 func LockProjectArtifacts(project string) Take {

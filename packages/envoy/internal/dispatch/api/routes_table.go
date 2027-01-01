@@ -168,7 +168,10 @@ func stampRoutes(routes []core.ApiRoute) []string {
 	for route := range core.AnsweringRoutes(routes) {
 		route.StoresNothing = route.Kind == routing.KindComputation ||
 			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
-		if route.Sight == routing.SightProjectSettings {
+		switch {
+		case route.FullMembersOnly:
+			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them."
+		case route.Sight == routing.SightProjectSettings:
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
 		}
 		if !route.Decoded() || route.Read.AsOf == routing.AsOfAnswers {

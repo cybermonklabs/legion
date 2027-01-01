@@ -92,8 +92,8 @@ func decodeList(body []byte) (route.ListEntry, error) {
 	}, nil
 }
 
-func (s *sliceMemory) Judge(route.Judgement) (route.Answer, route.Shown, error) {
-	return route.Withheld, route.Shown{}, nil
+func (s *sliceMemory) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Withheld}
 }
 
 func (s *sliceMemory) apply(subject string, body []byte) error {
