@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -46,6 +46,12 @@ go_library(
     ],
 )
 
+_WAY_A = [
+    "TestAWayAChangeStandsOnceInEachOrder",
+    "TestEachActionOfTheWayAModelHasOneCarrier",
+    "TestTheRealListKeepsTheWayAModel",
+]
+
 go_test(
     name = "calls_test",
     size = "small",
@@ -70,8 +76,14 @@ go_test(
         "rig_test.go",
         "stands_live_test.go",
         "unseen_live_test.go",
+        "way_a_carriers_test.go",
+        "way_a_replay_live_test.go",
         "way_live_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_WAY_A),
+    ],  # keep
     data = glob(["testdata/**"]),
     embed = [":calls"],
     deps = [
@@ -93,6 +105,8 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/modelreplay/waya",
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -106,8 +120,33 @@ go_tagged_test(
     name = "calls_natslive_test",
     size = "small",
     of = "calls_test",
-    args = ["-test.parallel=8"],
+    args = [
+        "-test.parallel=8",
+        "-test.skip",
+        anchored(_WAY_A),
+    ],
     deadline = 60,
     shards = 5,
     tag = "natslive",
+)
+
+# keep
+go_test_part(
+    name = "calls_natslive_way_a_test",
+    size = "small",
+    timeout = "short",
+    of = "calls_natslive_test",
+    args = [
+        "-test.parallel=8",
+        "-test.run",
+        anchored(_WAY_A),
+        "-test.v",
+    ],
+    data = [
+        "//:bazel_pins",
+        "//tests/models:way_a",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["quint"],
 )

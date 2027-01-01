@@ -185,11 +185,10 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
 	var queued string
-	testwait.Eventually(t, "the failing root architect's notice queued on its own issue", func() bool {
-		err := pool.QueryRow(context.Background(), "select payload::text from outbox where issue = $1 and kind = $2",
-			failing, string(record.OutboxKindNotice)).Scan(&queued)
-		return err == nil
-	})
+	if err := pool.QueryRow(t.Context(), "select payload::text from outbox where issue = $1 and kind = $2",
+		failing, string(record.OutboxKindNotice)).Scan(&queued); err != nil {
+		t.Fatalf("read the architect's failure notice after the refused launch committed: %v", err)
+	}
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(queued), &payload); err != nil {
 		t.Fatalf("decode the queued notice %q: %v", queued, err)

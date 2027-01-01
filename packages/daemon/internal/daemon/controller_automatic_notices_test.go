@@ -24,10 +24,9 @@ import (
 )
 
 type automaticNoticeOutcome struct {
-	pool   *store.Pool
-	issue  string
-	logs   string
-	waiter claim.Token
+	pool  *store.Pool
+	issue string
+	logs  string
 }
 
 func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
@@ -67,7 +66,7 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
 			logged: "supervise: the pod update round waits for the replacement repository cache before opening",
 		},
 		{
-			name: "an update round is held past its bound",
+			name: "the replacement of an update round's pod fails",
 			drive: func(t *testing.T) automaticNoticeOutcome {
 				rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 				rig.drifts(podUpdateDrift)
@@ -76,15 +75,10 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
 				rig.signal(claim.RoleImplementer, "a1b2c3d")
 				rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
 				rig.awaitReplacement(1, "for the one attempt the runtime refused")
-				rig.clockAt(podUpdateBound)
 				rig.tick()
-				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, waiter: rig.tokens[claim.RoleImplementer]}
+				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, logs: rig.logs.String()}
 			},
-			architectKind: "message-refused",
-			architectSays: func(o automaticNoticeOutcome) []string {
-				return []string{"The update round " + podUpdateRound + " of " + podUpdateIssue, "over the pod " + podUpdatePod,
-					"The pod replacement failed.", "the api server refused the suspension", "implementer " + string(o.waiter) + " (", ", answered)"}
-			},
+			logged: "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
 		},
 		{
 			name: "the memory guard of the controller's pod ends a program",
