@@ -2334,7 +2334,7 @@ func (g *rig) scriptedStartLauncherOver(
 	pod := g.pod(SandboxName(token))
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "scripted-" + string(token), PodUID: string(pod.UID), ResumesBySession: g.resumesBySession,
-		AgentPrograms: agentPrograms,
+		AgentPrograms: agentPrograms, SendsReports: !g.givesReports, DispatchTaskStart: !g.lacksTaskStart,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	scripted := &scriptedStartLauncher{
