@@ -48,8 +48,6 @@ type Binding struct {
 	Branch   string
 }
 
-// insertReport takes its arguments by position: the store refuses a pgx.QueryRewriter such as
-// pgx.StrictNamedArgs, because it would not know the text that is sent.
 const insertReport = `
 with added as (
     insert into test_reports (
