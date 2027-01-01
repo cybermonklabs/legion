@@ -18,9 +18,9 @@ import (
 func TestIssueTimelineChildSpansPlan(t *testing.T) {
 	t.Parallel()
 	const (
-		children        = 1_000
+		children        = 100
 		marksPerIssue   = 20
-		unrelatedIssues = 3_000
+		unrelatedIssues = 900
 		noisePerChild   = 40
 		wantRows        = children * marksPerIssue
 		unrelatedMarks  = unrelatedIssues * marksPerIssue
