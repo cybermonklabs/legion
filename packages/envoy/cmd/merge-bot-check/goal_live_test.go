@@ -43,6 +43,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		fixture.Groups[i].Judgement++
 	}
 	fixture.Groups = append([]groupRecord{{ID: "older", PassAt: time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}}, fixture.Groups...)
+	oldReadyAt := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
+	oldUnknownAt := oldReadyAt.Add(-30 * time.Minute)
 	type commit = struct {
 		subject string
 		at      time.Time
@@ -120,6 +122,8 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		searchReset                       time.Time
 		takeSearch                        bool
 		tokenLife                         int64
+		unreadBeforeFirstReady            bool
+		reopenedAfterExpiry               bool
 		pullsLimitReset                   time.Duration
 		// buildTested serves the stagings the build service tested and runs goal with no
 		// --actions-config and no --main-record-workflow.
@@ -154,10 +158,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			if strings.Contains(path, "/actions/") {
 				actionsReads.Add(1)
 			}
-			if version := r.Header.Get("X-GitHub-Api-Version"); !strings.HasPrefix(path, "/api/v2/") && version != "2022-11-28" {
+			dispatchPath := strings.HasPrefix(path, "/api/v2/") || strings.HasPrefix(path, "/api/internal/")
+			if version := r.Header.Get("X-GitHub-Api-Version"); !dispatchPath && version != "2022-11-28" {
 				t.Errorf("GitHub read %s names API version %q, not 2022-11-28", r.URL, version)
 			}
-			if life := fault.tokenLife; life > 0 && !strings.HasPrefix(path, "/api/v2/") {
+			if life := fault.tokenLife; life > 0 && !dispatchPath {
 				token := r.Header.Get("Authorization")
 				tokenMu.Lock()
 				tokenUses[token]++
@@ -174,7 +179,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				if !search.serve(w) {
 					return
 				}
-			case !strings.HasPrefix(path, "/api/v2/"):
+			case !dispatchPath:
 				if lowServed.Load() && clk.Now().Before(fault.lowReset) {
 					heldReads.Add(1)
 				}
@@ -272,7 +277,42 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 					}
 				}
 				_ = json.NewEncoder(w).Encode(pulls)
+			case path == "/api/internal/merge-bot/state":
+				query := r.URL.Query()
+				if query.Get("repo") != "acme/widgets" || query.Get("at") != fixture.From.Format(time.RFC3339) {
+					t.Errorf("state query = %q, want repo acme/widgets and at %s", r.URL.RawQuery, fixture.From.Format(time.RFC3339))
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"first_group_at": fixture.Groups[0].PassAt, "group_at": fixture.Groups[1], "active_stagings": []any{}})
+			case path == "/api/internal/merge-bot/first-readiness":
+				query := r.URL.Query()
+				if query.Get("repo") != "acme/widgets" || query.Get("numbers") == "" || query.Has("at") || query.Has("kind") {
+					t.Errorf("first readiness query = %q, want repo acme/widgets and numbers alone", r.URL.RawQuery)
+				}
+				rows := []map[string]any{}
+				for number := range strings.SplitSeq(query.Get("numbers"), ",") {
+					switch number {
+					case "1", "2", "3":
+						n, _ := strconv.Atoi(number)
+						rank := fixture.Groups[2].Members[n-1].Rank
+						rows = append(rows, map[string]any{"number": n, "first_ready_at": fixture.Groups[2].PassAt, "first_ready_group": "ready", "rank": rank})
+					case "4":
+						if fault.reopenedAfterExpiry {
+							rows = append(rows, map[string]any{"number": 4, "history_incomplete": true})
+							continue
+						}
+						row := map[string]any{"number": 4, "first_ready_at": oldReadyAt, "first_ready_group": "pruned-ready", "rank": waiting.Rank}
+						if fault.unreadBeforeFirstReady {
+							row["first_unknown_at"], row["first_unknown_group"], row["first_unknown_reason"] = oldUnknownAt, "pruned-unread", "fact_not_read"
+						}
+						rows = append(rows, row)
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"items": rows, "total": len(rows), "next": nil})
 			case path == "/api/v2/merge-bot/groups":
+				if r.URL.Query().Get("day") <= "2026-12-07" {
+					w.WriteHeader(http.StatusGone)
+					return
+				}
 				groups := []groupRecord{}
 				for _, g := range fixture.Groups {
 					if g.PassAt.Format(time.DateOnly) == r.URL.Query().Get("day") {
@@ -387,9 +427,15 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		for i, pr := range collected.PullRequests {
 			numbers[i] = pr.Number
 		}
-		if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || len(collected.Groups) != 3 || collected.Groups[0].ID != "older" || len(collected.Stagings) != 1 {
-			t.Fatalf("collected pull requests %+v, groups %+v and %d stagings; want the 4 merged and #4, older, prior and ready, and 1",
+		if !slices.Equal(numbers, []int{1, 2, 3, 4, 6}) || len(collected.Groups) != 2 || collected.Groups[0].ID != "prior" || len(collected.Stagings) != 1 {
+			t.Fatalf("collected pull requests %+v, groups %+v and %d stagings; want the 4 merged and #4, prior and ready, and 1",
 				collected.PullRequests, collected.Groups, len(collected.Stagings))
+		}
+		var readinessResult result
+		population, _, _ := goalPopulation(&collected, newGoalReadiness(collected.Groups, collected.Stagings), goalOnMain(&collected), &readinessResult)
+		i := slices.IndexFunc(population, func(pr goalReady) bool { return pr.pr.Number == 4 })
+		if i < 0 || !population[i].first.Equal(oldReadyAt) || population[i].wait != 97*time.Hour {
+			t.Fatalf("first readiness of #4 is missing or different in %+v, want %s and a 97-hour wait", population, oldReadyAt)
 		}
 		if four := collected.PullRequests[3]; !four.StackRead || four.Stack == nil || *four.Stack != (goalStack{Number: 41, Trunk: "main"}) || !collected.PullRequests[4].StackRead || collected.PullRequests[4].Stack != nil ||
 			collected.PullRequests[0].StackRead || g.stackReads != 2 {
@@ -449,6 +495,32 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			t.Fatalf("replay exit %d: %s%s; want exit 0 and the live report again", code, &stdout, &stderr)
 		}
 	})
+	// On the week the build service tested, which passes otherwise, #4's first readiness alone
+	// makes the report UNKNOWN.
+	for _, tc := range []struct {
+		name, want string
+		fault      liveFault
+	}{
+		{"pruned unread readiness still refuses",
+			"UNKNOWN: #4's first ready record is unknown: the group of " + oldUnknownAt.Format(time.RFC3339) +
+				" left it out fact_not_read, before its first ready record at " + oldReadyAt.Format(time.RFC3339),
+			liveFault{unreadBeforeFirstReady: true, buildTested: true}},
+		{"reopened after expiry still refuses", "UNKNOWN: #4's first readiness history expired before it reopened",
+			liveFault{reopenedAfterExpiry: true, buildTested: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "goal.json")
+			g := live(t, tc.fault, "--record", record)
+			if g.code != 3 || !strings.Contains(g.stderr, tc.want) {
+				t.Fatalf("live exit %d: %s; want UNKNOWN with %q", g.code, g.report(), tc.want)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr)
+			if code != g.code || stderr.String() != g.stderr || stdout.String() != g.stdout {
+				t.Fatalf("replay exit %d: %s%s; want the live report at exit %d:\n%s", code, &stdout, &stderr, g.code, g.report())
+			}
+		})
+	}
 
 	t.Run("unknown main ref", func(t *testing.T) {
 		noRef := filepath.Join(t.TempDir(), "goal-no-ref.json")
