@@ -32,7 +32,7 @@ export const MOD_STATUS_UNNAMED = 428
 
 export const MOD_INSTANCE_HEADER = "x-claude-envoy-mod"
 
-export const MOD_BATCH_HEADER = "x-claude-envoy-batch"
+export const MOD_NUMBER_HEADER = "x-claude-envoy-number"
 
 export const MOD_ANSWER_MS = 10_000
 

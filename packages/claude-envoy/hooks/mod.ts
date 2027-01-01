@@ -31,12 +31,12 @@ import {
   isRecoveryMarker,
   MOD_ANSWER_MS,
   MOD_APPEND_DOORS,
-  MOD_BATCH_HEADER,
   MOD_EVENT_QUEUE_MAX,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
   MOD_PLUGIN_NAME,
+  MOD_NUMBER_HEADER,
   MOD_POLL_ANSWER_MS,
   MOD_POST_CHARS_MAX,
   MOD_ROUTE_EVENTS,
@@ -357,6 +357,8 @@ function createLink(): SessionLink {
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let batches = 0
+  let answeredPolls = 0
+  let posting: Promise<unknown> = Promise.resolve()
   let oldestSessionId = ""
   let nextEvent = Promise.withResolvers<void>()
   let connecting: Promise<boolean> | undefined
@@ -418,7 +420,7 @@ function createLink(): SessionLink {
     route: string,
     body: string | undefined,
     path: string,
-    batch?: number,
+    number?: number,
   ): Promise<ServerAnswer> => {
     try {
       const response = await engine.fetch(
@@ -430,7 +432,7 @@ function createLink(): SessionLink {
               headers: {
                 "content-type": "application/json",
                 [MOD_INSTANCE_HEADER]: instance,
-                ...(batch === undefined ? {} : { [MOD_BATCH_HEADER]: String(batch) }),
+                ...(number === undefined ? {} : { [MOD_NUMBER_HEADER]: String(number) }),
               },
               body,
               socketPath: path,
@@ -455,10 +457,10 @@ function createLink(): SessionLink {
     route: string,
     body: string | undefined,
     path: string | undefined,
-    batch?: number,
+    number?: number,
   ): Promise<ServerAnswer> => {
     if (host === undefined || path === undefined) return {}
-    const answered = ask(host, route, body, path, batch)
+    const answered = ask(host, route, body, path, number)
     const over = new AbortController()
     const ms = route === MOD_ROUTE_REQUESTS ? MOD_POLL_ANSWER_MS : MOD_ANSWER_MS
     const limited = passes(host, ms, over.signal).then((isLate) =>
@@ -473,9 +475,9 @@ function createLink(): SessionLink {
     route: string,
     body: string | undefined,
     path = socketPath,
-    batch?: number,
+    number?: number,
   ): Promise<ServerAnswer> => {
-    const sent = exchange(route, body, path, batch)
+    const sent = exchange(route, body, path, number)
     running.add(sent)
     return sent.finally(() => running.delete(sent))
   }
@@ -518,7 +520,7 @@ function createLink(): SessionLink {
     return sessionId === oldestSessionId || (await tellsSession(path))
   }
 
-  const postBatch = async (): Promise<number> => {
+  const sendBatch = async (): Promise<number> => {
     const texts: string[] = []
     let chars = EVENTS_BODY_CHARS
     for (const event of queued) {
@@ -542,6 +544,12 @@ function createLink(): SessionLink {
       oldestSessionId = before
     }
     return texts.length
+  }
+
+  const postBatch = (): Promise<number> => {
+    const sent = posting.then(sendBatch)
+    posting = sent.catch(() => undefined)
+    return sent
   }
 
   const connect = (): Promise<boolean> => {
@@ -959,20 +967,30 @@ function createLink(): SessionLink {
     await fetch(MOD_ROUTE_RESULTS, body)
   }
 
-  const run = (requests: readonly ModRequest[], from: ModServer | undefined): void => {
-    for (const request of requests) void answer(request, from).catch(() => undefined)
+  const run = (
+    requests: readonly ModRequest[],
+    from: ModServer | undefined,
+    begun: Set<string>,
+  ): void => {
+    for (const request of requests) {
+      if (begun.has(request.id)) continue
+      begun.add(request.id)
+      void answer(request, from).catch(() => undefined)
+    }
   }
 
   const pump = async (): Promise<void> => {
+    let begun = new Set<string>()
     while (!finished) {
       if (!isLinked() && !(await connect())) return
       if (finished) return
       const pollStartedAt = Date.now()
       const from = server
-      const { text, late } = await post(MOD_ROUTE_REQUESTS, "{}")
+      const begunHere = begun
+      const { text, late } = await post(MOD_ROUTE_REQUESTS, "{}", socketPath, answeredPolls + 1)
       if (late !== undefined) {
         void late.then((reply) => {
-          if (reply.text !== undefined) run(readPoll(reply.text).requests, from)
+          if (reply.text !== undefined) run(readPoll(reply.text).requests, from, begunHere)
         })
         continue
       }
@@ -980,9 +998,11 @@ function createLink(): SessionLink {
         connected = false
         continue
       }
+      answeredPolls += 1
+      begun = new Set()
       const { requests, socketPath: moved } = readPoll(text)
       if (from !== undefined && moved !== undefined) from.path = moved
-      run(requests, from)
+      run(requests, from, begunHere)
       if (moved !== undefined && moved === ownSocket) {
         socketPath = moved
         await Promise.allSettled(running)
