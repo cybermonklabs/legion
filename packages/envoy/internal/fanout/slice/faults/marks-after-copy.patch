@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -197,29 +197,21 @@
+@@ -215,29 +215,21 @@
  		}
  	}
  	lowered := c.front.add(from.Seq, from.StoredAt, 1)
