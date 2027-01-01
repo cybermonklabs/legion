@@ -507,7 +507,7 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 	}
 }
 
-func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
+func newLaneRig(t *testing.T) (rig *sidesRig, controller string) {
 	t.Helper()
 	lane := contracts.LegionNoticeTopicPrefix + "priv" + contracts.ControllerNoticeSuffix
 	controller, _ = bus.ControllerNoticeRole(lane)
@@ -534,29 +534,27 @@ func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
 		row, _ := rig.deps.registry.Cached(sidesHolder)
 		return slices.Contains(row.Topics, lane)
 	})
-	return rig, controller, rig.refusesFrom(controller, 2, rig.deps.sides.away(controller, roleMoves))
+	rig.refusesReads(controller, rig.deps.sides.away(controller, roleMoves))
+	return rig, controller
 }
 
-func (r *sidesRig) refusesFrom(role string, ask int32, err error) func() {
-	var asked atomic.Int32
-	return func() {
-		asked.Store(0)
-		r.deps.registry.GuardRoles(func(of string) error {
-			if of == role && asked.Add(1) >= ask {
-				return err
-			}
-			return r.deps.sides.serves(of)
-		}, r.deps.sides.namesHolder)
-	}
+// refusesReads refuses each read of role's claim at its leader, and lets pass who asks beforehand whether this listener
+// serves the role. It cannot count what is asked: the session's relay asks the same two in between, once its row changes.
+func (r *sidesRig) refusesReads(role string, err error) {
+	r.deps.registry.GuardRoles(func(of string) error {
+		if of == role && readUnder("bus.KeyValue.NewestFromLeader") {
+			return err
+		}
+		return r.deps.sides.serves(of)
+	}, r.deps.sides.namesHolder)
 }
 
-func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string, moves func()) {
+func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string) {
 	t.Helper()
 	for _, caller := range []struct {
 		projects []string
 		named    bool
 	}{{[]string{"INFRA", "PRIV"}, true}, {[]string{"INFRA"}, false}} {
-		moves()
 		answer := r.claimRole(t, r.signedIn(t, sidesHolder, caller.projects...), path, fields)
 		requireStatus(t, answer, http.StatusServiceUnavailable, fmt.Sprintf("%s with a sign-in for %v", act, caller.projects))
 		if got := strings.Contains(answer.Body.String(), controller); got != caller.named {
@@ -567,17 +565,17 @@ func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields 
 
 func TestAClaimThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
 	t.Parallel()
-	rig, controller, moves := newLaneRig(t)
-	rig.namesOnlyToWhoMayKnow(t, "the claim", "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSmall}, controller, moves)
+	rig, controller := newLaneRig(t)
+	rig.namesOnlyToWhoMayKnow(t, "the claim", "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesSmall}, controller)
 }
 
 func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
 	t.Parallel()
-	rig, controller, moves := newLaneRig(t)
+	rig, controller := newLaneRig(t)
 	rig.namesOnlyToWhoMayKnow(t, "the registration", subscribeRoute, map[string]any{
 		"session_id": sidesHolder, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
 		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
-	}, controller, moves)
+	}, controller)
 }
 
 func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.T) {
@@ -589,7 +587,7 @@ func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.
 	rig.takes(t, token, sidesHolder, controller)
 	rig.registersFor(t, token, sidesHolder, lane)
 	rig.makePrivate(t, "PRIV")
-	rig.deps.consumers.afterStoredRowRead = rig.refusesFrom(controller, 2, bus.ErrReconnecting)
+	rig.deps.consumers.afterStoredRowRead = func() { rig.refusesReads(controller, bus.ErrReconnecting) }
 	answer := rig.claimRole(t, token, "/v1/interests/unsubscribe", map[string]any{
 		"session_id": sidesHolder, "client_instance_id": "epoch-1", "topics": []string{"notifications.team.left"},
 	})
@@ -601,8 +599,7 @@ func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.
 
 func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {
 	t.Parallel()
-	rig, _, moves := newLaneRig(t)
-	moves()
+	rig, _ := newLaneRig(t)
 	epoch := rig.takes(t, rig.signedIn(t, sidesHolder, "INFRA"), sidesHolder, sidesRole)
 	if lease := rig.lease(t, sidesRole); epoch == 0 || lease.Holder == nil || lease.Holder.Session != sidesHolder || lease.HolderEpoch != epoch {
 		t.Errorf("the claim is answered with epoch %d and the lease is %+v (holder %+v), want %s with that epoch", epoch, lease, lease.Holder, sidesHolder)
