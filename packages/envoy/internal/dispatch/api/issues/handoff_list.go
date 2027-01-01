@@ -18,14 +18,14 @@ var handoffListBounds = core.ListBoundsForAPI{Default: core.DefaultListLimit, Ma
 
 type issueHandoffListQuery struct {
 	Phase   string         `query:"phase"`
-	IDs     string         `query:"ids"`
+	IDs     *string        `query:"ids"`
 	Include []string       `query:"include,comma" enum:"body" renders:"body"`
 	Sort    core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 	Limit   int            `query:"limit"`
 }
 
 type handoffListQuery struct {
-	Issue                 string `query:"issue"`
+	Issue                 string `query:"issue" required:"true"`
 	issueHandoffListQuery `dispatch:"private"`
 }
 
@@ -35,25 +35,36 @@ type handoffList struct {
 	Left  []string    `json:"left,omitempty"`
 }
 
-// handoffSelection is what one read of handoffs keeps, and in which order. Where is a condition
-// over the columns of handoffs, with Args as its parameters.
 type handoffSelection struct {
-	Where string
-	Args  []any
-	Order string
-	Limit int
-	Body  bool
+	Issue  string
+	Where  string
+	Args   []any
+	Order  string
+	Limit  int
+	Offset int
+	Body   bool
+}
+
+func handoffsOf(issue, phase string) (handoffSelection, error) {
+	kept := handoffSelection{Issue: issue, Where: "issue_key = $1", Args: []any{issue}}
+	if phase == "" {
+		return kept, nil
+	}
+	kept.and("phase = $%d", phase)
+	return kept, HandoffPhaseRefusal(phase)
+}
+
+func (kept *handoffSelection) and(condition string, value any) {
+	kept.Args = append(kept.Args, value)
+	kept.Where += " and " + fmt.Sprintf(condition, len(kept.Args))
 }
 
 func handoffListOrderByID(sort core.QuerySort) string {
-	direction := ""
-	if sort.Descending {
-		direction = " desc"
-	}
+	direction := core.SqlDirection(sort)
 	if sort.Field == "version" {
-		return "version" + direction + ", created_at" + direction + ", id" + direction
+		return fmt.Sprintf("version %[1]s, created_at %[1]s, id %[1]s", direction)
 	}
-	return "created_at" + direction + ", id" + direction
+	return fmt.Sprintf("created_at %[1]s, id %[1]s", direction)
 }
 
 func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
@@ -61,26 +72,13 @@ func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	kept, err := handoffsAsked(r, key)
+	kept, err := handoffsAsked(key, core.V2Query[issueHandoffListQuery](r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	var list handoffList
-	err = legionkit.Of(s.Server).InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(r.Context(), tx)
-		if err != nil {
-			return err
-		}
-		if list, err = readHandoffList(ctx, tx, kept); err != nil {
-			return err
-		}
-		rows := make([]*model.HandoffSummary, len(list.Items))
-		for index := range list.Items {
-			rows[index] = &list.Items[index].HandoffSummary
-		}
-		return core.ProjectHandoffIdentities(ctx, tx, key, rows)
-	})
+	list.Items, list.Total, err = s.readHandoffs(r.Context(), kept)
 	if err == nil && kept.Body {
 		err = list.boundBodies(texttrees.Wanted(r))
 	}
@@ -91,20 +89,14 @@ func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, list)
 }
 
-func handoffsAsked(r *http.Request, key string) (handoffSelection, error) {
-	query := core.V2Query[issueHandoffListQuery](r)
-	kept := handoffSelection{
-		Where: "issue_key = $1", Args: []any{key}, Order: handoffListOrderByID(query.Sort), Limit: query.Limit,
-		Body: slices.Contains(query.Include, "body"),
+func handoffsAsked(issue string, query issueHandoffListQuery) (handoffSelection, error) {
+	kept, err := handoffsOf(issue, query.Phase)
+	if err != nil {
+		return kept, err
 	}
-	if query.Phase != "" {
-		if err := HandoffPhaseRefusal(query.Phase); err != nil {
-			return kept, err
-		}
-		kept.and("phase = $%d", query.Phase)
-	}
-	if asked := r.URL.Query()["ids"]; len(asked) > 0 {
-		ids, err := parseHandoffBodyIDs(asked)
+	kept.Order, kept.Limit, kept.Body = handoffListOrderByID(query.Sort), query.Limit, slices.Contains(query.Include, "body")
+	if query.IDs != nil {
+		ids, err := parseHandoffBodyIDs([]string{*query.IDs})
 		if err != nil {
 			return kept, err
 		}
@@ -113,41 +105,47 @@ func handoffsAsked(r *http.Request, key string) (handoffSelection, error) {
 	return kept, nil
 }
 
-func (kept *handoffSelection) and(condition string, value any) {
-	kept.Args = append(kept.Args, value)
-	kept.Where += " and " + fmt.Sprintf(condition, len(kept.Args))
-}
-
-func readHandoffList(ctx context.Context, tx pgx.Tx, kept handoffSelection) (handoffList, error) {
-	list := handoffList{Items: []handoffV2{}}
-	if err := tx.QueryRow(ctx, `select count(*) from handoffs where `+kept.Where, kept.Args...).Scan(&list.Total); err != nil {
-		return list, fmt.Errorf("count the handoffs: %w", err)
-	}
-	if kept.Limit == 0 {
-		return list, nil
-	}
+func (s *Server) readHandoffs(ctx context.Context, kept handoffSelection) ([]handoffV2, int, error) {
+	var total int
+	var handoffs []handoffV2
 	columns := legionkit.HandoffColumns
 	if kept.Body {
 		columns += ", body"
 	}
-	rows, err := tx.Query(ctx, `select `+columns+` from handoffs where `+kept.Where+` order by `+kept.Order+
-		fmt.Sprintf(` limit $%d`, len(kept.Args)+1), append(slices.Clone(kept.Args), kept.Limit)...)
-	if err != nil {
-		return list, err
-	}
-	list.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
-		if !kept.Body {
-			summary, err := legionkit.ScanHandoff(row)
-			return handoffV2{HandoffSummary: summary}, err
+	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
+		if err != nil {
+			return err
 		}
-		var body string
-		summary, err := legionkit.ScanHandoff(row, &body)
-		return handoffV2{HandoffSummary: summary, Body: &body}, err
+		if err := tx.QueryRow(ctx, `select count(*) from handoffs where `+kept.Where, kept.Args...).Scan(&total); err != nil {
+			return fmt.Errorf("count the issue's handoffs: %w", err)
+		}
+		rows, err := tx.Query(ctx, `select `+columns+` from handoffs where `+kept.Where+` order by `+kept.Order+
+			fmt.Sprintf(` limit $%d offset $%d`, len(kept.Args)+1, len(kept.Args)+2), append(slices.Clone(kept.Args), kept.Limit, kept.Offset)...)
+		if err != nil {
+			return err
+		}
+		handoffs, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (handoffV2, error) {
+			if !kept.Body {
+				summary, err := legionkit.ScanHandoff(row)
+				return handoffV2{HandoffSummary: summary}, err
+			}
+			var body string
+			summary, err := legionkit.ScanHandoff(row, &body)
+			return handoffV2{HandoffSummary: summary, Body: &body}, err
+		})
+		if err != nil {
+			return err
+		}
+		summaries := make([]*model.HandoffSummary, len(handoffs))
+		for index := range handoffs {
+			summaries[index] = &handoffs[index].HandoffSummary
+		}
+		return core.ProjectHandoffIdentities(ctx, tx, kept.Issue, summaries)
 	})
-	return list, err
+	return handoffs, total, err
 }
 
-// boundBodies leaves out the texts that an answer of bodies would leave out too, and names them.
 func (list *handoffList) boundBodies(trees bool) error {
 	ids, stored := make([]string, len(list.Items)), make(map[string]string, len(list.Items))
 	for index, item := range list.Items {

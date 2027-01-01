@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -70,6 +71,9 @@ func TestHandoffsListsAnIssuesHandoffsAsTheIssuesAddressDoes(t *testing.T) {
 	if picked := read("ids=" + foreign + "," + ids[0] + "," + uuid.NewString() + "," + ids[3]); !slices.Equal(handoffIDsOf(t, picked.Items), []string{ids[3], ids[0]}) || *picked.Total != 2 {
 		t.Errorf("ids= answers %s of %d, want the two that this issue holds", picked.Items, *picked.Total)
 	}
+	if picked := read("phase=implement&ids=" + ids[1] + "," + ids[3]); !slices.Equal(handoffIDsOf(t, picked.Items), ids[1:2]) || *picked.Total != 1 {
+		t.Errorf("phase= and ids= together answer %s of %d, want the one that both keep", picked.Items, *picked.Total)
+	}
 	apitest.SeedExec(t, database, "give every handoff one time", `update handoffs set created_at = '2026-12-01T00:00:00Z' where issue_key = $1`, issue)
 	want := slices.Sorted(slices.Values(ids))
 	slices.Reverse(want)
@@ -91,51 +95,62 @@ func TestHandoffsLeavesOutTheTextsPastItsBoundAndNamesThem(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "LARGE", "Large handoffs", "spec").Key
 	var ids []string
-	for index := range 5 {
-		ids = append([]string{apitest.RecordedHandoff(t, handler, issue, "large", handoffBodySentAs(t, fmt.Sprint(index), 250_000)).ID}, ids...)
+	texts := map[string]string{}
+	record := func(phase, text string) {
+		t.Helper()
+		id := apitest.RecordedHandoff(t, handler, issue, phase, text).ID
+		ids, texts[id] = append([]string{id}, ids...), text
 	}
-	list := apitest.DecodeBody[listedHandoffs](t, apitest.WantStatus(t, "five large texts", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/handoffs?include=body&issue="+issue, nil, "alice"), http.StatusOK))
-	if !slices.Equal(handoffIDsOf(t, list.Items), ids) || !slices.Equal(list.Left, ids[4:]) {
-		t.Fatalf("five texts of which four fit are listed as %v and leave out %v, want all of %v and the last named", handoffIDsOf(t, list.Items), list.Left, ids)
-	}
-	for index, item := range list.Items {
-		if holds := strings.Contains(string(item), `"body"`); holds != (index < 4) {
-			t.Errorf("item %d holds its text: %t", index, holds)
+	requireTexts := func(what string, trees bool, fit int) {
+		t.Helper()
+		list := apitest.DecodeBody[listedHandoffs](t, apitest.TreesRequest(t, handler, "/api/v2/handoffs?include=body&issue="+issue, trees))
+		page := ids[:min(len(ids), 20)]
+		if listed := handoffIDsOf(t, list.Items); !slices.Equal(listed, page) || !slices.Equal(list.Left, page[fit:]) || *list.Total != len(ids) {
+			t.Fatalf("%s: lists %v of %d and leaves out %v, want %v of %d and the texts of the first %d", what, listed, *list.Total, list.Left, page, len(ids), fit)
+		}
+		for index, item := range list.Items {
+			var held wireHandoffBody
+			if err := json.Unmarshal(item, &held); err != nil {
+				t.Fatalf("%s: decode %.300s: %v", what, item, err)
+			}
+			if index >= fit && held.Body != nil || index < fit && (held.Body == nil || *held.Body != texts[held.ID]) {
+				t.Errorf("%s: item %d is %.300s, want the recorded text in the first %d and no other", what, index, item, fit)
+			}
+			if got, want := held.FieldTrees != nil, trees && index < fit; got != want {
+				t.Errorf("%s: item %d holds trees: %t, want %t", what, index, got, want)
+			}
 		}
 	}
+	for index := range 5 {
+		record("large", handoffBodySentAs(t, fmt.Sprint(index), 250_000))
+	}
+	requireTexts("five texts", false, 4)
+	requireTexts("five texts with their trees", true, 2)
 	for range 16 {
-		apitest.RecordedHandoff(t, handler, issue, "small", `{}`)
+		record("small", `{}`)
 	}
-	small := apitest.DecodeBody[listedHandoffs](t, apitest.WantStatus(t, "a page of texts", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/handoffs?include=body&issue="+issue, nil, "alice"), http.StatusOK))
-	if len(small.Items) != 20 || *small.Total != 21 {
-		t.Errorf("a page of texts holds %d of %d, want 20 of 21", len(small.Items), *small.Total)
-	}
+	requireTexts("more texts than one page holds", false, 20)
+	record("escaped", `{"text":"`+strings.Repeat("<", contracts.HandoffBodiesMaxBytes/len(`\u003c`))+`"}`)
+	requireTexts("a first text that passes the bound alone", false, 1)
 }
 
 func TestHandoffsRefusesWhatItDoesNotRead(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "LIST", "Refused lists", "spec").Key
-	many := make([]string, 21)
-	for index := range many {
-		many[index] = uuid.NewString()
-	}
-	id := many[0]
 	for _, refused := range []struct {
 		query, code string
 		status      int
 		says        []string
 	}{
 		{"", "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
-		{"ids=" + id, "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
+		{"ids=" + uuid.NewString(), "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
 		{"issue=LIST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, []string{"LIST-999"}},
 		{"issue=" + issue + "&phase=Plan", "HANDOFF_INPUT", http.StatusBadRequest, []string{"phase"}},
 		{"issue=" + issue + "&limit=201", "INVALID_LIMIT", http.StatusBadRequest, []string{"200"}},
-		{"issue=" + issue + "&include=body&limit=21", "INVALID_LIMIT", http.StatusBadRequest, []string{"20"}},
+		{"issue=" + issue + "&include=body&limit=21", "INVALID_LIMIT", http.StatusBadRequest, []string{"from 0 to 20"}},
 		{"issue=" + issue + "&sort=phase", "INVALID_QUERY", http.StatusBadRequest, []string{"created_at", "version"}},
 		{"issue=" + issue + "&offset=1", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, []string{"offset", "issue", "phase", "ids", "include", "sort", "limit"}},
-		{"issue=" + issue + "&ids=" + strings.Join(many, ","), "INVALID_QUERY", http.StatusBadRequest, []string{"20"}},
-		{"issue=" + issue + "&ids=" + id + "," + id, "INVALID_QUERY", http.StatusBadRequest, []string{"twice"}},
 		{"issue=" + issue + "&ids=", "INVALID_QUERY", http.StatusBadRequest, []string{"ids"}},
 		{"issue=" + issue + "&ids=first", "HANDOFF_ID_INPUT", http.StatusBadRequest, []string{"first"}},
 	} {

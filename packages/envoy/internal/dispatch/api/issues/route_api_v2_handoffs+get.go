@@ -20,8 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"two with one time the one with the larger id), created_at, version or -version: "+
 			"phase=<phase>&sort=-version&limit=1&include=body reads the phase's latest handoff. "+
 			"include=body adds each handoff's text as stored, and for a caller that sent Dispatch-Trees: 1 its field_trees. The "+
-			"texts and trees of one answer are at most %d bytes as sent: the first text is always there, and a handoff whose "+
-			"text would pass the limit, and each one after it, is listed with no body and named in left. limit 0 to %d "+
+			"texts and trees of one answer stop at %d bytes as sent: a handoff whose text and trees would pass that, and each "+
+			"one after it, is listed with no body and named in left. The first handoff's text and trees are always there, "+
+			"whatever their size, and so can pass it alone. limit 0 to %d "+
 			"(default %d), at most %d with include=body, which is its default there too; limit=0 answers the count alone. "+
 			"{items, total}, total the exact count of the handoffs that the filters keep. "+
 			"Without issue 400 INVALID_QUERY; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
@@ -36,8 +37,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-// issueHandoffListRow has a name of its own, since its query and its answer are not those of
-// GET /issues/{key}/handoffs.
 func issueHandoffListRow(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/handoff-list", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
