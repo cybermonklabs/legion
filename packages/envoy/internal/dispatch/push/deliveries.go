@@ -259,7 +259,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *recipient) (*cla
 		if !person.waiting[d.ask] {
 			return deferDelivery(ctx, tx, d, now)
 		}
-		if person.membership != nil {
+		if person.membership != nil && !errors.Is(person.membership, ErrMembershipEnded) {
 			return scheduleRetry(ctx, tx, d, attempts, now)
 		}
 		waiting, err := s.cfg.WaitingPairs(ctx, tx, []string{d.login}, now)
