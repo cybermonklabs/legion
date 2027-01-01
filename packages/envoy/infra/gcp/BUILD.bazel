@@ -242,6 +242,7 @@ go_test(
         "webhookintake_backlog_test.go",
         "webhookintake_kubernetes_test.go",
         "webhookintake_test.go",
+        "websocket_tls_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -530,6 +531,7 @@ go_tagged_test(
         "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
+    shared_inner = True,
     tag = "gcpautomation",
     tags = [
         "cpu:4",
@@ -548,6 +550,7 @@ go_tagged_test(
             "-test.run",
             anchored([test]),
         ],
+        shared = True,
         tools = ["pulumi"],
     )
     for name, test in _GCPAUTOMATION_PARTS.items()
@@ -557,7 +560,10 @@ go_tagged_test(
 go_tagged_test(
     name = "gcp_hubkind_test",
     size = "small",
-    srcs = _GCPAUTOMATION_SRCS + ["clusteredhub_file_kind_test.go"],
+    srcs = _GCPAUTOMATION_SRCS + [
+        "clusteredhub_file_kind_test.go",
+        "websocket_tls_test.go",
+    ],
     of = "gcp_test",
     data = [],
     env = {},
