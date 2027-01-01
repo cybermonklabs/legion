@@ -329,11 +329,18 @@ test.skipIf(skip).each([
       (await session.state()).queuedMessages.steering.some((message) => message.includes(behind))
     );
 
-    expect(await session.interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)).toEqual({
+    const pressed = performance.now();
+    const since = (): number => Math.round(performance.now() - pressed);
+    const answering = session
+      .interrupt(turnId, AGENT_STREAM_INTERRUPT_ANSWER_MS)
+      .then((answer) => ({ answer, at: since() }));
+    const started = await session.nextModel("the turn that the card starts after the Stop");
+    const startedAt = since();
+    const answered = await answering;
+    expect(answered.answer).toEqual({
       ...stopped,
       withdrawn: [behindID],
     });
-    const started = await session.nextModel("the turn that the card starts after the Stop");
     expect(JSON.stringify(ownMessages(started.request.body))).toContain(card);
     const cardTurn = await session.runningAfter(3);
     expect(cardTurn).not.toBe(turnId);
@@ -345,5 +352,6 @@ test.skipIf(skip).each([
     expect(
       session.requests.filter((request) => request.path === "/anthropic/v1/messages")
     ).toHaveLength(2);
+    expect(`MEASURED answered ${answered.at} ms, model asked ${startedAt} ms`).toBe("");
   }
 );
