@@ -1,0 +1,8 @@
+DELETE /api/v1/issues/{key}/claim
+GET /api/v1/block-links
+GET /api/v1/search-records
+GET /api/v2/block-links
+GET /api/v2/repositories/{owner}/{repo}/forward-merge
+GET /api/v2/search-records
+POST /api/v1/projects/{key}/delivery-rank
+PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}

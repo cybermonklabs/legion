@@ -310,6 +310,7 @@ prepare_record() {
   {
     jq -r '.left_out[]?.name' "$OV/plan.json"
     tr ',' '\n' <<<"${OVERLOAD_LEFT_OUT:-}"
+    [ ! -f "${MIX%.json}.left-out.txt" ] || cat "${MIX%.json}.left-out.txt"
   } | awk 'NF' | sort -u >"$OV/left-out.txt"
   note "named before the first run as entries that the rig cannot send: $(wc -l <"$OV/left-out.txt")"
 }
