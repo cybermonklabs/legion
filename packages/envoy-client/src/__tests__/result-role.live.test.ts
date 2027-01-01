@@ -20,8 +20,7 @@ const VERIFICATION =
 const daemon = (issue: string): string =>
   `Session ${NO_ROLE} is not among the role holders of ${issue} that the Legion daemon last published. If the daemon started this session for a claim that is still live, the publication may not have reached Dispatch yet: record the result again in one minute. A session whose claim ended, and a session the daemon did not start, record with no role.`;
 const unsent = (issue: string): string =>
-  `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role: a later release refuses it.\n`;
-const ROLES_NAMED = "envoy_dispatch_result_roles_named_total";
+  `dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on ${issue}. Record results without --role.\n`;
 
 interface StoredResult {
   readonly id: string;
@@ -69,21 +68,6 @@ describe.skipIf(!dispatchStackEnabled)(
       return check.results;
     }
 
-    async function rolesNamed(): Promise<number> {
-      if (stack === undefined) throw new Error("the Dispatch stack did not start");
-      const response = await fetch(`${stack.url}/metrics`);
-      const text = await response.text();
-      if (!response.ok) throw new Error(`GET /metrics: ${response.status} ${text}`);
-      const samples = text
-        .split("\n")
-        .filter((line) => line.startsWith(`${ROLES_NAMED}{`))
-        .map((line) => Number(line.slice(line.lastIndexOf(" ") + 1)));
-      if (samples.length === 0 || !samples.every(Number.isFinite)) {
-        throw new Error(`GET /metrics holds no readable sample of ${ROLES_NAMED}: ${text}`);
-      }
-      return samples.reduce((total, sample) => total + sample, 0);
-    }
-
     const record = (session: string, issue: string, ...flags: string[]) =>
       runAs(session, "result", [
         "--issue",
@@ -113,9 +97,6 @@ describe.skipIf(!dispatchStackEnabled)(
       useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
-      await postNamingRole(NO_ROLE, await issueWithCheck("The count's control"), "tester");
-      const named = await rolesNamed();
-      if (named !== 1) throw new Error(`one write named a role, and the count reads ${named}`);
     }, 600_000);
     afterAll(async () => {
       await stack?.stop();
@@ -124,7 +105,6 @@ describe.skipIf(!dispatchStackEnabled)(
     // If this test fails because it is brittle, delete it.
     test("a session that holds no role records with no --role, and the command sends no role", async () => {
       const issue = await issueWithCheck("Record a result with no role flag, holding no role");
-      const named = await rolesNamed();
 
       const run = await record(NO_ROLE, issue);
 
@@ -133,14 +113,12 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.stdout).toContain(
         `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nResult line:\n`
       );
-      expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "", session: NO_ROLE })]);
     }, 120_000);
 
     test("the session the daemon published as tester records with no --role, and Dispatch records tester", async () => {
       const issue = await issueWithCheck("Record a result with no role flag as the issue's tester");
       await holdRoles(issue, { tester: TESTER });
-      const named = await rolesNamed();
 
       const run = await record(TESTER, issue);
 
@@ -149,15 +127,12 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.stdout).toContain(
         `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
-      expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
     }, 120_000);
 
-    // If this test fails because it is brittle, delete it.
     test("--role is taken for one release: the command does not send it, and warns", async () => {
       const issue = await issueWithCheck("Record a result with the old role flag as the tester");
       await holdRoles(issue, { tester: TESTER });
-      const named = await rolesNamed();
 
       const run = await record(TESTER, issue, "--role", "tester");
 
@@ -166,9 +141,19 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run.stdout).toContain(
         `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
-      expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
     }, 120_000);
+
+    test("Dispatch refuses a wire request naming a role even when the session holds it", async () => {
+      const issue = await issueWithCheck("Refuse a role from the request");
+      await holdRoles(issue, { tester: TESTER });
+      for (const session of [NO_ROLE, TESTER]) {
+        await expect(postNamingRole(session, issue, "tester")).rejects.toThrow(
+          /400 .*"code":"RESULT_INPUT"/
+        );
+      }
+      expect(await storedResults(issue)).toEqual([]);
+    }, 5_000);
 
     test("a result that names no role, recorded by a session that holds none, reads as that session's", async () => {
       const issue = await issueWithCheck("Read a result of a session that holds no role");
@@ -181,7 +166,6 @@ describe.skipIf(!dispatchStackEnabled)(
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
       expect(recorded.role_notice).toBe(daemon(issue));
-      expect(recorded).not.toHaveProperty("role_not_taken");
 
       const run = await runAs(NO_ROLE, "results", ["--issue", issue]);
 
