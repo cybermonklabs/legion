@@ -93,6 +93,7 @@ type Deps struct {
 	UnrecordedMarkTTL      time.Duration
 	MaxDocConnections      int
 	DeferBlockIndexBlocks  int
+	BlockIndexBatch        int
 	TestHooks              TestHooks
 	Rooms                  roombus.Transport
 	RoomSeal               envoybus.RoomSeal
@@ -147,6 +148,7 @@ type Service struct {
 	settleSeams
 	issueSeams
 	serviceSeams
+	blockIndexSeams
 	srv                 *roomServer
 	store               *store.Store
 	persistence         VersionedStore
@@ -168,6 +170,10 @@ type Service struct {
 	buildCommit         string
 	markingRule         int
 	blockIndexBound     int
+	blockBatchSize      int
+	blockPassRun        time.Duration
+	lockedReadBound     time.Duration
+	blockPasses         blockPasses
 	formsDutyIdle       time.Duration
 	horizonOnce         sync.Once
 	eventHorizon        *events.Horizon
@@ -219,6 +225,7 @@ type Service struct {
 	schemaSwitches      atomic.Uint64
 	residentBytes       atomic.Int64
 	metered             roomMetrics
+	blockIndexMetered   blockIndexMetrics
 	scopes              scopeMetrics
 	appendFigures       roomAppendFigures
 	holdTimings         holdTimings
@@ -566,6 +573,10 @@ func New(deps Deps) *Service {
 	if blockIndexBound <= 0 {
 		blockIndexBound = deferBlockIndexBlocks
 	}
+	blockBatchSize := deps.BlockIndexBatch
+	if blockBatchSize <= 0 {
+		blockBatchSize = defaultBlockBatchSize
+	}
 	readsBehind := int32(store.DocumentChecksPoolSize)
 	if deps.Store != nil {
 		readsBehind = deps.Store.Pool.Sizes().DocumentChecks
@@ -588,6 +599,9 @@ func New(deps Deps) *Service {
 		identity:          deps.Identity,
 		origins:           deps.Origins,
 		settle:            settle,
+		blockBatchSize:    blockBatchSize,
+		blockPassRun:      defaultBlockPassRun,
+		lockedReadBound:   defaultLockedReadBound,
 		resumePeriod:      deps.SettlementResumePeriod,
 		markWait:          markWait,
 		writerWait:        coldReadTimeout + publishedLossTimeout,
@@ -620,6 +634,7 @@ func New(deps Deps) *Service {
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
+	service.blockIndexMetered.register(deps.Metrics)
 	service.scopes.register(deps.Metrics)
 	transport := deps.Rooms
 	if transport == nil {
@@ -1441,6 +1456,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	resolveInFlightRuns(inFlight, true)
 	inFlight = nil
 	ledger.publishSignals()
+	ledger.countLeftIndexes()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}
