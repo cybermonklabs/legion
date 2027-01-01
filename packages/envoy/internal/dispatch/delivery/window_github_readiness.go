@@ -250,7 +250,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	if p.Mergeable == "CONFLICTING" && p.ReadinessBaseOID == base {
+	if p.Mergeable != "CONFLICTING" || p.ReadinessBaseOID == base {
 		out.RepositoryID, out.PullID = p.readinessPullIDs()
 	}
 	if p.ReviewRequests != nil {
@@ -274,7 +274,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		nullMerge := projection.present && merge == nil && projection.err == nil
 		out.MergeabilityPending = staleBase || nullMerge
 	}
-	if out.NonCandidate {
+	if out.NonCandidate && !repo.readsReviewCheckPolicy(p) {
 		return out
 	}
 	ref := windowReadinessRulesRef(p)
@@ -314,7 +314,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
 	}
-	if mergeMatches {
+	if mergeMatches && !out.NonCandidate {
 		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
 		if err != nil {
 			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
