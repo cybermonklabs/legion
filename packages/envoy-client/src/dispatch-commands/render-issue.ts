@@ -30,7 +30,7 @@ import type { ReferenceDirectionV2, ReferenceSummaryV2 } from "@legion/contracts
 import { actorText, deletedMark, withEditedMark } from "../actor-text";
 import { askAnswerText, textHead } from "../ask-answer";
 import { commandLine } from "../dispatch-command";
-import type { DispatchClient } from "../dispatch-http";
+import type { DispatchClient, LinksInto } from "../dispatch-http";
 import { dispatchIssueRef } from "../dispatch-owner";
 import { humanEditHead } from "../human-edit";
 import { nodeChangeHead } from "../node-change";
@@ -44,6 +44,7 @@ import {
   graphReferences,
   graphSectionLines,
   inboundWords,
+  linksInto,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -306,7 +307,7 @@ interface ListedReferences {
   readonly referencedBy: ReferenceRows;
 }
 
-export type IssueReferencesRead = { readonly incoming: GraphReferences | string } & (
+export type IssueReferencesRead = { readonly incoming: GraphReferences | LinksInto | string } & (
   | { readonly refusal: string }
   | { readonly members: readonly string[] }
   | { readonly listed: ListedReferences; readonly kindsIn: readonly GraphEdgeKind[] }
@@ -316,15 +317,15 @@ export function edgesSetOnPurposeIn(
   client: DispatchClient,
   issueRef: string,
   cut: ReadCut | undefined
-): Promise<GraphReferences | string> {
-  return graphReferences(client, { to: issueRef, kind: SET_ON_PURPOSE_EDGES_IN }, cut);
+): Promise<LinksInto | string> {
+  return linksInto(client, issueRef, SET_ON_PURPOSE_EDGES_IN, cut);
 }
 
 export async function readIssueReferences(
   client: DispatchClient,
   issueKey: string,
   references: ReferenceSummaryV2 | IssueReferencesAnswer | string,
-  setOnPurposeIn: GraphReferences | string,
+  setOnPurposeIn: LinksInto | string,
   cut: ReadCut | undefined
 ): Promise<IssueReferencesRead> {
   if (typeof references === "string") return { refusal: references, incoming: setOnPurposeIn };
@@ -445,6 +446,7 @@ function wholeRows(answer: IssueReferencesAnswer): ListedReferences {
 
 function referenceSections(
   read: IssueReferencesRead,
+  inside: readonly string[],
   outgoing: GraphReferences | string
 ): { readonly references: readonly string[]; readonly referencedBy?: readonly string[] } {
   const incoming = read.incoming;
@@ -454,6 +456,7 @@ function referenceSections(
       references: [`- ${read.refusal}`],
       referencedBy: [
         ...(incoming.edges ?? []).map((edge) => edgeLine(edge, "in")),
+        ...inside,
         `- links from text, and links to this issue's documents: not read (${read.refusal}). The links set on purpose to the issue itself are all listed here.`,
       ],
     };
@@ -466,13 +469,16 @@ function referenceSections(
       : (incoming.edges ?? []).filter((edge) => kindsIn.includes(edge.kind));
   const structuralIn = edgesIn.filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
-  const elsewhere = new Set(
-    [...outgoingEdges, ...structuralIn].map((edge) => graphNodeKey(edge.node))
-  );
+  const elsewhere = [...outgoingEdges, ...structuralIn];
+  const saidElsewhere = ({ node, kinds }: ReferenceRow) => {
+    const edges = elsewhere.filter((edge) => graphNodeKey(edge.node) === graphNodeKey(node));
+    return (
+      edges.length > 0 &&
+      (kinds ?? []).every((kind) => kind === "mentions" || edges.some((edge) => edge.kind === kind))
+    );
+  };
   const referencesLines = [
-    ...listed.references.rows
-      .filter(({ node }) => !elsewhere.has(graphNodeKey(node)))
-      .map(outgoingLine),
+    ...listed.references.rows.filter((row) => !saidElsewhere(row)).map(outgoingLine),
     ...(listed.references.cut === undefined ? [] : [listed.references.cut]),
   ];
   const referencedBy = [
@@ -480,6 +486,7 @@ function referenceSections(
     ...(typeof incoming === "string"
       ? [`- ${incoming}`]
       : edgesIn.map((edge) => edgeLine(edge, "in"))),
+    ...inside,
     ...(listed.referencedBy.cut === undefined ? [] : [listed.referencedBy.cut]),
   ];
   return {
@@ -492,6 +499,7 @@ export function issueSummary(
   issue: IssueDetails,
   events: readonly DispatchEvent[],
   references: IssueReferencesRead,
+  inside: readonly string[],
   pictures: readonly string[],
   outgoing: GraphReferences | string,
   linkBase: string | undefined,
@@ -502,7 +510,7 @@ export function issueSummary(
   const asks = issue.open_asks ?? [];
   const labels = issue.labels ?? [];
   const links = issue.external_links ?? [];
-  const sections = referenceSections(references, outgoing);
+  const sections = referenceSections(references, inside, outgoing);
   const spec = issue.artifacts?.find((artifact) => artifact.primary);
   const specApproval =
     spec === undefined ? undefined : approvalLine(spec, typeof issue.closed_at === "string");

@@ -2775,7 +2775,17 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&to=dispatch://DSP-1",
+          "path": "/api/v2/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&limit=200&to=dispatch://DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/references?kind=prevented_by,part_of&limit=200&to=dispatch://DSP-1&within=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

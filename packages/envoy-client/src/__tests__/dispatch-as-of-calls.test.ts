@@ -518,7 +518,7 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
-  { routes: ["GET /api/v1/references"], kind: "no history" },
+  { routes: ["GET /api/v1/references", "GET /api/v2/references"], kind: "no history" },
   {
     routes: ["GET /api/v2/artifacts/{id}/reviews"],
     kind: "no history",

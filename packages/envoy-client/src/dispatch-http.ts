@@ -53,6 +53,7 @@ import type {
   FileRoundTripInput,
   GraphEdge,
   GraphEdgeKind,
+  GraphNode,
   GraphReferences,
   Handoff,
   HandoffSummary,
@@ -807,6 +808,38 @@ export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: s
   readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
+
+export interface LinksIntoQuery {
+  readonly to: string;
+  readonly kind: readonly GraphEdgeKind[];
+  readonly within?: true;
+}
+
+export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
+
+interface LinkHolder {
+  readonly links: readonly Omit<PlacedLink, "direction">[] | null;
+}
+
+export interface LinksInto {
+  readonly node: GraphNode;
+  readonly edges: PlacedLink[];
+}
+
+interface LinksPage {
+  readonly node?: GraphNode;
+  readonly to?: GraphNode;
+  readonly items: readonly (PlacedLink | LinkHolder)[] | null;
+  readonly total?: number | null;
+  readonly next?: string | null;
+}
+
+const LINKS_PATH = ["api", "v2", "references"] as const;
+
+function linksOf(item: PlacedLink | LinkHolder): readonly PlacedLink[] {
+  if (!("links" in item)) return [item];
+  return (item.links ?? []).map((link) => ({ ...link, direction: "in" }));
+}
 
 export interface IssueMentionsQuery {
   readonly relation: "mentions_in" | "mentions_out";
@@ -3353,6 +3386,37 @@ export class DispatchClient {
       undefined,
       query
     );
+  }
+
+  async readLinksInto(query: LinksIntoQuery): Promise<LinksInto> {
+    const { to, kind, within } = query;
+    const asked = { to, kind: kind.join(","), ...(within === undefined ? {} : { within }) };
+    const edges: PlacedLink[] = [];
+    let node: GraphNode | undefined;
+    let held = false;
+    let page: object | undefined = { ...asked, limit: LIST_PAGE };
+    for (let items = 0; page !== undefined; ) {
+      const answer: LinksPage = await this.#json("GET", LINKS_PATH, undefined, page);
+      const read = answer.items ?? [];
+      node ??= answer.node ?? answer.to;
+      edges.push(...read.flatMap(linksOf));
+      items += read.length;
+      if (answer.next !== undefined) {
+        held = true;
+        page =
+          answer.next === null
+            ? undefined
+            : Object.fromEntries(new URL(answer.next, this.#baseUrl).searchParams);
+      } else {
+        const rest = read.length > 0 && items < (answer.total ?? 0);
+        page = rest ? { ...asked, limit: LIST_PAGE, offset: items } : undefined;
+      }
+    }
+    if (node === undefined) throw new Error("Dispatch answered a list of links with no node");
+    if (held) {
+      edges.sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at));
+    }
+    return { node, edges };
   }
 
   async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
