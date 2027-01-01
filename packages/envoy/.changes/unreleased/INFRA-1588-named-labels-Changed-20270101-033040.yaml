@@ -1,0 +1,5 @@
+kind: Changed
+body: "The command bar adds a label only when the words name it: a label of the project or a quoted word, chosen one at a time, or at most one other word that the words give as the label's name. A status, a priority or a plain word such as \"to\" no longer becomes a label, so \"hand this to legion: label legion, P1, todo\" adds the label legion and sets the status. When the words ask for a label but name none, such as \"label it\", the bar asks which label."
+time: 2027-01-01T03:30:40Z
+custom:
+  Issue: INFRA-1588

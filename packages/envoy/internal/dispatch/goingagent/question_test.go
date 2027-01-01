@@ -392,9 +392,9 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
 		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
 	}
-	change := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	change := map[string]bool{"op:label_add": true}
 	asks := map[string]bool{"asks": true}
-	both := map[string]bool{"asks": true, "op:label_add": true, "add:DEMO-1:wontfix": true}
+	both := map[string]bool{"asks": true, "op:label_add": true}
 	for _, tc := range []struct {
 		name    string
 		line    string
@@ -416,7 +416,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 				switch {
 				case request.Kind == agentwire.KindDecision:
-					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, map[string]string{"wants": tc.wants}, request.Decision)}, nil
+					return agentwire.CallAnswer{Status: 200, Decision: decided(tc.yes, map[string]string{"wants": tc.wants, "add:DEMO-1": "wontfix"}, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case request.Kind == agentwire.KindGrant && request.Prose:
@@ -475,7 +475,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 				}
 			}
 			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool {
-				_, held := questions["add:DEMO-1:wontfix"]
+				_, held := questions["add:DEMO-1"]
 				return held
 			})
 			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
@@ -498,7 +498,7 @@ func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 		switch {
 		case request.Kind == agentwire.KindDecision:
-			yes := map[string]bool{"asks": true, "op:label_add": true, "add:DEMO-9:wontfix": true}
+			yes := map[string]bool{"asks": true, "op:label_add": true}
 			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, map[string]string{"wants": question.LineDo}, request.Decision)}, nil
 		case request.Kind == agentwire.KindGrant && request.Prose:
 			return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
