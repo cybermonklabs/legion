@@ -147,12 +147,12 @@ test("a plan left waiting is in the Inbox, where it is opened and approved @phon
   await page.goto("/");
   const card = page.locator("[data-waiting-plan]");
   await expect(card, "the waiting plan in the Inbox").toHaveCount(1);
-  await expect(card).toContainText("Command bar · waits for you");
-  await expect(card).toContainText(`The command bar waits for your approval: set ${rigging} to P1`);
-  await expect(card, "the plan's size and place").toContainText(`1 change on 1 issue`);
+  await expect(card.getByRole("heading", { level: 3 }), "the Inbox row").toContainText(
+    `Plan · Change ${rigging} · from set ${rigging} to P1 · `
+  );
   await shots(page, info, "inbox-waiting-plan");
 
-  await card.getByRole("button", { name: "Open the plan" }).click();
+  await card.getByRole("button", { name: "Review" }).click();
   const run = card.getByTestId("plan-run");
   await expect(run.getByRole("region", { name: "Plan" })).toBeVisible();
   const approve = run.getByRole("button", { name: "Approve 1 change" });
