@@ -152,9 +152,12 @@ func TestTheJSONReadOfARewriteRefusesARun(t *testing.T) {
 	running := url.QueryEscape(rig.RunRow(id).StartedAt.Format(time.RFC3339Nano))
 	for _, at := range []string{running, "invalid", ""} {
 		refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, rewriteOfAsk(id)+"?at="+at, nil, "alice")
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_QUERY" ||
+		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_INPUT" ||
 			!strings.HasPrefix(text, "at ") || !strings.Contains(text, apitest.EventStream) {
-			t.Errorf("the JSON read with at=%s: %d %s, want 400 INVALID_QUERY that names at and the Accept it needs", at, refused.Code, refused.Body)
+			t.Errorf("the JSON read with at=%s: %d %s, want 400 INVALID_INPUT that names at and the Accept it needs", at, refused.Code, refused.Body)
+		}
+		if input := apitest.DecodeBody[struct{ Input string }](t, refused).Input; input != "at" {
+			t.Errorf("the JSON read with at=%s: the refusal has the input %q, want at", at, input)
 		}
 	}
 	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, rewriteOfAsk(id), nil, "alice")

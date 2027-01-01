@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const heldMessagesChange = "held_messages"
@@ -115,7 +116,9 @@ func (s *Server) writeHeldMessages(ctx context.Context, session model.Actor, hel
 	defer tx.Rollback(ctx)
 	var stored core.HeldMessages
 	var unproven bool
-	err = tx.QueryRow(ctx, lockSessionHeld, session.ID, session.Proven).Scan(&stored.Count, &stored.Reason, &unproven)
+	err = store.AsOwner(ctx, tx, store.OwnerReadsAccess, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, lockSessionHeld, session.ID, session.Proven).Scan(&stored.Count, &stored.Reason, &unproven)
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return core.Errorf(apicode.SessionUnrecorded, "Dispatch holds no record of the session %s yet, so its held messages were not written; send the report again", session.ID)

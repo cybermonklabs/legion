@@ -66,14 +66,27 @@ Each saved branch response records the repository and branch from its GitHub req
 		fs.StringVar(&o.requiredSet.MergeBotCheck, "merge-bot-check", "", "required GitHub check emitted by the bot")
 		fs.StringVar(&o.requiredSet.RefPrefix, "ref-prefix", "", "staging branch prefix ending in /, without refs/heads/")
 	}
-	command.args = func(o *options) error {
-		if o.fromFile != "" && (o.profile != "" || o.before != "" || o.beforeTaken != "" || o.rollbackStarted != "") {
-			return errors.New("--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own")
-		}
-		return nil
-	}
 	command.decodeReplay = decodeRequiredSetReplay
 	command.prepare = prepareRequiredSet
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		for _, name := range []string{"profile", "before", "before-taken", "rollback-started"} {
+			if suppliedFlag(fs, name) {
+				return errors.New("--profile, --before, --before-taken and --rollback-started apply to a live run, not to --from-file: the record names its own")
+			}
+		}
+		t := o.requiredSet
+		return validateReplayArguments(fs,
+			replayArgument{"ruleset-id", t.RulesetID > 0, "be a positive GitHub ruleset ID"},
+			replayArgument{"branch", strings.TrimSpace(t.Branch) != "", "name a GitHub branch"},
+			replayArgument{"workflow", validWorkflowPath(t.Workflow), "name a .yml or .yaml file directly under .github/workflows/"},
+			replayArgument{"ci-app-id", t.CIAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"merge-bot-app-id", t.MergeBotAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"ci-job", workflowJobKey.MatchString(t.CIJob), "name a GitHub Actions job key"},
+			replayArgument{"ci-check", strings.TrimSpace(t.CICheck) != "" && t.CICheck != checknames.DispatchVerificationCheck, "name the CI check"},
+			replayArgument{"merge-bot-check", strings.TrimSpace(t.MergeBotCheck) != "" && t.MergeBotCheck != checknames.DispatchVerificationCheck, "name the bot check"},
+			replayArgument{"ref-prefix", validStagingPrefix(t.RefPrefix), "name a literal staging branch prefix ending in /, without refs/heads/"},
+		)
+	}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		profile, known := requiredSetProfiles[o.profile]
 		switch {
@@ -259,9 +272,7 @@ func prepareRequiredSet(data any, o options, fs *flag.FlagSet) error {
 	audit.protectionError = protectionError
 	record.audit = audit
 	if o.fromFile != "" {
-		supplied := make(map[string]string)
-		fs.Visit(func(f *flag.Flag) { supplied[f.Name] = f.Value.String() })
-		return audit.checkReplayFlags(supplied)
+		return audit.checkReplayFlags(fs)
 	}
 	return nil
 }

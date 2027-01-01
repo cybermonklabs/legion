@@ -13,7 +13,6 @@ GET /api/v2/agents/{session_id}/check-ins
 GET /api/v2/artifacts/{id}
 GET /api/v2/artifacts/{id}/versions
 GET /api/v2/asks
-GET /api/v2/asks/{id}/rewrite
 GET /api/v2/deploys
 GET /api/v2/events
 GET /api/v2/issues
@@ -41,6 +40,5 @@ POST /api/v2/issues/{key}/check-in/reminders
 POST /api/v2/me/push-subscriptions
 POST /api/v2/priorities
 POST /api/v2/projects
-PUT /api/v2/asks/{id}/rewrite
 PUT /api/v2/issues/{key}/check-in
 PUT /api/v2/projects/{key}/access

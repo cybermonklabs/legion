@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -53,7 +54,9 @@ type heldRig struct {
 
 func newHeldRig(t *testing.T) heldRig {
 	t.Helper()
-	return newHeldRigWith(t, envoy.StateLive)
+	rig := newHeldRigWith(t, envoy.StateLive)
+	storetest.TurnRowSecurityOn(t, rig.Database)
+	return rig
 }
 
 func newHeldRigWith(t *testing.T, reporterState string) heldRig {
@@ -327,7 +330,7 @@ func TestTheHeldColumnsHoldACountAboveZeroWithAReasonOrNeither(t *testing.T) {
 func TestAHeldReportOfASessionWithNoRecordMakesNone(t *testing.T) {
 	t.Parallel()
 	const session = "ses_held_unrecorded"
-	rig := newHeldRig(t)
+	rig := newHeldRigWith(t, envoy.StateLive)
 	report := rig.Agent(t, session, apitest.BrokerTestPerson, "the unrecorded session's token")
 	path := "/api/v2/agents/" + session
 	mend := breakSessionUse(t, rig.Database, useWriteRefused, session)

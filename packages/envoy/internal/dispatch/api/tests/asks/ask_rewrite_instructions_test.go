@@ -158,16 +158,20 @@ func TestAnInstructedRewriteBodyItCannotReadIsRefused(t *testing.T) {
 		name  string
 		body  any
 		names string
+		input string
 	}{
-		{"a misspelled member", map[string]any{"instruction": "Make it shorter."}, `PUT /asks/{id}/rewrite takes instructions alone, and this body also holds "instruction"`},
-		{"a member beside the instructions", map[string]any{"instructions": "Make it shorter.", "tone": "warm"}, `"tone"`},
-		{"instructions of null", map[string]any{"instructions": nil}, "instructions are null"},
-		{"a body of null", json.RawMessage("null"), "the body is JSON null"},
+		{"a misspelled member", map[string]any{"instruction": "Make it shorter."}, `PUT /asks/{id}/rewrite takes instructions alone, and this body also holds "instruction"`, "instruction"},
+		{"a member beside the instructions", map[string]any{"instructions": "Make it shorter.", "tone": "warm"}, `"tone"`, "tone"},
+		{"instructions of null", map[string]any{"instructions": nil}, "instructions are null", "instructions"},
+		{"a body of null", json.RawMessage("null"), "the body is JSON null", ""},
 	} {
 		id := rig.Ask(apitest.RewriteQuestion)
 		refused := rig.RewriteWith(id, row.body)
-		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_JSON" || !strings.Contains(text, row.names) {
-			t.Errorf("%s: answered %d %s %q, want 400 INVALID_JSON naming %s", row.name, refused.Code, code, text, row.names)
+		if code, text := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INVALID_INPUT" || !strings.Contains(text, row.names) {
+			t.Errorf("%s: answered %d %s %q, want 400 INVALID_INPUT naming %s", row.name, refused.Code, code, text, row.names)
+		}
+		if input := apitest.DecodeBody[struct{ Input string }](t, refused).Input; input != row.input {
+			t.Errorf("%s: the refusal has the input %q, want %q", row.name, input, row.input)
 		}
 		if runs := apitest.CountRows(t, rig.Database, `select count(*) from ask_rewrites where ask_id = $1::uuid`, id); runs != 0 {
 			t.Errorf("%s: %d runs after the refused Rewrite, want none", row.name, runs)
@@ -202,12 +206,13 @@ func TestARewriteOfAnAskTheCallerCannotReadAnswersAsAMissingAsk(t *testing.T) {
 		status                    int
 		code                      string
 	}{
-		{"a Rewrite with a member it does not declare", http.MethodPut, "rewrite", `{"instruction":"x"}`, http.StatusBadRequest, "INVALID_JSON"},
+		{"a Rewrite with a member it does not declare", http.MethodPut, "rewrite", `{"instruction":"x"}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"a Rewrite of instructions over their bound", http.MethodPut, "rewrite", string(over), http.StatusBadRequest, "CAP_EXCEEDED"},
 		{"a Rewrite with no body", http.MethodPut, "rewrite", "", http.StatusNotFound, "ASK_NOT_FOUND"},
 		{"a Rewrite with instructions", http.MethodPut, "rewrite", `{"instructions":"Make it shorter."}`, http.StatusNotFound, "ASK_NOT_FOUND"},
 		{"a plain Rewrite with a body", http.MethodPost, "rewrites", `{"foo":1}`, http.StatusBadRequest, "INVALID_JSON"},
 		{"a plain Rewrite", http.MethodPost, "rewrites", "", http.StatusNotFound, "NOT_FOUND"},
+		{"an instructed Rewrite with a member it does not declare", http.MethodPost, "instructed-rewrites", `{"instruction":"x"}`, http.StatusBadRequest, "INVALID_JSON"},
 		{"an instructed Rewrite", http.MethodPost, "instructed-rewrites", `{"instructions":"Make it shorter."}`, http.StatusNotFound, "NOT_FOUND"},
 	} {
 		answer := func(id string) *httptest.ResponseRecorder {
