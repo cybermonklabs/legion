@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -171,6 +172,14 @@ func TestEachMoveOfTheReportHasItsOwnNumber(t *testing.T) {
 		(&reporting{move: row.move}).addsMove(&facts, row.last)
 		require.Equal(t, row.want, facts, row.name)
 	}
+}
+
+func TestTheListOfAnotherSessionIsBeingWrittenSinceItsOwnTime(t *testing.T) {
+	t.Parallel()
+	other := lists.Examined{LogBehind: 3}
+	other.Copy.Writing = &stores.WritingList{Since: lossNow - 1}
+	r := &reporting{now: lossNow, mail: &mailCall{}, boxes: []*reportBox{{}}, examined: map[string]lists.Examined{"ses_b": other}}
+	require.Contains(t, r.answer().Reasons, ReportReason{Code: "list_writing", Session: "ses_b", Since: new(lossNow - 1), LogBehind: new(uint64(3))})
 }
 
 func TestTheLongestReportFitsIntoOneMessage(t *testing.T) {

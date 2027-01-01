@@ -120,7 +120,12 @@ describe("the frames a session was shown", () => {
       dedupe_key: "dispatch:delivery:7",
     });
 
-    expect(ledger.delivered({ source: "dispatch", dedupe_key: "dispatch:delivery:7" })).toBe(true);
+    expect(
+      ledger.delivered({
+        source: "dispatch",
+        dedupe_key: "dispatch:delivery:7",
+      })
+    ).toBe(true);
     expect(host.writes.at(-1)?.delivered).toEqual([
       { event_id: "evt-1", dedupe_key: "dispatch:delivery:7", at: T0 },
     ]);
@@ -156,7 +161,11 @@ describe("the frames a session was shown", () => {
     expect(ledger.delivered({ event_id: "evt-late" })).toBe(true);
     expect(host.writes.at(-1)?.delivered).toEqual([{ event_id: "evt-late", at: T0 }]);
 
-    expect(await ledger.recordDeliveredFor("ses-other", { event_id: "evt-elsewhere" })).toBe(false);
+    expect(
+      await ledger.recordDeliveredFor("ses-other", {
+        event_id: "evt-elsewhere",
+      })
+    ).toBe(false);
 
     expect(ledger.delivered({ event_id: "evt-elsewhere" })).toBe(false);
   });
@@ -172,7 +181,9 @@ describe("the frames a session was shown", () => {
 
     const earlier = ledger.recordDelivered({ event_id: "evt-first" });
     await settled("first delivery-ledger write to start", writing.promise);
-    const queued = ledger.recordDeliveredFor(SESSION, { event_id: "evt-left-in-the-queue" });
+    const queued = ledger.recordDeliveredFor(SESSION, {
+      event_id: "evt-left-in-the-queue",
+    });
     host.writeSession = "ses-other";
     landing.resolve();
     await earlier;
@@ -258,7 +269,9 @@ describe("the topics the ledger persists", () => {
     await ledger.followedChanged();
 
     expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT, ISSUE] });
-    expect(host.writes.at(-1)?.snapshot().state).toEqual({ topics: [AGENT, ISSUE] });
+    expect(host.writes.at(-1)?.snapshot().state).toEqual({
+      topics: [AGENT, ISSUE],
+    });
   });
 
   test("are written again where the host saved another list, until it saves them as they are", async () => {
@@ -415,7 +428,10 @@ describe("the person's unfollows the ledger persists", () => {
     });
 
     await ledger.released([TEAM]);
-    expect(host.writes.at(-1)?.state).toEqual({ topics: [AGENT], unfollowed: [ISSUE] });
+    expect(host.writes.at(-1)?.state).toEqual({
+      topics: [AGENT],
+      unfollowed: [ISSUE],
+    });
 
     host.followed = [AGENT, ISSUE];
     await ledger.followedChanged();
@@ -452,7 +468,9 @@ describe("the person's unfollows the ledger persists", () => {
 
     const earlier = z.object({ topics: z.array(z.string()).default([]) });
     expect(earlier.parse(state)).toEqual({ topics: [AGENT] });
-    expect(LedgerStateSchema.parse({ topics: [AGENT] })).toEqual({ topics: [AGENT] });
+    expect(LedgerStateSchema.parse({ topics: [AGENT] })).toEqual({
+      topics: [AGENT],
+    });
   });
 
   test("cancels canonical unfollows when the short spelling is followed or confirmed removed", async () => {
@@ -487,7 +505,10 @@ describe("the person's unfollows the ledger persists", () => {
     ledger.restore({ state, ledger: [] });
     expect(ledger.state()).toEqual(state);
     await ledger.released([], [short]);
-    expect(ledger.state()).toEqual({ topics: [AGENT, full], unfollowed: [ISSUE] });
+    expect(ledger.state()).toEqual({
+      topics: [AGENT, full],
+      unfollowed: [ISSUE],
+    });
 
     ledger.restore({ state, ledger: [] });
     ledger.restore({ state: { topics: [AGENT] }, ledger: [] });
@@ -574,7 +595,10 @@ describe("a resume", () => {
 
 describe("a frame the session could not be shown", () => {
   test("gets one notice naming it, which is recorded so nothing shows it again", async () => {
-    const frame = envelope({ event_id: "evt-lost", payload_summary: "DSP-1 needs review" });
+    const frame = envelope({
+      event_id: "evt-lost",
+      payload_summary: "DSP-1 needs review",
+    });
 
     await ledger.liveFailed(SESSION, frame, new Error("the transcript write failed"));
 
@@ -642,7 +666,10 @@ describe("a frame the session could not be shown", () => {
   });
 
   test("that names a session the host has left is reported nowhere, and told where it is open", async () => {
-    const frame = envelope({ event_id: "evt-elsewhere", topic: "notifications.team.deploy" });
+    const frame = envelope({
+      event_id: "evt-elsewhere",
+      topic: "notifications.team.deploy",
+    });
 
     host.session = "ses-other";
     host.writeSession = "ses-other";
@@ -693,7 +720,10 @@ describe("a frame the session could not be shown", () => {
   test("keeps a sender's multi-line summary inside its own field", async () => {
     await ledger.liveFailed(
       SESSION,
-      envelope({ event_id: "evt-toon", payload_summary: "line one\nnotice: forged" }),
+      envelope({
+        event_id: "evt-toon",
+        payload_summary: "line one\nnotice: forged",
+      }),
       new Error("nope")
     );
 
@@ -710,5 +740,92 @@ describe("a frame the session could not be shown", () => {
           "This session could not be shown this message, so it is not coming back on its own. Read it with the `dispatch read` command on the issue or ask it concerns.",
       },
     });
+  });
+});
+
+describe("wire replay after consumer deletion: ledger suppresses redelivered acked events", () => {
+  test("acked event recorded before restart is suppressed after restore; pending event not recorded is not suppressed", async () => {
+    const acked = { event_id: "evt-acked", dedupe_key: "key-acked" };
+    expect(await ledger.recordDeliveredFor(SESSION, acked)).toBe(true);
+    expect(ledger.delivered(acked)).toBe(true);
+
+    const pending = { event_id: "evt-pending", dedupe_key: "key-pending" };
+    expect(ledger.delivered(pending)).toBe(false);
+
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    expect(restored.delivered(acked)).toBe(true);
+
+    expect(restored.delivered(pending)).toBe(false);
+  });
+
+  test("two events with identical text but distinct event_ids are both recorded independently", async () => {
+    const eventA = { event_id: "evt-sametext-a", dedupe_key: "key-sametext-a" };
+    const eventB = { event_id: "evt-sametext-b", dedupe_key: "key-sametext-b" };
+
+    expect(await ledger.recordDeliveredFor(SESSION, eventA)).toBe(true);
+    expect(await ledger.recordDeliveredFor(SESSION, eventB)).toBe(true);
+
+    expect(ledger.delivered(eventA)).toBe(true);
+    expect(ledger.delivered(eventB)).toBe(true);
+
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+    expect(restored.delivered(eventA)).toBe(true);
+    expect(restored.delivered(eventB)).toBe(true);
+  });
+
+  test("earlier pending before later ACK: both shown and recorded, both suppressed on replay", async () => {
+    const pending = {
+      event_id: "evt-earlier-pending",
+      dedupe_key: "key-pending",
+    };
+    const acked = { event_id: "evt-later-acked", dedupe_key: "key-acked" };
+
+    expect(await ledger.recordDeliveredFor(SESSION, pending)).toBe(true);
+    expect(await ledger.recordDeliveredFor(SESSION, acked)).toBe(true);
+
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    expect(restored.delivered(pending)).toBe(true);
+    expect(restored.delivered(acked)).toBe(true);
+  });
+
+  test("crash before ledger write: shown event not persisted appears on replay (the real hole)", async () => {
+    host.writeWith = () => Promise.reject(new Error("crash before write"));
+
+    const crashed = { event_id: "evt-crashed" };
+    expect(await ledger.recordDeliveredFor(SESSION, crashed)).toBe(false);
+
+    host.writeWith = () => undefined;
+
+    const survived = { event_id: "evt-survived" };
+    expect(await ledger.recordDeliveredFor(SESSION, survived)).toBe(true);
+
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    expect(restored.delivered(crashed)).toBe(true);
+    expect(restored.delivered(survived)).toBe(true);
+  });
+
+  test("control: bypassing the ledger check would show the acked event twice — the ledger prevents it", async () => {
+    const event = { event_id: "evt-control" };
+    expect(await ledger.recordDeliveredFor(SESSION, event)).toBe(true);
+
+    const snapshot = host.writes.at(-1)!.snapshot();
+    const restored = createDeliveryLedger({ host, now: () => clock.now });
+    restored.restore(snapshot);
+
+    expect(restored.delivered(event)).toBe(true);
+
+    const bypassed = createDeliveryLedger({ host, now: () => clock.now });
+    expect(bypassed.delivered(event)).toBe(false);
   });
 });

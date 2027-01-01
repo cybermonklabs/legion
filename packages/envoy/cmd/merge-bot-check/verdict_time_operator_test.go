@@ -334,7 +334,7 @@ func TestVerdictTimeReplaysARecordWithoutTheSettings(t *testing.T) {
 		{"no flag", nil, 3, []string{"--branch", "--merge-bot-app-id"}},
 		{"only the branch", []string{"--branch", op.branch}, 3, []string{"--merge-bot-app-id"}},
 		{"only the App", []string{"--merge-bot-app-id", app}, 3, []string{"--branch"}},
-		{"an App of 0", []string{"--branch", op.branch, "--merge-bot-app-id", "0"}, 3, []string{"--merge-bot-app-id"}},
+		{"an App of 0", []string{"--branch", op.branch, "--merge-bot-app-id=0"}, 2, []string{"--merge-bot-app-id must be a positive GitHub App ID"}},
 		{"both", op.target(), 0, []string{fmt.Sprintf("label decisions on %s: 16 met", manifest.Day)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

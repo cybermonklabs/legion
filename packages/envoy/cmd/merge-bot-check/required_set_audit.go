@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
@@ -540,9 +541,12 @@ func (a requiredSetAudit) checkWorkflow(out *result) {
 	})
 }
 
-func (a requiredSetAudit) checkReplayFlags(supplied map[string]string) error {
-	if repo, explicit := supplied["repo"]; explicit && !strings.EqualFold(repo, a.repo) {
-		return fmt.Errorf("--repo names %s, but the record is for %q", repo, a.repo)
+func (a requiredSetAudit) checkReplayFlags(fs *flag.FlagSet) error {
+	if suppliedFlag(fs, "repo") {
+		repo := fs.Lookup("repo").Value.String()
+		if !strings.EqualFold(repo, a.repo) {
+			return fmt.Errorf("--repo names %s, but the record is for %q", repo, a.repo)
+		}
 	}
 	t := a.target
 	for _, flag := range []struct{ name, recorded string }{
@@ -550,8 +554,10 @@ func (a requiredSetAudit) checkReplayFlags(supplied map[string]string) error {
 		{"ci-app-id", strconv.FormatInt(t.CIAppID, 10)}, {"merge-bot-app-id", strconv.FormatInt(t.MergeBotAppID, 10)},
 		{"ci-job", t.CIJob}, {"ci-check", t.CICheck}, {"merge-bot-check", t.MergeBotCheck}, {"ref-prefix", t.RefPrefix},
 	} {
-		if value, explicit := supplied[flag.name]; explicit && value != flag.recorded {
-			return fmt.Errorf("--%s=%q differs from recorded %q", flag.name, value, flag.recorded)
+		if suppliedFlag(fs, flag.name) {
+			if value := fs.Lookup(flag.name).Value.String(); value != flag.recorded {
+				return fmt.Errorf("--%s=%q differs from recorded %q", flag.name, value, flag.recorded)
+			}
 		}
 	}
 	return nil

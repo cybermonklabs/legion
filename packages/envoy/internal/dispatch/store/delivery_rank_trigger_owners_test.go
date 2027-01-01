@@ -8,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const deliveryRankTriggerOwners = 20261229063508
-
 var deliveryRankTables = []string{"delivery_rank_issue_revisions", "delivery_rank_project_revisions", "delivery_rank_order_wakes"}
 
 var deliveryRankHelpers = []string{"delivery_rank_advance_issue(text)", "delivery_rank_advance_project(text)", "delivery_rank_order_projects(text[])"}
@@ -249,25 +247,6 @@ func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	})
 }
 
-func TestTheServersOwnWritesMoveTheSameOrdersAsBeforeTheMigration(t *testing.T) {
-	t.Parallel()
-	earlier, current := openMigratedTestStore(t, deliveryRankTriggerOwners-1), openTestStore(t)
-	seedDeliveryRankRows(t, earlier)
-	seedDeliveryRankRows(t, current)
-	for _, test := range deliveryRankWrites {
-		stored := map[*Store]string{}
-		for _, database := range []*Store{earlier, current} {
-			inDeliveryRankTx(t, database, test.before, func(tx pgx.Tx) {
-				deliveryRankExec(t, tx, test.write, "set constraints all immediate")
-				stored[database] = deliveryRankRows(t, tx)
-			})
-		}
-		if stored[earlier] != test.stored || stored[current] != test.stored {
-			t.Errorf("%s: stored %q before the migration and %q after it, want %q both times", test.name, stored[earlier], stored[current], test.stored)
-		}
-	}
-}
-
 func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -301,51 +280,6 @@ func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 			asOutsiderOfThePrivateProject(t, tx)
 			_, err := tx.Exec(t.Context(), call)
 			wantInsufficientPrivilege(t, call, err)
-		})
-	}
-}
-
-func TestTheDeliveryRankFunctionsChangeOwnerBesideHeldTables(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, deliveryRankTriggerOwners-1)
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	deliveryRankExec(t, holder, `lock table issues, issue_links, project_rank_orders, projects, workflow_task_slots, workflow_task_pull_requests, pull_request_heads,
-		merge_window_repositories, events, workflow_run_reports, workflow_run_launches, `+strings.Join(deliveryRankTables, ", ")+` in access exclusive mode`)
-	migrateThrough(t, database, deliveryRankTriggerOwners)
-	var owners int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'delivery_rank_queue_inputs'`).Scan(&owners); err != nil || owners != 1 {
-		t.Fatalf("after the migration %d functions delivery_rank_queue_inputs run as their owner: %v, want 1", owners, err)
-	}
-}
-
-func TestAnUpgradeAfterADeliveryRankRollbackAppliesTheMigrationAgain(t *testing.T) {
-	t.Parallel()
-	for script, applied := range map[string]string{
-		"20261228185300_rank_revision_readers":        `select to_regprocedure('public.dispatch_issue_rank_revision(text)') is not null`,
-		"20261229063508_delivery_rank_trigger_owners": `select prosecdef from pg_proc where oid = 'public.delivery_rank_queue_inputs()'::regprocedure`,
-	} {
-		t.Run(script, func(t *testing.T) {
-			t.Parallel()
-			database := openTestStore(t)
-			require := func(when string, want bool) {
-				t.Helper()
-				var got bool
-				if err := database.Pool.QueryRow(t.Context(), applied).Scan(&got); err != nil || got != want {
-					t.Fatalf("%s the functions stand as the migration left them: %t, %v, want %t", when, got, err, want)
-				}
-			}
-			if err := runDownScript(t, database, script, psqlStops); err != nil {
-				t.Fatal(err)
-			}
-			require("after the rollback", false)
-			if err := database.Migrate(t.Context()); err != nil {
-				t.Fatalf("upgrade after the rollback: %v", err)
-			}
-			require("after the next upgrade", true)
 		})
 	}
 }

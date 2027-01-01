@@ -59,7 +59,7 @@ const (
 )
 
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: 3, Field: "pool", logKey: "shared", gauge: "requests"},
+	sharedPool:                {Name: "shared", Roles: roles.All, Configurable: true, Setting: "DISPATCH_POOL_SIZE_SHARED", Default: sharedPoolSize, Floor: sharedPartFloor + systemPartFloor, Field: "pool", logKey: "shared", gauge: "requests"},
 	healthPool:                {Name: "health", Roles: roles.All, Default: healthPoolSize, Field: "health", applicationName: healthApplicationName, gauge: HealthPoolName},
 	healthRetirement:          {Name: "health retirement", Roles: roles.All, Default: healthRetirementAllowance},
 	registryPool:              {Name: "registry", Roles: roles.All, Default: registryPoolSize, Field: "registry", applicationName: "dispatch-registry", gauge: RegistryPoolName},
