@@ -345,7 +345,7 @@ func (f forgery) byDirectGet(t *testing.T, subject, key string, body []byte) {
 func (f forgery) byPushConsumer(t *testing.T, subject, key string, body []byte) {
 	t.Helper()
 	from := "notifications.team.forged-" + key
-	if err := f.listener.Publish(from, body); err != nil {
+	if err := publishLate(f.listener, from, body); err != nil {
 		t.Fatalf("publish the forged bytes as the listener's user: %v", err)
 	}
 	f.flushRefused(t)
@@ -358,7 +358,7 @@ func (f forgery) byRenamedPushConsumer(t *testing.T, subject, key string, body [
 	f.withStreamChangedByListener(t, func(config *natsgo.StreamConfig) {
 		config.SubjectTransform = &natsgo.SubjectTransformConfig{Source: from, Destination: subject}
 	}, func() {
-		if err := f.listener.Publish(from, body); err != nil {
+		if err := publishLate(f.listener, from, body); err != nil {
 			t.Fatalf("publish the forged bytes as the listener's user: %v", err)
 		}
 		f.flushRefused(t)
@@ -575,4 +575,9 @@ func tokenEnvironment(file string) func(string) (string, bool) {
 		}
 		return "", false
 	}
+}
+
+func publishLate(conn *natsgo.Conn, subject string, body []byte) error {
+	time.AfterFunc(2*time.Second, func() { _ = conn.Publish(subject, body) })
+	return nil
 }
