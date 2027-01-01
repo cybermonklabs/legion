@@ -587,10 +587,17 @@ for (const number of [1, 2]) {
       expect(
         (await page.context().request.get(new URL("/auth/whoami", baseUrl).href)).status()
       ).toBe(401);
-      const reread = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+      // The page learns of the sign-out by whichever comes first: the reads of the focus below,
+      // which wait for the background budget, or the live socket the server closes with the
+      // session. The socket signs the page out before the page reads the media again, so the
+      // case reads the media itself through the page's HTTP cache, and every answer on the path
+      // after the sign-out is a refusal.
+      const afterSignOut: number[] = [];
+      page.on("response", (response) => {
+        if (new URL(response.url()).pathname === path) afterSignOut.push(response.status());
+      });
+      expect(await page.evaluate(async (url) => (await fetch(url)).status, path)).toBe(401);
       await focusAfterStale(page);
-      const refused = await reread;
-      expect(refused.status()).toBe(401);
       await expect(page.locator("audio")).toHaveCount(0);
       await expect
         .poll(() =>
@@ -608,6 +615,7 @@ for (const number of [1, 2]) {
           }
         }, address)
       ).toBe(false);
+      expect(afterSignOut.filter((status) => status !== 401)).toEqual([]);
     });
   });
 }
