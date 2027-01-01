@@ -60,14 +60,18 @@ func awaitArmedCountAt(t testing.TB, fake *clocktest.Fake, what string, at time.
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
 		armed := fake.Armed()
-		n := 0
-		for _, deadline := range armed {
-			if deadline.Equal(at) {
-				n++
-			}
-		}
-		return armed, n >= count
+		return armed, armedCountAt(armed, at) >= count
 	})
+}
+
+func armedCountAt(armed []time.Time, at time.Time) int {
+	count := 0
+	for _, deadline := range armed {
+		if deadline.Equal(at) {
+			count++
+		}
+	}
+	return count
 }
 
 func awaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -134,14 +138,14 @@ func waitForDatabaseLocks(t *testing.T, holder pgx.Tx, want int) {
 
 func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
-	plaintext, hash := newAgentToken()
+	plaintext, hash := verificationAgentToken()
 	if scopes == nil {
 		scopes = []string{}
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into agent_tokens (owner, name, token_hash, prefix, scopes)
 		values ($1, $2, $3, $4, $5)
-	`, owner, "probe", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes); err != nil {
+	`, owner, "probe", hash[:], plaintext[len("dsp_"):len("dsp_")+verificationAgentTokenPrefixLength], scopes); err != nil {
 		t.Fatalf("insert a personal token: %v", err)
 	}
 	return plaintext
@@ -314,7 +318,7 @@ func driveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first t
 	t.Helper()
 	at := first
 	for range n {
-		checkHeartbeatsAt(t, served, fake, at, sockets)
+		checkHeartbeatsAt(t, served, fake, at, at.Add(every), sockets)
 		at = at.Add(every)
 	}
 	awaitArmedCountAt(t, fake, "the sockets' next check", at, sockets)
@@ -326,22 +330,6 @@ func presentedHeaders(presented *http.Request) http.Header {
 	headers.Set("Authorization", presented.Header.Get("Authorization"))
 	headers.Set("DPoP", presented.Header.Get("DPoP"))
 	return headers
-}
-
-func checkHeartbeatsAt(t testing.TB, served *server, fake *clocktest.Fake, at time.Time, sockets int) {
-	t.Helper()
-	awaitArmedCountAt(t, fake, "the sockets' check", at, sockets)
-	checked := served.HeartbeatChecks.Load() + int64(sockets)
-	fake.Set(at)
-	awaitHeartbeatChecks(t, served, checked, at)
-}
-
-func awaitHeartbeatChecks(t testing.TB, served *server, checked int64, at time.Time) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("heartbeat %s to finish %d total checks", at.Format(time.RFC3339Nano), checked), func() (int64, bool) {
-		completed := served.HeartbeatChecks.Load()
-		return completed, completed >= checked
-	})
 }
 
 func mintAgentToken(t *testing.T, handler http.Handler) core.CreateAgentTokenResponse {

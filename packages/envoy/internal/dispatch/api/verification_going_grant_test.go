@@ -199,7 +199,7 @@ func TestCommandBarWorkerRefusesAHeldPersonalTokenGrant(t *testing.T) {
 
 func claimCommandBarGrant(t *testing.T, served *server, run string) (agentwire.Client, agentwire.CallRequest) {
 	t.Helper()
-	listener, err := served.listenAgentAtItsDirectory("")
+	listener, err := served.background().ListenAgent("")
 	if err != nil {
 		t.Fatal(err)
 	}

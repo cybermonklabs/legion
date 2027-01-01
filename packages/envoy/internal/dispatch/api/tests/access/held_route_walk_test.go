@@ -1,4 +1,6 @@
-package api
+//go:build testhooks
+
+package access_test
 
 import (
 	"context"
@@ -8,7 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -22,12 +24,14 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -93,14 +97,14 @@ const heldWalkCallers = 2
 // OpenAPI document gives no x-refusal-codes), public rows included, times every credential the walk
 // presents, times the two callers. tokenPairs is the part of those pairs whose token the row
 // accepts (heldWalkAccepted), which the walk holds to an exact refusal.
-func heldWalkPairsOfTheRows(t *testing.T, served *server) (pairs, tokenPairs, routes int) {
+func heldWalkPairsOfTheRows(t *testing.T, served *api.ServerForTest) (pairs, tokenPairs, routes int) {
 	t.Helper()
-	for _, row := range served.routeRows() {
+	for _, row := range api.ServerRouteRowsForTest(served) {
 		if row.OfINFRA979 {
 			continue
 		}
-		cell := callerRuleAuth(row.Caller)
-		accepted, known := heldWalkAccepted(cell, len(callerRuleScopes(row.Caller)) > 0 || len(row.Authorities) > 0)
+		cell := api.CallerRuleAuthForTest(row.Caller)
+		accepted, known := heldWalkAccepted(cell, len(api.CallerRuleScopesForTest(row.Caller)) > 0 || len(row.Authorities) > 0)
 		if !known {
 			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, cell)
 		}
@@ -299,10 +303,21 @@ var heldWalkNewRoutes = []string{
 	"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}",
 }
 
+func heldWalkServiceTokenRefusal(route string) (int, string) {
+	switch route {
+	case "GET /api/v2/access/projects/{key}/repositories":
+		return http.StatusForbidden, apicode.ProjectRepositoryReaderRequired.Name()
+	case "GET /api/v2/projects/{key}/membership", "GET /api/v2/access/person":
+		return http.StatusForbidden, apicode.AccessAccountRequired.Name()
+	default:
+		return http.StatusUnauthorized, apicode.Unauthorized.Name()
+	}
+}
+
 func checkHeldWalkConfinement(t *testing.T, name string, listed map[string]any, response *httptest.ResponseRecorder) {
 	t.Helper()
-	wantStatus, wantCode := s1ServiceTokenListRefusal(name)
-	gotCode := s1ServiceRefusalCode(response)
+	wantStatus, wantCode := heldWalkServiceTokenRefusal(name)
+	gotCode := apitest.RefusalCode(response.Body.Bytes())
 	if response.Code != wantStatus || gotCode != wantCode {
 		t.Errorf("%s with a verified unlisted service account answered %d %s, want %d %s",
 			name, response.Code, heldWalkBody(response), wantStatus, wantCode)
@@ -360,13 +375,13 @@ func checkHeldWalkConfinement(t *testing.T, name string, listed map[string]any, 
 // (heldWalkPairsOfTheRows), so a walk that reaches fewer routes, or none, fails.
 func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	t.Parallel()
-	requireHoldDatabase(t)
+	testserver.RequireHoldDatabase(t)
 	const held, unreadable = "held@example.com", "unreadable@example.com"
 	ctx := t.Context()
 	unread := &unreadableHoldRead{person: unreadable}
 	database := storetest.TracedStore(t, storetest.Open(t), unread)
 	cache := identity.NewCache(clocktest.New(time.Now()))
-	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(database.Pool, apitest.TestSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	membership := &identity.Membership{People: people, Rule: identity.DomainRule{Domain: "example.com"}, Cache: cache}
 	broker := ciphertokentest.NewStubBroker(t)
@@ -376,29 +391,27 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		_, _ = io.WriteString(w, "{}")
 	}))
 	testcleanup.Add(t, secrets.Close)
-	issuer := newS1ServiceIssuer(t)
-	projected := issuer.mint(t, s1ServiceTokenSubject)
+	issuer := apitest.NewServiceTokenIssuer(t)
+	projected := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	listedSubject := core.ServiceSubject{Subject: "system:serviceaccount:dispatch:hold-walk-reader"}
-	handler, _, served := newS1TestServer(t, DepsInput{
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store:         database,
-		Identity:      identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Membership: membership, Cache: cache},
+		Identity:      identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: sessions, Membership: membership, Cache: cache},
 		IdentityCache: cache,
-		IdentityDepsInput: IdentityDepsInput{
-			OIDC:                  issuer.verifier(t),
-			BrokerTokens:          stubBrokerTokens(t, broker)(database),
-			AgentSecretsURL:       secrets.URL,
-			AgentSecretsTokenFile: accountTokenFile(t, credentialTestAccountToken),
-			Standing:              standingAnswers{},
-			People:                people,
+		Standing:      testserver.HoldStandingAnswers{},
+		IdentityTestOptions: testserver.IdentityTestOptions{
+			Oidc:            issuer.Verifier(t),
+			BrokerTokens:    apitest.StubBrokerTokens(t, broker),
+			AgentSecretsURL: secrets.URL,
 		},
-		ProjectsDepsInput: ProjectsDepsInput{
+		ProjectsTestOptions: testserver.ProjectsTestOptions{
 			AccessAccounts:           []core.ServiceSubject{listedSubject},
 			ProjectRepositoryReaders: []core.ServiceSubject{listedSubject},
 			PrivacyStores:            core.PrivacyStores{listedSubject: "hold-walk"},
 			SessionMoveConsumers:     []core.ServiceSubject{listedSubject},
 		},
 	})
-	presenter := newBrokerCaller(t)
+	presenter := testserver.NewBrokerCaller(t)
 	callerOf := func(person, state string, want apicode.Code) heldWalkCaller {
 		t.Helper()
 		if _, err := people.SignInSubject(ctx, person, "g-"+person, "refresh-"+person, "", "example.com", nil); err != nil {
@@ -408,15 +421,15 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open a session of %s: %v", person, err)
 		}
-		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
+		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, apitest.TestSigningKey, false))
 		if err != nil {
 			t.Fatalf("read the session cookie of %s: %v", person, err)
 		}
 		token := "a-broker-token-of-" + person
-		answer := liveNamedToken(presenter.jkt)
+		answer := apitest.LiveNamedToken(presenter.Jkt)
 		answer.Person = person
 		broker.Says(token, answer)
-		personal := personalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove)
+		personal := testserver.PersonalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove)
 		var tokenID string
 		if err := database.Pool.QueryRow(ctx, `select id::text from agent_tokens where owner = $1`, person).Scan(&tokenID); err != nil {
 			t.Fatalf("read the id of %s's personal token: %v", person, err)
@@ -455,12 +468,12 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		var request *http.Request
 		switch credential {
 		case heldWalkCookie:
-			request = brokerRequest(t, route.Method, path, body, "", "")
+			request = apitest.BrokerRequest(t, route.Method, path, body, "", "")
 			request.AddCookie(caller.cookie)
 		case heldWalkPersonal:
-			request = brokerRequest(t, route.Method, path, body, "Bearer "+caller.personal, "")
+			request = apitest.BrokerRequest(t, route.Method, path, body, "Bearer "+caller.personal, "")
 		case heldWalkBroker:
-			request = presenter.presenting(t, route.Method, path, caller.broker, body)
+			request = presenter.Presenting(t, route.Method, path, caller.broker, body)
 		default:
 			t.Fatalf("the walk presents no credential %q", credential)
 		}
@@ -476,11 +489,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		return testwait.Receive(t, fmt.Sprintf("the %s of the person %s on %s %s to answer", credential, caller.state, route.Method, route.Pattern), answered)
 	}
 
-	documentPath := filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(OpenAPIV2DocumentPath))
-	document, err := openapifilestest.Read(documentPath)
-	if err != nil {
-		t.Fatalf("read the committed /api/v2 OpenAPI document: %v", err)
-	}
+	document := testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest)
 	var committed struct {
 		Paths map[string]map[string]struct {
 			RefusalCodes map[string]any `json:"x-refusal-codes"`
@@ -490,7 +499,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		t.Fatalf("read the committed /api/v2 refusal codes: %v", err)
 	}
 
-	routes := served.routes()
+	routes := api.ServerRoutesForTest(served)
 	var probed, tokenProbed, projectedUnauthorized, projectedForbidden atomic.Int64
 	var mu sync.Mutex
 	answers := map[string][]heldWalkAnswer{}
@@ -507,14 +516,14 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
-			cell := callerRuleAuth(route.Caller)
-			gated := len(callerRuleScopes(route.Caller)) > 0 || len(route.Authorities) > 0
+			cell := api.CallerRuleAuthForTest(route.Caller)
+			gated := len(api.CallerRuleScopesForTest(route.Caller)) > 0 || len(route.Authorities) > 0
 			accepted, known := heldWalkAccepted(cell, gated)
 			if !known {
 				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
 				continue
 			}
-			listed := RefusalCodes(mountedPolicy(route), routeFactsOf(route))
+			listed := api.RefusalCodes(api.MountedPolicyForTest(route), api.RouteFactsOfForTest(route))
 			walkedRoutes++
 			if gated {
 				cell += " (gated)"
@@ -527,7 +536,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 			switch {
 			case guarded:
 				logged[name] = "behind the credential-write guard, " + cell
-			case callerRuleAuth(route.Caller) == "browser" || callerRuleAuth(route.Caller) == "sign-in" || callerRuleAuth(route.Caller) == "public" || name == "GET /api/v2/me":
+			case api.CallerRuleAuthForTest(route.Caller) == "browser" || api.CallerRuleAuthForTest(route.Caller) == "sign-in" || api.CallerRuleAuthForTest(route.Caller) == "public" || name == "GET /api/v2/me":
 				logged[name] = cell
 			}
 			t.Run(name, func(t *testing.T) {
@@ -536,7 +545,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				if operation.RefusalCodes == nil {
 					t.Errorf("document check: %s has no x-refusal-codes in the committed OpenAPI document", name)
 				}
-				response := agentRequest(t, handler, route.Method, s1RouteTarget(route.Pattern), nil, projected)
+				response := apitest.AgentRequest(t, handler, route.Method, heldWalkProjectedTarget(route.Pattern), nil, projected)
 				checkHeldWalkConfinement(t, name, operation.RefusalCodes, response)
 				switch response.Code {
 				case http.StatusUnauthorized:
@@ -551,7 +560,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 						probed.Add(1)
 						answer := heldWalkAnswer{
 							credential: credential, accepted: accepted[credential], caller: caller.state,
-							status: response.Code, code: s1ServiceRefusalCode(response),
+							status: response.Code, code: apitest.RefusalCode(response.Body.Bytes()),
 						}
 						seen = append(seen, answer)
 						switch {
@@ -655,4 +664,15 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 		}
 		t.Logf("walked %s (a run report route main added): %s", name, heldWalkAnswers(got))
 	}
+}
+
+var heldWalkProjectedWildcard = regexp.MustCompile(`\{[^}]*\}`)
+
+func heldWalkProjectedTarget(pattern string) string {
+	return heldWalkProjectedWildcard.ReplaceAllStringFunc(pattern, func(wildcard string) string {
+		if wildcard == "{$}" {
+			return ""
+		}
+		return "zz-walk"
+	})
 }

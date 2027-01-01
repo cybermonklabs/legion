@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -50,7 +51,7 @@ func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
 	}{
 		{"credential expired", identity.ErrCredentialExpired, core.ErrCredentialExpired},
 		{"stale answer", identity.ErrStaleAnswer, core.ErrCredentialExpired},
-		{"check past bound", errCheckPastBound, core.ErrCredentialExpired},
+		{"check past bound", apiaccess.ErrCheckPastBound, core.ErrCredentialExpired},
 		{"no identity", identity.ErrNoIdentity, context.Canceled},
 		{"sign-in unavailable", identity.ErrSignInUnavailable, context.Canceled},
 		{"held person", core.PersonHeldRefusal("a.person@d.example", identity.Standing{Held: true}), context.Canceled},
@@ -59,7 +60,7 @@ func TestOnlyACheckThatCannotFinishReopensASocket(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
-			s := &server{Server: &core.Server{Deps: core.Deps{Clock: fake, CredentialCheck: defaultCredentialCheck}}}
+			s := &server{Server: &core.Server{Deps: core.Deps{Clock: fake, CredentialCheck: apiaccess.DefaultCredentialCheck}}}
 			cause := make(chan error, 1)
 			handler := s.whileCallerResolves(func(*http.Request) error { return row.refusal }, nil, func(_ http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
@@ -104,6 +105,11 @@ func TestAServerReadsStandingFromItsReaderAndWithNoneHoldsNobody(t *testing.T) {
 }
 
 const verificationMoveWatch = "system:serviceaccount:workspaces:move-watch"
+
+type verificationMoveReply struct {
+	SessionID string `json:"session_id"`
+	Person    string `json:"person"`
+}
 
 type verificationMoveBrokerAccount struct{}
 
@@ -177,7 +183,7 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	}
 	taken := s1ServiceRequest(t, handler, http.MethodPost, consume, body, central.mint(t, verificationMoveWatch))
 	requireVerificationMoveResponse(t, taken, http.StatusOK, "")
-	if got := decodeS1ServiceReply[sessionMoveConsumed](t, taken); got.SessionID != session {
+	if got := decodeS1ServiceReply[verificationMoveReply](t, taken); got.SessionID != session {
 		t.Fatalf("consumed = %+v, want the session %s", got, session)
 	}
 }
@@ -217,7 +223,7 @@ func TestSessionMoveAssignmentRequiresListedWatchAndDoesNotReassignSandbox(t *te
 		sessionID, time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
 	taken := assign(verificationMoveWatch, sessionID, "marin", generation)
 	requireVerificationMoveResponse(t, taken, http.StatusOK, "")
-	if got := decodeS1ServiceReply[sessionMoveConsumed](t, taken); got.Person != "marin@example.com" {
+	if got := decodeS1ServiceReply[verificationMoveReply](t, taken); got.Person != "marin@example.com" {
 		t.Errorf("assigned owner=%q, want the login from the reservation", got.Person)
 	}
 	attested := ciphertokentest.NewCaller(t)

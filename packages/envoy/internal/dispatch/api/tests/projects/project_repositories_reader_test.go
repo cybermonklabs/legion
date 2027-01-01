@@ -56,13 +56,15 @@ func walkTarget(pattern string) string {
 const walkRepositoriesRoute = "GET /api/v2/access/projects/{key}/repositories"
 
 var walkAccessAnswerRoutes = []string{
+	"GET /api/v1/projects/{key}/membership",
+	"GET /api/v1/access/person",
 	"GET /api/v2/projects/{key}/membership",
 	"GET /api/v2/access/person",
 }
 
 // A verified service-account token can read a stored project only where the route's list names
 // its issuer and subject. The project repositories route gives an unlisted caller 403
-// PROJECT_REPOSITORY_READER_REQUIRED. The two access answer routes give an unlisted caller 403
+// PROJECT_REPOSITORY_READER_REQUIRED. Both versions of the access answer routes give an unlisted caller 403
 // ACCESS_ACCOUNT_REQUIRED. Every other mounted route, public routes and test hooks included,
 // gives 401 UNAUTHORIZED, as do GET /api/v2/me and the live socket. The walk covers empty lists,
 // each list on its own, and both together, including a subject named in both.
@@ -82,6 +84,8 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	}
 	reads := map[string]string{
 		walkRepositoriesRoute:                   "/api/v2/access/projects/SEEN/repositories",
+		"GET /api/v1/projects/{key}/membership": "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
+		"GET /api/v1/access/person":             "/api/v1/access/person?person=" + apitest.AccessFull,
 		"GET /api/v2/projects/{key}/membership": "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/v2/access/person":             "/api/v2/access/person?person=" + apitest.AccessFull,
 	}

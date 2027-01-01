@@ -1,4 +1,6 @@
-package api
+//go:build testhooks
+
+package access_test
 
 import (
 	"context"
@@ -9,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -33,8 +37,8 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 		MemberKindAsOf time.Time
 		AsOf           time.Time
 	}
-	issuer := newS1ServiceIssuer(t)
-	token := issuer.mint(t, s1ServiceTokenSubject)
+	issuer := apitest.NewServiceTokenIssuer(t)
+	token := issuer.MintMethod(t, apitest.ServiceTokenAudience)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			var read func(string) map[string]json.RawMessage
@@ -42,10 +46,10 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 			var readStandingTime func(context.Context) time.Time
 			var secondRaw map[string]json.RawMessage
 			firstRead := true
-			handler, database, _ := newTestServer(t, testServerOptions{
-				oidc:           issuer.verifier(t),
-				accessAccounts: []core.ServiceSubject{{Subject: s1ServiceTokenSubject}},
-				standing: personAnswerStandingFunc(func(ctx context.Context, email string) (identity.Standing, error) {
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+				IdentityTestOptions: testserver.IdentityTestOptions{Oidc: issuer.Verifier(t)},
+				ProjectsTestOptions: testserver.ProjectsTestOptions{AccessAccounts: []core.ServiceSubject{{Subject: apitest.ServiceTokenSubject}}},
+				Standing: personAnswerStandingFunc(func(ctx context.Context, email string) (identity.Standing, error) {
 					if email == unreadable {
 						return identity.Standing{}, errors.New("standing unavailable")
 					}
@@ -57,9 +61,9 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 					return identity.Standing{AsOf: readStandingTime(ctx)}, nil
 				}),
 			})
-			seedS1Member(t, database, ada, "full")
-			seedS1Member(t, database, unreadable, "restricted")
-			demote = func() { seedS1Member(t, database, ada, "restricted") }
+			seedHeldAnswerMember(t, database, ada, "full")
+			seedHeldAnswerMember(t, database, unreadable, "restricted")
+			demote = func() { seedHeldAnswerMember(t, database, ada, "restricted") }
 			readStandingTime = func(ctx context.Context) time.Time {
 				var at time.Time
 				if err := database.Pool.QueryRow(ctx, "select clock_timestamp()").Scan(&at); err != nil {
@@ -69,11 +73,11 @@ func TestThePersonAnswerCarriesTheTimeOfEachRead(t *testing.T) {
 			}
 			read = func(email string) map[string]json.RawMessage {
 				t.Helper()
-				response := agentRequest(t, handler, http.MethodGet, "/api/"+version+"/access/person?person="+email, nil, token)
+				response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/"+version+"/access/person?person="+email, nil, token)
 				if response.Code != http.StatusOK {
 					t.Fatalf("person answer for %s: got %d %s, want 200", email, response.Code, response.Body.String())
 				}
-				return decodeBody[map[string]json.RawMessage](t, response)
+				return apitest.DecodeBody[map[string]json.RawMessage](t, response)
 			}
 			check := func(raw map[string]json.RawMessage, wantKind string) answer {
 				t.Helper()
