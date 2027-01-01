@@ -2229,7 +2229,8 @@ def says_a_line_of_an_error() -> None:
     ],
 )
 def test_a_line_number_that_it_asks_for_is_said(work: Callable[[], object], stage: Finish) -> None:
-    assert stage(work)["missed"] == [_stage._LINE]
+    record = stage(work)
+    assert record["missed"] == record["missed_lines"] == [_stage._LINE]
 
 
 @pytest.mark.parametrize(
@@ -3965,6 +3966,8 @@ def test_the_words_of_a_record() -> None:
         "earlier_variables": [],
         "earlier_searched": [],
         "earlier_missed": [],
+        "earlier_unseen": [],
+        "missed_lines": [],
         "of_project": ["LEVEL"],
         "named": ["LEVEL", "MODE"],
         "began": 1,

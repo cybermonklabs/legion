@@ -1127,6 +1127,19 @@ def test_what_runs_first_in_a_forked_process_does_not_hide_that_python_knows_of_
     assert (of_project(one), one["unheard"]) == (["words.txt"], [])
 
 
+@pytest.mark.parametrize("does", ["open('words.txt')", "os.fork() or open('words.txt')"])
+def test_what_a_host_does_first_in_a_forked_process_does_not_hide_that_python_knows_of_it(
+    root: pathlib.Path, library: str, does: str
+) -> None:
+    """A host can have its own handlers for a fork, which run before the one of `install`."""
+    first = root.parent / "first"
+    first.mkdir()
+    does_first = "import os, sys; os.register_at_fork(after_in_child=lambda: sys.audit('host'))\n"
+    (first / "sitecustomize.py").write_text(does_first)
+    ((one,), _) = do(root, library, FORKS.format(does), PYTHONPATH=f"{first}:{CRATE}")
+    assert (of_project(one), one["unheard"]) == (["words.txt"], [])
+
+
 def test_c_code_that_a_forked_process_loads_is_heard(reader: str, stages: Stages) -> None:
     (one,) = stages(FORKS.format(f"ctypes.CDLL({reader!r}).read_it(b'words.txt')"))
     assert (of_project(one), one["unheard"]) == (["words.txt"], [])
@@ -1706,7 +1719,7 @@ def test_a_look_that_a_list_answers_is_forgotten_and_the_record_stays_the_same(
         records, _ = do(root, library, text, text, before=textwrap.dedent(counts) + more)
         found.append(cast("list[dict[str, Any]]", records))
     # The words for what another stage in the same process used name fewer of these.
-    times = {"looks", "began", "ended", "as_of", "missed", "earlier_missed"}
+    times = {"looks", "began", "ended", "as_of", "missed", "earlier_missed", "earlier_unseen"}
     for short, whole in zip(*found, strict=True):
         assert {k: v for k, v in short.items() if k not in times and v != whole[k]} == {}
     assert len(found[1][0]["looks"]) >= 150

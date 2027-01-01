@@ -406,6 +406,7 @@ def test_what_no_module_shows_is_said_for_a_later_stage(root: pathlib.Path, stag
     record = stage(random.random)
     assert record["files"] == []
     assert record["missed"] == record["earlier_missed"] == [_stage._LEFT_UNSEEN.format("table.txt")]
+    assert record["earlier_unseen"] == record["missed"]
     assert record["missed"][0] in watch.explain(record)
     assert stage(lambda: open("table.txt").read())["missed"] == []
     for number in range(9):
@@ -3141,12 +3142,13 @@ def test_what_only_an_earlier_stage_used_is_said(
         shutil.which("cat")
 
     first, second = stage(work), stage(lambda: os.environ.get("OTHER", settings.variables))
-    keys = ("earlier_variables", "earlier_searched", "earlier_missed")
-    assert [first[key] for key in keys] == [[], [], []]
+    keys = ("earlier_variables", "earlier_searched", "earlier_missed", "earlier_unseen")
+    assert [first[key] for key in keys] == [[], [], [], []]
     assert [second[key] for key in keys] == [
         ["LEVEL"],
         ["cat"],
         [_stage._BEFORE_IT.format(said) for said in first["missed"]],
+        [],
     ]
     assert len(first["missed"]) == 1
 

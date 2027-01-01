@@ -526,7 +526,8 @@ static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static __thread uint64_t named[2] __attribute__((tls_model("initial-exec")));  // the paths, as `name_of` has them
 static int hooked = -1;
 static int in_stage;
-static int is_unknown_fork;  // a process that was forked, until Python's hooks there say that they know (k)
+static int is_unknown_fork;  // a process that was forked, and Python's hooks there do not know of it
+static __thread int python_forks;  // this thread is about to fork, and Python's hooks know of it (K)
 static struct {
     uintptr_t from, to;
 } interpreter[8];
@@ -1710,8 +1711,10 @@ static int look_at_library(struct dl_phdr_info *info, size_t size, void *state) 
 extern int __register_atfork(void (*)(void), void (*)(void), void (*)(void), void *);  // pthread_atfork, without its start files
 static void in_a_fork(void) {
     atomic_store(&at_tables, 0), atomic_store(&loads, 0);
-    is_unknown_fork = 1;
+    is_unknown_fork = !python_forks;
+    python_forks = 0;
 }
+static void after_a_fork(void) { python_forks = 0; }
 
 static void look_at_libraries(enum when when) {
     if (!listening()) return;
@@ -3445,7 +3448,7 @@ OUT int watch_begin(const char *notes) {
     if (table) K6(SYS_mmap, table, NOTED * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
     hook_python(1);
     static int once;
-    if (!once++) __register_atfork(NULL, NULL, in_a_fork, NULL);
+    if (!once++) __register_atfork(NULL, after_a_fork, in_a_fork, NULL);
     in_stage = 1;
     atomic_store(&here, p);
     look_at_libraries(BEGIN);
@@ -3464,9 +3467,13 @@ OUT void watch_end(void) {
 
 /// A note of any kind, as it is given: for Python's hooks in a forked child. Each kind and text is noted once in a process,
 /// but a path that was taken away (g) and is made again (w, b, m), or the other way round, is noted again. These tell a new
-/// name before it is made.
+/// name before it is made. K, which is no note, comes before Python forks: what other code of Python does in the child
+/// before those hooks say that they hear it (k) is then not taken for that of a process that C code forked.
 OUT void watch_note(char kind, const char *text) {
-    if (kind == 'k') is_unknown_fork = 0;
+    if (kind == 'K') {
+        python_forks = 1;
+        return;
+    }
     if (!listening() || !text) return;
     int before = errno;
     if (kind == 'w' || kind == 'b' || kind == 'm' || kind == 'g') names_before(AT_FDCWD, text, kind == 'w' || kind == 'g', NULL);

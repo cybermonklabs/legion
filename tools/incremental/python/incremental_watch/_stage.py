@@ -96,6 +96,12 @@ class Record(TypedDict):
     earlier_variables: list[str]
     earlier_searched: list[str]
     earlier_missed: list[str]
+    earlier_unseen: list[str]
+    """Those of `earlier_missed` of which nothing says that this stage has anything of it: a library
+    could have kept something that an earlier stage used. Each later stage of the process says so."""
+    missed_lines: list[str]
+    """Those of `missed` about the number of a line of source. To a host that runs nothing for an edit
+    which only moves lines they say nothing new."""
     of_project: list[str]
     """Those of `variables` that the project's own code asked for."""
     named: list[str]
@@ -1131,6 +1137,8 @@ def _before_a_fork() -> None:
             _fork.number = str(next(_forks))
             told.forks.add(_fork.number)
             _notes.is_forked()
+    if _held is not None and _notes is not None and isinstance(told, Seen | _Forked):
+        _held.note(b"K", "")  # the listener of the child, this one or `_in_a_fork`'s, hears Python
 
 
 def _in_a_fork() -> None:
@@ -2067,9 +2075,12 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
     others = (
         one for one, is_read in before.unseen.items() if one not in (contents if is_read else known)
     )
+    earlier_unseen = list[str]()
     if unseen := list(itertools.islice(others, _NAMED + 1)):
         words = ", ".join(map(short, unseen[:_NAMED]))
-        earlier_missed.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
+        earlier_unseen.append(_LEFT_UNSEEN.format(words + " and others" * (len(unseen) > _NAMED)))
+    earlier_missed += earlier_unseen
+    missed = [*seen.missed, *earlier_missed]
     of_files = before.size() or before.before_python or before.unseen
     is_earlier = bool(of_files or before.missed or before.unheard)
     is_all_heard = not (seen.is_deaf or seen.missed or seen.unheard)
@@ -2104,7 +2115,7 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         },
         "searched": sorted(seen.searched | before.searched),
         "programs": list(+seen.programs),
-        "missed": [*seen.missed, *earlier_missed],
+        "missed": missed,
         "unheard": list({**seen.unheard, **before.unheard}),
         "earlier": sorted(short(path) for path in {*files, *links, *dirs} - own),
         "earlier_variables": sorted(
@@ -2112,6 +2123,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         ),
         "earlier_searched": sorted(before.searched - seen.searched),
         "earlier_missed": earlier_missed,
+        "earlier_unseen": earlier_unseen,
+        "missed_lines": [one for one in (_LINE, _BEFORE_IT.format(_LINE)) if one in missed],
         "of_project": sorted((seen.of_project | before.of_project) - _OF_A_SESSION),
         "named": sorted((seen.named_in | before.named_in) - _OF_A_SESSION),
         "began": seen.began,
