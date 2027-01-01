@@ -41,6 +41,8 @@ var searchPipelineChanges = map[string]func(*api.SearchPipelineInputsForTest){
 	"KeepWarmIdentity": func(inputs *api.SearchPipelineInputsForTest) {
 		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
 	},
+	"OneKeywordList":    func(inputs *api.SearchPipelineInputsForTest) { inputs.OneKeywordList = true },
+	"OneListRestricted": func(inputs *api.SearchPipelineInputsForTest) { inputs.OneListRestricted = true },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {
