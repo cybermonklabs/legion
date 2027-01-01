@@ -12,6 +12,11 @@ import "github.com/sjawhar/legion/daemon/internal/config"
 // until the daemon answers with the new `launcher_drain_taken` frame of the same id
 // (shimwire.LauncherDrainTaken). The daemon answers once it has recorded the notice, so a daemon
 // that ends before then does not lose it. A kept notice counts its active turns when it is written.
+// `launcher_drain` also carries `activationUid`, the actor's activation the SIGTERM came in, and the
+// launcher drops a kept notice once the actor runs another activation. `launcher_adopt` carries
+// `cipherTokenUrl`, the https origin of the route that gives the actor its token for Cipher's
+// audience. An actor's launcher answers `launcher_saved_list` with an `error` and no list until the
+// issue volume is mounted at /legion, and the daemon holds the actor and its volume on that error.
 // No daemon before this entry takes an actor link: such a daemon refuses `runtime: actors`, so no
 // launcher of this entry meets one that lacks the frame.
 //
@@ -30,7 +35,11 @@ import "github.com/sjawhar/legion/daemon/internal/config"
 // locator. The readers that act on the locator read `controllerLocator.sessionId` to keep the
 // controller's session (scripts/wake-windows.py, agent-infra's transcript-store and its movejob
 // guard); they state no contract, so they are served the daemon's own body, the locator with it.
-// No route, no request and no other key moves, and the floor does not rise.
+// One route is new: `POST /v1/requests` on the worker stream's host, served only when
+// `runtime.actors.operators` is set, takes an operator's suspend, resume or rescue of one of the
+// daemon's own actors (actorrequests.Handler). It has Agent Substrate's operator request shape, it
+// is no `/legion/v1` route, and no caller that states a contract calls it. No other route, request
+// or key moves, and the floor does not rise.
 const actorRuntimeContract = 20270101132254
 
 func init() {
