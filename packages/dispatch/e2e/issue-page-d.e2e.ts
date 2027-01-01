@@ -1217,7 +1217,7 @@ async function seedLoadingFrame(): Promise<{ key: string }> {
   return { key: issue.key };
 }
 
-// SLOW(>=2s): six loads of the page, each with its script and then its issue held back.
+// SLOW(>=2s): seven loads of the page, each with its script and then its issue held back.
 // If this test fails because it is brittle, delete it.
 test("the loading frame stands where the issue page comes, through both of its waits @phone", async ({
   browser,
@@ -1232,10 +1232,15 @@ test("the loading frame stands where the issue page comes, through both of its w
       all.evaluateAll((boxes) =>
         boxes.map((one) => {
           const { bottom, left, right } = one.getBoundingClientRect();
-          return { bottom, left, right };
+          const { paddingLeft, paddingRight } = getComputedStyle(one);
+          return {
+            bottom,
+            left: left + Number.parseFloat(paddingLeft),
+            right: right - Number.parseFloat(paddingRight),
+          };
         })
       );
-    for (const width of hasTouch ? [820, 390] : [1440, 1280, 1024, 820, 768, 390]) {
+    for (const width of hasTouch ? [820, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
       await page.setViewportSize(viewportAt(width));
       const script = Promise.withResolvers<void>();
       const read = Promise.withResolvers<void>();
@@ -1254,12 +1259,17 @@ test("the loading frame stands where the issue page comes, through both of its w
 
       const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
       await expect(words, `a screen reader hears no loading at ${width} px`).toHaveCount(1);
+      await words.evaluate((node) => node.setAttribute("data-first-wait", ""));
       const first = await places(parts);
       expect(first, `the frame draws other parts at ${width} px`).toHaveLength(5);
 
       script.resolve();
       await expect(issuePage(page), "the page's script did not run").toBeAttached();
       await expect(words, `the wait for the issue says nothing at ${width} px`).toHaveCount(1);
+      await expect(
+        words,
+        `a second status says at ${width} px what the first one has said`
+      ).toHaveAttribute("data-first-wait", "");
       expect(await places(parts), `the frame moved between its waits at ${width} px`).toEqual(
         first
       );
@@ -1268,6 +1278,7 @@ test("the loading frame stands where the issue page comes, through both of its w
       await arrival;
       await expect(presetRow(page)).toBeVisible();
       await expect(frame).toHaveCount(0);
+      await expect(words, `the page still says at ${width} px that it loads`).toHaveCount(0);
       const block = main.locator("[data-identity-block]");
       const header = main.locator("[data-issue-header]");
       const real = [
@@ -1287,6 +1298,51 @@ test("the loading frame stands where the issue page comes, through both of its w
       await page.unroute("**/assets/IssuePage-*.js", holdScript);
       await page.unroute(issueAddress, holdRead);
     }
+  });
+});
+
+// SLOW(>=2s): one load of the page, with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("an old address of the steps keeps the loading frame through its move to Plan", async ({
+  browser,
+}) => {
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const script = Promise.withResolvers<void>();
+    const read = Promise.withResolvers<void>();
+    await page.route("**/assets/IssuePage-*.js", async (route) => {
+      await script.promise;
+      await route.continue();
+    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${key}`,
+      async (route) => {
+        await read.promise;
+        await route.fallback();
+      }
+    );
+    const arrival = page.goto(`/issues/${key}/steps`).catch(() => undefined);
+    const main = page.getByTestId("main-content");
+    const bars = main.locator('[aria-busy="true"] > div');
+    await expect(bars).toBeVisible();
+    await main.evaluate((root) => {
+      new MutationObserver(() => {
+        if (root.querySelector('[aria-busy="true"] > div') === null) {
+          root.setAttribute("data-frame-lost", "");
+        }
+      }).observe(root, { childList: true, subtree: true });
+    });
+
+    script.resolve();
+    await expect(page).toHaveURL((url) => url.pathname === `/issues/${key}/plan`);
+    await expect(bars).toBeVisible();
+    expect(
+      await main.getAttribute("data-frame-lost"),
+      "the frame went away at the move to Plan"
+    ).toBeNull();
+
+    read.resolve();
+    await arrival;
+    await expect(presetRow(page)).toBeVisible();
   });
 });
 

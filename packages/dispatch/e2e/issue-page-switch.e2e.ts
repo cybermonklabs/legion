@@ -306,7 +306,12 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   });
 
   await page.goto(`/issues/${issue.key}`);
-  await expect(newPage.getByText("Loading issue…", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByTestId("main-content")
+      .getByRole("status")
+      .filter({ hasText: /^Loading issue…$/ })
+  ).toBeVisible();
   held.resolve();
   await expect(heading).toHaveText(issue.title);
   await expect(page).toHaveTitle(`${issue.key} · ${issue.title} · Dispatch`);

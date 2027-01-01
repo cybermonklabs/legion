@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 
 import { LOADING_HOLD_MS } from "../../lib/loading-hold";
-import { useLoadingHold } from "./issue-loading";
+import { useFrameShown, useLoadingHold } from "./issue-loading";
 
 function Frame({ name }: { name: string }) {
   return <p data-testid="frame">{useLoadingHold() ? name : null}</p>;
@@ -38,4 +38,25 @@ test("a frame that comes after the last one has gone waits again", () => {
   pass(LOADING_HOLD_MS);
   render(<Frame name="second" />);
   expect(drawn()).toBe("");
+});
+
+test("the shell hears once that a frame is shown, also when another takes over", () => {
+  const heard: boolean[] = [];
+  function Shell() {
+    const shown = useFrameShown();
+    if (heard.at(-1) !== shown) heard.push(shown);
+    return null;
+  }
+  const page = (name: string | undefined) => (
+    <>
+      <Shell />
+      {name === undefined ? null : <Frame key={name} name={name} />}
+    </>
+  );
+  const view = render(page("script"));
+  pass(LOADING_HOLD_MS);
+  view.rerender(page("read"));
+  expect(heard).toEqual([false, true]);
+  view.rerender(page(undefined));
+  expect(heard).toEqual([false, true, false]);
 });
