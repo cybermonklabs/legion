@@ -36,7 +36,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, document apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, tree any, document apitest.OpenAPIDocumentForTest) {
 		references := map[string]bool{}
 		apitest.WalkOpenAPI(tree, "", func(_ string, node map[string]any) {
 			if reference, isString := node["$ref"].(string); isString {
@@ -67,7 +67,7 @@ func TestOpenAPIDocumentDeclaresEverySchemaItReferences(t *testing.T) {
 func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 	t.Parallel()
 	slot := regexp.MustCompile(`\{([^{}]+)\}`)
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, _ any, document apitest.OpenAPIDocumentForTest) {
 		slots := 0
 		for path, item := range document.Paths {
 			for method, operation := range item {
@@ -105,11 +105,11 @@ func TestEveryOperationHasAnIDAndDeclaresItsPathParameters(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestARefusalStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 	t.Parallel()
-	files, err := testserver.RenderedOpenAPI()
+	files, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
-	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}}))
+	routes := apptest.ReadOnlyTable()
 	for _, file := range files {
 		t.Run(filepath.Base(file.Path), func(t *testing.T) {
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(file.Bytes))
@@ -195,7 +195,7 @@ func TestAnUndeclaredQueryKeyStatusAlsoAnswersThePlainErrorBody(t *testing.T) {
 		{refusalform.ProblemContentType, "QueryKeyUnknownBodyProblemWithInvocationSteps", "ProblemWithInvocationSteps"},
 	}
 	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, version)
 		paths, _ := tree.(map[string]any)["paths"].(map[string]any)
 		checked := 0
 		for _, pattern := range slices.Sorted(maps.Keys(paths)) {
@@ -240,7 +240,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 	t.Parallel()
 	const workspacePath = "/components/schemas/AttemptPlanTask/properties/workspace"
 	workspaceSeen := false
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var misplaced []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -289,7 +289,7 @@ func TestEveryEnumSitsWhereItsGoFieldPutsIt(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNoSchemaRequiresOneNameTwice(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIDocument(t, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
+	testserver.EachOpenAPIDocument(t, apptest.RenderedOpenAPI, func(t *testing.T, tree any, _ apitest.OpenAPIDocumentForTest) {
 		read := 0
 		var repeated []string
 		apitest.WalkOpenAPI(tree, "", func(path string, node map[string]any) {
@@ -521,7 +521,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	t.Parallel()
 	for _, version := range testserver.OpenAPIVersions {
 		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			raw := testserver.RenderOpenAPI(t, version)
+			raw := testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, version)
 			read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 			if err != nil {
 				t.Fatal(err)
@@ -606,7 +606,7 @@ func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 // at /api/v2 declare the headers.
 func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testing.T) {
 	t.Parallel()
-	files, err := testserver.RenderedOpenAPI()
+	files, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
@@ -753,7 +753,7 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 // /api/v2 document requires only those whose field names the client that needs it (StillRequired).
 func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	document := tree.(map[string]any)
 	resolve := func(schema map[string]any) []map[string]any {
 		found := []map[string]any{}
