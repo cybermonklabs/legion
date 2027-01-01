@@ -1385,6 +1385,11 @@ pub(crate) mod tests {
     /// the call for made looks at what was there before it.
     #[test]
     fn a_call_that_goes_on_late_is_not_through_before_its_thread_had_a_processor() {
+        // A child that another test forks has all that is open here, until it runs a program or ends. With the other end of the pipe in
+        // such a one, no call would wait.
+        if !is_alone("a_call_that_goes_on_late_is_not_through_before_its_thread_had_a_processor") {
+            return;
+        }
         let pipe = std::env::temp_dir().join(format!("observer-goes-on-late-{}", std::process::id()));
         let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
@@ -1432,15 +1437,9 @@ pub(crate) mod tests {
                 let tid = said.recv_timeout(SOON).expect("UNKNOWN: the thread of the call did not start");
                 let (call, began) = (Call { tid, nr: SYS_openat as i32, arch: 0, args }, Instant::now());
                 NOT_COUNTED.store(call.tid, SeqCst);
-                // A process that another test starts has all that is open here until it runs its program, so the other end of the pipe from
-                // the round before too. Then the call waits for nobody, and this round shows nothing.
-                while is_in_call(&call) != Some(true) && !is_made.load(SeqCst) {
+                while is_in_call(&call) != Some(true) {
                     assert!(began.elapsed() < SOON, "UNKNOWN: the call was not seen in the kernel");
                     std::thread::yield_now();
-                }
-                if is_made.load(SeqCst) {
-                    late.join().unwrap();
-                    continue;
                 }
                 let way = Way::of(&call);
                 std::thread::sleep(Duration::from_millis(5));
@@ -1569,19 +1568,26 @@ pub(crate) mod tests {
         assert_eq!(end_of(i32::MAX), end(true, true, false));
     }
 
+    /// Whether this program runs only this test. If not, it runs it in such a program.
+    fn is_alone(test: &str) -> bool {
+        const ALONE: &str = "OBSERVER_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        let done = again.args(["--exact", &format!("mem::tests::{test}")]).env(ALONE, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        false
+    }
+
     /// The kernel can refuse a look for a reason that has nothing to do with who is looked at: here the recorder has no
     /// descriptor left. Then nobody has ended, and nothing is said.
     #[test]
     fn what_the_recorder_cannot_read_is_no_answer() {
-        const ALONE: &str = "OBSERVER_TEST_ALONE";
-        if std::env::var_os(ALONE).is_none() {
-            // The limit is of the whole process, and the other tests are in this one.
-            let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
-            let mut again = std::process::Command::new(std::env::current_exe().unwrap());
-            again.args(["--exact", "mem::tests::what_the_recorder_cannot_read_is_no_answer"]).env(ALONE, "1");
-            let done = again.output().unwrap();
-            let said = String::from_utf8_lossy(&done.stdout);
-            assert!(done.status.success() && said.contains("1 passed"), "{said}");
+        // The limit is of the whole process, and the other tests are in this one.
+        if !is_alone("what_the_recorder_cannot_read_is_no_answer") {
             return;
         }
         let (me, above) = (std::process::id().cast_signed(), unsafe { getppid() });
@@ -1718,7 +1724,10 @@ pub(crate) mod tests {
     fn whose_an_orphan_is_nobody_says_by_a_process_that_ended_in_the_middle() {
         use std::os::unix::process::CommandExt;
         use std::process::{Command, Stdio};
-        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        // No recorder started what is an orphan here. So each one that another test has in this program would take it for one of its work.
+        if !is_alone("whose_an_orphan_is_nobody_says_by_a_process_that_ended_in_the_middle") {
+            return;
+        }
         assert_eq!(unsafe { prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }, 0);
         // Only a process with one filter more than this program is taken for one of a work.
         let filters = || unsafe {
@@ -1750,12 +1759,7 @@ pub(crate) mod tests {
                     && let Some(mut shell) = shell.take()
                 {
                     shell.kill().unwrap();
-                    // A recorder that another test has in this program can bury it first, as an orphan of its own work. Then it has ended.
-                    let ended = shell.wait();
-                    assert!(
-                        ended.as_ref().map_or_else(|error| error.raw_os_error() == Some(ECHILD), |_| true),
-                        "{ended:?}"
-                    );
+                    shell.wait().unwrap();
                 }
                 one == made && is_anothers
             };
