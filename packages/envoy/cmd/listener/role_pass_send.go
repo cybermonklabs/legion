@@ -242,15 +242,15 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list role %s's kept lanes: %w", s.role, err)
 	}
+	var unknown error
 	for _, lane := range keptLanesOf(s.role, subjects) {
 		head, err := readKeptLaneHead(ctx, cfg.client, lane)
 		if err != nil {
 			return nil, err
 		}
-		var searched bus.KeptSearch
-		for after := head.cursor.Kept; after < head.last; {
-			var stored bus.StoredMessage
-			stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, after, searched)
+		look := keptLook{cfg: cfg, lane: lane, cursor: head.cursor, last: head.last}
+		for after := uint64(0); ; {
+			stored, err := look.next(ctx, after)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
 			}
@@ -262,18 +262,29 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 				}
 			}
 			if err != nil {
-				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
+				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, reportedUnread(err))
 			}
 			after = stored.Sequence
-			if keptCopyExpired(cfg.now(), stored) {
-				continue
-			}
-			if held, reaches := readKeptCopy(cfg, stored, s.role); reaches && held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
-				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
+			if repeat := s.repeatOfKept(cfg, stored); repeat != nil {
+				return repeat, nil
 			}
 		}
+		if look.unread {
+			unknown = fmt.Errorf("read whether role %s's kept messages hold this one: %w", s.role, &bus.UnreadableSubjectError{Stream: bus.Stream, Subject: lane.subject()})
+		}
 	}
-	return nil, nil
+	return nil, unknown
+}
+
+func (s *roleSend) repeatOfKept(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage) *keptRoleCopy {
+	if keptCopyExpired(cfg.now(), stored) {
+		return nil
+	}
+	held, reaches := readKeptCopy(cfg, stored, s.role)
+	if !reaches || held.DedupeKey != s.item.DedupeKey || !s.sender.repeats(held) {
+		return nil
+	}
+	return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}
 }
 
 type olderKept struct {
@@ -312,22 +323,26 @@ func (s *roleSend) behindKept(ctx context.Context) bool {
 func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	cfg, lane := *s.d.delivery, keptLane{role: s.role}
 	head, err := readKeptLaneHead(ctx, cfg.client, lane)
-	if err != nil || !head.left {
+	if err != nil || !head.left && len(head.cursor.Gaps) == 0 {
 		return nil, err
 	}
-	if s.older != nil && s.older.err == nil && s.older.stored.Sequence <= head.cursor.Kept {
+	if s.older != nil && s.older.err == nil && head.cursor.Standing(s.older.stored.Sequence) == bus.KeptDone {
 		s.older = nil
 	}
-	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
-	s.searched = searched
+	look := keptLook{cfg: cfg, lane: lane, cursor: head.cursor, last: head.last, searched: s.searched}
+	stored, err := look.next(ctx, 0)
+	s.searched = look.searched
 	claimed := head.cursor.ClaimOutstanding(head.written, s.d.delivery.now)
 	var awaited *keptWalkAwaited
 	if errors.As(err, &awaited) {
 		cfg.roleKeepDrains.walks.ask(awaited)
 		return &olderKept{claimed: claimed, err: err}, nil
 	}
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil, err
+		return nil, reportedUnread(err)
 	}
 	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
@@ -372,10 +387,11 @@ func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint
 		lanes, err := drainKeptLanes(ctx, cfg, role, cfg.now, nil)
 		endKeptRoleDrain(cfg, role, err)
 		unread, others := unreadLanes(err)
+		forwardOpen := len(unread) != 0 || slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unconfirmedGap })
 		ended <- others == nil && ctx.Err() == nil &&
 			!slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled }) &&
 			!slices.ContainsFunc(unread, func(lane keptLaneFailure) bool { return lane.unconfirmed }) &&
-			(len(unread) == 0 || !mayHaveForwarded(ctx, cfg, lane, seq))
+			(!forwardOpen || !mayHaveForwarded(ctx, cfg, lane, seq))
 	}) {
 		return false
 	}

@@ -519,7 +519,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	if err != nil {
 		t.Fatalf("read role %s's drain cursor after the handover: %v", role, err)
 	}
-	if after != drained {
+	if !reflect.DeepEqual(after, drained) {
 		t.Fatalf("role %s's drain cursor is %+v after the handover, want the %+v the drain left: the cursor is the listener's to write", role, after, drained)
 	}
 	secondKept := rig.keptCopyNamed(t, role, secondKey)
