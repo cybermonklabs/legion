@@ -480,6 +480,9 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	}](t, k.Read(handler, "/api/v1/asks/"+ask+"?as_of="+cut, "alice")).Ask.ReferencedByCount; count != nil {
 		t.Fatalf("a read of the ask at a cut counts %d, want no count", *count)
 	}
+	finish = profile.begin("guarded live count experiment")
+	k.probeGuardedLiveCount(stored, marked, unfilled, another)
+	finish()
 }
 
 func TestTheInboxAnswersEachAsksStoredCountWhereItIsExact(t *testing.T) {
@@ -773,4 +776,163 @@ func profileKeptCase(t *testing.T) *keptCaseProfile {
 		}
 	})
 	return p
+}
+
+func (k *keptServers) probeGuardedLiveCount(stored, marked, unfilled, another string) {
+	k.t.Helper()
+	ctx := k.t.Context()
+	conn, err := pgx.ConnectConfig(ctx, k.database.Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if _, err := conn.Exec(ctx, `create temporary table kept_count_probe_anchor (id int)`); err != nil {
+		k.t.Fatal(err)
+	}
+
+	queue := func(login string, ids []string) *pgx.QueuedQuery {
+		k.t.Helper()
+		batch := &pgx.Batch{}
+		actor := model.Actor{Kind: "user", ID: login}
+		if err := refs.QueueAskBacklinkCounts(ctx, batch, actor, ids, map[string]int{}); err != nil {
+			k.t.Fatal(err)
+		}
+		var count *pgx.QueuedQuery
+		for _, query := range batch.QueuedQueries {
+			if strings.HasPrefix(query.SQL, "with pending_rows as materialized (") {
+				if count != nil || len(query.Arguments) != 4 {
+					k.t.Fatalf("unexpected kept-count query or argument count for %d keys", len(ids))
+				}
+				count = query
+			}
+		}
+		if count == nil {
+			k.t.Fatal("no production kept-count query to replay")
+		}
+		return count
+	}
+	const opening = "\n\tunion all\n\tselect live.to_id, live.count from ("
+	const ending = ") live (to_id, count)"
+	const missing = `(select missing.ids from missing)::text[]`
+	for _, shape := range []struct {
+		name, typ string
+		ids       []string
+	}{
+		{"one", "text", []string{stored}},
+		{"many", "text[]", []string{stored, marked}},
+	} {
+		query := queue("alice", shape.ids)
+		_, tail, ok := strings.Cut(query.SQL, opening)
+		live, _, split := strings.Cut(tail, ending)
+		if !ok || !split || shape.name == "many" && !strings.Contains(live, missing) || strings.Contains(live, "$probe$") {
+			k.t.Fatal("could not isolate the original live count branch")
+		}
+		if shape.name == "many" {
+			live = strings.ReplaceAll(live, missing, "$1")
+		}
+		fn := `create function pg_temp.kept_count_probe_` + shape.name + `(` + shape.typ + `, text[], jsonb, text[])
+			returns table(result_id text, result_count integer) language plpgsql stable
+			as $probe$ begin return query select results.to_id::text, results.count::integer from (` + live + `) results; end; $probe$`
+		if _, err := conn.Exec(ctx, fn); err != nil {
+			k.t.Fatalf("install %s live-count probe: %v", shape.name, err)
+		}
+	}
+
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	type answer struct {
+		ID    string
+		Count int
+	}
+	read := func(sql string, values []any) []answer {
+		k.t.Helper()
+		rows, err := tx.Query(ctx, sql, values...)
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		answers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[answer])
+		if err != nil {
+			k.t.Fatal(err)
+		}
+		slices.SortFunc(answers, func(a, b answer) int { return strings.Compare(a.ID, b.ID) })
+		return answers
+	}
+	for _, login := range []string{"alice", "bob"} {
+		for _, tc := range []struct {
+			name string
+			ids  []string
+			live bool
+		}{
+			{"kept", []string{stored}, false},
+			{"marked", []string{marked}, true},
+			{"unfilled", []string{unfilled}, true},
+			{"mixed", []string{stored, marked, unfilled, another}, true},
+		} {
+			stock := queue(login, tc.ids)
+			head, tail, ok := strings.Cut(stock.SQL, opening)
+			_, gate, split := strings.Cut(tail, ending)
+			if !ok || !split {
+				k.t.Fatal("could not retain the exact live-count branch gate")
+			}
+			form, arg := "one", "$1"
+			if len(tc.ids) > 1 {
+				form, arg = "many", missing
+			}
+			candidate := head + "\n\tunion all\n\tselect live.to_id, live.count from pg_temp.kept_count_probe_" +
+				form + "(" + arg + ", $2, $3, $4) live (to_id, count)" + gate
+			answers := read(stock.SQL, stock.Arguments)
+			if len(answers) == 0 || !slices.Equal(answers, read(candidate, stock.Arguments)) {
+				k.t.Fatalf("%s/%s replay changed the kept-count rows", login, tc.name)
+			}
+			for sample := range 5 {
+				arms := []struct{ name, sql string }{{"stock", stock.SQL}, {"guarded", candidate}}
+				for offset := range arms {
+					arm := arms[(sample+offset)%len(arms)]
+					var raw []byte
+					values := append([]any{pgx.QueryExecModeDescribeExec}, stock.Arguments...)
+					if err := tx.QueryRow(ctx, `explain (analyze, buffers, timing off, format json) `+arm.sql, values...).Scan(&raw); err != nil {
+						k.t.Fatal(err)
+					}
+					var result []struct {
+						Planning  float64 `json:"Planning Time"`
+						Execution float64 `json:"Execution Time"`
+						Plan      keptGuardedCountNode
+					}
+					if err := json.Unmarshal(raw, &result); err != nil || len(result) != 1 || result[0].Planning <= 0 || result[0].Execution <= 0 {
+						k.t.Fatalf("missing executed plan for %s/%s/%s: %v", login, tc.name, arm.name, err)
+					}
+					plan := result[0]
+					scans, loops := plan.Plan.probeScans()
+					if arm.name == "guarded" && (scans != 1 || (loops > 0) != tc.live) {
+						k.t.Fatalf("%s/%s guarded live branch scanned %d function nodes with %d loops, want live=%t", login, tc.name, scans, loops, tc.live)
+					}
+					k.t.Logf("guarded live count: viewer=%s state=%s arm=%s sample=%d rows=%d plans=%.3fms execute=%.3fms live_loops=%d blocks=%d",
+						login, tc.name, arm.name, sample+1, len(answers), plan.Planning, plan.Execution, loops, plan.Plan.Hits+plan.Plan.Reads)
+				}
+			}
+		}
+	}
+}
+
+type keptGuardedCountNode struct {
+	Function string                 `json:"Function Name"`
+	Loops    int                    `json:"Actual Loops"`
+	Hits     int                    `json:"Shared Hit Blocks"`
+	Reads    int                    `json:"Shared Read Blocks"`
+	Children []keptGuardedCountNode `json:"Plans"`
+}
+
+func (n keptGuardedCountNode) probeScans() (scans, loops int) {
+	if strings.HasPrefix(n.Function, "kept_count_probe_") {
+		scans, loops = 1, n.Loops
+	}
+	for _, child := range n.Children {
+		count, ran := child.probeScans()
+		scans += count
+		loops += ran
+	}
+	return scans, loops
 }
