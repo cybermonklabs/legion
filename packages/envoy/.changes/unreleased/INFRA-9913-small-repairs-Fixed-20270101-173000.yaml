@@ -13,7 +13,8 @@ body: |-
   loss.
 
   A kept message that could be read again could stay undelivered until the role's next message or another leader, where
-  the listener lost its connection just as it learned that. It now goes out with the next pass.
+  the listener gave up, before its end, the pass over the kept messages that had just learned that. It now goes out with
+  the next pass.
 time: 2027-01-01T17:30:00Z
 custom:
   Issue: INFRA-9913
