@@ -2011,6 +2011,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if d != nil {
 				projects, edge := heldProjects(r)
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
+				d.roleCleanup.leave(sessionID)
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
 			}
@@ -3736,6 +3737,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				if superseded {
 					attrs = append(attrs, slog.Bool("superseded", true))
 				} else if hold.private != nil {
+					d.roleCleanup.note(hold)
 					if refusal := dropRefusedStored(ctx, d, hold, held, body.SessionID, logger); refusal != nil {
 						refusal(w, r, refusals)
 						return
@@ -3888,6 +3890,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if registered.unchanged {
 			d.admitStored(r, body.SessionID)
+			d.roleCleanup.note(hold)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
@@ -3930,6 +3933,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		d.admitStored(r, body.SessionID)
+		d.roleCleanup.note(hold)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
@@ -4194,6 +4198,9 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
+	if len(topics) == 0 {
+		d.roleCleanup.leave(sessionID)
+	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
 	removal, err = d.registry.Remove(ctx, sessionID, topics, authority, mutation)
 	unrecorded = reconcileRemoval(ctx, d, sessionID, removal, err, mutation)
