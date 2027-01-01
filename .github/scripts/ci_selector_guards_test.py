@@ -588,14 +588,18 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set(), False))
 
-    def test_a_change_of_envoy_client_selects_the_type_checks_of_the_trees_that_compile_it(self):
+    def test_each_side_of_envoy_clients_compiled_files_selects_the_type_checks_of_the_other(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
-        checks = {'//packages/claude-envoy:typecheck', '//scripts/e2e/lib:bun_test_index_access_files',
-                  '//scripts/e2e/lib:typecheck_index_access'}
-        definitions = {'packages/claude-envoy': '100644', 'scripts/e2e/lib': '100644'}
+        readers = ('packages/claude-envoy', 'packages/pi-envoy', 'packages/pi-legion', 'packages/pi-shared')
+        client, scripts = 'packages/envoy-client', 'scripts/e2e/lib'
+        definitions = dict.fromkeys((*readers, client, scripts), '100644')
+        schemas = {f'//{plugin}:bun_test_schemas_at_import' for plugin in ('packages/pi-envoy', 'packages/pi-legion')}
+        checks = {f'//{package}:typecheck' for package in readers} | schemas
         for package, expected in (
-            ('packages/envoy-client', checks), ('packages/envoy-client/test/fixtures', checks),
-            ('packages/envoy-client-old', set()), ('packages/claude-envoy', set()), ('scripts/e2e/lib', set()),
+            (client, checks), (client + '/test/fixtures', checks), (scripts, {f'//{client}:typecheck'}),
+            ('packages/envoy-client-old', set()), ('scripts/e2e', set()), ('scripts/e2e/lib/fixtures', set()),
+            ('packages/claude-envoy', set()), ('packages/pi-envoy', set()), ('packages/pi-legion', set()),
+            ('packages/pi-shared', schemas),
         ):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, definitions, set(), False))
