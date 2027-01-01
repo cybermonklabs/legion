@@ -340,7 +340,8 @@ func (s *outboxScene) deliverEightMore(t *testing.T, stop func()) {
 func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startOutboxPair(t)
+	pair := newPair(t) // PLANT settle-never: documents settle an hour after their write
+	pair.startSettling(t, nil, time.Hour, time.Hour)
 	scene := newOutboxScene(t, pair, 3, 1, 1)
 	publisher, _ := waitForPublisher(t, pair)
 	standby := pair.other(publisher)
