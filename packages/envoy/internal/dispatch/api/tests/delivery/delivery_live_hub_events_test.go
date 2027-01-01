@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -331,6 +332,42 @@ func TestAReadThatGoesOnFailingHasOneRetryWaiting(t *testing.T) {
 	if !core.HubInboxRetryEventsForTest(inbox, clock) {
 		t.Fatal("a read that fails after its retry ran must have another")
 	}
+}
+
+// TestAHubWhoseReadOfTheEventsFailsReadsThemAgain: one read of the events fails in the hub alone, and
+// the next event commits while the hub's listener is away, so no notice brings it. The hub reads again
+// a second after the failure, and the open board shows the event.
+func TestAHubWhoseReadOfTheEventsFailsReadsThemAgain(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	clock := testserver.NewStillHubClock()
+	apitest.SeedLegionBoards(t, handler, database, clock.Now(), "HUB")
+	gate := storetest.NewStatementGate()
+	rig := testserver.HubOnStore(t, handler, database, deps, storetest.TracedStore(t, database, gate), clock, nil)
+	conn, snapshot := openBoard(t, rig)
+	rig.SettlePastQuiet(t)
+
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "select id, created_at, type, issue_key")
+	}, func(ctx context.Context, read *pgx.Conn) {
+		_ = read.Close(ctx)
+	})
+	again := clock.Now().Add(time.Second)
+	apitest.NotifyChannel(t, database, events.EventsChannel, "")
+	clock.AwaitArmedAt(t, "the hub's next read of the events, a second after the one that failed", again)
+
+	rig.Notices.Drop(t)
+	patchHubIssue(t, handler, "HUB-4", map[string]any{"title": "What no notice announced"})
+	unannounced := apitest.EventHead(t, database)
+	if taken, owes := rig.EventsThrough(), rig.IntakeOwes(); taken >= unannounced || owes != "" {
+		t.Fatalf("before the second has passed, the hub's events go through %d with the change at %d, and the intake owes %q; want them below the change and nothing owed", taken, unannounced, owes)
+	}
+	clock.Advance(time.Second)
+	rig.WaitForEventCursor(t, unannounced, "the change that no notice announced")
+	rig.PassQuiet(t)
+	delta := conn.Delta(t, "b")
+	testserver.RequireBoardTitles(t, "the delta after the second read", delta.Set["columns"], map[string]string{"HUB-4": "What no notice announced"})
+	landsOnBoard(t, rig, snapshot.Body, delta)
 }
 
 // TestASlowViewDelaysNoOther holds one view's read open until the other views have shown their
