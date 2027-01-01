@@ -664,3 +664,32 @@ func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveAReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheReadersConnectionLockIsHeld holds nats.go's
+// lock of the reader's connection, as nats.go holds it through a reconnect's dial and handshake, and
+// reads the log's state under a deadline of 2s. The read's first send ends at half of that, and the read
+// gets its answer on a connection of its own while the lock is still held. It catches a reader whose
+// first send waits for that lock past its limit, so that Next, and a Close that ends Next, wait for it.
+func TestLiveAReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheReadersConnectionLockIsHeld(t *testing.T) {
+	t.Parallel()
+	rig, dial := newRepeatRig(t)
+	r := openReader(t, rig, 1, WithDial(dial))
+	release := (&testnats.HandshakeHold{}).HoldWriteLockUnfrozen(t, rig.conn)
+	ctx, stop := context.WithTimeout(testwait.Context(t), 2*time.Second)
+	defer stop()
+	type read struct {
+		info Info
+		err  error
+	}
+	done := make(chan read, 1)
+	go func() {
+		info, err := r.Info(ctx)
+		done <- read{info, err}
+	}()
+	got, ended := testwait.Within(done, 3*time.Second)
+	testnats.RequireLockHeld(t, rig.conn)
+	release()
+	if !ended || got.err != nil || got.info.LogID != "log-identity" {
+		t.Fatalf("the read under a deadline of 2s with the connection lock held ended %v within 3s, with %+v, %v; want the log's state", ended, got.info, got.err)
+	}
+}

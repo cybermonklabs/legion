@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -45,6 +47,9 @@ type Hub struct {
 	life    context.Context
 	end     context.CancelFunc
 	sending func(ctx context.Context)
+	shut    chan nats.Status
+	shutMu  sync.Mutex
+	gone    bool
 }
 
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
@@ -76,6 +81,8 @@ func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error)
 		return nil, fmt.Errorf("connect to the hub: %s", natsconn.ConnectionClass(err))
 	}
 	h.conn, h.dial = conn, bus.DialWith(urls, settings...)
+	h.shut = conn.StatusChanged(nats.CLOSED)
+	h.gone = conn.IsClosed()
 	if h.streams, err = jetstream.New(conn); err != nil {
 		conn.Close()
 		return nil, err
@@ -93,14 +100,7 @@ func (h *Hub) Close() {
 }
 
 func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.life.Err() != nil {
-		return nil, nats.ErrConnectionClosed
-	}
-	closed, answered, err := bus.Bounded(ctx, nil, func() (bool, error) { return h.conn.IsClosed(), nil })
-	if !answered {
-		return nil, err
-	}
-	if closed {
+	if h.life.Err() != nil || h.closedForGood() {
 		return nil, nats.ErrConnectionClosed
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -109,6 +109,17 @@ func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	return bus.DefiniteOn(ctx, h.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
 		return bus.AskDefinitely(ctx, conn, msg)
 	})
+}
+
+func (h *Hub) closedForGood() bool {
+	h.shutMu.Lock()
+	defer h.shutMu.Unlock()
+	select {
+	case <-h.shut:
+		h.gone = true
+	default:
+	}
+	return h.gone
 }
 
 func within(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -155,6 +166,7 @@ func (h *Hub) asked(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 // request goes out as Hub says: on the hub's connection, and a read that is safe to send twice also, or
 // only, on a connection of its own.
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	msg = &nats.Msg{Subject: msg.Subject, Header: maps.Clone(msg.Header), Data: slices.Clone(msg.Data)}
 	if strings.HasPrefix(msg.Subject, recordSubject) {
 		return h.recordWrite(ctx, msg)
 	}

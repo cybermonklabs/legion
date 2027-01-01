@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
-index 8f96851b203..5776bc7e459 100644
+index afbcf429d0b..5776bc7e459 100644
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -390,11 +390,7 @@ func oneOf(err error, of []error) bool {
+@@ -390,14 +390,7 @@ func oneOf(err error, of []error) bool {
  }
  
  func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), subject string, data []byte, parse func(*nats.Msg) (T, error)) (T, error) {
@@ -10,7 +10,10 @@ index 8f96851b203..5776bc7e459 100644
 -	if deadline, ok := ctx.Deadline(); ok && r.dial != nil {
 -		limit = min(limit, time.Until(deadline)/2)
 -	}
--	answer, err := unanswered.Ask(ctx, limit, request)
+-	answer, err := unanswered.Ask(ctx, limit, func(ctx context.Context) (T, error) {
+-		value, _, err := bus.Bounded(ctx, nil, func() (T, error) { return request(ctx) })
+-		return value, err
+-	})
 +	answer, err := request(ctx)
  	if r.dial == nil || !unanswered.Is(err) {
  		return answer, err

@@ -513,33 +513,101 @@ func TestAReadWhoseConnectionIsLostIsSentAgainAlone(t *testing.T) {
 	}
 }
 
-// TestARowReadEndsByItsDeadlineWhileTheHubsConnectionLockIsHeld holds nats.go's lock of the hub's
-// connection, as nats.go holds it through a reconnect's dial and handshake, and reads a row under a
-// deadline of 200ms. The read ends with the deadline while the lock is still held. It catches a hub
-// whose send of a read, or whose check of its connection before the second send, waits for that lock
-// past the caller's deadline.
-func TestARowReadEndsByItsDeadlineWhileTheHubsConnectionLockIsHeld(t *testing.T) {
+// TestARowReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheHubsConnectionLockIsHeld holds nats.go's lock
+// of the hub's connection, as nats.go holds it through a reconnect's dial and handshake, and reads a row
+// under a deadline of 2s. The read's first send ends at half of that, and the read gets the row on a
+// connection of its own while the lock is still held. It catches a hub whose send of a read, or whose
+// check of its connection before the second send, waits for that lock past the caller's time.
+func TestARowReadGetsItsAnswerOnAConnectionOfItsOwnWhileTheHubsConnectionLockIsHeld(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	admin := testnats.Connect(t, url)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "LOCKED"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Put("head", []byte("the head row")); err != nil {
+		t.Fatal(err)
+	}
 	hub, err := connect([]string{url}, clock.Real(), nats.NoEcho())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(hub.Close)
 	release := (&testnats.HandshakeHold{}).HoldWriteLockUnfrozen(t, hub.conn)
-	ctx, stop := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stop()
-	done := make(chan error, 1)
+	type read struct {
+		entry nats.KeyValueEntry
+		err   error
+	}
+	done := make(chan read, 1)
 	go func() {
-		_, err := readRow(ctx, hub, "LOCKED", func(ctx context.Context, kv bus.KeyValue) (nats.KeyValueEntry, error) {
+		entry, err := readRow(ctx, hub, "LOCKED", func(ctx context.Context, kv bus.KeyValue) (nats.KeyValueEntry, error) {
 			return kv.NewestFromLeader(ctx, "head")
 		})
-		done <- err
+		done <- read{entry, err}
 	}()
-	err, ended := testwait.Within(done, time.Second)
+	got, ended := testwait.Within(done, 3*time.Second)
 	testnats.RequireLockHeld(t, hub.conn)
 	release()
-	if !ended || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("the read under a deadline of 200ms with the connection lock held ended %v within 1s, with %v; want context deadline exceeded", ended, err)
+	if !ended || got.err != nil || got.entry == nil || string(got.entry.Value()) != "the head row" {
+		t.Fatalf("the read under a deadline of 2s with the connection lock held ended %v within 3s, with %v, %v; want the head row", ended, got.entry, got.err)
+	}
+}
+
+// TestAReadLeftWaitingForTheHubsConnectionLockSendsTheBytesItWasGiven holds nats.go's lock of the hub's
+// connection while a read that is safe to send twice gets its answer on a connection of its own, and then
+// changes the bytes the caller gave the read before it lets the lock go. The first send, which waited for
+// the lock, goes out once the lock is free, and both sends carry the bytes the read was given. It catches
+// a hub whose send, left waiting for that lock after its caller returned, reads the caller's bytes then.
+func TestAReadLeftWaitingForTheHubsConnectionLockSendsTheBytesItWasGiven(t *testing.T) {
+	t.Parallel()
+	const subject = "$JS.API.STREAM.INFO.LOCKED"
+	_, url := testnats.Start(t)
+	admin := testnats.Connect(t, url)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddStream(&nats.StreamConfig{Name: "LOCKED", Subjects: []string{"locked"}}); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := admin.SubscribeSync(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	hub, err := connect([]string{url}, clock.Real(), nats.NoEcho())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hub.Close)
+	release := (&testnats.HandshakeHold{}).HoldWriteLockUnfrozen(t, hub.conn)
+	ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	msg := &nats.Msg{Subject: subject, Data: []byte(`{}`)}
+	reply, err := hub.Request(ctx, msg)
+	testnats.RequireLockHeld(t, hub.conn)
+	copy(msg.Data, "[]")
+	release()
+	if err != nil || reply == nil {
+		t.Fatalf("the read with the connection lock held answered %v, %v; want the stream's info", reply, err)
+	}
+	for n := range 2 {
+		sent, err := seen.NextMsg(5 * time.Second)
+		if err != nil || string(sent.Data) != "{}" {
+			var data []byte
+			if sent != nil {
+				data = sent.Data
+			}
+			t.Fatalf("send %d of the read carried %q, %v; want the bytes the read was given, {}", n+1, data, err)
+		}
 	}
 }
