@@ -973,14 +973,13 @@ func (marks pagedMarks) pageOf(list, id string) string {
 	return `
 	select counted.total, page.id::text, ` + marks.columns + `
 	from (select count(*)::int as total ` + list + `) counted
-	left join (select ` + id + ` as id ` + list + ` order by ` + id + ` limit $2 offset $3) page on true
-	left join lateral (select ` + marks.columns + ` ` + marks.from + ` and ` + marks.id + ` = page.id offset 0) mark on true
+	left join (select ` + id + ` as id, ` + marks.columns + ` ` + list + ` order by ` + id + ` limit $2 offset $3) page on true
 	order by page.id`
 }
 
 func (marks pagedMarks) pageOfSeen(list string) string {
 	return `
-	with seen as materialized (select ` + marks.id + ` as id ` + list + `)` + marks.pageOf(`from seen`, `id`)
+	with seen as materialized (select ` + marks.id + ` as id, ` + marks.columns + ` ` + list + `)` + marks.pageOf(`from seen`, `id`)
 }
 
 type totalledRow struct {
