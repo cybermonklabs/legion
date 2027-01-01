@@ -197,8 +197,26 @@ func TestAMigrationUsesItsOwnBoundAndRestoresTheRolesDefault(t *testing.T) {
 			}
 
 			var conns []*pgxpool.Conn
+			if row.name == "a migration that declares a longer bound runs under it" {
+				t.Cleanup(func() {
+					borrowed := pool.Stat().AcquiredConns()
+					t.Logf("canceled acquire control: %d borrowed connections before pool close", borrowed)
+					if borrowed != 0 {
+						t.Errorf("borrowed connections before pool close: got %d, want 0", borrowed)
+						for _, conn := range conns {
+							conn.Release()
+						}
+					}
+				})
+			}
 			for i := range poolSize {
-				conn, err := s.Pool.Acquire(ctx)
+				acquireCtx := ctx
+				if i == 1 && row.name == "a migration that declares a longer bound runs under it" {
+					canceled, cancel := context.WithCancel(ctx)
+					cancel()
+					acquireCtx = canceled
+				}
+				conn, err := s.Pool.Acquire(acquireCtx)
 				if err != nil {
 					t.Fatalf("acquire pooled connection %d: %v", i, err)
 				}
