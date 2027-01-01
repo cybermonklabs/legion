@@ -14,7 +14,6 @@
 ["TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep"]	300
 ["TestAFilteredProjectScopedSearchAnswersForUnlabelledVectors"]	300
 ["TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd"]	300
-["TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads"]	300
 ["TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded"]	300
 ["TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead"]	300
 ["TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff"]	300
@@ -66,8 +65,6 @@
 ["TestASearchOfAProjectReadsNarrowWhileSearchItemsHasNoStatistics"]	300
 ["TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld"]	300
 ["TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot"]	300
-["TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt"]	300
-["TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing"]	300
 ["TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows"]	300
 ["TestASearchOfThePresentReadsOneReadOnlySnapshot"]	300
 ["TestASearchOfThePresentReadsOneSnapshot"]	300
@@ -99,7 +96,6 @@
 ["TestAStepPassLeavesOnlyChangesItsSnapshotCannotSee"]	300
 ["TestATitleListReadsOnlyTheNamesThatHoldEveryWord"]	300
 ["TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning"]	300
-["TestAWordsCountPastItsBudgetReadsTheOrderedScans"]	300
 ["TestAWriteBetweenTheCountAndThePageChangesNeither"]	300
 ["TestAWriteReachesSearchItemsOnItsNotify"]	300
 ["TestAWritesCheckReadsItsCallersAccessWithinItsAllowance"]	300
@@ -160,7 +156,6 @@
 ["TestExpertPressAnswerBytesMatchBaseline"]	300
 ["TestExpertPressStatementCounts"]	300
 ["TestFailedBM25ReadDoesNotRecordAStatement"]	300
-["TestJoinedMeaningPlansKeepOwnerLookupsBounded"]	300
 ["TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction"]	300
 ["TestMaintenancePassBoundsMeaningVectorOwnerRepair"]	300
 ["TestMaintenancePassContinuesAfterMeaningVectorRepairFailure"]	300
@@ -191,7 +186,6 @@
 ["TestNearCopyChecksRecordANudge"]	300
 ["TestNearCopyChecksRecordEveryAnswerOfTheGate"]	300
 ["TestNearCopyChecksRecordTheStepAReadWaitedAt"]	300
-["TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead"]	300
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300
 ["TestOnePassOfTheSweepDeletesAtMostOneThousandOldestFirst"]	300
 ["TestOnlyAMeaningSearchNamesItsVectorSet"]	300
@@ -355,7 +349,6 @@
 ["TestSearchTableFollowsWritesOffTheWritePath"]	300
 ["TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns"]	300
 ["TestSearchTaskCommentWireIsOptionalAndAdditive"]	300
-["TestSearchTaskCommentsSurviveBothSourceCuts"]	300
 ["TestSearchTermItemsAnswerWhatMainsStatementDoes"]	300
 ["TestSearchWaitingForASlotTakesOneThatComesFree"]	300
 ["TestSearchWhoseClientLeavesWhileWaitingHoldsNoSlot"]	300
@@ -372,7 +365,6 @@
 ["TestTheCappedCountComparisonSeesAStaleLabel"]	300
 ["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]	300
 ["TestTheCountStatementAnswersTheTotalsTheInStatementCountDid"]	300
-["TestTheKeywordFillWritesWhileTheServerAnswers"]	300
 ["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300
 ["TestTheKindsReadTheConditionOnce"]	300
 ["TestTheMaintenancePassSweepsSearchRecords"]	300

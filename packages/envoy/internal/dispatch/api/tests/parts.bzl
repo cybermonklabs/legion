@@ -197,8 +197,10 @@ _PARTS = {
     )
     for group in [
         "cut_asks_messages",
+        "cut_candidate_reads",
         "cut_one_project",
         "cut_rankings",
+        "cut_task_comments",
         "cut_vector_index",
         "cut_word_time",
         "cut_words_out_of_time",
@@ -211,11 +213,16 @@ _PARTS = {
         "hidden_other_answers",
         "hidden_plain_answers",
         "hidden_token_answers",
+        "index_builds",
+        "index_missing",
+        "joined_meaning_plans",
         "one_list_hidden_meaning",
         "one_list_reader_cost",
         "one_list_tied_rows",
         "ownerless_comments",
+        "project_items",
         "reader_cost",
+        "word_counts",
     ]
 } | {
     group + "_test": _part(
