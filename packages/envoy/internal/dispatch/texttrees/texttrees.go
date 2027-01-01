@@ -55,8 +55,8 @@ func For(st *store.Store) Table {
 // errNoPool is every method's answer on a table with no pool behind it.
 var errNoPool = errors.New("texttrees: no database pool")
 
-// Key is one row's key in text_trees at this build's parser version: the text's sum and the
-// display mode it was read in.
+// Key names a stored tree to its readers: the sum of the text and the display mode it was read in.
+// The table's key holds the schema and the parser version too (pmdoc.Schema.DisplaySum).
 type Key struct {
 	Sum  [32]byte
 	Mode pmdoc.DisplayMode
@@ -237,7 +237,8 @@ const storeTreesQuery = `
 	on conflict do nothing`
 
 // ReadStatement reads original sums $2 and modes $3 at parser version $1, qualified by the digest
-// $4 of the schema they are read under. It returns original sums. ReadKeys and the Inbox share this statement.
+// $4 of the schema they are read under. It returns original sums, each once however often it is asked for.
+// ReadKeys and the Inbox share this statement.
 // The version is bound, not written out:
 // text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
 // this statement, cached by a pooled connection, locks every attached partition and prunes to
@@ -252,6 +253,7 @@ const ReadStatement = `
 		select r.sum, r.mode,
 			sha256(convert_to('` + pmdoc.DisplaySumDomain + `' || $4::text, 'UTF8') || r.sum) as stored_sum
 		from unnest($2::bytea[], $3::smallint[]) as r (sum, mode)
+		group by r.sum, r.mode
 	)
 	select requested.sum, candidate.mode, candidate.tree
 	from (
@@ -335,7 +337,7 @@ func scanReadKeys(rows pgx.Rows, keys int) (map[Key]json.RawMessage, error) {
 		// The tree is scanned as the driver's own bytes, which are good only until the next row,
 		// and copied by append: an append's array is as long as the allocation the runtime rounds
 		// it up to, where the scan into a []byte would make one exactly the tree's length. The
-		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTree), so this
+		// display cache charges a tree its array's capacity (pmdoc.PutStoredDisplayTreeUnder), so this
 		// is the copy whose capacity is what the tree holds, at the same one allocation a row.
 		var tree pgtype.DriverBytes
 		if err := rows.Scan(&sum, &mode, &tree); err != nil {

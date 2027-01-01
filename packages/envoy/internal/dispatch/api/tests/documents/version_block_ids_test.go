@@ -397,7 +397,7 @@ func TestAnEmptyVersionAnswersNoTree(t *testing.T) {
 }
 
 //nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
-func TestAStoredTreeOfAnotherBuildsSchemaReadsWithItsIDs(t *testing.T) {
+func TestAStoredTreeIsAnsweredAsItStandsWithItsIDs(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	text := "# Rolled\n\n" + apitest.UnshownText("Before.") + "\n\n:::callout{#rolled kind=\"note\" title=\"\"}\nFrom another build.\n:::\n"
