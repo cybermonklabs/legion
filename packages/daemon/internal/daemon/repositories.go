@@ -459,7 +459,11 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 		return nameAnswer{}, err
 	}
 	answer.changed = w.repositories.keepRead(under, apps, answer.readError)
-	w.readEnded(under, apps, answer.readError)
+	failure := answer.readError
+	if len(answer.missing) != 0 {
+		failure = ""
+	}
+	w.readEnded(under, apps, failure)
 	return answer, nil
 }
 
