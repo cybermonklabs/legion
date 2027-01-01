@@ -82,15 +82,16 @@ If the route that takes its place does not exist yet, your feature is its first 
    Begin with the request that works, since many other tests use it.
    It has two places in `api/apitest/testserver/`: for a read a line of `ReadRowDrives` in `module_issues.go`, and for each route a step of the tour, in the `routes_v2_tour_….go` that has the routes beside yours.
    After that the failures name the list that misses your route, or print the command that writes the line; most lists are in `module_issues_test.go` of the package that failed.
-   A text in an answer also needs a line in `plainTextFields` or `storedTextRegistry`, in `api/tests/issues/display_trees_routes_test.go`.
+   A text in an answer also needs a line in `plainTextFields` or `storedTextRegistry`, in `api/tests/issues/display_trees_routes_test.go`; `TestEachTextOfAReadHasATreeOrAReason` there says which.
 
    In `packages/envoy`:
 
    ```sh
    go test -tags testhooks -p 1 -timeout 20m ./internal/dispatch/api/tests/{routes,access,rest}/
+   go test -tags testhooks -timeout 20m -run TestEachTextOfAReadHasATreeOrAReason ./internal/dispatch/api/tests/issues/
    ```
 
-   They take some minutes each and need a PostgreSQL in `DISPATCH_TEST_DATABASE_URL`; without it most of them skip, and `go test` still prints `ok`.
+   The first three take some minutes each, and all need a PostgreSQL in `DISPATCH_TEST_DATABASE_URL`; without it most of them skip, and `go test` still prints `ok`.
 
 4. **Test what the route does** in the folder of its subject below `api/tests/`.
 
@@ -122,7 +123,8 @@ A filter that takes several leaves such a thing out, and a person, an agent or a
 
 Where the body of a write names an issue, ask `core.IssuesVisibleTo` in the transaction that writes, with the `caller` that `s.CallerProject(r)` answers.
 It says for each key whether the issue exists, the caller sees it and their token reaches it.
-It learns from the `Sight` of the route who asks: under `SightFiltered`, for a `POST` to a list, and under `SightPath`, where the address names a thing, it knows the caller, and under `SightOwn` and `SightDeployment` it does not.
+It learns from the `Sight` of the route who asks.
+Under `SightOwn` and `SightDeployment` it does not know that, and lets every issue through; under each other class it does.
 `s.RequireIssueV2` is for the issue that the address names.
 `Scope: routing.ScopeProjectInBody` in the row says that the handler checks the project itself, also for a token that holds one project, as in `api/issues/route_api_v2_issues+post.go`.
 
