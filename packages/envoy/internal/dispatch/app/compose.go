@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -58,7 +60,8 @@ func composedDeps(modules []Module, deps core.Deps) core.Deps {
 // handlers the modules bind (boundHandlers), in the list's order, and every fault that stops the
 // server from serving them: a route two modules declare, a route a line serves that is another
 // module's, a route with no handler, a v1legacy declaration whose handler key no module binds, and
-// a route whose policy leaves its read class or its write scope undecided.
+// a route whose policy leaves its read class or its write scope undecided. Of a route with cases it
+// judges the entries.
 func Compose(modules []Module, deps core.Deps) ([]ComposedRoute, []string) {
 	deps.BoundHandlers = boundHandlers
 	var composed []ComposedRoute
@@ -78,23 +81,45 @@ func Compose(modules []Module, deps core.Deps) ([]ComposedRoute, []string) {
 			}
 			if handlerKey := route.HandlerKey(); handlerKey != "" && deps.BoundHandlers[handlerKey] == nil {
 				faults = append(faults, fmt.Sprintf("%s: %s names the handler key %s, which no module binds", module.Name, key, handlerKey))
-			} else if !route.Handled() {
+			} else if !route.Handled() && !route.Route.HasCases() {
 				faults = append(faults, fmt.Sprintf("%s: %s has no handler", module.Name, key))
 			}
-			faults = append(faults, policyFaults(entry)...)
+			if route.Route.HasCases() {
+				faults = append(faults, caseFaults(entry)...)
+			} else {
+				faults = append(faults, policyFaults(entry, key)...)
+			}
 			composed = append(composed, entry)
 		}
 	}
 	return composed, faults
 }
 
-func policyFaults(route ComposedRoute) []string {
+// caseFaults are the faults of the entries that answer a route with cases, which states no handler,
+// read class or write scope of its own.
+func caseFaults(route ComposedRoute) []string {
+	var faults []string
+	for _, cases := range []core.Cases{route.Route.Route.Cases, route.Route.Route.DryRun} {
+		for _, name := range slices.Sorted(maps.Keys(cases)) {
+			entry := ComposedRoute{Module: route.Module, Route: route.Route}
+			entry.Route.Route.RouteRow = cases[name].Entry
+			what := fmt.Sprintf("the case %s of %s", name, route.Key())
+			if !entry.Handled() {
+				faults = append(faults, fmt.Sprintf("%s: %s has no handler", route.Module, what))
+			}
+			faults = append(faults, policyFaults(entry, what)...)
+		}
+	}
+	return faults
+}
+
+func policyFaults(route ComposedRoute, what string) []string {
 	policy := route.Policy()
 	switch {
 	case route.Method() == http.MethodGet && (policy.Read == core.Read{}):
-		return []string{fmt.Sprintf("%s: %s is a GET with no read class", route.Module, route.Key())}
+		return []string{fmt.Sprintf("%s: %s is a GET with no read class", route.Module, what)}
 	case route.Method() != http.MethodGet && policy.Scope == "":
-		return []string{fmt.Sprintf("%s: %s is a write with no write scope", route.Module, route.Key())}
+		return []string{fmt.Sprintf("%s: %s is a write with no write scope", route.Module, what)}
 	}
 	return nil
 }

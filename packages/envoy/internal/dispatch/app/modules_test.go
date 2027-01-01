@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -46,6 +47,29 @@ func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 		_, faults := app.Compose(renamed, everyRouteDeps)
 		requireFault(t, faults, "scratch: POST /api/v2/issues is a route of module api")
 	})
+}
+
+func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
+	t.Parallel()
+	composed, _ := app.Compose(app.Modules(), everyRouteDeps)
+	served := routeOf(t, composed, "POST /api/v2/issues/{key}/handoffs").Route
+	compose := func(entry core.RouteRow) []string {
+		route := served
+		route.ModuleForAPI, route.Defaults = "scratch", core.Policy{}
+		route.Route.RouteRow = core.RouteRow{
+			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
+		}
+		_, faults := app.Compose([]app.Module{{Name: "scratch", Bindings: func(core.Deps) []core.Route { return []core.Route{route} }}}, everyRouteDeps)
+		return faults
+	}
+	if faults := compose(served.Route.RouteRow); len(faults) > 0 {
+		t.Errorf("a route whose entry states all is refused: %q", faults)
+	}
+	bare := served.Route.RouteRow
+	bare.Handler, bare.Scope = nil, ""
+	faults := compose(bare)
+	requireFault(t, faults, "scratch: the case issue of POST /api/v2/scratch-handoffs has no handler")
+	requireFault(t, faults, "scratch: the case issue of POST /api/v2/scratch-handoffs is a write with no write scope")
 }
 
 func routeOf(t *testing.T, composed []app.ComposedRoute, key string) app.ComposedRoute {
