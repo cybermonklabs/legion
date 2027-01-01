@@ -2232,18 +2232,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So one that another listener handed over in between, and that then went bad, is told of too.
   A message that was handed over and went bad before the listener's sweep first read it, as after its restart or after it took the sweep over, counts as missing all the same, since nothing says where it lies.
   A drain that ends at such a message reports nothing, since each retry of the lane ends there again.
-  While a part is noted, a damaged message that waited when the listener last read it is known by its number, so it is told of by itself, as without a part.
+  A listener keeps the numbers of what it handed over only while it sweeps, since only a sweep asks for them and only a sweep clears them.
+
+- While a part is noted, a damaged message that waited when the listener last read it is known by its number, so it is told of by itself, as without a part.
   One that the listener had not read before, as after its restart, counts as one of the part where its lane's newest message lies in or behind the part, and the gap's ERROR line is then the one that tells of it.
   Where the lane's cursor lies behind the part already, no gap is written, so neither the role nor the sender hears of a message that the listener had not read until another server leads or this one gets a new disk; the WARN line on the part says so.
-  A damaged message goes untold where the leader changes before two passes in a row have missed it: if a later message of its lane goes out meanwhile and the next leader can read the damaged one, no pass misses it any more, and neither the role nor the sender hears of it.
+
+- A damaged message goes untold where the leader changes before two passes in a row have missed it: if a later message of its lane goes out meanwhile and the next leader can read the damaged one, no pass misses it any more, and neither the role nor the sender hears of it.
   That window is up to five minutes long, since the change can come before any pass has missed the message; a restart of the listener that sweeps, or a move of the sweep, only begins the two passes anew.
   A second damaged message of a lane goes untold where one that was told of leaves the stream between the same two passes, until the leader changes or the listener restarts, since the listener remembers how many it told of and not which.
   A damaged message that is the last of its lane, and that the same leader can read again, waits for the role's next claim or message, for a change of the leader, or for a new start or a move of the sweep.
   Until then the role is not woken for it and its sender does not hear that its hour is over, and where none of these comes it leaves the stream with the ERROR line alone.
-  Above 100,000 subjects under the kept messages, cursor records and expiry notices among them, the listener has no count, since NATS lists at most 100,000 in one answer and the listener reads one answer.
+
+- Above 100,000 subjects under the kept messages, cursor records and expiry notices among them, the listener has no count, since NATS lists at most 100,000 in one answer and the listener reads one answer.
   Then no missing message is told of, and while a part cannot be read, a lane whose cursor lies before the part's end gets nothing from behind it, also with nothing of its own in the part, until another server leads that can read it.
   One WARN line for each change into that state says so and gives the number of subjects, also where no part is noted.
-  A listener keeps the numbers of what it handed over only while it sweeps, since only a sweep asks for them and only a sweep clears them.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.
