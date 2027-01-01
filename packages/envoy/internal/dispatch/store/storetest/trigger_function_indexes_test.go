@@ -38,6 +38,11 @@ var triggerWholeReads = []triggerWholeRead{
 		table: "issue_external_links", function: "check_states_owe_project_approval_requirement",
 		reason: "a project's first or last gated step can change the checks of each of its issues that links a pull request", bound: changedProject,
 	},
+	{
+		table: "delivery_pull_requests", function: "projects_item_claims",
+		reason: "a project's new default repository marks the deliveries of the old and the new one that have no head row",
+		bound:  "read once when a person changes that setting of a project; in a pod 50,000 deliveries took 0.3 s",
+	},
 	{table: "event_recipients", function: "event_recipients_truncated", reason: truncated, bound: truncatedRows},
 	{table: "event_recipients_catch_up", function: "event_recipients_truncated", reason: truncated, bound: truncatedRows},
 	{table: "event_recipients_written", function: "event_recipients_truncated", reason: truncated, bound: truncatedRows},
