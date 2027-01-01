@@ -1378,8 +1378,9 @@ func TestAPlanBindingKeepsTheStoredAuthorOfAPullRequest(t *testing.T) {
 			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
 			apitest.SeedExec(t, rig.Database, "store a read head with GitHub's ids", `
 				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, pull_request_author,
-					verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
-				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, nullif($4, ''), $1, $2, $3, $5, $6)`,
+					verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id,
+					verified_repository_pull_repository_id, verified_repository_pull_request_id)
+				values ($1, 73, $2, 'deps/x', 'main', 'open', $3, $3, nullif($4, ''), $1, $2, $3, $5, $6, $5, $6)`,
 				repo, apitest.TaskWorkflowHead, at, tc.ofHead, repositoryID, pullID)
 			apitest.SeedExec(t, rig.Database, "store its row of the delivery record", `
 				insert into delivery_pull_requests (repo, number, title, url, author, created_at)
