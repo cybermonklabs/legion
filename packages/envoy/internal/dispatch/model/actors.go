@@ -34,11 +34,11 @@ const (
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
 	// credential that holds it and not ScopePerson and names one project creates in that project
-	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
+	// alone (api's RefuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
 	// approved it, and the personal token APIs mint or edit a token to hold it only where the
 	// request names it. Of the secrets broker's other tokens, it grants it only to the token of the
 	// pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller
-	// pod, and Dispatch reads it from the broker's answer (brokerTokenActor).
+	// pod, and Dispatch reads it from the broker's answer (BrokerTokenActor).
 	ScopeIssueCreate = cipheroauth.ScopeIssueCreate
 )
 
@@ -47,7 +47,7 @@ const (
 // records, its role holders and the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
-// the broker's answer (brokerTokenActor).
+// the broker's answer (BrokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
@@ -107,7 +107,7 @@ func (a *ActorAct) Holds(scope string) bool {
 	return a == nil || slices.Contains(a.Scopes, scope)
 }
 
-// Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
+// Credential is the request's credential as OptionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
 // only read. LostProjects are the projects that a broker token listed beside Projects and may not
 // reach any more. A pointer, so Actor stays comparable with ==, which this package's callers and
@@ -191,12 +191,12 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
-// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// recorded actors encode alike. The core package's RecordedActor drops it here, BearerSessionActor
+// builds a session actor without it, and ActingPerson answers the person with its Act alone. The
 // handlers that record the caller gate's own actor for a browser caller (messages.go,
 // message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
 // and hand that actor to no document write. A layer that needs the request's own credential reads
-// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// it from the caller the route's caller gate admitted (CallerHoldsScope). Proven is a fact of the
 // record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
@@ -226,7 +226,7 @@ func SocketReader(ctx context.Context) (Actor, bool) {
 }
 
 // DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
-// delivery-rank cutover appends (api.DeliveryRankCutover): the moment from which Dispatch ranks by
+// delivery-rank cutover appends (issues.DeliveryRankCutover): the moment from which Dispatch ranks by
 // the one rule and a process of the release before, which ranked each project by its own setting,
 // answers no decision.
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
@@ -293,7 +293,7 @@ func (a Actor) SameAs(other Actor) bool {
 // compares, and the person and the workload a credential names besides them. It is what a
 // caller compares by when SameAs cannot tell two credentials apart, because three of the
 // credentials Dispatch admits carry no id at all - a personal token is {Kind: "session", ID:
-// "", Owner: &owner} (api/agent_tokens.go), the deployment's shared token is {}, and a pod's
+// "", Owner: &owner} (api/core/agent_tokens.go), the deployment's shared token is {}, and a pod's
 // service-account token is {Service: &subject}. Under SameAs any two personal tokens are one
 // writer, whoever owns them, and the shared token is every pod's token.
 //
