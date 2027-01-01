@@ -87,7 +87,9 @@ func writerIntervalCases() []writerIntervalCase {
 		{"found-done-on-an-admin-merge-passes", func(r *writerRecord) {
 			insertBelow(r, sha("c104"), sha("c1b1"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "pr_merge")
 			r.Merges[sha("c1b1")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b1"), "2026-12-22T02:30:00Z", acmeAdmin)}
-		}, 1, "found done: #104's squash commit " + sha("c104") + " is on " + sha("c1b1") + ", not on " + sha("c103") + ", the commit its row read"},
+		}, 0, "admin's merge, from the cutover's write: commit " + sha("c1b1") + " (#110, merged by acme-admin at 2026-12-22T02:30:00Z)"},
+		{"found-done-other-parent", func(r *writerRecord) { r.Journal[1].MainBefore = sha("c102") }, 1,
+			"found done: #104's squash commit " + sha("c104") + " is on " + sha("c103") + ", which holds the bot's merge of #103 (" + sha("c103") + ") above " + sha("c102") + ", the commit its row read"},
 		{"journaled-merge-by-admin-passes", func(r *writerRecord) { r.Merges[sha("c102")][0].MergedBy = acmeAdmin }, 0,
 			"bot merge: #102 at " + sha("a102") + " onto " + sha("0a0a") + ", merged 2026-12-22T02:00:05Z, 4s after its merge-bot success (check run 9102), layer 1 of 2 of #102+#103"},
 		{"other-app-merge-outside-known-limit", otherAppMerge, 1, otherAppMergeFault},
