@@ -1405,7 +1405,7 @@ func forgetUnsaidWait(ctx context.Context, tx pgx.Tx, project string, row record
 		return err
 	}
 	given, err := store.ClaimWasGivenRow(ctx, tx, architect, row.ID)
-	if err != nil || given {
+	if err != nil { // planted F3: whether the claim was given the row is not asked
 		return err
 	}
 	return record.NewStore().ForgetProcessed(ctx, tx, personWaitWritten, row.Issue+"/"+start.WaitID)
