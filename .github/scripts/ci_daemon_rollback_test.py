@@ -1997,6 +1997,25 @@ class ReplayClosureTest(unittest.TestCase):
                 reasons = self.assertSelects(base, {path: "package pgplan\n\nvar _ = 1\n" if path.endswith(".go") else "changed\n"})
                 self.assertIn(f"changes: {path}", reasons[-1])
 
+    def test_a_file_in_a_package_below_a_replayed_package_selects_the_template_replay(self):
+        # Reviewer19718's R3-L3 of round 3: a replayed test runs in its package's directory and can read each
+        # file below it, also in a package there that no build of the closure compiles.
+        gen, beside = STORE + "internal/gen/", "packages/daemon/internal/gen/"
+        base = self.tree_edit({gen + "gen.go": "package gen\n", gen + "data.json": "{}\n",
+                               beside + "gen.go": "package gen\n", beside + "data.json": "{}\n"})
+        # go's side: gen is no closure package.
+        built = self.replay_build(base)
+        self.assertNotIn(gen + "gen.go", built)
+        for path in (gen + "data.json", gen + "gen.go"):
+            with self.subTest(path=path):
+                reasons = self.assertSelects(base, {path: "package gen\n\nvar _ = 1\n" if path.endswith(".go") else '{"x": 1}\n'})
+                self.assertIn(f"changes: {path}", reasons[-1])
+        # Control: the same package below no replayed package selects nothing.
+        self.assertNotIn(beside + "gen.go", built)
+        for path in (beside + "data.json", beside + "gen.go"):
+            with self.subTest(path=path):
+                self.assertSelectsNothing(base, {path: "package gen\n\nvar _ = 1\n" if path.endswith(".go") else '{"x": 1}\n'})
+
     def test_a_replace_in_another_workspace_module_selects_the_template_replay(self):
         # go builds a workspace with the replace lines of every module it uses: tools' go.mod chooses the
         # copy of example.com/dep that the replayed store compiles, though no replayed test imports tools.

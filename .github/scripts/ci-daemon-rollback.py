@@ -112,12 +112,13 @@ WAIT_SECONDS = 84 * 60
 # as the replay's extractTree does, and the checker in the tree a checkout writes (check_out). When the set
 # cannot be computed, plan selects the template replay. The closure holds the files go reads to build, and
 # the .gitattributes files that git archive reads to write the tree. It also holds the files the replayed
-# tests read when they run: each file in the directory of a replayed package or below it, and each path
-# that the Go files of the closure name with a string literal, or with the string literals that start a
-# call of a Join function, from the directory of that file's package or of a replayed package, where the
-# test binary runs. So record's filepath.Join("..", "..", "..", "contracts", "fixtures",
-# "dedupe-keys.json") holds that fixture. A path that a test makes in another way, such as from a walk of
-# the tree or a variable between the literals of a Join, is not held.
+# tests read when they run: each file in the directory of a replayed package or below it, also in a package
+# there that no build compiles, and each path that the Go files of the closure name with a string literal,
+# or with the string literals that start a call of a Join function, from the directory of that file's
+# package or of a replayed package, where the test binary runs. So record's filepath.Join("..", "..", "..",
+# "contracts", "fixtures", "dedupe-keys.json") holds that fixture. A path outside those directories that a
+# test makes in another way, such as from a walk of the tree or a variable between the literals of a Join,
+# is not held.
 TESTPG = "packages/daemon/internal/testpg/"
 REPLAY_SOURCE = CHECKER + "replay.go"
 # The declarations of the checker that name what the replay builds, read from its Go tokens at the package
@@ -640,7 +641,8 @@ def replay_closure(tree, checkout, deadline):
 
 def holds(path, packages, modules, closure):
     """Whether closure holds path: a file it embeds or builds with; a path its Go files name, or a file below
-    one; a file in or below the directory of a replayed package (package_directory); a file in or below the
+    one; a file in or below the directory of a replayed package, where the replay runs its test binary, also
+    in a package below it that is not in the closure (Reviewer19718's R3-L3); a file in or below the
     directory of another closure package, but for its test files and its testdata, which by go's convention
     only its tests read, and the replay runs none of them; or a .gitattributes that git archive applies to
     such a file, or to a file in a directory at or below it that holds a closure package, an embedded file
@@ -657,9 +659,12 @@ def holds(path, packages, modules, closure):
     name = posixpath.basename(path)
     if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
         return False
+    above = posixpath.dirname(path)
+    while above:
+        if above in closure.tested:
+            return True
+        above = posixpath.dirname(above)
     directory = package_directory(path, packages, modules, closure.directories)
-    if directory in closure.tested:
-        return True
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
         places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
