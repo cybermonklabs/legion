@@ -110,7 +110,7 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 			select id, 'nobody', 1, 900001, 'gap', now(), now() from events where seq = 900001`,
 		`insert into word_questions (person, source, event_id, text_key, written_at, day)
 			select 'carol', 'event', id, 'gap', now(), current_date from events where seq = 900001`,
-		`update artifacts set project_key = 'SEEDB' where id = '7c000000-0000-4000-8000-000000000001'`,
+		`update artifacts set project_key = 'SEEDA' where id = '7c000000-0000-4000-8000-000000000001'`,
 	} {
 		contentExec(t, database, statement)
 	}
