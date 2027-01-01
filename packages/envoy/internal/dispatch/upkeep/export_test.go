@@ -29,7 +29,6 @@ const HasText = hasText
 
 func (w *TestWorker) Batch(ctx context.Context) (bool, error) { return w.batch(ctx) }
 func (w *TestWorker) Activate(ctx context.Context) error      { return w.activate(ctx) }
-func (w *TestWorker) GateOff(ctx context.Context) error       { return w.gateOff(ctx) }
 func (w *TestWorker) FillCounts(ctx context.Context) error    { return w.fillCounts(ctx) }
 
 func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, wake <-chan struct{}) error {

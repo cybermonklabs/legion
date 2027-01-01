@@ -180,10 +180,10 @@ func TestAKeyFillIsDoneOnlyAfterAWalkThatFindsNothing(t *testing.T) {
 func TestAKeyFillClosesARowWhoseIssueIsGone(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t)
-	plant(t, database, "search_coverage_issues", map[string]any{"key": "GONE-1"})
-	keyRows(t, database, classes, "search_coverage_issues")
-	wantBelongings(t, database, classes, map[string]string{"search_coverage_issues where key = 'GONE-1'": NobodyTarget})
-	if record := readKeyFill(t, database, "search_coverage_issues"); !record.done || record.filled != 1 {
+	plant(t, database, "issue_facts", map[string]any{"issue_key": "GONE-1"})
+	keyRows(t, database, classes, "issue_facts")
+	wantBelongings(t, database, classes, map[string]string{"issue_facts where issue_key = 'GONE-1'": "x {" + NobodyTarget + "} false {}"})
+	if record := readKeyFill(t, database, "issue_facts"); !record.done || record.filled != 1 {
 		t.Errorf("the fill reads %+v, want done with the one row", record)
 	}
 }

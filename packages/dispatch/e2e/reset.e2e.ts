@@ -183,55 +183,6 @@ async function builtIndex(name: string): Promise<string> {
   );
 }
 
-test("a reset waits for a server that removes a table, then empties the rest", async () => {
-  const removalName = "dispatch-e2e-reset-row-removal";
-  const removal = spawnPsql(removalName);
-  let removalErrors = "";
-  removal.stderr.on("data", (chunk: Buffer) => {
-    removalErrors += chunk.toString();
-  });
-  try {
-    await sql(
-      "create table public.search_coverage_issues (key text)",
-      "insert into people (email) values ('carol')"
-    );
-    removal.stdin.write(`\\set ON_ERROR_STOP on
-      begin;
-      lock table public.search_upkeep_switched in exclusive mode;
-      drop table public.search_coverage_issues;\n`);
-    await expect
-      .poll(
-        () =>
-          sql(`select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
-            where l.relation = 'public.search_coverage_issues'::regclass and l.mode = 'AccessExclusiveLock'
-              and l.granted and l.database = ${thisDatabase} and a.application_name = ${sqlLiteral(removalName)}`),
-        { message: "the removal's psql dropped the table and has not committed" }
-      )
-      .toBe("1");
-    removal.stdin.write(`do $$ begin
-        while not exists (select from pg_locks where not granted and pg_backend_pid() = any (pg_blocking_pids(pid))) loop
-          perform pg_sleep(0.01);
-        end loop;
-      end $$;
-      commit;\n`);
-
-    await resetDatabase();
-
-    expect(removalErrors, "what the removal's psql wrote to its standard error").toBe("");
-    expect(
-      await sql("select to_regclass('public.search_coverage_issues') is null"),
-      "the removal committed while the reset waited"
-    ).toBe("t");
-    expect(
-      await sql("select string_agg(email, ',' order by email) from people"),
-      "the reset emptied the tables that are left"
-    ).toBe("alice,bob");
-  } finally {
-    removal.kill("SIGKILL");
-    await sql("drop table if exists public.search_coverage_issues");
-  }
-});
-
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
   const holderName = "dispatch-e2e-reset-row-holder";
   const holder = spawnPsql(holderName);
@@ -287,17 +238,6 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       activatedBeforeReset = await sql(
         "select activated_at::text from search_upkeep_state where id"
       );
-      expect(
-        await sql("select not public.search_upkeep_kept_triggers_stand()"),
-        "the permanently switched fixture no longer depends on legacy coverage upkeep"
-      ).toBe("t");
-      expect(
-        await sql(`select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
-          where n.nspname = 'public' and c.relname in (
-            'search_coverage_counts', 'search_coverage_deltas',
-            'search_coverage_issues', 'embedding_issue_sources')`),
-        "the browser stack starts without the older search upkeep's tables"
-      ).toBe("0");
       await sql(
         `insert into embedding_queue (kind, id, text_snapshot, content_hash, next_attempt_at)
           values ('issue', '${pairsIssue}', 'Text the reset removes with its source',
@@ -417,7 +357,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       ).toBe(switchRecord);
       expect(
         await sql("select marking from search_upkeep_state where id"),
-        "the reset keeps source marking enabled after physical removal"
+        "the reset keeps source marking enabled"
       ).toBe("t");
       expect(
         await sql(

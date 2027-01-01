@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -51,18 +50,14 @@ func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity
 	}
 }
 
-// An item with no embeddings row at all - an issue restored with its trigger off - is counted
-// lacking and aged from when it was written, and so is every window waiting for its first
-// vector.
+// An issue that has neither a queued text nor a vector yet is counted lacking and aged from when it
+// was written, and so is every window waiting for its first vector.
 func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	seedSearchCorpus(t, handler)
 	testserver.WindowOwedOwners(t, deps)
-	if _, err := database.Pool.Exec(context.Background(), "delete from embeddings where kind = 'issue'"); err != nil {
-		t.Fatalf("delete the issue's row: %v", err)
-	}
 
 	report := apitest.SearchCoverageResponse(t, handler)
 	requireCoverageIdentity(t, report, embed.BedrockModel, "bedrock", embed.BedrockModel)
@@ -138,7 +133,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 }
 
 // With no embedder configured the report names no identity, place or model, and nothing is
-// current: the rows the issue's trigger and the block-index tick's window arm wrote are never
+// current: the texts that the search upkeep and the block-index tick's window arm queued are never
 // embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
@@ -190,11 +185,11 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 	}
 }
 
-func TestSearchCoverageRefusesUntilTheNewCountsActivate(t *testing.T) {
+func TestSearchCoverageRefusesUntilTheCountsActivate(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	if _, err := database.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
-		t.Fatalf("drop the kept count triggers: %v", err)
+	if _, err := database.Pool.Exec(t.Context(), `update search_upkeep_state set activated_at = null where id`); err != nil {
+		t.Fatalf("clear the activation as an offline seed does: %v", err)
 	}
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_COVERAGE_NOT_FILLED"`) {

@@ -230,7 +230,6 @@ const (
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
 	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	dutyLeaseUnlock          = `select pg_advisory_unlock($1, hashtext($2))`
-	searchCoverageCountsSQL  = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 	filesBackfillSQL         = `select pg_try_advisory_lock($1)`
 	filesBackfillUnlock      = `select pg_advisory_unlock($1)`
 	priorityRankSQL          = `select pg_advisory_xact_lock(hashtext('priority-rank'))`
@@ -509,12 +508,6 @@ var (
 		Why:    "Each lease name is one pass that one process runs at a time; other processes skip that pass rather than run it late.", ChanceMeeting: chance32,
 		Statements: []Statement{{Tried, Session, dutyLeaseSQL}, {Tried, Transaction, dutyTransactionLeaseSQL}}, unlockSQL: dutyLeaseUnlock,
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "f620396c"}},
-	}
-	SearchCoverageCounts = Row{
-		Name: "search-coverage-counts", Key: single(hashName("search-coverage-counts")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Search coverage count folds, recounts and fills.",
-		Why:        "A fold must not add to a base row a concurrent recount or fill replaces, including across two builds serving during a rollout.",
-		Statements: []Statement{{Exclusive, Transaction, searchCoverageCountsSQL}},
 	}
 	FilesBackfill = Row{
 		Name: "files-backfill", Key: single(literal(FilesBackfillKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
@@ -851,7 +844,7 @@ var Rows = []*Row{
 	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
-	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
+	&ProjectArtifacts, &DocumentRoom, &DutyLease, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,

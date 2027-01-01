@@ -210,6 +210,10 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			_, nats := multiprocessNATS(t)
 			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
+			if i == 0 {
+				finishLaneMigrate(t, startLaneMigrate(t, step.binary, dsn, page, nil), 0)
+				storetest.FinishOlderUpkeepRemoval(t, dsn)
+			}
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {

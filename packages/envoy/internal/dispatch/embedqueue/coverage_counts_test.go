@@ -3,8 +3,6 @@ package embedqueue
 import (
 	"context"
 	"fmt"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,199 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type countingTrigger struct {
-	table, name string
-	row         bool
-	events      []string
-	columns     []string
-}
-
-func (trigger countingTrigger) String() string {
-	level := "statement"
-	if trigger.row {
-		level = "row"
-	}
-	events := strings.Join(trigger.events, " or ")
-	if len(trigger.columns) > 0 {
-		events += " (update of " + strings.Join(trigger.columns, ", ") + ")"
-	}
-	return fmt.Sprintf("%s on %s: after %s, for each %s", trigger.name, trigger.table, events, level)
-}
-
-var countingTriggers = []countingTrigger{
-	{"embeddings", "search_coverage_embeddings_insert", false, []string{"insert"}, nil},
-	{"embeddings", "search_coverage_embeddings_update", false, []string{"update"}, nil},
-	{"embeddings", "search_coverage_embeddings_delete", false, []string{"delete"}, nil},
-	{"embeddings", "search_coverage_embeddings_truncate", false, []string{"truncate"}, nil},
-	{"components", "search_coverage_components_insert", false, []string{"insert"}, nil},
-	{"components", "search_coverage_components_delete", false, []string{"delete"}, nil},
-	{"components", "search_coverage_components_truncate", false, []string{"truncate"}, nil},
-	{"artifact_versions", "search_coverage_artifact_versions_insert", false, []string{"insert"}, nil},
-	{"artifact_versions", "search_coverage_artifact_versions_delete", false, []string{"delete"}, nil},
-	{"artifact_versions", "search_coverage_artifact_versions_rows", true, []string{"insert", "update", "delete"}, []string{"markdown"}},
-	{"artifact_versions", "search_coverage_artifact_versions_truncate", false, []string{"truncate"}, nil},
-	{"check_results", "search_coverage_check_results_insert", false, []string{"insert"}, nil},
-	{"check_results", "search_coverage_check_results_delete", false, []string{"delete"}, nil},
-	{"check_results", "search_coverage_check_results_truncate", false, []string{"truncate"}, nil},
-	{"handoffs", "search_coverage_handoffs_insert", false, []string{"insert"}, nil},
-	{"handoffs", "search_coverage_handoffs_delete", false, []string{"delete"}, nil},
-	{"handoffs", "search_coverage_handoffs_truncate", false, []string{"truncate"}, nil},
-	{"issues", "search_coverage_issues_rows", true, []string{"insert", "update", "delete"}, []string{"created_at", "title"}},
-	{"issues", "search_coverage_issues_truncate", false, []string{"truncate"}, nil},
-	{"artifacts", "search_coverage_artifacts_rows", true, []string{"insert", "update", "delete"}, []string{"is_primary", "issue_key"}},
-	{"artifacts", "search_coverage_artifacts_truncate", false, []string{"truncate"}, nil},
-	{"search_coverage_issues", "search_coverage_issue_classes", true, []string{"insert", "update", "delete"}, nil},
-}
-
-const (
-	triggerTypeRow      = 1 << 0
-	triggerTypeBefore   = 1 << 1
-	triggerTypeInsert   = 1 << 2
-	triggerTypeDelete   = 1 << 3
-	triggerTypeUpdate   = 1 << 4
-	triggerTypeTruncate = 1 << 5
-	triggerTypeInstead  = 1 << 6
-)
-
-type installedCountingTrigger struct {
-	countingTrigger
-	timing  string
-	enabled string
-}
-
-func installedCountingTriggers(t *testing.T, database *store.Store) map[string]installedCountingTrigger {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select c.relname::text, t.tgname::text, t.tgtype::int, t.tgenabled::text,
-		       array(select a.attname::text from pg_attribute a
-		              where a.attrelid = t.tgrelid and a.attnum = any(t.tgattr::int2[])
-		              order by a.attname)
-		  from pg_trigger t join pg_class c on c.oid = t.tgrelid
-		 where not t.tgisinternal and t.tgname like 'search\_coverage\_%'`)
-	if err != nil {
-		t.Fatalf("read the counting triggers: %v", err)
-	}
-	installed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (installedCountingTrigger, error) {
-		var trigger installedCountingTrigger
-		var tgtype int
-		if err := row.Scan(&trigger.table, &trigger.name, &tgtype, &trigger.enabled, &trigger.columns); err != nil {
-			return trigger, err
-		}
-		trigger.row = tgtype&triggerTypeRow != 0
-		switch {
-		case tgtype&triggerTypeInstead != 0:
-			trigger.timing = "instead of"
-		case tgtype&triggerTypeBefore != 0:
-			trigger.timing = "before"
-		default:
-			trigger.timing = "after"
-		}
-		for _, event := range []struct {
-			bit  int
-			name string
-		}{{triggerTypeInsert, "insert"}, {triggerTypeUpdate, "update"}, {triggerTypeDelete, "delete"}, {triggerTypeTruncate, "truncate"}} {
-			if tgtype&event.bit != 0 {
-				trigger.events = append(trigger.events, event.name)
-			}
-		}
-		if len(trigger.columns) == 0 {
-			trigger.columns = nil
-		}
-		return trigger, nil
-	})
-	if err != nil {
-		t.Fatalf("scan the counting triggers: %v", err)
-	}
-	byName := map[string]installedCountingTrigger{}
-	for _, trigger := range installed {
-		byName[trigger.table+"."+trigger.name] = trigger
-	}
-	return byName
-}
-
-func countingTriggersDiffer(installed map[string]installedCountingTrigger) []string {
-	var differences []string
-	listed := map[string]bool{}
-	for _, want := range countingTriggers {
-		key := want.table + "." + want.name
-		listed[key] = true
-		got, found := installed[key]
-		switch {
-		case !found:
-			differences = append(differences, "missing: "+want.String())
-		case got.timing != "after" || got.row != want.row || !slices.Equal(got.events, want.events) || !slices.Equal(got.columns, want.columns):
-			differences = append(differences, fmt.Sprintf("%s is %s (%s), want %s", key, got.countingTrigger, got.timing, want))
-		case got.enabled != "O":
-			differences = append(differences, fmt.Sprintf("%s has tgenabled %q, want 'O': it must fire in the ordinary mode", key, got.enabled))
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(installed)) {
-		if !listed[key] {
-			differences = append(differences, "not in countingTriggers: "+installed[key].countingTrigger.String())
-		}
-	}
-	return differences
-}
-
-func TestEveryCountedTableCarriesItsCountingTrigger(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if differences := countingTriggersDiffer(installedCountingTriggers(t, database)); len(differences) > 0 {
-		t.Fatalf("on a fresh database the counting triggers differ from the %d listed:\n%s",
-			len(countingTriggers), strings.Join(differences, "\n"))
-	}
-
-	var tables []string
-	for _, trigger := range countingTriggers {
-		if !slices.Contains(tables, trigger.table) {
-			tables = append(tables, trigger.table)
-		}
-	}
-	for _, table := range tables {
-		withTableTriggersOff(t, database, table, func(querier) {})
-	}
-	if differences := countingTriggersDiffer(installedCountingTriggers(t, database)); len(differences) > 0 {
-		t.Fatalf("after withTableTriggersOff on %s the counting triggers differ from the %d listed:\n%s",
-			strings.Join(tables, ", "), len(countingTriggers), strings.Join(differences, "\n"))
-	}
-}
-
-type coverageForm struct {
-	name          string
-	open          func(*testing.T) *store.Store
-	requireAnswer func(t *testing.T, database *store.Store, stage string)
-}
-
-var coverageForms = []coverageForm{
-	{"before the switch", func(t *testing.T) *store.Store { return storetest.Open(t) },
-		func(t *testing.T, database *store.Store, stage string) { requireMainsAnswer(t, database, stage) }},
-	{"after the removal", openHeadCoverage, requireHeadAnswer},
-}
-
 func TestTwoWritesToOneIssuesInputsCountItAtTheTextBothLeave(t *testing.T) {
 	t.Parallel()
-	for _, form := range coverageForms {
-		t.Run(form.name, func(t *testing.T) {
-			t.Parallel()
-			twoWritesToOneIssuesInputsCountItAtTheTextBothLeave(t, form)
-		})
-	}
-}
-
-func twoWritesToOneIssuesInputsCountItAtTheTextBothLeave(t *testing.T, form coverageForm) {
-	t.Helper()
-	database := form.open(t)
+	database := storetest.Open(t)
 	ctx := t.Context()
 	const key, title, spec = "TWO-1", "The title A writes", "## Summary\n\nThe spec B writes."
 	seedIssue(t, database, "TWO", key, " ")
 	document := seedSpec(t, database.Pool, "TWO", key, "\t")
 	saveIssueVectorAt(t, database.Pool, key, title, spec)
-	form.requireAnswer(t, database, "before the writes")
+	requireHeadAnswer(t, database, "before the writes")
 
 	a, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -252,10 +70,8 @@ func twoWritesToOneIssuesInputsCountItAtTheTextBothLeave(t *testing.T, form cove
 		}
 	}
 	requireCurrent("after A and B committed")
-	form.requireAnswer(t, database, "after A and B committed")
-	stop := headCoverageWorker(t, database, nil)()
-	waitForHeadCoverage(t, database)
-	stop()
+	requireHeadAnswer(t, database, "after A and B committed")
+	applyMarks(t, database)
 	requireCurrent("once the worker applied both writes")
 	requireHeadAnswer(t, database, "once the worker applied both writes")
 }
@@ -319,16 +135,12 @@ func documentOf(blocks ...[3]string) (string, []pmdoc.BlockOffset) {
 
 func TestEveryWriteKeepsTheCounts(t *testing.T) {
 	t.Parallel()
-	for _, dropped := range []bool{false, true} {
-		for _, running := range []bool{false, true} {
-			t.Run(fmt.Sprintf("dropped=%t/worker=%t", dropped, running), func(t *testing.T) {
-				testEveryWriteKeepsTheCounts(t, dropped, running)
-			})
-		}
+	for _, running := range []bool{false, true} {
+		t.Run(fmt.Sprintf("worker=%t", running), func(t *testing.T) { testEveryWriteKeepsTheCounts(t, running) })
 	}
 }
 
-func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
+func testEveryWriteKeepsTheCounts(t *testing.T, running bool) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	q := database.Pool
@@ -342,7 +154,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	} {
 		seedIssue(t, database, project, issue[0], issue[1])
 	}
-	updateRow(t, q, "issue", "EVRY-BLANK", `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $3`, configuredIdentity)
+	queueRow(t, q, issueKind, "EVRY-BLANK", refusedByTheModel, configuredIdentity)
 	projectDocument := func(slug string) string {
 		t.Helper()
 		var id string
@@ -369,24 +181,16 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'A title restored with its trigger off' where key = $1`, states.titleRestored)
 	})
-	enqueueLegacyFixtures(t, database)
+	recountCoverage(t, database)
 	mustExec(t, q, `insert into embeddings (kind,id,text_snapshot,content_hash)
 		values ('comment','every-write-comment','A whole-text row the block index retires','legacy')`)
 	wake := make(chan struct{}, 1)
-	start := headCoverageWorker(t, database, wake)
-	stop := start()
+	stop := headCoverageWorker(t, database, wake)()
 	waitForHeadCoverage(t, database)
-	if dropped {
-		stop()
-		mustExec(t, q, kepttriggers.DropSQL)
-		if running {
-			stop = start()
-		}
-	}
 	if !running {
 		stop()
 	}
-	requireHeadAnswer(t, database, "after activation")
+	requireHeadAnswer(t, database, "once the marks of the seeds are applied")
 
 	checkWrite := func(name string, run func(pgx.Tx) int64) int64 {
 		marks := requireWriteKept(t, database, name, run)
@@ -544,11 +348,12 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	checkWrite("the seed's vector writes (cmd/dispatch-seed)", func(tx pgx.Tx) int64 {
 		literal := embed.Literal(oneVector())
 		mustExec(t, tx, `
-			update embeddings e
-			   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
-			       embedded_at = $2, pending_since = $2
+			insert into embeddings
+			       (kind, id, text_snapshot, content_hash, embedded_hash, covers, project_key, model, embedding, embedded_at, pending_since)
+			select q.kind, q.id, q.text_snapshot, q.content_hash, q.content_hash, q.covers,
+			       q.project_key, $1, v.embedding::vector, $2, q.pending_since
 			  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
-			 where e.kind = v.kind and e.id = v.id`, configuredIdentity, time.Now(),
+			  join embedding_queue q using (kind, id)`, configuredIdentity, time.Now(),
 			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
 			[]string{literal, literal})
 		mustExec(t, tx, `delete from embedding_queue q using embeddings e
@@ -662,7 +467,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 
 func TestARecountCountsEveryRowWrittenWithItsTriggersOff(t *testing.T) {
 	t.Parallel()
-	database := openHeadCoverage(t)
+	database := storetest.Open(t)
 	const project = "OFFT"
 	seedIssue(t, database, project, "OFFT-1", "An issue whose title is written with its trigger off")
 	seedIssue(t, database, project, "OFFT-2", "An issue whose spec is written with its triggers off")
@@ -671,9 +476,7 @@ func TestARecountCountsEveryRowWrittenWithItsTriggersOff(t *testing.T) {
 	saveHeadIssueVector(t, database.Pool, "OFFT-2", configuredIdentity)
 	headWindowVector(t, database.Pool, "off#deleted", configuredIdentity, "A window deleted with its table's triggers off", "2025-01-02")
 	seedComponentsArchitecture(t, database.Pool, project, 907)
-	stop := headCoverageWorker(t, database, nil)()
-	waitForHeadCoverage(t, database)
-	stop()
+	applyMarks(t, database)
 	requireHeadAnswer(t, database, "before the writes with triggers off")
 
 	withTableTriggersOff(t, database, "issues", func(q querier) {
@@ -706,9 +509,7 @@ func TestARecountCountsEveryRowWrittenWithItsTriggersOff(t *testing.T) {
 		t.Fatalf("before the recount the report counts %d components, want none: the component written with its triggers off left a mark", counted)
 	}
 
-	if active, err := (CountsDeps{Store: database}).recountUpkeep(t.Context()); err != nil || !active {
-		t.Fatalf("recount returned active=%t, %v", active, err)
-	}
+	recountCoverage(t, database)
 	requireHeadAnswer(t, database, "after one recount")
 }
 
@@ -718,7 +519,7 @@ func TestARecountCountsEveryRowWrittenWithItsTriggersOff(t *testing.T) {
 func TestARecountBesideAnOpenWriteLosesAndDoublesNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openHeadCoverage(t)
+	database := storetest.Open(t)
 	const project = "LIVE"
 	seedComponentsArchitecture(t, database.Pool, project, 903)
 	for _, writer := range []string{"A", "B"} {
@@ -731,9 +532,7 @@ func TestARecountBesideAnOpenWriteLosesAndDoublesNothing(t *testing.T) {
 	}
 	apply := func(stage string) {
 		t.Helper()
-		stop := headCoverageWorker(t, database, nil)()
-		waitForHeadCoverage(t, database)
-		stop()
+		applyMarks(t, database)
 		requireHeadAnswer(t, database, stage)
 	}
 	apply("before the writes")

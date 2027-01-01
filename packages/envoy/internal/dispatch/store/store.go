@@ -485,7 +485,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	ctx, endRun := s.guardMigrationRun(ctx)
 	defer endRun()
 	run := s.migrationRun()
-	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
+	recorded, err := s.prepareVersionTableWith(ctx, run, migrations, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +511,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
-		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
+		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations, selected); err != nil {
 			return applied, err
 		}
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
@@ -666,7 +666,7 @@ func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string) error {
 	return nil
 }
 
-func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration) (map[int]bool, error) {
+func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, selected func(int) bool) (map[int]bool, error) {
 	widen := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version > math.MaxInt32 })
 	applied := map[int]bool{}
 	var fixes []pgmigrate.Fix
@@ -711,6 +711,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			if err := s.refuseUncovered(ctx, tx, migrations, applied); err != nil {
 				return err
 			}
+			if err := refuseOlderUpkeep(ctx, tx, migrations, applied, selected); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, "delete from "+declarationsTable+" where version = any($1::bigint[])", pgmigrate.CoveredWithoutFile(migrations)); err != nil {
 				return fmt.Errorf("delete the declarations of the covered index builds: %w", err)
 			}
@@ -725,8 +728,8 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 // ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
-// that copies the delivery state of older events, which migration 20270101185000 requires.
-const ReleasesWithCoveredFiles = "legion-envoy-v91.0.0"
+// that copies the delivery state of older events and removes the older search upkeep, which this build's migrations require.
+const ReleasesWithCoveredFiles = "legion-envoy-v100.0.0"
 
 // MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
 // build's baseline covers and it holds no file of, and which releases to run on it first.
@@ -735,7 +738,7 @@ func MissingCoversRefusal(missing []int) string {
 }
 
 func coveredRefusal(what string) string {
-	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build and event_delivery_rollout.seeded is true, then this build", what, ReleasesWithCoveredFiles)
+	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, event_delivery_rollout.seeded is true and its log says \"dispatch: retired the older search upkeep\", then this build", what, ReleasesWithCoveredFiles)
 }
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {

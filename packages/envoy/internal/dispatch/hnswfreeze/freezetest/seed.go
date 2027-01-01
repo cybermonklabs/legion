@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
-	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func (h Harness) Warm(ctx context.Context, p Process, label string) error {
@@ -73,11 +72,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &tree); err != nil {
 			return err
 		}
-		legacySettled, err := h.legacyCoverageSettled(ctx)
-		if err != nil {
-			return err
-		}
-		queues = queues && legacySettled
 		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["current_display_tree_done"] = cursors, queues, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
 		ready = ready && cursors && queues && tree
@@ -137,25 +131,6 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		case <-ticks.C:
 		}
 	}
-}
-
-func (h Harness) legacyCoverageSettled(ctx context.Context) (bool, error) {
-	tx, err := h.DB.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	kept, err := upkeep.HoldKeptTriggers(ctx, tx)
-	if err != nil {
-		return false, err
-	}
-	settled := true
-	if kept {
-		if err := tx.QueryRow(ctx, `select not exists(select from public.search_coverage_deltas)`).Scan(&settled); err != nil {
-			return false, err
-		}
-	}
-	return settled, tx.Commit(ctx)
 }
 
 type heapSize struct {

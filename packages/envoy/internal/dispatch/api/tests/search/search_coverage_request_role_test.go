@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -57,8 +56,8 @@ func requireNoCoverage(t *testing.T, when string, handler http.Handler, login st
 }
 
 // TestTheSearchCoverageAnswersARequestAsTheTablesOwner: on the request role, GET /api/v2/search-coverage answers an open
-// member who sees every project the counts that the owner's pool answers, from the older counts and from the search
-// upkeep's, which no request may read. A limited member who sees every project, and an open member who does not, is
+// member who sees every project the counts that the owner's pool answers, before and after the search upkeep applied its
+// marks, which no request may read. A limited member who sees every project, and an open member who does not, is
 // refused 404 on both pools.
 func TestTheSearchCoverageAnswersARequestAsTheTablesOwner(t *testing.T) {
 	t.Parallel()
@@ -93,9 +92,8 @@ func TestTheSearchCoverageAnswersARequestAsTheTablesOwner(t *testing.T) {
 	}
 	requireRequestRole(t, roles, stage)
 
-	apitest.SeedExec(t, database, "drop the kept count triggers", kepttriggers.DropSQL)
 	apitest.ApplySearchUpkeep(t, database)
-	stage = "the search upkeep, HIDDEN private"
+	stage = "the search upkeep applied, HIDDEN private"
 	requireTheOwnersCoverage(t, stage, handler, requests, apitest.AccessOwner)
 	requireNoCoverage(t, stage+", a limited member who sees every project", requests, apitest.AccessRestricted)
 	requireRequestRole(t, roles, stage)

@@ -1,0 +1,262 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+const firstOlderUpkeepMigration = 20270101203000
+
+const upkeepStateOfAnEmptyDatabase = `select concat_ws('; ',
+	(select 'marking=' || marking || ' active=' || (activated_at is not null) || ' ages filled=' || (ages_filled_at is not null)
+		|| ' cursor=' || coalesce(ages_cursor::text, 'none') from search_upkeep_state where id),
+	'switched=' || public.search_upkeep_has_switched(),
+	(select 'counts=' || string_agg(concat_ws(' ', kind, model, matched, dead, items), ', ' order by kind) from search_upkeep_counts),
+	'kept=' || (select count(*) from search_upkeep_issues) || ' ' || (select count(*) from search_upkeep_window_ages)
+		|| ' ' || (select count(*) from search_upkeep_marks where source in ('count', 'window')))`
+
+const emptyAndActive = "marking=true active=true ages filled=true cursor=none; switched=true; " +
+	"counts=component  f f 0, document_version  f f 0, handoff  f f 0, result  f f 0; kept=0 0 0"
+
+const switchFixture = `
+	insert into issues (key, project_key, number, title, created_by, rank)
+		values ('SWIT-1', 'SWIT', 1, 'The kept issue', '{"kind":"user","id":"alice"}', 'U1');
+	insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b', 'SWIT-1', 'SWIT', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}');
+	insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ('7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b', 1, 'The first spec.', '[]');
+	insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+		values ('SWIT', 1, 'live/arch', 'main', 1, '{"kind":"system","id":"test"}');
+	insert into architecture_snapshots (id, project_key, commit, files) values (906, 'SWIT', 'c1', '{}');
+	insert into components (project_key, id, title, prose, snapshot_id, source_id) values ('SWIT', 'kept', 'kept', '', 906, 1);
+	insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ('SWIT-1', 'SWIT-1', '7c1e8a52-3f4b-4d6e-9a0b-1c2d3e4f5a6b', 'k1', 1, 'digest', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}');
+	insert into handoffs (issue_key, phase, version, body, author) values ('SWIT-1', 'implement', 1, '{}', '{"kind":"user","id":"alice"}');
+	insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', 'switch#kept', 'A kept window', 'kept')`
+
+func runOlderUpkeepRemoval(ctx context.Context, store *Store, migrations []pgmigrate.Migration) error {
+	files := 0
+	for _, migration := range migrations {
+		if migration.Version <= firstOlderUpkeepMigration || migration.Version > olderUpkeepGoneMigration {
+			continue
+		}
+		files++
+		text, _, _ := strings.Cut(migration.SQL, "-- squawk-ignore ban-drop-table")
+		if err := runScript(ctx, store, text); err != nil {
+			return fmt.Errorf("%s: %w", migration.Name, err)
+		}
+	}
+	if files != 6 {
+		return fmt.Errorf("%d files take the older search upkeep off, want 6", files)
+	}
+	return nil
+}
+
+func retireWhereContentStands(ctx context.Context, store *Store, migrations []pgmigrate.Migration) error {
+	var filled string
+	if err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) (err error) {
+		filled, err = firstFilledTable(ctx, tx, searchUpkeepInputs)
+		return err
+	}); err != nil || filled == "" {
+		return err
+	}
+	if _, err := store.Pool.Exec(ctx, activateUpkeep); err != nil {
+		return err
+	}
+	return runOlderUpkeepRemoval(ctx, store, migrations)
+}
+
+func retireAsARunningServer(t *testing.T, store *Store) {
+	t.Helper()
+	if err := runOlderUpkeepRemoval(t.Context(), store, shippedMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	if standing := olderUpkeepStanding(t, store); len(standing) != 0 || !tableExists(t, store, "search_upkeep_enqueues") {
+		t.Fatalf("after the removal %q stand, and search_upkeep_enqueues stands: %t", standing, tableExists(t, store, "search_upkeep_enqueues"))
+	}
+}
+
+func olderUpkeepStanding(t *testing.T, store *Store) []string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), olderUpkeepStandingSQL, olderUpkeepTables, olderUpkeepColumns, olderUpkeepFunctions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	standing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return standing
+}
+
+func openStoreWithTheOlderUpkeep(t *testing.T) *Store {
+	t.Helper()
+	store := openMigratedTestStore(t, migrationBefore(t, firstOlderUpkeepMigration))
+	if standing, want := len(olderUpkeepStanding(t, store)), len(olderUpkeepTables)+len(olderUpkeepColumns)+len(olderUpkeepFunctions); standing != want {
+		t.Fatalf("%d objects of the older search upkeep stand before its files, want %d", standing, want)
+	}
+	return store
+}
+
+func requireMigrationsRefused(t *testing.T, store *Store, table string) {
+	t.Helper()
+	before, standing := readVersionRows(t, store), olderUpkeepStanding(t, store)
+	err := store.Migrate(context.Background())
+	if err == nil {
+		t.Fatalf("Migrate passed over a database with content in %s and %q", table, standing)
+	}
+	for _, want := range []string{"none applied", "(table " + table + ")", "the " + standing[0], "run legion-envoy-v100.0.0 on it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal does not say %q: %v", want, err)
+		}
+	}
+	if after := readVersionRows(t, store); !slices.Equal(versionsOfRows(after), versionsOfRows(before)) {
+		t.Errorf("the refused run recorded %v, want %v", versionsOfRows(after), versionsOfRows(before))
+	}
+	if after := olderUpkeepStanding(t, store); !slices.Equal(after, standing) {
+		t.Errorf("the refused run left %q, want %q", after, standing)
+	}
+}
+
+func TestAnEmptyDatabaseLosesTheOlderUpkeepAndStartsActive(t *testing.T) {
+	t.Parallel()
+	requireEmptyAndActive := func(t *testing.T, store *Store) {
+		t.Helper()
+		if standing := olderUpkeepStanding(t, store); len(standing) != 0 || tableExists(t, store, "search_upkeep_enqueues") {
+			t.Errorf("%q stand, and search_upkeep_enqueues stands: %t", standing, tableExists(t, store, "search_upkeep_enqueues"))
+		}
+		requireSwitchText(t, store.Pool, "the state of search upkeep", emptyAndActive, upkeepStateOfAnEmptyDatabase)
+	}
+	t.Run("a new one", func(t *testing.T) {
+		t.Parallel()
+		requireEmptyAndActive(t, openTestStore(t))
+	})
+	t.Run("one whose content was deleted", func(t *testing.T) {
+		t.Parallel()
+		store := openStoreWithTheOlderUpkeep(t)
+		seedSwitchProject(t, store)
+		switchExec(t, store.Pool, switchFixture)
+		enqueueSwitchWindows(t, store.Pool, switchWindow{"w", "A window", []string{"w"}})
+		switchExec(t, store.Pool, `delete from check_results; delete from handoffs; delete from components; delete from embedding_queue;
+			delete from artifact_versions; delete from artifacts; delete from issues; delete from embeddings`)
+		if err := store.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate an emptied database: %v", err)
+		}
+		requireEmptyAndActive(t, store)
+	})
+}
+
+func TestAFilledDatabaseThatHoldsAnyOlderObjectIsRefused(t *testing.T) {
+	t.Parallel()
+	t.Run("before the switch", func(t *testing.T) {
+		t.Parallel()
+		store := openStoreWithTheOlderUpkeep(t)
+		seedSwitchProject(t, store)
+		insertSwitchIssue(t, store.Pool, 1, "A waiting text")
+		requireMigrationsRefused(t, store, "issues")
+		requireSwitchText(t, store.Pool, "the switch record", "false", upkeepSwitched)
+	})
+	t.Run("with one object left after the switch", func(t *testing.T) {
+		t.Parallel()
+		store := openStoreWithTheOlderUpkeep(t)
+		seedSwitchProject(t, store)
+		insertSwitchIssue(t, store.Pool, 1, "A kept text")
+		switchExec(t, store.Pool, activateUpkeep)
+		retireAsARunningServer(t, store)
+		left := func(object, create, drop string) {
+			t.Helper()
+			switchExec(t, store.Pool, create)
+			if standing := olderUpkeepStanding(t, store); !slices.Equal(standing, []string{object}) {
+				t.Fatalf("%q stand, want %q alone", standing, object)
+			}
+			requireMigrationsRefused(t, store, "issues")
+			switchExec(t, store.Pool, drop)
+		}
+		for _, name := range olderUpkeepTables {
+			left("table "+name, "create table public."+name+" ()", "drop table public."+name)
+		}
+		for _, name := range olderUpkeepColumns {
+			left("column embeddings."+name, "alter table public.embeddings add column "+name+" int", "alter table public.embeddings drop column "+name)
+		}
+		for _, name := range olderUpkeepFunctions {
+			left("function "+name, "create function public."+name+"() returns int language sql return 1", "drop function public."+name+"()")
+		}
+		if err := store.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate once no object is left: %v", err)
+		}
+	})
+	t.Run("with content in one table alone", func(t *testing.T) {
+		t.Parallel()
+		store := openStoreWithTheOlderUpkeep(t)
+		seedSwitchProject(t, store)
+		switchExec(t, store.Pool, switchFixture)
+		enqueueSwitchWindows(t, store.Pool, switchWindow{"w", "A window", []string{"w"}})
+		for _, table := range searchUpkeepInputs {
+			requireMigrationsRefused(t, store, table)
+			switchExec(t, store.Pool, "set session_replication_role = replica; delete from public."+table+"; reset session_replication_role")
+		}
+		if err := store.Migrate(t.Context()); err != nil {
+			t.Fatalf("migrate once each table is empty: %v", err)
+		}
+	})
+}
+
+func TestContentWrittenAfterTheRunnersLookFailsTheFirstFile(t *testing.T) {
+	t.Parallel()
+	store := openStoreWithTheOlderUpkeep(t)
+	seedSwitchProject(t, store)
+	insertSwitchIssue(t, store.Pool, 1, "Written after the look")
+	first := shippedMigrations(t)[slices.IndexFunc(shippedMigrations(t), func(m pgmigrate.Migration) bool { return m.Version == firstOlderUpkeepMigration })]
+	err := runScript(t.Context(), store, first.SQL)
+	if !ReadSQLState(err).Is(pgerrcode.RaiseException) {
+		t.Fatalf("the first file over content: %v, want SQLSTATE %s", err, pgerrcode.RaiseException)
+	}
+	requireSwitchText(t, store.Pool, "the switch record", "false", upkeepSwitched)
+}
+
+func TestARunThatStoppedBetweenItsFilesIsRefusedOnceContentIsWritten(t *testing.T) {
+	t.Parallel()
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version < firstOlderUpkeepMigration || migration.Version >= olderUpkeepGoneMigration {
+			continue
+		}
+		t.Run(migration.Name, func(t *testing.T) {
+			t.Parallel()
+			store := openMigratedTestStore(t, migration.Version)
+			seedSwitchProject(t, store)
+			insertSwitchIssue(t, store.Pool, 1, "Written by the server that runs")
+			requireMigrationsRefused(t, store, "issues")
+			switchExec(t, store.Pool, `delete from issues; delete from embeddings`)
+			if err := store.Migrate(t.Context()); err != nil {
+				t.Fatalf("migrate once the content is gone: %v", err)
+			}
+		})
+	}
+}
+
+func TestADatabaseWithoutTheOlderUpkeepLosesOnlyTheRecordOfEnqueuedTexts(t *testing.T) {
+	t.Parallel()
+	store := openStoreWithTheOlderUpkeep(t)
+	seedSwitchProject(t, store)
+	insertSwitchIssue(t, store.Pool, 1, "A kept text")
+	switchExec(t, store.Pool, activateUpkeep)
+	retireAsARunningServer(t, store)
+	const kept = `select concat_ws('; ', (select to_jsonb(s)::text from search_upkeep_state s), (select to_jsonb(s)::text from search_upkeep_switched s),
+		(select jsonb_agg(to_jsonb(f) order by f.table_name)::text from key_fills f), (select jsonb_agg(to_jsonb(m) order by m.id)::text from search_upkeep_marks m))`
+	before, catalog := readText(t, store, kept), catalogList(t, t.Context(), store, contractCatalog)
+	if err := store.migrate(t.Context(), migrationsThrough(t, olderUpkeepGoneMigration)); err != nil {
+		t.Fatalf("migrate a filled database without the older search upkeep: %v", err)
+	}
+	after := catalogList(t, t.Context(), store, contractCatalog)
+	compareCatalogLists(t, catalogDifference(catalog, after), []string{"relation search_upkeep_enqueues"})
+	compareCatalogLists(t, catalogDifference(after, catalog), nil)
+	requireSwitchText(t, store.Pool, "the state, the switch, the key fills and the marks", before, kept)
+}

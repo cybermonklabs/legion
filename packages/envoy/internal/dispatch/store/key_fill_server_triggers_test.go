@@ -17,7 +17,8 @@ func openCountedVectors(t *testing.T) *Store {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+countedComment+`', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`)
-	contentExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/`+countedComment+`#b1', 'words', 'hash')`)
+	contentExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/`+countedComment+`#b1', 'words', 'hash'),
+		('issue', 'KEYCASE-1', 'words', 'hash'), ('issue', 'KEYCASE-2', 'words', 'hash')`)
 	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}

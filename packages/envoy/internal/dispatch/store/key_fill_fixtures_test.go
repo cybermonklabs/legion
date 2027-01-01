@@ -148,8 +148,6 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"issue_key": keyFillIssue}
 	case "design_gate_publications", "design_gates":
 		fixture.row = map[string]string{"issue": keyFillIssue}
-	case "embedding_issue_sources", "search_coverage_issues":
-		fixture.row = map[string]string{"key": keyFillIssue}
 	case "issues_never_appended":
 		fixture.row = map[string]string{"key": keyFillIssue}
 		fixture.clear = fmt.Sprintf(`delete from public.issues_never_appended held using generate_series(1, %d) n where held.key = %s`, keyFillDearest, keyFillIssue)

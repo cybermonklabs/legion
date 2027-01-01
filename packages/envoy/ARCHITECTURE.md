@@ -1762,19 +1762,14 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - The first completed search-upkeep activation leaves a permanent database record (`search_upkeep_switched`), because clearing temporary activation state for a restored corpus cannot make the older embedding and coverage shape current again.
   The activation writes its record in the same transaction, and no reset removes it.
-  Until the record exists, the older trigger functions maintain the older embedding shape and coverage counts; once it exists they return without that work, so a trigger's presence does not show which shape is current.
-  Restore tooling must preserve queued text and the record, from one consistent source state, before a schema begins recording activation.
-  The window writer is repaired in a separate deployment before the migration that replaces the compatibility probe, because an invocation already open can retain the preceding function body.
-  An image rollback keeps the newer schema, so the older release must read queued window text and restore current text and covers before it settles a vector.
-  Before the switch, the server's fold and coverage read use objects of the older upkeep.
-  Each of their transactions first takes the record's table in `row share` mode (`HoldKeptTriggers` and `HoldUpkeepSwitch` in `internal/dispatch/upkeep/gate.go`), so a removal of those objects that takes it in `exclusive` mode waits for that work.
+  Restore tooling must preserve queued text and the record, from one consistent source state.
+  The migrations leave a new database in the state of an activation, so no server of this release finds search upkeep off until someone clears the activation for a refill.
 
 - The holder of the search upkeep and that of the embedding queue ask once a second whether they may run, and not before each batch, because a batch can come many times a second and the answer seldom changes.
   Each write still proves the hold and the marking state in its own transaction, so an answer that no longer holds can cost a look or a model call, but never a write.
 
-- The store removes the older search upkeep in the background after the server serves, and in no migration, because the drop of a trigger or a column waits for every open write of its table (`internal/dispatch/store/README.md`, "Removing the older search upkeep").
-  It starts only while search upkeep is active on a database that has switched, and it does not check which builds run: the deployment must first retire every release that uses the older objects without a hold on `search_upkeep_switched`.
-  Until a database has switched, the coverage route still answers from the older counts, so the release adds no wait before it serves.
+- The migrations remove the older search upkeep from a database without content alone, and refuse a database with content where any of it stands, before they change anything.
+  Where there is content, some of those objects can hold the only copy of a waiting text, and the drop of a trigger or a column on a busy table waits for every open write, so `legion-envoy-v100.0.0` removes them there in the background while its servers serve (`internal/dispatch/store/README.md`, "The older search upkeep").
 
 - The block-index worker repairs inherited window membership once, after those earlier transactions end.
   Its list of owed owners is separate from the ordinary window marker, which an earlier writer can clear beside stale windows.

@@ -107,8 +107,8 @@ func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
 const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
 
 // runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
-// until that release has copied the delivery state of the older events. The candidate refuses a database that lacks
-// either. It leaves d stopped, with its own executable.
+// until that release has copied the delivery state of the older events and removed the older search upkeep. The
+// candidate refuses a database that lacks any of these. It leaves d stopped, with its own executable.
 func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	t.Helper()
 	candidate := d.binary
@@ -119,12 +119,12 @@ func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 		t.Fatalf("connect to the database of the last release that holds the covered migrations: %v", err)
 	}
 	defer conn.Close(context.Background())
-	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state", func() (struct{}, bool) {
-		var seeded bool
-		if err := conn.QueryRow(t.Context(), `select seeded from event_delivery_rollout`).Scan(&seeded); err != nil {
-			t.Fatalf("read whether the delivery state is copied: %v", err)
+	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state and remove the older search upkeep", func() (struct{}, bool) {
+		var done bool
+		if err := conn.QueryRow(t.Context(), `select seeded and to_regclass('public.embedding_issue_sources') is null from event_delivery_rollout`).Scan(&done); err != nil {
+			t.Fatalf("read whether that release has done its work: %v", err)
 		}
-		return struct{}{}, seeded
+		return struct{}{}, done
 	})
 	if !d.stop() {
 		t.Fatal("the last release that holds the covered migrations did not stop")

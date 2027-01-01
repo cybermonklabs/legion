@@ -166,19 +166,6 @@ var leftOutColumnMembers = map[string]map[string]string{
 	"search_records.steps": {"us": "how long the search's step took, by the server's own clock"},
 }
 
-type segmented struct {
-	parts        int
-	times        []int
-	transactions []int
-	why          string
-}
-
-var segmentedColumns = map[string]segmented{
-	"search_coverage_issues.inputs": {parts: 7, times: []int{0}, transactions: []int{2, 4},
-		why: "the transaction ids of the issue's row and of its embedding (the third and fifth values), drawn from the one database server both " +
-			"sides share; the issue's created_at, the key, the embedding's id, the digest and the title in it are compared"},
-}
-
 var unorderedTables = map[string]string{
 	"backlink_pending": "backlink_mark_pending and backlink_mark_links insert the distinct keys of a write in no order, and the keys hold random block ids. No stored value or " +
 		"event follows the order: the worker of the kept counts takes the rows by number in batches, each as a set, and a read takes them all as a set",

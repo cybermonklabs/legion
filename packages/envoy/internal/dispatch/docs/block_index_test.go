@@ -1283,7 +1283,7 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 		t.Fatalf("the document owes a settlement = %v (%v), want it owing one: this test is for that case", pending, err)
 	}
 	if _, err := database.Pool.Exec(ctx,
-		`delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2`,
+		`delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2`,
 		refs.DocumentWindowKind, document); err != nil {
 		t.Fatalf("delete the document's windows: %v", err)
 	}
@@ -1480,7 +1480,7 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 					t.Fatalf("first tick = %#v, want the document's blocks indexed", tick)
 				}
 				if _, err := service.store.Pool.Exec(context.Background(),
-					`delete from embeddings where kind = $1`, refs.DocumentWindowKind); err != nil {
+					`delete from embedding_queue where kind = $1`, refs.DocumentWindowKind); err != nil {
 					t.Fatalf("delete the document's windows: %v", err)
 				}
 				if _, err := service.store.Pool.Exec(context.Background(),
@@ -1582,7 +1582,7 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 		t.Fatalf("leave the comment owed its windows as the older build leaves it: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		update embeddings set text_snapshot = $2, content_hash = encode(sha256(convert_to($2, 'UTF8')), 'hex')
+		update embedding_queue set text_snapshot = $2, content_hash = encode(sha256(convert_to($2, 'UTF8')), 'hex')
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1
 	`, owner, "The first paragraph.\n\nThe second paragraph."); err != nil {
 		t.Fatalf("leave the comment's windows holding its old text: %v", err)
@@ -1594,7 +1594,7 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	}
 	var text string
 	if err := database.Pool.QueryRow(ctx, `
-		select string_agg(text_snapshot, '\n' order by id) from embeddings
+		select string_agg(text_snapshot, '\n' order by id) from embedding_queue
 		where kind = 'comment_block' and split_part(id, '#', 1) = $1
 	`, owner).Scan(&text); err != nil {
 		t.Fatalf("read the comment's windows: %v", err)
@@ -1615,8 +1615,13 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 3 {
 		t.Fatalf("first tick = %#v, want the three items indexed", tick)
 	}
-	if _, err := database.Pool.Exec(ctx, `select embeddings_enqueue('comment', $1, 'The first paragraph.')`, comment); err != nil {
+	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		values ('comment', $1, 'The first paragraph.', md5('The first paragraph.'))`, comment); err != nil {
 		t.Fatalf("write the whole-text row of the comment: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		select 'issue', key, title, md5(title) from issues where key = 'CORE-1'`); err != nil {
+		t.Fatalf("write the row of an issue: %v", err)
 	}
 	countWholeText := func(stage string, want int) {
 		t.Helper()
@@ -1632,8 +1637,9 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	countWholeText("no embedded window", 1)
 
 	if _, err := database.Pool.Exec(ctx, `
-		update embeddings set embedding = null, embedded_hash = content_hash, model = 'dev:words-v1', embedded_at = now()
-		where kind = 'comment_block'
+		with settled as (delete from embedding_queue where kind = 'comment_block' returning *)
+		insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedded_at)
+		select kind, id, text_snapshot, content_hash, covers, project_key, content_hash, 'dev:words-v1', now() from settled
 	`); err != nil {
 		t.Fatalf("settle the comment's windows with no vector: %v", err)
 	}
@@ -1654,8 +1660,8 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	}
 	countWholeText("a window embedded at its text", 0)
 	var issues int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'issue'`).Scan(&issues); err != nil || issues != 2 {
-		t.Fatalf("issue rows = %d (%v), want CORE-1's and CORE-2's, which no window replaces", issues, err)
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings where kind = 'issue'`).Scan(&issues); err != nil || issues != 1 {
+		t.Fatalf("issue rows = %d (%v), want CORE-1's, which no window replaces", issues, err)
 	}
 }
 

@@ -1992,8 +1992,8 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`.
-Any other database that `legion-envoy-v91.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes those steps without steps 3 and 4.
+Step 5 of them runs `legion-envoy-v100.0.0`.
+Any other database that `legion-envoy-v100.0.0` or a later release does not serve yet, or on which a query of step 5 still shows work, takes those steps without steps 3 and 4.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2164,11 +2164,12 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+5. Run `legion-envoy-v100.0.0` on every server until search upkeep is active and the older search upkeep is removed, the database owes no index build, and the delivery state of the older events is copied.
 
    This version stores rows that a server of an earlier release cannot read, so no such server may run beside this version or after it.
-   A server of that release whose roles include `worker` does all three.
-   Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
+   A server of that release whose roles include `worker` does all of it.
+   Where its log names another release to run first, do that as [The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep) says.
+   Go on once `/healthz` of every server names a commit that begins with `89c1dd2d00ca`, `select activated_at from search_upkeep_state` answers a time, `select to_regclass('public.embedding_issue_sources') is null` answers true, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
    ```sql
    select d.version, d.schema, d.index_name from index_build_declarations d
@@ -2178,7 +2179,7 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a later release before this one already runs on every server, keep it, and go on once the three queries answer so.
+   Where a later release before this one already runs on every server, keep it, and go on once the four queries answer so.
 
 6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
 
@@ -2664,7 +2665,9 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the rollback floor, for two reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+Do not roll Dispatch back past `legion-envoy-v100.0.0` (`89c1dd2d00ca`), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- An earlier build can read and write the tables and columns of the older search upkeep, which this version's migrations remove ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 
 - A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 

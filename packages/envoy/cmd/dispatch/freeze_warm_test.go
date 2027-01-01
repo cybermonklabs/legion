@@ -383,11 +383,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	})
 }
 
-const (
-	oweCoverageDelta   = `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', $1, false, false, 1)`
-	clearCoverageDelta = `delete from search_coverage_deltas where model = $1`
-)
-
 var freezeWarmProbes = []string{
 	"search_indexes", "boot_cursors_empty", "refs_and_search_queues_empty", "current_display_tree_done",
 	"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",

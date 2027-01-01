@@ -217,7 +217,7 @@ func TestTheSeedsCommentBatchKeepsTheEditedBlockHistory(t *testing.T) {
 		     and b.position is not null and b.removed_at is null),
 		  (select count(*) from comment_block_state s
 		   where s.windows_owed_at is null and exists (
-		     select 1 from embeddings e where e.kind = 'comment_block'
+		     select 1 from embedding_queue e where e.kind = 'comment_block'
 		       and e.id like 'comment/' || s.comment_id::text || '#%'))
 	`).Scan(&fresh, &windowed); err != nil {
 		t.Fatalf("read the fresh blocks and comment windows: %v", err)
@@ -261,7 +261,7 @@ func TestTheSeedsMessageBatchKeepsTheEarlierParsersRemovedBlock(t *testing.T) {
 		         and b.excerpt <> ''),
 		       (select count(*) from message_block_state s
 		        where s.windows_owed_at is null and exists (
-		          select 1 from embeddings e where e.kind = 'message_block'
+		          select 1 from embedding_queue e where e.kind = 'message_block'
 		            and e.id like 'message/' || s.message_id::text || '#%'))
 		from message_blocks b where b.message_id = $1::uuid
 	`, first.ID, first.CreatedAt).Scan(&blocks, &current, &removed, &windowed); err != nil {

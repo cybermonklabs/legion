@@ -96,8 +96,8 @@ var judgedEdges = []judgedEdge{
 		why:      "a step comes after its key, and the step's insert stamps the key through its Changes",
 	},
 	{
-		children: []string{"embedding_issue_sources", "issue_facts", "issue_filings", "issue_sessions", "issue_task_progress_rules", "priority_members",
-			"question_owner_revisions", "search_coverage_issues"},
+		children: []string{"issue_facts", "issue_filings", "issue_sessions", "issue_task_progress_rules", "priority_members",
+			"question_owner_revisions"},
 		parents: []string{"issues"},
 		on:      "p.key = t.",
 		why:     "no insert of an issue passes its key on yet, so a row that names a missing issue stays closed until it is written again",

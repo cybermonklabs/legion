@@ -31,7 +31,6 @@ document-room|exclusive|transaction|room=00000000-0000-4000-8000-000000000001|ad
 document-room|exclusive|session|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
 document-room|tried|session|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
 duty-lease|tried|session|lease=ci-reconcile|advisory|1280266064|4247497209|2|ExclusiveLock
-search-coverage-counts|exclusive|transaction||advisory|4294967295|4229039365|1|ExclusiveLock
 files-backfill|tried|session||advisory|1279608649|1330525490|1|ExclusiveLock
 priority-rank|exclusive|transaction||advisory|0|1442167603|1|ExclusiveLock
 process-registry|exclusive|transaction||advisory|1146114639|1129465159|1|ExclusiveLock

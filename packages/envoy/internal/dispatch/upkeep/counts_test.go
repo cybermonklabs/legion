@@ -20,76 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-const keptCounts = `select kind, sum(items)::bigint as items from (
-	select kind, items from search_coverage_counts union all select kind, items from search_coverage_deltas
-) full_counts group by kind`
-
-func TestBesideTheKeptTriggersEachWriteIsAppliedOnce(t *testing.T) {
-	f := openBeforeUpkeepSwitch(t)
-	f.writeBesideTheKeptTriggers(t)
-	const source = `select kind, count(*)::bigint as items from embeddings
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and text_snapshot ~ '[^[:space:]]' group by kind
-	union all select 'issue', count(*) from issues where issue_embedding_text(title, issue_embedding_spec(key)) ~ '[^[:space:]]'
-	union all select 'document_version', count(*) from artifact_versions
-	union all select 'result', count(*) from check_results
-	union all select 'handoff', count(*) from handoffs
-	union all select 'component', count(*) from components`
-	if difference := number(t, f, `select count(*) from (`+keptCounts+`) k full join (`+source+`) s using (kind)
-		where coalesce(k.items, 0) <> coalesce(s.items, 0)`); difference != 0 {
-		t.Fatalf("kept counts differ from their source in %d kinds", difference)
-	}
-}
-
-func TestOnceSwitchedAWriteMovesTheHeadCountsAlone(t *testing.T) {
-	t.Parallel()
-	f := openFixture(t, false)
-	f.writeBesideTheKeptTriggers(t)
-	if n := number(t, f, `select count(*) from (`+keptCounts+`) k where items <> 0`); n != 0 {
-		t.Fatalf("the writes after the switch moved the kept counts of %d kinds, want none", n)
-	}
-}
-
-func (f *fixture) writeBesideTheKeptTriggers(t *testing.T) {
-	t.Helper()
+func TestNoWriteDoesUpkeepInItsOwnTransaction(t *testing.T) {
+	f := openFixture(t)
 	reimport := serveArchitecture(t, f)
 	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
-	issue := f.countedWrites(t, reimport)
-	comment := f.createComment(t, issue.Key)
-	tx := begin(t, f, pgx.ReadCommitted)
-	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
-	must(t, err)
-	if !written {
-		t.Fatal("the comment's windows were not written")
-	}
-	must(t, tx.Commit(t.Context()))
-	f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
-	if n := number(t, f, `select count(*) from embedding_queue where kind = 'comment_block'`); n != 0 {
-		t.Fatalf("tombstoning the comment left %d queue rows", n)
-	}
-	md := "Text in the current window."
-	tx = begin(t, f, pgx.ReadCommitted)
-	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refsindex.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md,
-		[]pmdoc.BlockOffset{{ID: "b1", Type: "paragraph", From: 0, To: len(md)}}))
-	must(t, tx.Commit(t.Context()))
-	drain(t, w, f)
-	requireHeadCounts(t, f)
-}
-
-func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T) {
-	f := openFixture(t, true)
-	reimport := serveArchitecture(t, f)
-	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
 	issue := f.countedWrites(t, reimport)
 	comment := f.createComment(t, issue.Key)
 	f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
@@ -105,10 +44,6 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		u.xmin::text in (select xid::text from search_upkeep_marks where source = any($1))
 		or u.xmin in (select xmin from events)`, upkeep.OwnSources); n != 0 {
 		t.Fatalf("%d upkeep rows were written in an API write's transaction", n)
-	}
-	if n := number(t, f, `select count(*) from pg_class where relnamespace = 'public'::regnamespace
-		and relname in ('search_coverage_counts', 'search_coverage_deltas', 'search_coverage_issues')`); n != 0 {
-		t.Fatal("the dropped schema still has kept coverage tables")
 	}
 	drain(t, w, f)
 	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
@@ -322,10 +257,9 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 }
 
 func TestTruncateReclassifiesIssuesFromSourceText(t *testing.T) {
-	f := openFixture(t, true)
+	f := openFixture(t)
 	f.api(t)
 	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
 	issue := f.create(t, "Surviving title", "This spec will be truncated.")
 	drain(t, w, f)
 	exec(t, f.Pool, `update issues set created_at = '2020-01-01' where key = $1`, issue.Key)

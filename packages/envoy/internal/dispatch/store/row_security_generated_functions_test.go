@@ -291,7 +291,6 @@ func generatedStatements(t *testing.T) []string {
 		RowSecuritySupersessionsSQL,
 		RowSecurityDocumentRoomsSQL,
 		RowSecurityRoleHolderRevisionsSQL,
-		func() (string, error) { return RowSecurityClasses.stampSQL("search_coverage_issues") },
 		func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) },
 		func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) },
 		func() (string, error) { return RowSecurityClasses.stampSQL("issues_never_appended") },
@@ -336,7 +335,12 @@ func generatedStatements(t *testing.T) []string {
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
-	return statements
+	return slices.DeleteFunc(statements, func(statement string) bool {
+		return slices.ContainsFunc(droppedWhileServing, func(function string) bool {
+			table, _ := tableOfStamp(function)
+			return strings.Contains(statement, "function public."+function) || strings.Contains(statement, " on public."+table+"\n") || strings.Contains(statement, " on public."+table+" ")
+		})
+	})
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {

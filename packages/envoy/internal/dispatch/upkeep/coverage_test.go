@@ -21,9 +21,9 @@ import (
 
 const coveragePath = "/api/v2/search-coverage"
 
-func openCoverageFixture(t *testing.T, dropped bool) *fixture {
+func openCoverageFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := openFixture(t, dropped)
+	f := openFixture(t)
 	f.Store = storetest.WithCoverageClock(t, f.Store)
 	return f
 }
@@ -102,7 +102,7 @@ func ageText(n *int64) string {
 
 func requireCoverageRoutes(t *testing.T, f *fixture, identity string) {
 	t.Helper()
-	storetest.WithCoverageComparison(t, f.Store, true, func(time.Time) {
+	storetest.WithCoverageComparison(t, f.Store, func(time.Time) {
 		gate, err := upkeep.ReadGate(t.Context(), f.Pool)
 		must(t, err)
 		if !gate.On {
@@ -119,7 +119,7 @@ func requireCoverageRoutes(t *testing.T, f *fixture, identity string) {
 
 func requireDirectCoverage(t *testing.T, f *fixture, marker, identity string) {
 	t.Helper()
-	storetest.WithCoverageComparison(t, f.Store, true, func(time.Time) {
+	storetest.WithCoverageComparison(t, f.Store, func(time.Time) {
 		gate, err := upkeep.ReadGate(t.Context(), f.Pool)
 		must(t, err)
 		if !gate.On {
@@ -132,11 +132,10 @@ func requireDirectCoverage(t *testing.T, f *fixture, marker, identity string) {
 }
 
 func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
-	f := openCoverageFixture(t, true)
+	f := openCoverageFixture(t)
 	dev := embed.NewDev()
 	f.api(t, func(input *api.DepsInput) { input.Embedder = dev })
 	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
 	issue := f.create(t, "Current issue", "Its current spec")
 	saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
 	exec(t, f.Pool, `update embeddings set model=$1 where kind='issue' and id=$2`, dev.Identity(), issue.Key)
@@ -177,10 +176,8 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 }
 
 func TestAKeywordBacklogLeavesTheCoverageRouteAnswering(t *testing.T) {
-	f := openCoverageFixture(t, true)
+	f := openCoverageFixture(t)
 	f.api(t)
-	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
 	exec(t, f.Pool, `insert into search_upkeep_marks (source) select 'keyword' from generate_series(1,100001)`)
 	f.create(t, "Title", "A committed spec")
 	requireCoverageRoutes(t, f, "")
@@ -193,14 +190,12 @@ func TestTheOldestLackingOfAWindowStoredUnderAnotherModel(t *testing.T) {
 	dev := embed.NewDev()
 	for _, id := range []string{dev.Identity(), ""} {
 		t.Run(fmt.Sprintf("identity=%q", id), func(t *testing.T) {
-			f := openCoverageFixture(t, true)
+			f := openCoverageFixture(t)
 			f.api(t, func(input *api.DepsInput) {
 				if id != "" {
 					input.Embedder = dev
 				}
 			})
-			w, _ := f.worker(t)
-			must(t, w.Activate(t.Context()))
 			exec(t, f.Pool, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,model,embedding,pending_since)
 				values ('document_block','oldest#b1','original','old','old','other-model',$1::text::vector,'2025-01-02')`, vector)
 			requireCoverageRoutes(t, f, id)

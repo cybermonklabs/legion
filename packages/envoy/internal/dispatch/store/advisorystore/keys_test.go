@@ -199,8 +199,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryDutyLeaseForTransaction(in["lease"])
 		}
 		return LockDutyLease(in["lease"])
-	case &SearchCoverageCounts:
-		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
 	case &FilesBackfill:
 		return LockFilesBackfill()
 	case &PriorityRank:

@@ -40,15 +40,13 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name             string
-		stored           bool
-		olderVector      bool
-		beforeActivation bool
+		name        string
+		stored      bool
+		olderVector bool
 	}{
 		{name: "waiting_no_vector"},
 		{name: "waiting_older_vector", olderVector: true},
 		{name: "stored_current_vector", stored: true},
-		{name: "legacy_vector_current_queue_before_activation", olderVector: true, beforeActivation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -69,7 +67,7 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 					values ($1::uuid, 'UPGW', $1::text, 'Upgrade notes', 'doc', '{"kind":"user","id":"alice"}')`, id)
 			}
 			version := map[string]int{}
-			writeVersion := func(id, secondID, paragraph string, legacy bool) {
+			writeVersion := func(id, secondID, paragraph string) {
 				t.Helper()
 				markdown, blocks := documentOf(
 					[3]string{"first", "paragraph", "The first paragraph."},
@@ -101,10 +99,6 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 					}
 					if !owed {
 						return fmt.Errorf("document version %d has no window debt", version[id])
-					}
-					if legacy {
-						enqueueWindow(t, tx, refs.DocumentWindowKind, id, "first", "Upgrade notes\n\n"+markdown, "first", secondID)
-						return nil
 					}
 					return refsindex.WriteDocumentWindows(ctx, tx, id, markdown, blocks)
 				}); err != nil {
@@ -176,8 +170,8 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			if tc.olderVector {
 				paragraph = "The earlier paragraph."
 			}
-			writeVersion(owner, "old", paragraph, tc.beforeActivation)
-			writeVersion(unchanged, "old", "The current paragraph.", false)
+			writeVersion(owner, "old", paragraph)
+			writeVersion(unchanged, "old", "The current paragraph.")
 			embedRowAs(t, database.Pool, refs.DocumentWindowKind, unchanged+"#first", configuredIdentity)
 			mustExec(t, database.Pool, `delete from embedding_queue where kind = 'document_block' and id = $1 || '#first'`, unchanged)
 			if tc.stored || tc.olderVector {
@@ -185,26 +179,18 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 				mustExec(t, database.Pool, `delete from embedding_queue where kind = 'document_block' and id = $1`, windowID)
 			}
 			if tc.olderVector {
-				writeVersion(owner, "old", "The current paragraph.", tc.beforeActivation)
+				writeVersion(owner, "old", "The current paragraph.")
 			}
 			var initial bool
 			if err := database.Pool.QueryRow(ctx, `select public.search_upkeep_kept_triggers_stand()
 				and activated_at is null from search_upkeep_state where id`).Scan(&initial); err != nil || !initial {
 				t.Fatalf("the old-writer fixture must precede activation with the legacy probe true: %v", err)
 			}
-			if tc.beforeActivation {
-				if rows := readRows(owner); len(rows) != 1 || len(rows["embeddings"].covers) != 2 {
-					t.Fatalf("the legacy window must have a vector-table row and no queue row, got %d rows", len(rows))
-				}
-			}
 			seedRetries("embeddings")
-			if !tc.stored && !tc.beforeActivation {
+			if !tc.stored {
 				seedRetries("embedding_queue")
 			}
-			var activatedAt time.Time
-			if !tc.beforeActivation {
-				activatedAt = activate()
-			}
+			activatedAt := activate()
 			state := model.BlockEmbeddingPending
 			if tc.stored {
 				state = model.BlockEmbedded
@@ -212,38 +198,11 @@ func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *t
 			requireStates("before the covers-only source edit", "old", state)
 			beforeEdit := readRows(owner)
 			unchangedBefore := readRows(unchanged)
-			writeVersion(owner, "incoming", "The current paragraph.", false)
+			writeVersion(owner, "incoming", "The current paragraph.")
 			for table, before := range beforeEdit {
 				after := readRows(owner)[table]
 				if after.metadata != before.metadata || after.version != before.version || !slices.Equal(after.covers, before.covers) {
 					t.Fatalf("the old writer changed the %s row on an identical-text block-ID edit", table)
-				}
-			}
-			if tc.beforeActivation {
-				if covers := readRows(owner)["embedding_queue"].covers; !slices.Equal(covers, []string{"first", "incoming"}) {
-					t.Fatalf("the old writer inserted queue covers %v, want [first incoming] before activation", covers)
-				}
-				const earlierText = "Upgrade notes\n\nThe first paragraph.\n\nThe earlier paragraph."
-				earlierHash := fmt.Sprintf("%x", sha256.Sum256([]byte(earlierText)))
-				var legacyVectorAndCurrentQueue bool
-				if err := database.Pool.QueryRow(ctx, `select e.embedding is not null and e.embedded_hash is not null
-					and e.embedded_hash = $4 and e.embedded_hash <> e.content_hash
-					and e.text_snapshot = $2 and e.content_hash = $3
-					and q.text_snapshot = $2 and q.content_hash = $3
-					and e.covers = array['first', 'old']::text[]
-					and q.covers = array['first', 'incoming']::text[]
-					from embeddings e join embedding_queue q using (kind, id)
-					where e.kind = 'document_block' and e.id = $1`, windowID, currentText, wantHash, earlierHash).
-					Scan(&legacyVectorAndCurrentQueue); err != nil || !legacyVectorAndCurrentQueue {
-					t.Fatalf("before activation: want an actual earlier-text legacy vector under current text/hash, stale legacy covers, and current queue text/hash/covers: %v", err)
-				}
-				seedRetries("embedding_queue")
-				mustExec(t, database.Pool, `update embedding_queue q set covers = e.covers from embeddings e
-					where q.kind = e.kind and q.id = e.id and q.kind = 'document_block' and q.id = $1`, windowID)
-				before := readRows(owner)["embedding_queue"]
-				activatedAt = activate()
-				if after := readRows(owner)["embedding_queue"]; after.metadata != before.metadata {
-					t.Fatal("activation changed the unchanged-text queue retry, dead, or age state")
 				}
 			}
 			inherited := readRows(owner)

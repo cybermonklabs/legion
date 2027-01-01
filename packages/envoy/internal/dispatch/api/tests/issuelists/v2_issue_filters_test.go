@@ -3107,21 +3107,18 @@ func newChangedAfterFixture(t *testing.T, database *store.Store, corpus issuelis
 	return f
 }
 
-// writeChangedAfterIssues runs insert, which writes the issues keys names, with four triggers of
-// issues off, and writes what they would. issue_resolved and priority_members come from the
-// functions their triggers call, as issuelistseed's Scale fills them, and the embeddings rows from
-// one statement, whose own trigger writes each issue's search coverage. The other triggers of
-// issues run as they do for any insert.
+// writeChangedAfterIssues runs insert, which writes the issues keys names, with two triggers of
+// issues off, and writes what they would: issue_resolved and priority_members come from the
+// functions their triggers call, as issuelistseed's Scale fills them. The other triggers of issues
+// run as they do for any insert.
 func writeChangedAfterIssues(ctx context.Context, database *store.Store, keys []string, insert string, arguments ...any) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	extraTriggers := []string{"issues_embeddings_enqueue", "search_coverage_issues_rows"}
-	if err := issuestest.WithIssueFixtureTriggers(ctx, tx, extraTriggers, func(exec func(string, ...any)) {
+	if err := issuestest.WithIssueFixtureTriggers(ctx, tx, func(exec func(string, ...any)) {
 		exec(insert, arguments...)
-		exec(apitest.IssueEmbeddingsInsert(`$1::text[]`), keys)
 	}, func(exec func(string, ...any)) {
 		for batch := range slices.Chunk(keys, 500) {
 			exec(`select public.issue_resolved_recompute($1::text[], false)`, batch)

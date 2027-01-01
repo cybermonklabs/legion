@@ -435,18 +435,6 @@ select i.key, i.project, i.number, i.title, i.status,
        case when i.claimed then i.updated_at end as claimed_at
 from corpus_issues i;
 
--- They are written in that one order, the first 1,000 and then the rest, with embeddings analyzed
--- between the two writes. Each issue a write adds enqueues its embedding, and the triggers that
--- runs read embeddings back (search_coverage_issue_refresh, meaning_vectors_queue_owner_if_source)
--- under the plan made while the table held only the caller's 23 rows: a scan of every row, so one
--- write of every issue costs the square of its issues, some 35 s of the corpus's build. Analyzed
--- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
--- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
--- parent the second writes: the parent's foreign key is deferred to the end of this file, which
--- checks every row then and makes the key immediate again. The rows, their order and every
--- trigger's writes are those of one write of them all.
-alter table issues alter constraint issues_parent_key_fkey deferrable initially deferred;
-
 insert into issues (key, project_key, number, title, status, created_by, rank, created_at, updated_at, last_seq)
 select copy.key, copy.project, copy.number, i.title, i.status, i.created_by,
        lpad(copy.number::text, 8, '0') || '/' || md5('priorities-read-corpus rank/' || copy.key),
@@ -458,18 +446,7 @@ insert into issues (key, project_key, number, title, status, created_by, rank, p
 select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
        claimed_by, claimed_at
 from corpus_issue_rows
-order by project, number
-limit 1000;
-
-analyze embeddings;
-
-insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, created_at, updated_at,
-                    closed_at, last_seq, claimed_by, claimed_at)
-select key, project, number, title, status, created_by, rank, parent_key, created_at, updated_at, closed_at, events,
-       claimed_by, claimed_at
-from corpus_issue_rows
-order by project, number
-offset 1000;
+order by project, number;
 
 update projects p set next_number = (select max(number) + 1 from issues i where i.project_key = p.key)
 where p.key = any (string_to_array(current_setting('priorities_read_corpus.projects'), ','));
@@ -784,11 +761,8 @@ join events e on e.issue_key = c.key and e.seq = c.events
 where i.key = c.key;
 
 -- The deferred triggers run here, in the order they would at commit: priority_members' and
--- issue_resolved's recomputes, issue_sessions', and the check of every issue's parent, deferred
--- above. Once none is left to run, the parent's key is made immediate again, as its migration
--- made it.
+-- issue_resolved's recomputes, and issue_sessions'.
 set constraints all immediate;
-alter table issues alter constraint issues_parent_key_fkey not deferrable;
 
 drop view corpus_issue_rows;
 

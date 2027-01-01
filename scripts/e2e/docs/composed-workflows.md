@@ -178,7 +178,7 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 ```
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
-The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events.
+The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events and removed the older search upkeep.
 The candidate imports that work in three top-level tests, each in a driver run of its own, with its own broker, databases and daemons:
 
 - `TestTaskWorkflowImportContinuesAReleasedWriterLive` imports the `legion-v34.1.0` writer's work.

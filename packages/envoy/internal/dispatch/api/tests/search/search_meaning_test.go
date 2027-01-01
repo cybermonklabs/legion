@@ -429,13 +429,15 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	ctx := context.Background()
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, client)
-	var embeddedDuringOutage, dead bool
-	messageWindow := "select %s from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1"
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "embedding is not null, dead"), messageID).Scan(&embeddedDuringOutage, &dead); err != nil {
-		t.Fatalf("read the window of the message's blocks: %v", err)
+	var stored, waiting, dead int
+	if err := database.Pool.QueryRow(ctx, `select
+		(select count(*) from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1),
+		count(*) filter (where not dead), count(*) filter (where dead)
+		from embedding_queue where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messageID).Scan(&stored, &waiting, &dead); err != nil {
+		t.Fatalf("read the windows of the message's blocks: %v", err)
 	}
-	if embeddedDuringOutage || dead {
-		t.Fatalf("message row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
+	if stored != 0 || waiting != 1 || dead != 0 {
+		t.Fatalf("the message has %d windows in embeddings, %d that wait and %d dead while Azure answers 500, want one that waits", stored, waiting, dead)
 	}
 
 	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
@@ -446,7 +448,8 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 
 	var identity string
 	var current bool
-	if err := database.Pool.QueryRow(ctx, fmt.Sprintf(messageWindow, "coalesce(model, ''), embedding is not null and embedded_hash = content_hash"), messageID).Scan(&identity, &current); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select coalesce(model, ''), embedding is not null and embedded_hash = content_hash
+		from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, messageID).Scan(&identity, &current); err != nil {
 		t.Fatalf("read the window of the message's blocks: %v", err)
 	}
 	if !current || identity != client.Identity() {

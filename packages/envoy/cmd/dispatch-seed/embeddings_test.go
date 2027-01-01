@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,116 +34,105 @@ const embeddingStateScale = 0.00074
 
 func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 	t.Parallel()
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			t.Parallel()
-			db := storetest.Open(t)
-			ctx := t.Context()
-			if dropped {
-				_, err := db.Pool.Exec(ctx, kepttriggers.DropSQL)
-				seedRequire(t, err)
-			}
-			_, err := db.Pool.Exec(ctx, `insert into search_upkeep_marks (source, key) values ('keyword', 'untouched')`)
-			seedRequire(t, err)
-			var output bytes.Buffer
-			run, err := seed(ctx, db, newSizes(embeddingStateScale), &output)
-			seedRequire(t, err)
-			checkSeedMarks(t, db)
-			requireUpkeepTriggersEnabled(t, db)
-			if windows, _ := upkeepDrift(t, db); len(windows) != 0 {
-				t.Fatalf("before activation %d windows' ages stand apart from their source, first %+v", len(windows), windows[0])
-			}
-			var notDue int
-			seedRequire(t, db.Pool.QueryRow(ctx, `select count(*) from embedding_queue where next_attempt_at > now()`).Scan(&notDue))
-			if notDue != 0 {
-				t.Fatalf("the seed left %d waiting embeddings not due yet", notDue)
-			}
-
-			source := seededSource(t, db, run.plan)
-			want := make(map[seededEmbeddingKey]seededEmbedding, len(source))
-			counts := map[string]model.SearchCoverageCounts{}
-			for _, item := range source {
-				if !item.stored {
-					want[seededEmbeddingKey{"embedding_queue", item.kind, item.id}] = item
-				}
-				if item.stored || !dropped {
-					want[seededEmbeddingKey{"embeddings", item.kind, item.id}] = item
-				}
-				count := counts[item.kind]
-				count.Items++
-				if item.stored {
-					count.Current++
-				} else {
-					count.Lacking++
-				}
-				counts[item.kind] = count
-			}
-			checkSeedEmbeddingReport(t, output.String(), source, counts)
-			got := seededRows(t, db)
-			if !maps.Equal(got, want) {
-				for key, row := range got {
-					if expected, ok := want[key]; !ok || row != expected {
-						t.Fatalf("%+v: got %+v, want %+v (exists: %t)", key, row, expected, ok)
-					}
-				}
-				for key := range want {
-					if _, ok := got[key]; !ok {
-						t.Fatalf("missing %+v", key)
-					}
-				}
-			}
-			for _, row := range []struct{ kind, query string }{
-				{"component", `select count(*) from components`},
-				{"session", `select coalesce((select jsonb_array_length(sessions) from route_roster), 0)`},
-				{"document_version", `select count(*) from artifact_versions`},
-				{"result", `select count(*) from check_results`},
-				{"handoff", `select count(*) from handoffs`},
-			} {
-				var n int64
-				seedRequire(t, db.Pool.QueryRow(ctx, row.query).Scan(&n))
-				counts[row.kind] = model.SearchCoverageCounts{Items: n}
-			}
-
-			activateUpkeep(t, db, upkeepLeases(t, db))
-			if after := seededRows(t, db); !maps.Equal(got, after) {
-				t.Fatal("activation changed the seed's stored and waiting texts")
-			}
-			report, err := embedqueue.Coverage(ctx, db, embeddingModel)
-			seedRequire(t, err)
-			actual := map[string]model.SearchCoverageCounts{
-				"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock,
-				"ask_part": report.Kinds.AskPart, "comment_block": report.Kinds.CommentBlock,
-				"message_block": report.Kinds.MessageBlock,
-			}
-			var total model.SearchCoverageCounts
-			for kind := range actual {
-				n := counts[kind]
-				total.Items += n.Items
-				total.Current += n.Current
-				total.Lacking += n.Lacking
-			}
-			report.Total.OldestLackingSeconds = nil
-			if report.Total != total {
-				t.Errorf("total coverage %+v, source %+v", report.Total, total)
-			}
-			for _, count := range report.NotIndexed {
-				actual[count.Kind] = model.SearchCoverageCounts{Items: count.Items}
-			}
-			for kind, count := range actual {
-				count.OldestLackingSeconds = nil
-				if want, ok := counts[kind]; !ok || count != want {
-					t.Errorf("%s: coverage %+v, source %+v", kind, count, want)
-				}
-			}
-			if len(actual) != len(counts) {
-				t.Errorf("coverage returned %d kinds, source has %d", len(actual), len(counts))
-			}
-			if windows, deltas := upkeepDrift(t, db); len(windows) != 0 || len(deltas) != 0 {
-				t.Errorf("after activation the upkeep base stands apart from its source: windows %v, counts %v", windows, deltas)
-			}
-			checkSeedMarks(t, db)
-		})
+	db := storetest.Open(t)
+	ctx := t.Context()
+	_, err := db.Pool.Exec(ctx, `insert into search_upkeep_marks (source, key) values ('keyword', 'untouched')`)
+	seedRequire(t, err)
+	var output bytes.Buffer
+	run, err := seed(ctx, db, newSizes(embeddingStateScale), &output)
+	seedRequire(t, err)
+	checkSeedMarks(t, db)
+	requireUpkeepTriggersEnabled(t, db)
+	if windows, _ := upkeepDrift(t, db); len(windows) != 0 {
+		t.Fatalf("before activation %d windows' ages stand apart from their source, first %+v", len(windows), windows[0])
 	}
+	var notDue int
+	seedRequire(t, db.Pool.QueryRow(ctx, `select count(*) from embedding_queue where next_attempt_at > now()`).Scan(&notDue))
+	if notDue != 0 {
+		t.Fatalf("the seed left %d waiting embeddings not due yet", notDue)
+	}
+
+	source := seededSource(t, db, run.plan)
+	want := make(map[seededEmbeddingKey]seededEmbedding, len(source))
+	counts := map[string]model.SearchCoverageCounts{}
+	for _, item := range source {
+		if !item.stored {
+			want[seededEmbeddingKey{"embedding_queue", item.kind, item.id}] = item
+		}
+		count := counts[item.kind]
+		count.Items++
+		if item.stored {
+			want[seededEmbeddingKey{"embeddings", item.kind, item.id}] = item
+			count.Current++
+		} else {
+			count.Lacking++
+		}
+		counts[item.kind] = count
+	}
+	checkSeedEmbeddingReport(t, output.String(), source, counts)
+	got := seededRows(t, db)
+	if !maps.Equal(got, want) {
+		for key, row := range got {
+			if expected, ok := want[key]; !ok || row != expected {
+				t.Fatalf("%+v: got %+v, want %+v (exists: %t)", key, row, expected, ok)
+			}
+		}
+		for key := range want {
+			if _, ok := got[key]; !ok {
+				t.Fatalf("missing %+v", key)
+			}
+		}
+	}
+	for _, row := range []struct{ kind, query string }{
+		{"component", `select count(*) from components`},
+		{"session", `select coalesce((select jsonb_array_length(sessions) from route_roster), 0)`},
+		{"document_version", `select count(*) from artifact_versions`},
+		{"result", `select count(*) from check_results`},
+		{"handoff", `select count(*) from handoffs`},
+	} {
+		var n int64
+		seedRequire(t, db.Pool.QueryRow(ctx, row.query).Scan(&n))
+		counts[row.kind] = model.SearchCoverageCounts{Items: n}
+	}
+
+	activateUpkeep(t, db, upkeepLeases(t, db))
+	if after := seededRows(t, db); !maps.Equal(got, after) {
+		t.Fatal("activation changed the seed's stored and waiting texts")
+	}
+	report, err := embedqueue.Coverage(ctx, db, embeddingModel)
+	seedRequire(t, err)
+	actual := map[string]model.SearchCoverageCounts{
+		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock,
+		"ask_part": report.Kinds.AskPart, "comment_block": report.Kinds.CommentBlock,
+		"message_block": report.Kinds.MessageBlock,
+	}
+	var total model.SearchCoverageCounts
+	for kind := range actual {
+		n := counts[kind]
+		total.Items += n.Items
+		total.Current += n.Current
+		total.Lacking += n.Lacking
+	}
+	report.Total.OldestLackingSeconds = nil
+	if report.Total != total {
+		t.Errorf("total coverage %+v, source %+v", report.Total, total)
+	}
+	for _, count := range report.NotIndexed {
+		actual[count.Kind] = model.SearchCoverageCounts{Items: count.Items}
+	}
+	for kind, count := range actual {
+		count.OldestLackingSeconds = nil
+		if want, ok := counts[kind]; !ok || count != want {
+			t.Errorf("%s: coverage %+v, source %+v", kind, count, want)
+		}
+	}
+	if len(actual) != len(counts) {
+		t.Errorf("coverage returned %d kinds, source has %d", len(actual), len(counts))
+	}
+	if windows, deltas := upkeepDrift(t, db); len(windows) != 0 || len(deltas) != 0 {
+		t.Errorf("after activation the upkeep base stands apart from its source: windows %v, counts %v", windows, deltas)
+	}
+	checkSeedMarks(t, db)
 }
 
 func TestTheUpkeepCountsTheSeedAfterAServerRanOnTheEmptyDatabase(t *testing.T) {

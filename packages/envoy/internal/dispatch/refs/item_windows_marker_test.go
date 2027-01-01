@@ -99,7 +99,7 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			}
 
 			if _, err := database.Pool.Exec(ctx, `
-				delete from embeddings where kind = $1 and split_part(id, '#', 1) = $2
+				delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2
 			`, item.kind.WindowKind(), item.kind.WindowOwnerKey(id)); err != nil {
 				t.Fatalf("remove the %s's window rows: %v", item.kind, err)
 			}
@@ -310,7 +310,7 @@ func windowItem(t *testing.T, database *store.Store, kind ItemKind, id, what str
 func windowIDsOf(t *testing.T, database *store.Store, kind ItemKind, id string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select id from embeddings where kind = $1 and split_part(id, '#', 1) = $2 order by id
+		select id from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 order by id
 	`, kind.WindowKind(), kind.WindowOwnerKey(id))
 	if err != nil {
 		t.Fatalf("read the windows of %s %s: %v", kind, id, err)

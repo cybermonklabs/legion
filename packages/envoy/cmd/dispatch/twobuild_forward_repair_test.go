@@ -374,6 +374,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
 	databaseURL := storetest.Empty(t)
+	finishLaneMigrate(t, startLaneMigrate(t, served.executable, databaseURL, served.web, nil), 0)
+	storetest.FinishOlderUpkeepRemoval(t, databaseURL)
 	dispatchSlots.reserve(t, 2)
 	start := func(build forwardRepairBuild) *dispatchProcess {
 		t.Helper()

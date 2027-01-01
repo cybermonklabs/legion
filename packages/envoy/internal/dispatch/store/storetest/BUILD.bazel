@@ -38,6 +38,7 @@ go_library(
         "migration_deadline_nohooks.go",
         "migration_deadline_testhooks.go",
         "no_rights.go",
+        "older_upkeep.go",
         "owable_indexes_nohooks.go",
         "owable_indexes_testhooks.go",
         "past_the_triggers.go",

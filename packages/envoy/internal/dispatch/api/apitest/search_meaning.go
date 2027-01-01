@@ -152,6 +152,9 @@ func ProcessAllPending(t testing.TB, database *store.Store, embedder embed.Embed
 
 func WindowTexts(t *testing.T, database *store.Store, kind, ownerKey string) map[string]string {
 	t.Helper()
+	if kind == "issue" {
+		ApplySearchUpkeep(t, database)
+	}
 	WindowOwedItems(t, database)
 	rows, err := database.Pool.Query(context.Background(),
 		`select id, coalesce(q.text_snapshot, e.text_snapshot) from embeddings e full join embedding_queue q using (kind, id)

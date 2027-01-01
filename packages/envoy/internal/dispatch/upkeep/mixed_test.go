@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -34,20 +33,15 @@ import (
 )
 
 func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openCoverageFixture(t, dropped)
-			reimport := serveArchitecture(t, f)
-			w, _ := f.worker(t)
-			must(t, w.Activate(t.Context()))
-			windows := f.mixedWrites(t, f.countedWrites(t, reimport))
-			failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
-			drain(t, w, f)
-			requireItemState(t, f, windows)
-			identity := f.storeAndMarkDead(t, failed)
-			f.requireRunKept(t, w, windows, identity)
-		})
-	}
+	f := openCoverageFixture(t)
+	reimport := serveArchitecture(t, f)
+	w, _ := f.worker(t)
+	windows := f.mixedWrites(t, f.countedWrites(t, reimport))
+	failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
+	drain(t, w, f)
+	requireItemState(t, f, windows)
+	identity := f.storeAndMarkDead(t, failed)
+	f.requireRunKept(t, w, windows, identity)
 }
 
 // Every write of the mixed run crosses a stop of the work before a batch's commit: the run's writes
@@ -55,36 +49,31 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 // and the embedder's stored results and dead mark cross another. The embedder runs after a committed
 // drain because only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openCoverageFixture(t, dropped)
-			reimport := serveArchitecture(t, f)
-			w, hold := f.worker(t)
-			must(t, w.Activate(t.Context()))
-			f.create(t, "Unique across the stop", "Only the stopped batch carries this issue's text.")
-			windows := f.mixedWrites(t, f.countedWrites(t, reimport))
-			failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
-			marks := requireOneBatchOfMarks(t, f)
-			next, nextHold := f.stopBeforeCommit(t, w, hold)
-			next.MarkBatchSize(2)
-			if progressed, err := next.Batch(t.Context()); err != nil || !progressed {
-				t.Fatalf("the restarted worker's first batch = %t, %v; want a committed batch", progressed, err)
-			}
-			if left := number(t, f, ownMarks, upkeep.OwnSources); left == 0 || left >= marks {
-				t.Fatalf("one committed batch of the restarted worker left %d of %d marks; want some applied and some left", left, marks)
-			}
-			must(t, nextHold.Release(t.Context()))
-
-			third, thirdHold := f.worker(t)
-			drain(t, third, f)
-			requireItemState(t, f, windows)
-			identity := f.storeAndMarkDead(t, failed)
-			requireOneBatchOfMarks(t, f)
-			requireEmbedderMarks(t, f, failed.Key)
-			last, _ := f.stopBeforeCommit(t, third, thirdHold)
-			f.requireRunKept(t, last, windows, identity)
-		})
+	f := openCoverageFixture(t)
+	reimport := serveArchitecture(t, f)
+	w, hold := f.worker(t)
+	f.create(t, "Unique across the stop", "Only the stopped batch carries this issue's text.")
+	windows := f.mixedWrites(t, f.countedWrites(t, reimport))
+	failed := f.create(t, "Fixture rejected vector", "Only this issue will fail to embed.")
+	marks := requireOneBatchOfMarks(t, f)
+	next, nextHold := f.stopBeforeCommit(t, w, hold)
+	next.MarkBatchSize(2)
+	if progressed, err := next.Batch(t.Context()); err != nil || !progressed {
+		t.Fatalf("the restarted worker's first batch = %t, %v; want a committed batch", progressed, err)
 	}
+	if left := number(t, f, ownMarks, upkeep.OwnSources); left == 0 || left >= marks {
+		t.Fatalf("one committed batch of the restarted worker left %d of %d marks; want some applied and some left", left, marks)
+	}
+	must(t, nextHold.Release(t.Context()))
+
+	third, thirdHold := f.worker(t)
+	drain(t, third, f)
+	requireItemState(t, f, windows)
+	identity := f.storeAndMarkDead(t, failed)
+	requireOneBatchOfMarks(t, f)
+	requireEmbedderMarks(t, f, failed.Key)
+	last, _ := f.stopBeforeCommit(t, third, thirdHold)
+	f.requireRunKept(t, last, windows, identity)
 }
 
 func requireOneBatchOfMarks(t *testing.T, f *fixture) int {

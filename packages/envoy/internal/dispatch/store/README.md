@@ -392,7 +392,7 @@ So keep the read from the sources for them, with its tests and its time limits.
 A step has begun once its row has a `started_at` that differs from its `done_at`.
 The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
+Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#the-older-search-upkeep) writes the other two.
 In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
@@ -1065,8 +1065,6 @@ The retirement's session carries `dispatch-index-build`, so a migration that nee
 Retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)), and so does a newest baseline that covers its migration.
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, four indexes of marked builds that migrations of the newest baseline drop: `issues_in_flight`, `delivery_run_jobs_failed`, `embeddings_window_embedded` and `embeddings_window_unembedded`.
 So the background job builds none of them again.
-It lists four indexes of the older search upkeep too, which no landed migration drops: `embeddings_pending`, `embeddings_window_unembedded_since` (built by `20261124011835`), `embeddings_window_embedded_since` (`20261124011836`) and `embeddings_dead_model` (`20261204071105`).
-`store.RetireIndexes` leaves these four in place, because the coverage report reads two of them until the database has switched; `store.RetireSearchUpkeep` drops them ([Removing the older search upkeep](#removing-the-older-search-upkeep)).
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
@@ -1197,52 +1195,30 @@ A rollback to a build whose writes name no conflict target needs neither index b
 The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
 It also refuses while a server drops retired indexes or builds a search index: run it again after that.
 
-## Removing the older search upkeep
+## The older search upkeep
 
-`store.RetireSearchUpkeep` drops the triggers, functions, tables, columns and indexes of the older search upkeep.
-A process whose roles include `worker` calls it after it serves (`indexretirement.Run`), each minute until nothing is left.
-It begins only when every [retired index](#retired-indexes) is gone, so an index that waits for its replacement holds it back.
-Meanwhile the older objects stand, and the server works the same with them.
-It is no migration, because the drop of a trigger or a column on a busy table waits for every open write, and a migration that waits holds the release up.
+The baseline creates the triggers, functions, tables, columns and indexes of the older search upkeep, which queued and counted text inside each write.
+The seven migrations from `20270101203000_search_upkeep_of_an_empty_database` on take them away.
 
-**What it leaves.**
-`search_upkeep_enqueues`, `embedding_window_membership_repair` and `embedding_window_membership_owed` stay for a later release to drop.
-The release before this one still writes the first, and this one neither writes nor clears it.
-The one-time repair of the windows still uses the other two.
+**A database without content.**
+The first file leaves it as the activation of a `worker` process would: switched, active, with counts of zero.
+Each later file drops the objects of one busy table, and asks the catalog first, so it takes no lock on a table that lost its part before.
+The last one drops the tables and the functions that are left, and `search_upkeep_enqueues`.
 
-**What it refuses.**
-It drops nothing until the database has switched and search upkeep is active.
-On a database that has not switched it returns `ErrOlderUpkeepOwed` while a window's text waits, or an item's failure stands, in `embeddings` alone, and names the release that must run first.
-The activation returns the same error (`RequireOlderUpkeepSettled`), since the switch would leave that work behind.
+**A database with content.**
+Where one of the older tables, columns or functions stands there, `refuseOlderUpkeep` (`older_upkeep.go`) refuses the run before its first migration, and names `legion-envoy-v100.0.0`.
+The servers of that release remove the objects in the background, once search upkeep has taken over each waiting text and each failure, which some of the objects can hold alone.
+The guide says what to do ([The switch to search upkeep](../../../../../docs/site/src/content/docs/dispatch/server/search.md#the-switch-to-search-upkeep)).
+The refusal stands before the run and not in a file, because the migrations that wait before that file would already be applied.
 
-**Its steps.**
-The four indexes go first, each with a concurrent drop by the code that drops the other retired indexes.
-Then each step drops the objects of one busy table in one transaction, with a lock wait of one second and a deadline of five seconds, on the server and in the client.
-A step that meets either bound rolls back, and the next try goes on from it.
-The step of `embeddings` also waits while an index that the store does not retire reads one of its columns, because PostgreSQL would drop that index with the column.
-The log then names the index (`ErrUpkeepColumnIndexed`), and someone has to drop it.
-The advisory key of the index retirement keeps two processes from working at once.
+**A migration that names one of these objects** asks whether it stands, because a database that lost it at that release applies the migration without it.
+`TestEachMigrationMergedAfterTheRetirementApplies` applies every migration that `testdata/migrations_before_the_upkeep_retirement.txt` does not list to such a database.
 
-**The order of its locks.**
-Each step takes `search_upkeep_switched` in `exclusive` mode before any other table, reads under it that search upkeep is active, and keeps it until the commit.
-A server transaction that uses an older object takes that table in `row share` mode first, so it either ends before the step or finds the object gone when it looks.
-An activation locks its input tables first and then writes `search_upkeep_switched`.
-While an activation waits for that table, search upkeep is not active, so the step reads that under its lock and ends before it asks for a table that the activation holds.
-
-**The key fill.**
-`embedding_issue_sources` and `search_coverage_issues` are steps of the key fill, which would stop at a table that is gone.
-So the transaction that drops such a table also records its step in `key_fills` as started and ended, for this release and for the one before it after a rollback.
-It drops first and writes that row second, because a batch of the fill locks its table before it takes the row.
-A batch that waited for the table fails, reads the row on its next try and passes the step over.
-
-**The columns.**
-`drop column` also drops every index that reads the column.
-A job of the release before can build one of the three marked indexes again until its processes stop, so the step reads the indexes of the five columns under its lock on `embeddings`, and defers while one stands.
-
-`embedding_issue_sources` goes last, so a database without it holds nothing of the older upkeep.
-`kepttriggers/drop.sql` gives tests the same schema in one script; change the script and the steps together.
-Some databases hold these objects and others do not, and the migrations still create them, so a later migration asks whether an object stands before it names it.
-`TestEachMigrationMergedAfterTheRetirementApplies` applies every migration that `testdata/migrations_before_the_upkeep_retirement.txt` does not list to a database without them.
+**What stays.**
+`search_upkeep_switched` stays for good.
+`search_upkeep_kept_triggers_stand()` answers false on every database, and nothing calls it.
+Only the migration of a later release may drop it: a call of `embedding_windows_enqueue` that began before `20270101203007_window_writer_without_the_older_shape` and is still open at the drop would fail.
+`embedding_window_membership_repair` and `embedding_window_membership_owed` stay while the one-time repair of the windows uses them.
 
 ## Repacking search_items after a bm25 index build
 

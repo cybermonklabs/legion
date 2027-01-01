@@ -21,7 +21,7 @@ import (
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "9e0815693078eba7e6fe1b0866ff832db26866f0"
+const rollbackFloorRelease = "89c1dd2d00ca04c3a3efbfb38624b4885f5df174"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -36,10 +36,13 @@ func forEachEarlierBuild(t *testing.T, check func(*testing.T, previousBuild)) {
 
 func unmigratedPair(t *testing.T, earlier previousBuild) *twoBuilds {
 	t.Helper()
-	return &twoBuilds{
+	b := &twoBuilds{
 		dispatchPair: newPairOn(t, openReleaseDB(t, storetest.Empty(t))),
 		build:        earlier, executable: twoBuildCurrentBeside(t, earlier),
 	}
+	finishLaneMigrate(t, startLaneMigrate(t, earlier.executable(), b.databaseURL(t), earlier.path("web"), nil), 0)
+	storetest.FinishOlderUpkeepRemoval(t, b.databaseURL(t))
+	return b
 }
 
 const laneReadProjects = "/api/v1/projects"

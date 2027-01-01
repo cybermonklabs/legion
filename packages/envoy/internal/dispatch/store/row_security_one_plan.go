@@ -29,11 +29,9 @@ type GeneratorMarks struct {
 }
 
 func init() {
-	for _, name := range []string{"issue_sessions", "search_coverage_issues"} {
-		table := RowSecurityClasses[name]
-		table.ParentGuard = true
-		RowSecurityClasses[name] = table
-	}
+	sessions := RowSecurityClasses["issue_sessions"]
+	sessions.ParentGuard = true
+	RowSecurityClasses["issue_sessions"] = sessions
 	markOnePlan(RowSecurityClasses, true)
 	markPrimaryKeyRead(RowSecurityClasses)
 }
@@ -197,9 +195,10 @@ func stampTables(functions []string) []string {
 
 func markOnePlan(classes RowSecurityList, marked bool) {
 	for _, name := range stampTables(onePlanFunctions) {
-		table := classes[name]
-		table.onePlan = marked
-		classes[name] = table
+		if table, held := classes[name]; held {
+			table.onePlan = marked
+			classes[name] = table
+		}
 	}
 }
 
@@ -207,9 +206,10 @@ const olderThanPrimaryKeyRead = "check_result_supersessions"
 
 func markPrimaryKeyRead(classes RowSecurityList) {
 	for _, name := range stampTables(onePlanFunctions) {
-		table := classes[name]
-		table.primaryKeyRead = name != olderThanPrimaryKeyRead
-		classes[name] = table
+		if table, held := classes[name]; held {
+			table.primaryKeyRead = name != olderThanPrimaryKeyRead
+			classes[name] = table
+		}
 	}
 }
 
@@ -235,8 +235,6 @@ func (t RowSecurityTable) planSettings() string {
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
 
-// droppedWhileServing are the stamps of the two tables that a running server drops once nothing reads them. No migration drops
-// them, so a deployed database can lack a stamp that every fresh one has.
 var droppedWhileServing = []string{"embedding_issue_sources_row_security_stamp()", "search_coverage_issues_row_security_stamp()"}
 
 const onePlanHead = `-- 20261231060000_one_plan.up.sql: the functions that give a row its keys plan each statement once in a connection.

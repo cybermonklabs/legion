@@ -1021,15 +1021,12 @@ dispatch_release_build(
     recipe = dispatch_release_recipe("dispatch_covered_migrations_source"),
     source = "@dispatch_covered_migrations_source//:release",
     tags = ["manual"],
-    visibility = [
-        "//packages/dispatch:__pkg__",
-        "//scripts:__pkg__",
-    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 dispatch_release_build(
     name = "dispatch_recipient_order_previous",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+    commit = "89c1dd2d00ca04c3a3efbfb38624b4885f5df174",
     recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
     source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],

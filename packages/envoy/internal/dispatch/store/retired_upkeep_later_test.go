@@ -2,26 +2,12 @@ package store
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
-
-func openSwitchedStore(t *testing.T) *Store {
-	t.Helper()
-	store := openTestStore(t)
-	seedSwitchProject(t, store)
-	switchExec(t, store.Pool, activateUpkeep)
-	return store
-}
-
-func retireAll(t *testing.T, store *Store) {
-	t.Helper()
-	if _, err := store.RetireSearchUpkeep(t.Context()); err != nil {
-		t.Fatalf("RetireSearchUpkeep: %v", err)
-	}
-}
 
 func splitMigrationsAtTheRetirement(t *testing.T) (stood, later []pgmigrate.Migration) {
 	t.Helper()
@@ -65,7 +51,7 @@ func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 	store := openMigratedTestStore(t, through)
 	applyAbove(t, store, stood, through, latestVersion)
 	switchExec(t, store.Pool, activateUpkeep)
-	retireAll(t, store)
+	retireAsARunningServer(t, store)
 	if err := store.Migrate(t.Context()); err != nil {
 		t.Fatalf("a migration merged after the removal of the older search upkeep does not apply to a database that has lost it, as production has: ask whether an object stands before you name it (README.md, \"Removing the older search upkeep\"): %v", err)
 	}
@@ -73,17 +59,8 @@ func TestEachMigrationMergedAfterTheRetirementApplies(t *testing.T) {
 
 func TestNoFunctionNamesWhatTheRetirementDrops(t *testing.T) {
 	t.Parallel()
-	store := openSwitchedStore(t)
-	retireAll(t, store)
-	var dropped []string
-	for _, step := range retiredUpkeepSteps {
-		for _, object := range step {
-			if object.kind == retiredUpkeepTable || object.kind == retiredUpkeepFunction {
-				name, _, _ := strings.Cut(object.name, "(")
-				dropped = append(dropped, name)
-			}
-		}
-	}
+	store := openTestStore(t)
+	dropped := slices.Concat(olderUpkeepTables, olderUpkeepFunctions, []string{"search_upkeep_enqueues"})
 	var naming []string
 	if err := store.Pool.QueryRow(t.Context(), `select coalesce(array_agg(p.oid::regprocedure::text || ' names ' || dropped order by 1), '{}')
 		from pg_catalog.pg_proc p, unnest($1::text[]) dropped

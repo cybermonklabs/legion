@@ -28,112 +28,107 @@ import (
 )
 
 func TestLegionOutageWritesAreUpkept(t *testing.T) {
-	for _, dropped := range []bool{false, true} {
-		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
-			f := openCoverageFixture(t, dropped)
-			f.api(t)
-			send := outageWriter(t, f)
-			w, _ := f.worker(t)
-			must(t, w.Activate(t.Context()))
+	f := openCoverageFixture(t)
+	f.api(t)
+	send := outageWriter(t, f)
+	w, _ := f.worker(t)
 
-			var issue string
-			var want []outageQueuedItem
-			for i, join := range []struct {
-				effect             int64
-				subject, lastError string
-			}{
-				{11, "scheduler/first", "launch refused: no pod"},
-				{12, "scheduler/second", "launch refused: worker unavailable"},
-			} {
-				data := send(t, map[string]any{
-					"action": "join", "item": int64(1), "effect": join.effect, "kind": "step",
-					"subject": join.subject, "episode": join.effect, "last_error": join.lastError,
-				})
-				var answer struct {
-					Project string `json:"project"`
-					Item    int64  `json:"item"`
-					Issue   string `json:"issue"`
-					Ended   bool   `json:"ended"`
-				}
-				must(t, json.Unmarshal(data, &answer))
-				if answer.Project != "UP" || answer.Item != 1 || answer.Issue == "" || answer.Ended {
-					t.Fatalf("join answered %+v, want the open outage of UP/1", answer)
-				}
-				if issue == "" {
-					issue = answer.Issue
-				} else if answer.Issue != issue {
-					t.Fatalf("the second join wrote issue %s, want the existing outage %s", answer.Issue, issue)
-				}
-				if n := number(t, f, `select count(*) from issues where project_key='UP'`); n != 1 {
-					t.Fatalf("the outage has %d issues, want one", n)
-				}
-
-				var cursors docs.BlockIndexCursors
-				for {
-					must(t, t.Context().Err())
-					tick, err := f.documents.ReconcileBlockIndex(t.Context(), cursors, nil)
-					must(t, err)
-					cursors = tick.Cursor
-					if !tick.Full && tick.OwedDocuments == 0 && tick.OwedItems == 0 && tick.OwedItemBlocks == 0 && tick.OwedTexts == 0 {
-						break
-					}
-					if !tick.Full && tick.Documents+tick.Items+tick.ItemBlocks+tick.Texts+tick.Windows+tick.Marked == 0 {
-						t.Fatalf("the outage's block index stopped with unpaid work: %+v", tick)
-					}
-				}
-				drain(t, w, f)
-				want = outageItemsFromSource(t, f, issue, i+1)
-				windows := make(map[itemID]itemState)
-				for _, item := range want {
-					if item.kind != "issue" {
-						windows[item.itemID] = itemState{hash(item.text), "UP"}
-					}
-				}
-				requireQueue(t, f, issue, currentText(t, f, issue))
-				if mismatches := outageQueueMismatches(t, f.Pool, want); len(mismatches) != 0 {
-					t.Fatalf("outage queue differs from its sources: %v", mismatches)
-				}
-				requireItemState(t, f, windows)
-				requireHeadCounts(t, f)
-				if mismatches := outageCountMismatches(t, f.Pool); len(mismatches) != 0 {
-					t.Fatalf("outage counts differ from their sources: %v", mismatches)
-				}
-				requireDirectCoverage(t, f, fmt.Sprintf("after outage effect %d", join.effect), "")
-			}
-
-			for _, item := range want {
-				tx := begin(t, f, pgx.ReadCommitted)
-				tag, err := tx.Exec(t.Context(), `delete from embedding_queue where kind=$1 and id=$2`, item.kind, item.id)
-				must(t, err)
-				if tag.RowsAffected() != 1 {
-					t.Fatalf("queue control removed %d rows for %s %s, want one", tag.RowsAffected(), item.kind, item.id)
-				}
-				mismatches := outageQueueMismatches(t, tx, want)
-				missing := fmt.Sprintf("%s %s is not queued", item.kind, item.id)
-				if len(mismatches) != 1 || mismatches[0] != missing {
-					t.Fatalf("queue control reported %v, want only %q", mismatches, missing)
-				}
-				t.Logf("queue control fails the source assertion: %s", mismatches[0])
-				must(t, tx.Rollback(t.Context()))
-			}
-
-			versions := number(t, f, `select count(*) from artifact_versions`)
-			tx := begin(t, f, pgx.ReadCommitted)
-			tag, err := tx.Exec(t.Context(), `update search_upkeep_counts set items=items+1
-				where kind='document_version' and model='' and not matched and not dead`)
-			must(t, err)
-			if tag.RowsAffected() != 1 {
-				t.Fatalf("count control changed %d classes, want the real document_version class", tag.RowsAffected())
-			}
-			mismatches := outageCountMismatches(t, tx)
-			wrong := fmt.Sprintf("document_version count is %d, source wants %d", versions+1, versions)
-			if len(mismatches) != 1 || mismatches[0] != wrong {
-				t.Fatalf("count control reported %v, want only %q", mismatches, wrong)
-			}
-			t.Logf("count control fails the source assertion: %s", mismatches[0])
-			must(t, tx.Rollback(t.Context()))
+	var issue string
+	var want []outageQueuedItem
+	for i, join := range []struct {
+		effect             int64
+		subject, lastError string
+	}{
+		{11, "scheduler/first", "launch refused: no pod"},
+		{12, "scheduler/second", "launch refused: worker unavailable"},
+	} {
+		data := send(t, map[string]any{
+			"action": "join", "item": int64(1), "effect": join.effect, "kind": "step",
+			"subject": join.subject, "episode": join.effect, "last_error": join.lastError,
 		})
+		var answer struct {
+			Project string `json:"project"`
+			Item    int64  `json:"item"`
+			Issue   string `json:"issue"`
+			Ended   bool   `json:"ended"`
+		}
+		must(t, json.Unmarshal(data, &answer))
+		if answer.Project != "UP" || answer.Item != 1 || answer.Issue == "" || answer.Ended {
+			t.Fatalf("join answered %+v, want the open outage of UP/1", answer)
+		}
+		if issue == "" {
+			issue = answer.Issue
+		} else if answer.Issue != issue {
+			t.Fatalf("the second join wrote issue %s, want the existing outage %s", answer.Issue, issue)
+		}
+		if n := number(t, f, `select count(*) from issues where project_key='UP'`); n != 1 {
+			t.Fatalf("the outage has %d issues, want one", n)
+		}
+
+		var cursors docs.BlockIndexCursors
+		for {
+			must(t, t.Context().Err())
+			tick, err := f.documents.ReconcileBlockIndex(t.Context(), cursors, nil)
+			must(t, err)
+			cursors = tick.Cursor
+			if !tick.Full && tick.OwedDocuments == 0 && tick.OwedItems == 0 && tick.OwedItemBlocks == 0 && tick.OwedTexts == 0 {
+				break
+			}
+			if !tick.Full && tick.Documents+tick.Items+tick.ItemBlocks+tick.Texts+tick.Windows+tick.Marked == 0 {
+				t.Fatalf("the outage's block index stopped with unpaid work: %+v", tick)
+			}
+		}
+		drain(t, w, f)
+		want = outageItemsFromSource(t, f, issue, i+1)
+		windows := make(map[itemID]itemState)
+		for _, item := range want {
+			if item.kind != "issue" {
+				windows[item.itemID] = itemState{hash(item.text), "UP"}
+			}
+		}
+		requireQueue(t, f, issue, currentText(t, f, issue))
+		if mismatches := outageQueueMismatches(t, f.Pool, want); len(mismatches) != 0 {
+			t.Fatalf("outage queue differs from its sources: %v", mismatches)
+		}
+		requireItemState(t, f, windows)
+		requireHeadCounts(t, f)
+		if mismatches := outageCountMismatches(t, f.Pool); len(mismatches) != 0 {
+			t.Fatalf("outage counts differ from their sources: %v", mismatches)
+		}
+		requireDirectCoverage(t, f, fmt.Sprintf("after outage effect %d", join.effect), "")
 	}
+
+	for _, item := range want {
+		tx := begin(t, f, pgx.ReadCommitted)
+		tag, err := tx.Exec(t.Context(), `delete from embedding_queue where kind=$1 and id=$2`, item.kind, item.id)
+		must(t, err)
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("queue control removed %d rows for %s %s, want one", tag.RowsAffected(), item.kind, item.id)
+		}
+		mismatches := outageQueueMismatches(t, tx, want)
+		missing := fmt.Sprintf("%s %s is not queued", item.kind, item.id)
+		if len(mismatches) != 1 || mismatches[0] != missing {
+			t.Fatalf("queue control reported %v, want only %q", mismatches, missing)
+		}
+		t.Logf("queue control fails the source assertion: %s", mismatches[0])
+		must(t, tx.Rollback(t.Context()))
+	}
+
+	versions := number(t, f, `select count(*) from artifact_versions`)
+	tx := begin(t, f, pgx.ReadCommitted)
+	tag, err := tx.Exec(t.Context(), `update search_upkeep_counts set items=items+1
+		where kind='document_version' and model='' and not matched and not dead`)
+	must(t, err)
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("count control changed %d classes, want the real document_version class", tag.RowsAffected())
+	}
+	mismatches := outageCountMismatches(t, tx)
+	wrong := fmt.Sprintf("document_version count is %d, source wants %d", versions+1, versions)
+	if len(mismatches) != 1 || mismatches[0] != wrong {
+		t.Fatalf("count control reported %v, want only %q", mismatches, wrong)
+	}
+	t.Logf("count control fails the source assertion: %s", mismatches[0])
+	must(t, tx.Rollback(t.Context()))
 }
 
 func outageWriter(t *testing.T, f *fixture) func(*testing.T, map[string]any) []byte {

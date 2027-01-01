@@ -131,7 +131,6 @@ var Order = []string{
 	PushWaits.Name,
 	BacklinkCountsExpansion.Name,
 	BacklinkCountsAsk.Name,
-	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
 	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,

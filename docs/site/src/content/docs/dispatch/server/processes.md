@@ -15,11 +15,13 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v91.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
-An earlier release cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
+Before deploying this version, deploy `legion-envoy-v100.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+An earlier release reads and writes the older search upkeep, and this version's migrations refuse a database with content that still holds it.
+An earlier release also cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v100.0.0` (`89c1dd2d00ca`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#20677 can read and write the tables and columns of the older search upkeep, which this version's migrations remove ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 Those rows stay as they are after a rollback.
 This version also keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses the record of a send by a build before `legion-envoy-v88.0.0`, which lacks that table ([Migrations](/legion/dispatch/running-dispatch/#migrations)).

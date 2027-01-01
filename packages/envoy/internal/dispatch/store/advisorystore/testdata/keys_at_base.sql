@@ -247,12 +247,6 @@ select pg_try_advisory_lock(0x4C4F4F50, hashtext(:'lease')) \g /dev/null
 select 'duty-lease', 'tried', 'session', 'lease=' || :'lease', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
 
--- internal/dispatch/embedqueue/counts.go:93,248
-begin;
-select pg_advisory_xact_lock(hashtext('search-coverage-counts')) \g /dev/null
-select 'search-coverage-counts', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
-rollback;
-
 -- internal/dispatch/files/backfill.go:32,47
 select pg_try_advisory_lock(0x4C4547494F4E3532) \g /dev/null
 select 'files-backfill', 'tried', 'session', '', * from fixture_advisory_locks;
