@@ -10,8 +10,6 @@ body: |-
   (`natsgrant.MailLoginLife`). A broker older than this release refuses to start on either entry, so the
   broker takes this release before the deployment lists them, and the deployment takes them out before
   the broker goes back.
-  No session's grant holds the right to send a heartbeat yet, and every session keeps the grant that it
-  had.
 time: 2026-12-28T00:20:00Z
 custom:
   Issue: INFRA-8632

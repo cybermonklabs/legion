@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -302,7 +303,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		Logger:                   callerQuiet,
 		DocumentLogger:           callerQuiet,
 		AgentStream:              agentStream,
-		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
+		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
 		CiStamps:                 testserver.StampedCIStamps{},
@@ -563,7 +564,6 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	t.Helper()
 	results := &apitest.SpecGitHub{
-		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
 		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
 		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
 	}

@@ -825,7 +825,7 @@ test("with no filter the page is the conversation, each node edited once, folded
 const ONE_LINE_WIDTHS = [320, 390, 760, 761, 768] as const;
 
 function branchMoreIndent(width: number): { readonly inset: number; readonly step: number } {
-  return width <= 760 ? { inset: 22, step: 17 } : { inset: 26, step: 23 };
+  return width <= 760 ? { inset: 40, step: 16 } : { inset: 44, step: 24 };
 }
 
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
