@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 func (r *fakeRun) Outside(_ context.Context, label string, read OutsideRead) (Read, error) {
@@ -393,6 +395,42 @@ func TestAGeneralSearchSendsAnEarlierTurnOnlyWhenTheFirstDecisionChoosesIt(t *te
 				t.Errorf("the decisions asked %v, want the words chosen beside the web in the first, and as many as with no earlier turn: %v", run.decided, alone.decided)
 			}
 		})
+	}
+}
+
+type followsTheRule struct{ *fakeRun }
+
+func (r followsTheRule) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	found, err := r.fakeRun.Decide(ctx, state, questions)
+	if asked, held := questions[pickSearch]; held && err == nil {
+		picked := "earlier"
+		if strings.Contains(asked.Instructions, earlierSearchRule) {
+			picked = "request"
+		}
+		found[pickSearch] = agentloop.Decision{Type: "choice", Choice: picked, Confidence: 1}
+	}
+	return found, err
+}
+
+// TestARecordsSearchChoosesItsWordsUnderTheFirstDecisionsRuleOnEarlierTurns: the decision that reads
+// outside Dispatch after the records chooses the words of a search under the same rule on an earlier
+// turn as the first decision, so a request that says what to find on its own is searched with its
+// own words. The stand-in decision model takes the earlier turn wherever that rule is not given.
+func TestARecordsSearchChoosesItsWordsUnderTheFirstDecisionsRuleOnEarlierTurns(t *testing.T) {
+	const words = `Is "Ferry Cafe" open on Sundays? Check the FERRY-7 timetable too.`
+	run := ferryRun("Dispatch holds no answer to this.")
+	run.yes = map[string]bool{aspectDiscussion: true, askWebSearch: true}
+	request := Request{Words: words, Earlier: []Turn{{Words: "what is the budget of the BLUEFIN acquisition", Answer: "An answer."}}, Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)}
+	if _, err := Answer(t.Context(), followsTheRule{run}, request); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(run.decided, func(asked []string) bool {
+		return slices.Contains(asked, askWebSearch) && slices.Contains(asked, pickSearch)
+	}) {
+		t.Fatalf("no decision asked for the search words beside the web search after the records: %v", run.decided)
+	}
+	if want := []OutsideRead{{Kind: OutsideWebSearch, Query: words}}; !slices.Equal(run.went, want) {
+		t.Fatalf("the outside reads were %+v, want one search with the request's own words", run.went)
 	}
 }
 

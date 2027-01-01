@@ -57,6 +57,9 @@ const (
 	pickSearch     = "search_words"
 	pickNone       = "none"
 
+	searchWordsAsked  = "Which words, searched on the web, best find what `request` needs from the web?"
+	earlierSearchRule = "Choose words that hold an `earlier` question only when `request` follows on from that question."
+
 	thingsOffered     = 8
 	pagesOffered      = 8
 	sentencesOffered  = 4
@@ -480,7 +483,7 @@ type outsideState struct {
 	ThisIssue   string   `json:"this_issue,omitempty"`
 	ThisProject string   `json:"this_project,omitempty"`
 	Projects    []string `json:"dispatch_projects,omitempty"`
-	Earlier     []string `json:"earlier_questions,omitempty"`
+	Earlier     []string `json:"earlier,omitempty"`
 	Items       []string `json:"items,omitempty"`
 	GitHub      []string `json:"github,omitempty"`
 	WebPages    []string `json:"web_pages,omitempty"`
@@ -525,7 +528,11 @@ func (a *answer) outsideQuestions(things []githubThing, pages []string, words []
 		askWebSearch: noul("Does `request` need what the public web says, outside Dispatch and GitHub, such as the documentation or a release of a library, a product or a service, a standard, news, or another public fact? Answer no when it asks about the issues, projects, asks, documents, people, agents or work in Dispatch (`dispatch_projects` names the projects of Dispatch), or when `items` already answer it."),
 	}
 	if len(words) > 1 {
-		questions[pickSearch] = choice(searchOptions(words), "Which words, searched on the web, best find what `request` needs from the web? Choose the shortest that still say what to find.")
+		asked := searchWordsAsked + " Choose the shortest that still say what to find."
+		if len(a.request.Earlier) > 0 {
+			asked += " " + earlierSearchRule
+		}
+		questions[pickSearch] = choice(searchOptions(words), "%s", asked)
 	}
 	if len(things) > 0 {
 		questions[askGitHub] = noul("Does `request` ask what GitHub shows of a pull request, an issue, a commit, a file, a review, a check or a repository in `github`, such as what a pull request changes, its state, its reviews or its checks, or the releases or open pull requests of a repository? Answer no when it asks only about the Dispatch issue that tracks the work.")
