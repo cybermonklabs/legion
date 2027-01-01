@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -310,11 +311,13 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 	})
 }
 
+const treeLive = `select exists (select 1 from tree_lifecycles
+	where project = $1 and tree = $2 and cleanup_confirmed_at is null)`
+
 func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error) {
 	var live bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select exists (select 1 from tree_lifecycles
-			where project = $1 and tree = $2 and cleanup_confirmed_at is null)`, project, tree).Scan(&live)
+		return tx.QueryRow(ctx, treeLive, project, tree).Scan(&live)
 	})
 	if err != nil {
 		return false, fmt.Errorf("read the lifecycle of tree %s: %w", tree, err)
@@ -322,20 +325,118 @@ func (s *Store) TreeLive(ctx context.Context, project, tree string) (bool, error
 	return live, nil
 }
 
+// PutTaskClaimsIntoTheirIssuesTree moves the claims that an earlier release stored under a child's own key as
+// their tree when a task started them. The move leaves a turn in progress as it is. A
+// claim of a tree that is still live under that key stays there, since that tree's own stops end it.
+//
+// This move, the issue's own key in GrantClaim and the correction of a Sandbox's label in ensureSandbox and
+// sweep are for claims and Sandboxes of such a release. They can go once every daemon has started on a
+// release that holds them.
+func (s *Store) PutTaskClaimsIntoTheirIssuesTree(ctx context.Context, project string) error {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return err
+	}
+	err := TransactScoped(ctx, s.pool, "put task claims into their issue's tree", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, taskClaimsJoinTheirIssuesTree, project)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("put %s's task claims into their issue's tree: %w", project, err)
+	}
+	return nil
+}
+
+const taskClaimsJoinTheirIssuesTree = `update claims c set tree = i.tree, tree_epoch = 0, tree_left = false, operator_tree = false
+	from issues i
+	where c.project = lower($1) and i.key = c.issue and c.tree = c.issue and i.tree <> c.issue
+		and exists (select 1 from task_agent_launches l where l.claim_token = c.token)
+		and not exists (select 1 from tree_lifecycles t
+			where t.project = c.project and t.tree = c.tree and t.cleanup_confirmed_at is null)`
+
+// IssueTree reads the key of the root whose tree holds the issue, which is the issue's own key for a root.
+func (s *Store) IssueTree(ctx context.Context, issue string) (string, error) {
+	tree, err := ReadOnly(ctx, s.pool, "read the issue's tree", func(ctx context.Context, tx pgx.Tx) (string, error) {
+		var tree string
+		err := tx.QueryRow(ctx, `select tree from issues where key = $1`, issue).Scan(&tree)
+		return tree, err
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the tree of %s: %w", issue, err)
+	}
+	return tree, nil
+}
+
+// TreeCleanupBegun reports whether the cleanup of the tree that holds the issue is reserved or confirmed.
+func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bool, error) {
+	begun, err := ReadOnly(ctx, s.pool, "read the cleanup of the issue's tree", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var begun bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from issues i join tree_lifecycles l on l.tree = i.tree
+			where i.key = $2 and lower(i.project) = $1 and l.project = $1 and l.cleanup_started)`, project, issue).Scan(&begun)
+		return begun, err
+	})
+	if err != nil {
+		return false, fmt.Errorf("read whether the tree of %s is cleaned up: %w", issue, err)
+	}
+	return begun, nil
+}
+
+// rootWaitsForSlot holds for issues row r when r is a root that waits for its slot: a person moved it to todo, and
+// its tree opens again when it is admitted. A root in that wait keeps its tree's Sandboxes, also after the last
+// cleanup of its tree is confirmed; a root that leaves the wait (backlog, a close) does not.
+const rootWaitsForSlot = `r.status = 'todo' and r.handed_over and r.key = r.tree`
+
+const issueSandboxHome = `select coalesce((select case
+		when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
+		when exists (select 1 from issues r where r.key = i.tree and lower(r.project) = $1 and ` + rootWaitsForSlot + `) then i.tree
+		when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
+			case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
+				then i.tree else '' end
+		when i.linger_until > now() then i.tree
+		else '' end
+	from issues i where i.key = $2 and lower(i.project) = $1), '')`
+
+const treeWaits = `select exists (select 1 from issues r where r.key = $2 and lower(r.project) = $1 and ` + rootWaitsForSlot + `)`
+
 func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (string, error) {
 	var home string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select coalesce((select case
-			when exists (select 1 from handovers h where h.issue = i.key and not h.cancelled and h.tree = i.tree) then i.key
-			when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree) then
-				case when exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = i.tree and l.cleanup_confirmed_at is null)
-					then i.tree else '' end
-			when (i.status = 'todo' and i.handed_over and i.key = i.tree) or i.linger_until > now() then i.tree
-			else '' end
-		from issues i where i.key = $2 and lower(i.project) = $1), '')`, project, issue).Scan(&home)
+		return tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home)
 	})
 	if err != nil {
 		return "", fmt.Errorf("read the tree issue %s's Sandbox belongs to: %w", issue, err)
+	}
+	return home, nil
+}
+
+// ReadIssueHome answers what IssueSandboxHome, TreeLive of that home and of the issue's own key, whether that home's
+// root waits for its slot, and IssueRunsElsewhere outside that home answer, read in one snapshot: a move of the issue
+// and the end of a tree that commit between two of those reads cannot both show in one answer.
+func (s *Store) ReadIssueHome(ctx context.Context, project, issue string) (runtime.IssueHome, error) {
+	var home runtime.IssueHome
+	err := TransactWith(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, issueSandboxHome, project, issue).Scan(&home.Tree); err != nil {
+			return err
+		}
+		if after := s.afterIssueHomeRead.Load(); after != nil {
+			(*after)()
+		}
+		if err := tx.QueryRow(ctx, treeLive, project, home.Tree).Scan(&home.TreeLive); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, treeWaits, project, home.Tree).Scan(&home.TreeWaits); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, treeLive, project, issue).Scan(&home.OwnTreeLive); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, issueRunsElsewhere, project, issue, home.Tree).Scan(&home.RunsElsewhere)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return runtime.IssueHome{}, fmt.Errorf("read the tree issue %s's Sandbox belongs to, and who runs outside it: %w", issue, err)
 	}
 	return home, nil
 }
@@ -443,6 +544,25 @@ func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool)
 		return true
 	})
 	return chosen, from != "" && len(types) == 1
+}
+
+// OpenRetroClaims reads the claim of each retro of the issue whose launch is reserved and has not ended. After the
+// issue's close such a claim is over like every other one, and its retro still starts.
+func (s *Store) OpenRetroClaims(ctx context.Context, issue string) ([]claim.Token, error) {
+	what := fmt.Sprintf("read the open retros of %s", issue)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		rows, err := tx.Query(ctx, `select distinct l.claim_token from task_agent_launches l
+			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+			where l.issue = $1 and starts_with(l.task_key, $2) and l.ended_at is null order by l.claim_token`, issue, claim.RetroTaskPrefix)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		retros, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return retros, nil
+	})
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {
