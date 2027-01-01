@@ -23,7 +23,7 @@ const (
 	deviceLoginStealStale   = 5 * time.Second
 	deviceLoginLockStale    = 15 * time.Second
 	deviceLoginAttemptLimit = 30 * time.Second
-	tradeAttemptVar         = "AGENT_SECRETS_TRADE_ATTEMPT_MS"
+	tradeAttemptVar = "AGENT_SECRETS_TRADE_ATTEMPT_MS"
 )
 
 func deviceLoginTradeAttempt(text string) time.Duration {
