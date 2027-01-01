@@ -10,9 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -238,4 +242,65 @@ func TestAPodNamesNoProjectOfItsOwn(t *testing.T) {
 	if calls := dispatch.Calls(); calls != 0 {
 		t.Fatalf("Dispatch was asked %d times; want none, since each refusal comes before the question", calls)
 	}
+}
+
+// TestNoMachineLoginEnrollsOnAnAnswerFromBeforeALoss is two copies of the broker on one database. One has
+// Dispatch's answers about both people in its memory when the other one is told that alice lost access:
+// before her enrolment, or while Dispatch's answer about the project is on its way to it.
+func TestNoMachineLoginEnrollsOnAnAnswerFromBeforeALoss(t *testing.T) {
+	for name, c := range map[string]struct {
+		loss     wire.AccessLoss
+		projects []string
+		asking   bool
+		want     error
+	}{
+		"the person lost the project": {loss: wire.AccessLoss{Person: aliceLogin, Project: "PRIV"}, projects: []string{"PRIV"}, want: ErrProjectNotVisible},
+		"the person became limited":   {loss: wire.AccessLoss{Person: aliceLogin, Limited: true}, want: ErrRestrictedMember},
+		"the person became limited while the project was asked about": {
+			loss: wire.AccessLoss{Person: aliceLogin, Limited: true}, projects: []string{"PRIV"}, asking: true, want: ErrRestrictedMember,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newService(t)
+			dispatch := withProjects(t, svc)
+			dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: carolLogin, Listed: []string{aliceLogin}})
+			svc.Projects = keepingClient(svc, dispatch)
+			for _, person := range []string{aliceLogin, carolLogin} {
+				if _, err := enrolSession(t, svc, person, "before-"+person, c.projects...); err != nil {
+					t.Fatalf("%s's session before the loss: %v", person, err)
+				}
+			}
+
+			loses := func() {
+				if c.loss.Limited {
+					dispatch.SetMemberKind(aliceLogin, projectaccess.MemberRestricted)
+				} else {
+					dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: carolLogin})
+				}
+				c.loss.ID, c.loss.RecordedAt = uuid.NewString(), time.Now()
+				if err := oauthstore.New(svc.Store.Pool).EndLost(context.WithoutCancel(t.Context()), []wire.AccessLoss{c.loss}); err != nil {
+					t.Errorf("EndLost at the other copy: %v", err)
+				}
+			}
+			if c.asking {
+				svc.Projects = keepingClient(svc, dispatch)
+				dispatch.WhileOnItsWay("PRIV", loses)
+			} else {
+				loses()
+			}
+			if _, err := enrolSession(t, svc, aliceLogin, "after-"+aliceLogin, c.projects...); !errors.Is(err, c.want) {
+				t.Fatalf("alice's session after the loss = %v; want %v", err, c.want)
+			}
+			if _, err := enrolSession(t, svc, carolLogin, "after-"+carolLogin, c.projects...); err != nil {
+				t.Errorf("carol's session after alice's loss = %v; want it enrolled", err)
+			}
+		})
+	}
+}
+
+func keepingClient(svc *Service, dispatch *projectaccesstest.Server) *projectaccess.Client {
+	client, now := projectaccess.New(dispatch.URL, dispatch.Account, nil), time.Now()
+	client.UseClock(func() time.Time { return now })
+	client.Keep(svc.Store, nil, nil)
+	return client
 }
