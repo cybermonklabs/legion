@@ -430,6 +430,13 @@ test("the second click on Answer never posts the reply typed on the next item", 
     y: Math.max(answerBox.y, replyBox.y) + answerBox.height / 2,
   };
 
+  let listHeld = false;
+  await page.route("**/api/v2/me/inbox", async (route) => {
+    if (listHeld || route.request().method() !== "GET") return route.fallback();
+    listHeld = true;
+    await page.waitForTimeout(4_000);
+    await route.fallback();
+  });
   const pressAgain = await pressTwice(page, POINTERS.click, spot, reply);
   await expect.poll(() => stateOf(first)).toBe("answered");
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
