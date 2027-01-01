@@ -852,3 +852,57 @@ func settlements(t *testing.T, l *PG, sid uuid.UUID) int {
 	}
 	return seen
 }
+
+func TestGroupDrainSettlesBothIncarnations(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	register := func() ExecutorCredential {
+		reg := testRegistration(Executor{ID: "shared-instance", URL: "http://127.0.0.1:1", Token: "test"})
+		if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+			t.Fatal(err)
+		}
+		return ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	}
+	handoff := func() ExecutorCredential {
+		reporter := register()
+		ticket := reapGeneration(t, l, sid, reporter, epoch, 1, 77)
+		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, ticket.AttemptID, ticket.LauncherID, executorForker()); err != nil || !granted {
+			t.Fatalf("consume: %v %v", granted, err)
+		}
+		if err := l.HandoffLaunchTicket(ctx, sid, reporter, ticket.AttemptID, ticket.LauncherID, "reaper", reaperForker()); err != nil {
+			t.Fatal(err)
+		}
+		return reporter
+	}
+	handoff()
+	current := handoff()
+	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-shared-instance", Reason: "test"}), AppendOpts{})
+	if _, err := l.AppendEvidence(ctx, sid, current, mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor, event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: current.ExecutorID, Incarnation: current.Incarnation}, CgroupID: 77, RequestSeq: request})); err != nil {
+		t.Fatal(err)
+	}
+	drain := DrainRequest{RequestSeq: request, Incarnation: current.Incarnation, Generation: 1, CgroupID: 77}
+	status, err := l.StopStatus(ctx, sid)
+	if err != nil || len(status.AwaitingEvidence) != 2 {
+		t.Fatalf("want two reservation waits, got %+v, %v", status, err)
+	}
+	d, err := l.ConfirmDrained(ctx, sid, current, drain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: current.ExecutorID, Incarnation: current.Incarnation}, Generation: 1, Scope: "session_cgroup", CgroupID: 77, RequestSeq: request, Cutoff: d.Cutoff, DrainID: &d.DrainID})
+	for range 2 {
+		if _, err := l.AppendEvidence(ctx, sid, current, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := settlements(t, l, sid); n != 2 {
+		t.Fatalf("got %d settlements, want one per incarnation", n)
+	}
+	status, err = l.StopStatus(ctx, sid)
+	if err != nil || len(status.AwaitingEvidence) != 0 {
+		t.Fatalf("after drain: %+v, %v", status, err)
+	}
+}

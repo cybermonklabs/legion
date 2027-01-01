@@ -51,6 +51,41 @@ func (l *PG) AppendEvidence(ctx context.Context, sid uuid.UUID, reporter Executo
 			sid, reporter.ExecutorID, reporter.Incarnation, bearerParameter{token: reporter.Token}, string(ev.Kind), string(body))).Scan(&seq); err != nil {
 			return err
 		}
+		if ev.Kind == event.KindProcessesEnded {
+			report, err := event.Decode[event.ProcessesEnded](body)
+			if err != nil {
+				return err
+			}
+			if report.Scope == "session_cgroup" {
+				rows, err := tx.Query(ctx, pg.Read(`select distinct target.incarnation from public.executor_incarnations source
+                join public.executor_incarnations target using (executor_id, host_ref)
+                join public.sessions s on s.id = $1
+                cross join lateral jsonb_each_text(s.reapers -> (target.executor_id || '/' || target.incarnation::text) -> 'cgroup_ids') cg
+ where source.incarnation = $2 and cg.value::bigint = $3 order by target.incarnation`), sid, inc.Incarnation, int64(report.CgroupID))
+				if err != nil {
+					return err
+				}
+				var ids []uuid.UUID
+				for rows.Next() {
+					var id uuid.UUID
+					if err := rows.Scan(&id); err != nil {
+						rows.Close()
+						return err
+					}
+					ids = append(ids, id)
+				}
+				rows.Close()
+				if err := rows.Err(); err != nil {
+					return err
+				}
+				for _, id := range ids {
+					if err := settleEvidence(ctx, tx, sid, inc.ExecutorID, id); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+		}
 		return settleEvidence(ctx, tx, sid, inc.ExecutorID, inc.Incarnation)
 	})
 	if err != nil {

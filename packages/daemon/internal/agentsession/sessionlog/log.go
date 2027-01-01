@@ -224,6 +224,8 @@ type Head struct {
 }
 
 type ReaperState struct {
+	LastReserved     int64              `json:"last_reserved"`
+	SettledReserved  int64              `json:"settled_reserved"`
 	Generation       int64              `json:"generation"`
 	LastStarted      int64              `json:"last_started"`
 	Cutoff           int64              `json:"cutoff"`

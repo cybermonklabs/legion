@@ -88,13 +88,13 @@ begin
 end
 $$;
 alter table public.sessions add column awaiting_evidence boolean generated always as (
-    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.cutoff) && @.fenced == false)')
+    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.settled_reserved) && @.fenced == false)')
 ) stored;
 alter table public.sessions add column unfinished boolean generated always as (
     open_turn > 0 or cardinality(open_calls) > 0 or compact_pending or auto_compact_id is not null
     or (cardinality(stop_pending) = 0 and cardinality(held_by) = 0 and cardinality(pending_wake) > 0)
     or (cardinality(stop_pending) > 0 and stop_awaiting = 0
-        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.cutoff) && @.fenced == false)')
+        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.settled_reserved) && @.fenced == false)')
             or evidence_round < stop_last))
 ) stored;
 create index sessions_held_by on public.sessions using gin (held_by);
@@ -641,7 +641,7 @@ begin
             entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb)
                 || jsonb_build_object(g::text, cgroup::numeric));
         end if;
-        entry := entry || jsonb_build_object('generation', g, 'last_reserved', event_seq);
+        entry := entry || jsonb_build_object('generation', g, 'last_reserved', event_seq, 'settled_reserved', coalesce((entry ->> 'settled_reserved')::bigint, 0));
         update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true), evidence_round = 0
         where id = sid;
         return 'ok';
@@ -1464,7 +1464,12 @@ begin
                 and coalesce((entry ->> 'fenced')::boolean, false) = false
                 and not exists (select 1 from public.events e
                     where e.session_id = p_sid and e.seq > t.seq
-                        and e.body ->> 'incarnation' = p_incarnation::text
+                        and (e.body ->> 'incarnation' = p_incarnation::text
+                            or (e.kind = 'processes_ended' and e.body ->> 'scope' = 'session_cgroup'
+                                and exists (select 1 from public.executor_incarnations source
+                                    join public.executor_incarnations target using (executor_id, host_ref)
+                                    where source.incarnation = (e.body ->> 'incarnation')::uuid
+                                        and target.incarnation = p_incarnation)))
                         and (e.kind = 'calls_fenced'
                             or (e.kind = 'processes_ended'
                                 and coalesce(e.body ->> 'drain_id', '') <> ''
@@ -1483,7 +1488,8 @@ begin
         return 0;
     end if;
     update public.sessions
-    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(covered))
+    set reapers = jsonb_set(jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(covered)),
+        array[p_key, 'settled_reserved'], to_jsonb(covered))
     where id = p_sid and reapers ? p_key;
     return covered;
 end

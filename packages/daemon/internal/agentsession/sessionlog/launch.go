@@ -171,7 +171,13 @@ func settleEvidence(ctx context.Context, tx pg.Tx, sid uuid.UUID, executorID str
 		)
 		select settled.covered,
 			exists (select 1 from public.events e where e.session_id = $1 and e.kind = 'processes_ended'
-				and e.body ->> 'scope' = 'session_cgroup' and e.body ->> 'incarnation' = $2::text
+				and e.body ->> 'scope' = 'session_cgroup'
+                and exists (select 1 from public.executor_incarnations source
+                join public.executor_incarnations target using (executor_id, host_ref)
+                join public.sessions s on s.id = $1
+                cross join lateral jsonb_each_text(s.reapers -> (target.executor_id || '/' || target.incarnation::text) -> 'cgroup_ids') cg
+                    where source.incarnation::text = e.body ->> 'incarnation'
+                        and target.incarnation::text = $2::text and cg.value = e.body ->> 'cgroup_id')
 				and e.seq > settled.seq)
 		from settled`, sid, incarnation)).Scan(&settled, &cgroupEvidence); err != nil {
 		return err
