@@ -1220,7 +1220,7 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 				if ownAddress(w, o) {
 					continue
 				}
-				if o.kind == unknownOrigin && !softUnknown(o) || o.kind == outsideOrigin && o.loose {
+				if o.kind == unknownOrigin && !softUnknown(o) && !stringsOnly(o) || o.kind == outsideOrigin && o.loose {
 					unknown = w.pos
 					break
 				}

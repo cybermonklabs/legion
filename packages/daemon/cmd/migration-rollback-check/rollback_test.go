@@ -6244,6 +6244,18 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "SQL a parameter takes from 17 calls, each with a value the check cannot resolve, beside a trigger on a new table", previous: claimsTable, candidate: probeTrigger,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "func run(ctx context.Context, tx pgx.Tx, q string) { _, _ = tx.Exec(ctx, q) }\nfunc forget(ctx context.Context, tx pgx.Tx, s string) {\n\trun(ctx, tx, strings.Repeat(s, 1))\n\trun(ctx, tx, strings.Repeat(s, 2))\n\trun(ctx, tx, strings.Repeat(s, 3))\n\trun(ctx, tx, strings.Repeat(s, 4))\n\trun(ctx, tx, strings.Repeat(s, 5))\n\trun(ctx, tx, strings.Repeat(s, 6))\n\trun(ctx, tx, strings.Repeat(s, 7))\n\trun(ctx, tx, strings.Repeat(s, 8))\n\trun(ctx, tx, strings.Repeat(s, 9))\n\trun(ctx, tx, strings.Repeat(s, 10))\n\trun(ctx, tx, strings.Repeat(s, 11))\n\trun(ctx, tx, strings.Repeat(s, 12))\n\trun(ctx, tx, strings.Repeat(s, 13))\n\trun(ctx, tx, strings.Repeat(s, 14))\n\trun(ctx, tx, strings.Repeat(s, 15))\n\trun(ctx, tx, strings.Repeat(s, 16))\n\trun(ctx, tx, strings.Repeat(s, 17))\n}\n"),
 			refusal: []string{"trigger probe_block on public.probe", "more values the check cannot resolve than it lists for one value"}},
+		{name: "SQL a parameter takes 4096 strings from one call and one more from another", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"errors\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "var a = []string{\"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a9\", \"a10\", \"a11\", \"a12\", \"a13\", \"a14\", \"a15\", \"a16\", \"a17\", \"a18\", \"a19\", \"a20\", \"a21\", \"a22\", \"a23\", \"a24\", \"a25\", \"a26\", \"a27\", \"a28\", \"a29\", \"a30\", \"a31\", \"a32\", \"a33\", \"a34\", \"a35\", \"a36\", \"a37\", \"a38\", \"a39\", \"a40\", \"a41\", \"a42\", \"a43\", \"a44\", \"a45\", \"a46\", \"a47\", \"a48\", \"a49\", \"a50\", \"a51\", \"a52\", \"a53\", \"a54\", \"a55\", \"a56\", \"a57\", \"a58\", \"a59\", \"a60\", \"a61\", \"a62\", \"a63\"}\nvar b = []string{\"b0\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"b13\", \"b14\", \"b15\", \"b16\", \"b17\", \"b18\", \"b19\", \"b20\", \"b21\", \"b22\", \"b23\", \"b24\", \"b25\", \"b26\", \"b27\", \"b28\", \"b29\", \"b30\", \"b31\", \"b32\", \"b33\", \"b34\", \"b35\", \"b36\", \"b37\", \"b38\", \"b39\", \"b40\", \"b41\", \"b42\", \"b43\", \"b44\", \"b45\", \"b46\", \"b47\", \"b48\", \"b49\", \"b50\", \"b51\", \"b52\", \"b53\", \"b54\", \"b55\", \"b56\", \"b57\", \"b58\", \"b59\", \"b60\", \"b61\", \"b62\", \"b63\"}\nvar errForget = errors.New(\"forget\")\nfunc run(ctx context.Context, tx pgx.Tx, q string) { _, _ = tx.Exec(ctx, q) }\nfunc forget(ctx context.Context, tx pgx.Tx, i, j int) error {\n\trun(ctx, tx, \"select 1 as \"+a[i]+b[j])\n\trun(ctx, tx, \"select 2\")\n\treturn errForget\n}\n"),
+			refusal: []string{"more strings than the check lists for one value"}},
+		{name: "SQL a parameter takes 4096 strings from one call and one more from another, beside a trigger on a new table", previous: claimsTable, candidate: probeTrigger,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"errors\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "var a = []string{\"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a9\", \"a10\", \"a11\", \"a12\", \"a13\", \"a14\", \"a15\", \"a16\", \"a17\", \"a18\", \"a19\", \"a20\", \"a21\", \"a22\", \"a23\", \"a24\", \"a25\", \"a26\", \"a27\", \"a28\", \"a29\", \"a30\", \"a31\", \"a32\", \"a33\", \"a34\", \"a35\", \"a36\", \"a37\", \"a38\", \"a39\", \"a40\", \"a41\", \"a42\", \"a43\", \"a44\", \"a45\", \"a46\", \"a47\", \"a48\", \"a49\", \"a50\", \"a51\", \"a52\", \"a53\", \"a54\", \"a55\", \"a56\", \"a57\", \"a58\", \"a59\", \"a60\", \"a61\", \"a62\", \"a63\"}\nvar b = []string{\"b0\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"b13\", \"b14\", \"b15\", \"b16\", \"b17\", \"b18\", \"b19\", \"b20\", \"b21\", \"b22\", \"b23\", \"b24\", \"b25\", \"b26\", \"b27\", \"b28\", \"b29\", \"b30\", \"b31\", \"b32\", \"b33\", \"b34\", \"b35\", \"b36\", \"b37\", \"b38\", \"b39\", \"b40\", \"b41\", \"b42\", \"b43\", \"b44\", \"b45\", \"b46\", \"b47\", \"b48\", \"b49\", \"b50\", \"b51\", \"b52\", \"b53\", \"b54\", \"b55\", \"b56\", \"b57\", \"b58\", \"b59\", \"b60\", \"b61\", \"b62\", \"b63\"}\nvar errForget = errors.New(\"forget\")\nfunc run(ctx context.Context, tx pgx.Tx, q string) { _, _ = tx.Exec(ctx, q) }\nfunc forget(ctx context.Context, tx pgx.Tx, i, j int) error {\n\trun(ctx, tx, \"select 1 as \"+a[i]+b[j])\n\trun(ctx, tx, \"select 2\")\n\treturn errForget\n}\n"),
+			refusal: []string{"trigger probe_block on public.probe", "more strings than the check lists for one value"}},
+		{name: "SQL a parameter takes 4096 strings from one call", previous: claimsTable, candidate: probeChild,
+			sources:  goJobs("package jobs\n\nimport (\"context\"; \"errors\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "var a = []string{\"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a9\", \"a10\", \"a11\", \"a12\", \"a13\", \"a14\", \"a15\", \"a16\", \"a17\", \"a18\", \"a19\", \"a20\", \"a21\", \"a22\", \"a23\", \"a24\", \"a25\", \"a26\", \"a27\", \"a28\", \"a29\", \"a30\", \"a31\", \"a32\", \"a33\", \"a34\", \"a35\", \"a36\", \"a37\", \"a38\", \"a39\", \"a40\", \"a41\", \"a42\", \"a43\", \"a44\", \"a45\", \"a46\", \"a47\", \"a48\", \"a49\", \"a50\", \"a51\", \"a52\", \"a53\", \"a54\", \"a55\", \"a56\", \"a57\", \"a58\", \"a59\", \"a60\", \"a61\", \"a62\", \"a63\"}\nvar b = []string{\"b0\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"b13\", \"b14\", \"b15\", \"b16\", \"b17\", \"b18\", \"b19\", \"b20\", \"b21\", \"b22\", \"b23\", \"b24\", \"b25\", \"b26\", \"b27\", \"b28\", \"b29\", \"b30\", \"b31\", \"b32\", \"b33\", \"b34\", \"b35\", \"b36\", \"b37\", \"b38\", \"b39\", \"b40\", \"b41\", \"b42\", \"b43\", \"b44\", \"b45\", \"b46\", \"b47\", \"b48\", \"b49\", \"b50\", \"b51\", \"b52\", \"b53\", \"b54\", \"b55\", \"b56\", \"b57\", \"b58\", \"b59\", \"b60\", \"b61\", \"b62\", \"b63\"}\nvar errForget = errors.New(\"forget\")\nfunc run(ctx context.Context, tx pgx.Tx, q string) { _, _ = tx.Exec(ctx, q) }\nfunc forget(ctx context.Context, tx pgx.Tx, i, j int) error {\n\trun(ctx, tx, \"select 1 as \"+a[i]+b[j])\n\treturn errForget\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a list a context holds, beside an element write into bytes from more than 4096 strings", previous: claimsTable, candidate: probeChild,
+			sources:  goJobs("package jobs\n\nimport (\"context\"; \"errors\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "var a = []string{\"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", \"a8\", \"a9\", \"a10\", \"a11\", \"a12\", \"a13\", \"a14\", \"a15\", \"a16\", \"a17\", \"a18\", \"a19\", \"a20\", \"a21\", \"a22\", \"a23\", \"a24\", \"a25\", \"a26\", \"a27\", \"a28\", \"a29\", \"a30\", \"a31\", \"a32\", \"a33\", \"a34\", \"a35\", \"a36\", \"a37\", \"a38\", \"a39\", \"a40\", \"a41\", \"a42\", \"a43\", \"a44\", \"a45\", \"a46\", \"a47\", \"a48\", \"a49\", \"a50\", \"a51\", \"a52\", \"a53\", \"a54\", \"a55\", \"a56\", \"a57\", \"a58\", \"a59\", \"a60\", \"a61\", \"a62\", \"a63\"}\nvar b = []string{\"b0\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"b13\", \"b14\", \"b15\", \"b16\", \"b17\", \"b18\", \"b19\", \"b20\", \"b21\", \"b22\", \"b23\", \"b24\", \"b25\", \"b26\", \"b27\", \"b28\", \"b29\", \"b30\", \"b31\", \"b32\", \"b33\", \"b34\", \"b35\", \"b36\", \"b37\", \"b38\", \"b39\", \"b40\", \"b41\", \"b42\", \"b43\", \"b44\", \"b45\", \"b46\", \"b47\", \"b48\", \"b49\", \"b50\", \"b51\", \"b52\", \"b53\", \"b54\", \"b55\", \"b56\", \"b57\", \"b58\", \"b59\", \"b60\", \"b61\", \"b62\", \"b63\"}\ntype key struct{}\nvar errForget = errors.New(\"forget\")\nfunc fill(p []byte) { p[0] = 1 }\nfunc forget(ctx context.Context, tx pgx.Tx, i, j int) error {\n\tparts := []string{\"select 1\"}\n\tctx = context.WithValue(ctx, key{}, parts)\n\tfill([]byte(\"x\" + a[i] + b[j]))\n\tfill([]byte(\"y\"))\n\t_, _ = tx.Exec(ctx, parts[0])\n\treturn errForget\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 		{name: "a list a loop sets by index, which a decoding call in the loop through a value the check cannot resolve can change", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink + "type key struct{}\nfunc pick(s string, _ error) string { return s }\nvar src = []string{\"select 1\", \"select 2\"}\nfunc forget(ctx context.Context, tx pgx.Tx, pp **[]string, data []byte) {\n\tparts := make([]string, len(src))\n\tctx = context.WithValue(ctx, key{}, parts)\n\tfor i, s := range src {\n\t\tparts[i] = pick(s, json.Unmarshal(data, *pp))\n\t}\n\t_, _ = tx.Exec(ctx, parts[0])\n}\n"),
 			refusal: []string{"a list or map that code at jobs/jobs.go:13:3 can change after its literal at jobs/jobs.go:15:"}},
@@ -6259,5 +6271,72 @@ func TestKeyChangeRefusesAFunctionWithoutTheTriggerRows(t *testing.T) {
 	t.Parallel()
 	if change, err := keyChange("create function public.f() returns void language plpgsql as $$ begin end $$;", []string{"token"}); err == nil {
 		t.Fatalf("keyChange = %q, want an error for a function with no NEW row", change)
+	}
+}
+
+// TestBoundUnknownCountsTheSummariesOtherNodesHold checks that the unknown another node holds in
+// place of values past a bound counts toward a node's bound as any other unknown does, and that the
+// node's own does not: past maxUnknown of them the node holds its own one, and the unknowns in place
+// of strings stay apart from those in place of other values.
+func TestBoundUnknownCountsTheSummariesOtherNodesHold(t *testing.T) {
+	key := flowNode{what: nodeParam, pos: 1000}
+	for _, past := range []string{pastUnknowns, pastStrings} {
+		got := originSet{}
+		p := key.pos
+		for range maxUnknown + 1 {
+			p++
+			got[origin{kind: unknownOrigin, text: past, pos: p}] = struct{}{}
+		}
+		bounded := boundUnknown(key, nil, got)
+		own := origin{kind: unknownOrigin, text: past, pos: key.pos}
+		if _, ok := bounded[own]; !ok || len(bounded) != maxUnknown+1 {
+			t.Errorf("%q from %d other nodes: the node holds %d values, its own one %v; want %d with its own one", past, maxUnknown+1, len(bounded), ok, maxUnknown+1)
+		}
+		again := boundUnknown(key, bounded, got)
+		if len(again) != len(bounded) {
+			t.Errorf("%q: read again, the node holds %d values; want the %d it holds", past, len(again), len(bounded))
+		}
+	}
+	mixed := originSet{}
+	p := key.pos
+	for range maxUnknown {
+		p++
+		mixed[origin{kind: unknownOrigin, text: pastUnknowns, pos: p}] = struct{}{}
+		p++
+		mixed[origin{kind: unknownOrigin, text: pastStrings, pos: p}] = struct{}{}
+	}
+	if bounded := boundUnknown(key, nil, mixed); len(bounded) != 2*maxUnknown {
+		t.Errorf("%d of each kind from other nodes: the node holds %d values; want all %d", maxUnknown, len(bounded), 2*maxUnknown)
+	}
+}
+
+// TestBoundTextsKeepsMaxStringsOfTextsAndPaths checks that a node holds maxStrings strings, texts
+// and paths together, and one unknown in place of the rest, which stands for strings alone.
+func TestBoundTextsKeepsMaxStringsOfTextsAndPaths(t *testing.T) {
+	key := flowNode{what: nodeParam, pos: 1}
+	got := originSet{}
+	for i := range maxStrings {
+		got[origin{kind: textOrigin, text: strconv.Itoa(i), pos: 2}] = struct{}{}
+	}
+	if bounded := boundTexts(key, nil, got); len(bounded) != maxStrings {
+		t.Fatalf("%d strings: the node holds %d values; want each string", maxStrings, len(bounded))
+	}
+	path := origin{kind: baseOrigin, text: "psql", pos: 3}
+	got[path] = struct{}{}
+	bounded := boundTexts(key, nil, got)
+	summary := origin{kind: unknownOrigin, text: pastStrings, pos: key.pos}
+	if _, ok := bounded[summary]; !ok || len(bounded) != maxStrings+1 {
+		t.Fatalf("%d strings and a path: the node holds %d values, the unknown %v; want %d strings and the unknown", maxStrings, len(bounded), ok, maxStrings)
+	}
+	if _, ok := bounded[path]; ok {
+		t.Errorf("the path past the bound is held")
+	}
+	if !stringsOnly(summary) {
+		t.Errorf("the unknown in place of strings past the bound does not stand for strings alone")
+	}
+	held := boundTexts(key, nil, got)
+	delete(held, summary)
+	if again := boundTexts(key, held, got); len(again) != maxStrings+1 {
+		t.Errorf("read again beside the %d strings it holds, the node takes %d values; want them and the unknown", maxStrings, len(again))
 	}
 }

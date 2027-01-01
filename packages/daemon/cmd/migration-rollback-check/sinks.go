@@ -1966,10 +1966,11 @@ func (flow *goFlow) update(key flowNode) {
 	flow.reading = append(flow.reading, map[flowNode]int{})
 	// The bound comes first: a string it refuses is never held, so widen would read it as new again
 	// each time the node computes it.
-	got := flow.widen(key, boundUnknown(key, flow.memo[key], boundMixed(flow.memo[key], flow.computes[key]())))
+	have := flow.memo[key]
+	got := flow.widen(key, boundUnknown(key, have, boundTexts(key, have, boundMixed(have, flow.computes[key]()))))
 	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
-	have := flow.memo[key]
+	have = flow.memo[key]
 	if have == nil {
 		have = originSet{}
 		flow.memo[key] = have
@@ -1997,49 +1998,121 @@ const maxUnknown = 16
 const pastUnknowns = "more values the check cannot resolve than it lists for one value"
 
 // boundUnknown gives the values a node takes of got, when it already holds have: past maxUnknown
-// values the check cannot resolve, each further one is one unknown at the node's place. An unknown
-// refuses wherever it reaches a call that sends SQL or runs a program, so the one in its place
-// refuses there as each would. Without the bound a parameter that every caller's unknowns reach,
-// as a logging helper's, holds one for each call in the release, and each function it passes them
-// to holds them again. A loose unknown keeps its own place: it marks an element store, which
-// storedValues stands for.
+// values the check cannot resolve, each further one is one unknown at the node's place; and past
+// maxUnknown of the unknowns other nodes hold in place of strings, each further one is one such at
+// the node's place. An unknown refuses wherever it reaches a call that sends SQL or runs a program,
+// so the one in its place refuses there as each would. Without the bound a parameter that every
+// caller's unknowns reach, as a logging helper's, holds one for each call in the release, and each
+// function it passes them to holds them again; so the unknown another node holds in place of values
+// past a bound counts here as any other, and only the node's own does not. A loose unknown keeps its
+// own place: it marks an element store, which storedValues stands for.
 func boundUnknown(key flowNode, have, got originSet) originSet {
-	counted := func(o origin) bool {
-		return o.kind == unknownOrigin && !o.loose && o.text != pastUnknowns
+	// bound gives the bound o counts toward: 1 for a value the check cannot resolve, 2 for the
+	// unknown another node holds in place of strings, 0 for neither.
+	bound := func(o origin) int {
+		switch {
+		case o.kind != unknownOrigin || o.loose || o.pos == key.pos && (o.text == pastUnknowns || o.text == pastStrings):
+			return 0
+		case o.text == pastStrings:
+			return 2
+		}
+		return 1
 	}
+	var held [3]int
+	for o := range have {
+		held[bound(o)]++
+	}
+	var fresh [3][]origin
+	for o := range got {
+		if _, ok := have[o]; !ok {
+			if b := bound(o); b != 0 {
+				fresh[b] = append(fresh[b], o)
+			}
+		}
+	}
+	if held[1]+len(fresh[1]) <= maxUnknown && held[2]+len(fresh[2]) <= maxUnknown {
+		return got
+	}
+	bounded := originSet{}
+	for o := range got {
+		if _, ok := have[o]; ok || bound(o) == 0 {
+			bounded[o] = struct{}{}
+		}
+	}
+	past := [3]string{1: pastUnknowns, 2: pastStrings}
+	for _, b := range []int{1, 2} {
+		slices.SortFunc(fresh[b], func(x, y origin) int {
+			if c := cmp.Compare(x.pos, y.pos); c != 0 {
+				return c
+			}
+			return strings.Compare(x.text, y.text)
+		})
+		for i, o := range fresh[b] {
+			if held[b]+i >= maxUnknown {
+				bounded[origin{kind: unknownOrigin, text: past[b], pos: key.pos}] = struct{}{}
+				break
+			}
+			bounded[o] = struct{}{}
+		}
+	}
+	return bounded
+}
+
+// pastStrings is the reason of the one unknown a node holds in place of each string past
+// maxStrings.
+const pastStrings = "more strings than the check lists for one value"
+
+// stringsOnly says whether o is the unknown boundTexts puts in place of strings: it stands for
+// strings alone, so it can be no list, map or function.
+func stringsOnly(o origin) bool {
+	return o.kind == unknownOrigin && !o.loose && o.text == pastStrings
+}
+
+// boundTexts gives the values a node takes of got, when it already holds have: past maxStrings
+// strings, each a text or a path whose last element the check knows, each further one is one
+// unknown at the node's place. The unknown refuses wherever it reaches a call that sends SQL or runs
+// a program, as a string the check does not list would. Without the bound a parameter that every
+// caller's messages reach, as a helper's that redacts or cuts text, holds each message the release
+// builds, and each function it passes them to holds them again; the walks for lists and functions
+// reach such helpers through every write and every value that escapes.
+func boundTexts(key flowNode, have, got originSet) originSet {
+	isString := func(o origin) bool { return o.kind == textOrigin || o.kind == baseOrigin }
 	held := 0
 	for o := range have {
-		if counted(o) {
+		if isString(o) {
 			held++
 		}
 	}
 	var fresh []origin
 	for o := range got {
-		if _, ok := have[o]; !ok && counted(o) {
+		if _, ok := have[o]; !ok && isString(o) {
 			fresh = append(fresh, o)
 		}
 	}
-	if held+len(fresh) <= maxUnknown {
+	if held+len(fresh) <= maxStrings {
 		return got
 	}
 	slices.SortFunc(fresh, func(a, b origin) int {
 		if c := cmp.Compare(a.pos, b.pos); c != 0 {
 			return c
 		}
+		if c := cmp.Compare(a.kind, b.kind); c != 0 {
+			return c
+		}
 		return strings.Compare(a.text, b.text)
 	})
 	bounded := originSet{}
 	for o := range got {
-		if _, ok := have[o]; ok || !counted(o) {
+		if _, ok := have[o]; ok || !isString(o) {
 			bounded[o] = struct{}{}
 		}
 	}
 	for i, o := range fresh {
-		if held+i < maxUnknown {
-			bounded[o] = struct{}{}
-			continue
+		if held+i >= maxStrings {
+			bounded[origin{kind: unknownOrigin, text: pastStrings, pos: key.pos}] = struct{}{}
+			break
 		}
-		bounded[origin{kind: unknownOrigin, text: pastUnknowns, pos: key.pos}] = struct{}{}
+		bounded[o] = struct{}{}
 	}
 	return bounded
 }

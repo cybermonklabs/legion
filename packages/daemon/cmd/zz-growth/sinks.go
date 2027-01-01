@@ -1702,6 +1702,7 @@ func (flow *goFlow) settle() {
 	for round := 0; ; round++ {
 		flow.number, flow.round, flow.growing, flow.grew = round, map[flowNode]bool{}, map[flowNode]bool{}, false
 		for _, sink := range flow.sinks {
+			debugRoot = sink
 			flow.reading = append(flow.reading, map[flowNode]int{})
 			if sink.exec {
 				sink.values, sink.psql = flow.execValues(sink)
@@ -1720,6 +1721,9 @@ func (flow *goFlow) settle() {
 			flow.reading = flow.reading[:len(flow.reading)-1]
 		}
 		debugGrowth(flow, round)
+		if round == 1 {
+			debugRoots(flow)
+		}
 		if !flow.grew {
 			flow.frozenReach()
 			return
@@ -1950,6 +1954,11 @@ func (flow *goFlow) targetValues(read func() originSet) originSet {
 func (flow *goFlow) node(key flowNode, compute func() originSet) originSet {
 	if _, ok := flow.computes[key]; !ok {
 		flow.computes[key] = compute
+		if len(debugStack) > 0 {
+			debugParent[key] = debugStack[len(debugStack)-1]
+		} else {
+			debugRootOf[key] = debugRoot
+		}
 	}
 	flow.update(key)
 	flow.noteRead(key, flow.clock)
@@ -1969,10 +1978,13 @@ func (flow *goFlow) update(key flowNode) {
 	flow.reading = append(flow.reading, map[flowNode]int{})
 	// The bound comes first: a string it refuses is never held, so widen would read it as new again
 	// each time the node computes it.
-	got := flow.widen(key, boundUnknown(key, flow.memo[key], boundMixed(flow.memo[key], flow.computes[key]())))
+	debugStack = append(debugStack, key)
+	have := flow.memo[key]
+	got := flow.widen(key, boundUnknown(key, have, boundTexts(key, have, boundMixed(have, flow.computes[key]()))))
+	debugStack = debugStack[:len(debugStack)-1]
 	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
-	have := flow.memo[key]
+	have = flow.memo[key]
 	if have == nil {
 		have = originSet{}
 		flow.memo[key] = have
@@ -2001,49 +2013,121 @@ const maxUnknown = 16
 const pastUnknowns = "more values the check cannot resolve than it lists for one value"
 
 // boundUnknown gives the values a node takes of got, when it already holds have: past maxUnknown
-// values the check cannot resolve, each further one is one unknown at the node's place. An unknown
-// refuses wherever it reaches a call that sends SQL or runs a program, so the one in its place
-// refuses there as each would. Without the bound a parameter that every caller's unknowns reach,
-// as a logging helper's, holds one for each call in the release, and each function it passes them
-// to holds them again. A loose unknown keeps its own place: it marks an element store, which
-// storedValues stands for.
+// values the check cannot resolve, each further one is one unknown at the node's place; and past
+// maxUnknown of the unknowns other nodes hold in place of strings, each further one is one such at
+// the node's place. An unknown refuses wherever it reaches a call that sends SQL or runs a program,
+// so the one in its place refuses there as each would. Without the bound a parameter that every
+// caller's unknowns reach, as a logging helper's, holds one for each call in the release, and each
+// function it passes them to holds them again; so the unknown another node holds in place of values
+// past a bound counts here as any other, and only the node's own does not. A loose unknown keeps its
+// own place: it marks an element store, which storedValues stands for.
 func boundUnknown(key flowNode, have, got originSet) originSet {
-	counted := func(o origin) bool {
-		return o.kind == unknownOrigin && !o.loose && o.text != pastUnknowns
+	// bound gives the bound o counts toward: 1 for a value the check cannot resolve, 2 for the
+	// unknown another node holds in place of strings, 0 for neither.
+	bound := func(o origin) int {
+		switch {
+		case o.kind != unknownOrigin || o.loose || o.pos == key.pos && (o.text == pastUnknowns || o.text == pastStrings):
+			return 0
+		case o.text == pastStrings:
+			return 2
+		}
+		return 1
 	}
+	var held [3]int
+	for o := range have {
+		held[bound(o)]++
+	}
+	var fresh [3][]origin
+	for o := range got {
+		if _, ok := have[o]; !ok {
+			if b := bound(o); b != 0 {
+				fresh[b] = append(fresh[b], o)
+			}
+		}
+	}
+	if held[1]+len(fresh[1]) <= maxUnknown && held[2]+len(fresh[2]) <= maxUnknown {
+		return got
+	}
+	bounded := originSet{}
+	for o := range got {
+		if _, ok := have[o]; ok || bound(o) == 0 {
+			bounded[o] = struct{}{}
+		}
+	}
+	past := [3]string{1: pastUnknowns, 2: pastStrings}
+	for _, b := range []int{1, 2} {
+		slices.SortFunc(fresh[b], func(x, y origin) int {
+			if c := cmp.Compare(x.pos, y.pos); c != 0 {
+				return c
+			}
+			return strings.Compare(x.text, y.text)
+		})
+		for i, o := range fresh[b] {
+			if held[b]+i >= maxUnknown {
+				bounded[origin{kind: unknownOrigin, text: past[b], pos: key.pos}] = struct{}{}
+				break
+			}
+			bounded[o] = struct{}{}
+		}
+	}
+	return bounded
+}
+
+// pastStrings is the reason of the one unknown a node holds in place of each string past
+// maxStrings.
+const pastStrings = "more strings than the check lists for one value"
+
+// stringsOnly says whether o is the unknown boundTexts puts in place of strings: it stands for
+// strings alone, so it can be no list, map or function.
+func stringsOnly(o origin) bool {
+	return o.kind == unknownOrigin && !o.loose && o.text == pastStrings
+}
+
+// boundTexts gives the values a node takes of got, when it already holds have: past maxStrings
+// strings, each a text or a path whose last element the check knows, each further one is one
+// unknown at the node's place. The unknown refuses wherever it reaches a call that sends SQL or runs
+// a program, as a string the check does not list would. Without the bound a parameter that every
+// caller's messages reach, as a helper's that redacts or cuts text, holds each message the release
+// builds, and each function it passes them to holds them again; the walks for lists and functions
+// reach such helpers through every write and every value that escapes.
+func boundTexts(key flowNode, have, got originSet) originSet {
+	isString := func(o origin) bool { return o.kind == textOrigin || o.kind == baseOrigin }
 	held := 0
 	for o := range have {
-		if counted(o) {
+		if isString(o) {
 			held++
 		}
 	}
 	var fresh []origin
 	for o := range got {
-		if _, ok := have[o]; !ok && counted(o) {
+		if _, ok := have[o]; !ok && isString(o) {
 			fresh = append(fresh, o)
 		}
 	}
-	if held+len(fresh) <= maxUnknown {
+	if held+len(fresh) <= maxStrings {
 		return got
 	}
 	slices.SortFunc(fresh, func(a, b origin) int {
 		if c := cmp.Compare(a.pos, b.pos); c != 0 {
 			return c
 		}
+		if c := cmp.Compare(a.kind, b.kind); c != 0 {
+			return c
+		}
 		return strings.Compare(a.text, b.text)
 	})
 	bounded := originSet{}
 	for o := range got {
-		if _, ok := have[o]; ok || !counted(o) {
+		if _, ok := have[o]; ok || !isString(o) {
 			bounded[o] = struct{}{}
 		}
 	}
 	for i, o := range fresh {
-		if held+i < maxUnknown {
-			bounded[o] = struct{}{}
-			continue
+		if held+i >= maxStrings {
+			bounded[origin{kind: unknownOrigin, text: pastStrings, pos: key.pos}] = struct{}{}
+			break
 		}
-		bounded[origin{kind: unknownOrigin, text: pastUnknowns, pos: key.pos}] = struct{}{}
+		bounded[o] = struct{}{}
 	}
 	return bounded
 }
@@ -4926,9 +5010,87 @@ var (
 	debugKinds    = map[originKind]int{}
 )
 
+var debugNotes int
+
 func debugNote(flow *goFlow, key flowNode, o origin) {
-	if flow.number < 24 {
-		return
+	debugNotes++
+	if debugNotes%2000000 == 0 {
+		byWhat := map[uint8]int{}
+		byKind := map[originKind]int{}
+		textBytes := 0
+		unknownTexts := map[string]int{}
+		sqlMax, sqlSize, sqlNode := 0, 0, flowNode{}
+		bounded := 0
+		type big struct {
+			k flowNode
+			n int
+		}
+		var top []big
+		for k, set := range flow.memo {
+			byWhat[k.what] += len(set)
+			sql := 0
+			for o := range set {
+				byKind[o.kind]++
+				textBytes += len(o.text)
+				if o.kind == unknownOrigin {
+					t := o.text
+					if len(t) > 70 {
+						t = t[:70]
+					}
+					unknownTexts[fmt.Sprintf("loose=%v %s", o.loose, t)]++
+					if o.text == pastStrings {
+						bounded++
+					}
+				}
+				if o.kind == textOrigin && debugSQLLike(o.text) {
+					sql++
+				}
+			}
+			if sql > sqlMax {
+				sqlMax, sqlSize, sqlNode = sql, len(set), k
+			}
+			if len(set) > 2000 {
+				top = append(top, big{k, len(set)})
+			}
+		}
+		slices.SortFunc(top, func(a, b big) int { return b.n - a.n })
+		if len(top) > 12 {
+			top = top[:12]
+		}
+		fmt.Printf("NOTES n=%d round=%d nodes=%d originsByWhat=%v byKind=%v textMiB=%d newKinds=%v at %v\n", debugNotes, flow.number, len(flow.memo), byWhat, byKind, textBytes>>20, debugKinds, time.Since(debugStarted).Round(time.Second))
+		ukeys := slices.Collect(maps.Keys(unknownTexts))
+		slices.SortFunc(ukeys, func(a, b string) int { return unknownTexts[b] - unknownTexts[a] })
+		for i, u := range ukeys {
+			if i >= 15 {
+				break
+			}
+			fmt.Printf("UNKNOWNS n=%d %s\n", unknownTexts[u], u)
+		}
+		fmt.Printf("SQLMAX sqllike=%d size=%d what=%d at=%s bounded=%d\n", sqlMax, sqlSize, sqlNode.what, flow.program.position(sqlNode.pos), bounded)
+		for _, b := range top {
+			var sample []string
+			i := 0
+			for o := range flow.memo[b.k] {
+				if i >= 3 {
+					break
+				}
+				i++
+				text := o.text
+				if len(text) > 80 {
+					text = text[:40] + "..." + text[len(text)-40:]
+				}
+				where := "-"
+				if o.pos.IsValid() {
+					where = flow.program.position(o.pos)
+				}
+				sample = append(sample, fmt.Sprintf("k%d:%q@%s loose=%v", o.kind, text, where, o.loose))
+			}
+			fmt.Printf("NOTEBIG what=%d key=%T at=%s idx=%d size=%d sample=%s\n", b.k.what, b.k.key, flow.program.position(b.k.pos), b.k.index, b.n, strings.Join(sample, " | "))
+		}
+	}
+	if n := len(flow.memo[key]); (n == 5000 || n == 20000) && debugChains < 0 {
+		debugChains++
+		debugChain(flow, key)
 	}
 	if len(debugNew[key]) < 3 {
 		debugNew[key] = append(debugNew[key], o)
@@ -4938,10 +5100,8 @@ func debugNote(flow *goFlow, key flowNode, o origin) {
 }
 
 func debugGrowth(flow *goFlow, round int) {
-	fmt.Printf("PHASE round %d growing=%d clock=%d frozen=%d at %v\n", round, len(flow.growing), flow.clock, len(flow.frozen), time.Since(debugStarted).Round(time.Millisecond))
-	if round < 24 {
-		return
-	}
+	debugRoundNow.Store(int64(round))
+	fmt.Printf("PHASE round %d growing=%d clock=%d frozen=%d memo=%d at %v\n", round, len(flow.growing), flow.clock, len(flow.frozen), len(flow.memo), time.Since(debugStarted).Round(time.Millisecond))
 	keys := slices.Collect(maps.Keys(debugNew))
 	slices.SortFunc(keys, func(a, b flowNode) int {
 		if c := strings.Compare(flow.program.position(a.pos), flow.program.position(b.pos)); c != 0 {
@@ -4954,7 +5114,7 @@ func debugGrowth(flow *goFlow, round int) {
 		byWhat[k.what]++
 	}
 	fmt.Printf("GROW round %d nodes=%d bywhat=%v newkinds=%v\n", round, len(keys), byWhat, debugKinds)
-	if round == 24 || round == 29 {
+	if round >= 1 && round <= 3 || round == 24 || round == 29 {
 		for i, k := range keys {
 			if i >= 500 {
 				break
@@ -4981,3 +5141,167 @@ func debugGrowth(flow *goFlow, round int) {
 }
 
 var debugRoundNow atomic.Int64
+
+var (
+	debugStack  []flowNode
+	debugParent = map[flowNode]flowNode{}
+	debugRootOf = map[flowNode]*sinkCall{}
+	debugRoot   *sinkCall
+	debugChains int
+)
+
+// debugChain prints the nodes whose first computation first read key, back to the sink that
+// started it.
+func debugChain(flow *goFlow, key flowNode) {
+	id := debugChains
+	seen := map[flowNode]bool{}
+	k := key
+	for step := 0; step < 100000; step++ {
+		if seen[k] {
+			fmt.Printf("CHAIN %d loop\n", id)
+			return
+		}
+		seen[k] = true
+		name := ""
+		switch x := k.key.(type) {
+		case *types.Var:
+			name = x.Name()
+		case *ast.FuncDecl:
+			name = x.Name.Name
+		}
+		if step < 12 || debugDepth(k) < 40 {
+			fmt.Printf("CHAIN %d step=%d what=%d key=%T name=%s at=%s idx=%d size=%d\n", id, step, k.what, k.key, name, flow.program.position(k.pos), k.index, len(flow.memo[k]))
+		}
+		p, ok := debugParent[k]
+		if !ok {
+			if sink := debugRootOf[k]; sink != nil {
+				fmt.Printf("CHAIN %d root exec=%v kind=%s at=%s\n", id, sink.exec, sink.kind, flow.program.position(sink.pos))
+			} else {
+				fmt.Printf("CHAIN %d root none\n", id)
+			}
+			return
+		}
+		k = p
+	}
+	fmt.Printf("CHAIN %d truncated\n", id)
+}
+
+// debugDepth counts the parents of k up to its root.
+func debugDepth(k flowNode) int {
+	n := 0
+	for {
+		p, ok := debugParent[k]
+		if !ok || n > 100000 {
+			return n
+		}
+		k = p
+		n++
+	}
+}
+
+// debugRoots credits each node's values to the sink its first-demand chain starts at.
+func debugRoots(flow *goFlow) {
+	rootOf := map[flowNode]*sinkCall{}
+	find := func(k flowNode) *sinkCall {
+		var path []flowNode
+		var root *sinkCall
+		for steps := 0; steps < 1000000; steps++ {
+			if r, ok := rootOf[k]; ok {
+				root = r
+				break
+			}
+			path = append(path, k)
+			p, ok := debugParent[k]
+			if !ok {
+				root = debugRootOf[k]
+				break
+			}
+			k = p
+		}
+		for _, q := range path {
+			rootOf[q] = root
+		}
+		return root
+	}
+	type tally struct {
+		nodes, values, texts int
+	}
+	by := map[*sinkCall]*tally{}
+	total := 0
+	for k, set := range flow.memo {
+		r := find(k)
+		t := by[r]
+		if t == nil {
+			t = &tally{}
+			by[r] = t
+		}
+		t.nodes++
+		t.values += len(set)
+		total += len(set)
+		for o := range set {
+			if o.kind == textOrigin {
+				t.texts++
+			}
+		}
+	}
+	sinks := slices.Collect(maps.Keys(by))
+	slices.SortFunc(sinks, func(a, b *sinkCall) int { return by[b].values - by[a].values })
+	fmt.Printf("ROOTS sinks=%d total=%d\n", len(sinks), total)
+	for i, sk := range sinks {
+		if i >= 40 {
+			break
+		}
+		t := by[sk]
+		if sk == nil {
+			fmt.Printf("ROOT none nodes=%d values=%d texts=%d\n", t.nodes, t.values, t.texts)
+			continue
+		}
+		var sqlAt []string
+		for _, e := range sk.sql {
+			sqlAt = append(sqlAt, fmt.Sprintf("%T@%s", e, flow.program.position(e.Pos())))
+		}
+		for _, it := range sk.items {
+			sqlAt = append(sqlAt, fmt.Sprintf("item %T@%s", it.expr, flow.program.position(it.expr.Pos())))
+		}
+		fmt.Printf("ROOT exec=%v kind=%s at=%s nodes=%d values=%d texts=%d args=%s\n", sk.exec, sk.kind, flow.program.position(sk.pos), t.nodes, t.values, t.texts, strings.Join(sqlAt, ","))
+	}
+}
+
+// debugByteBase says whether expr's known type is a list or array of bytes or runes (measurement
+// only, not for merge).
+func debugByteBase(info *types.Info, expr ast.Expr) bool {
+	t := exprType(info, expr)
+	if t == nil {
+		return false
+	}
+	u := t.Underlying()
+	if p, ok := u.(*types.Pointer); ok {
+		u = p.Elem().Underlying()
+	}
+	var elem types.Type
+	switch c := u.(type) {
+	case *types.Slice:
+		elem = c.Elem()
+	case *types.Array:
+		elem = c.Elem()
+	default:
+		return false
+	}
+	b, ok := elem.Underlying().(*types.Basic)
+	return ok && (b.Kind() == types.Uint8 || b.Kind() == types.Int32)
+}
+
+// debugSQLLike says whether text starts with an SQL command word (measurement only).
+func debugSQLLike(text string) bool {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "select", "insert", "update", "delete", "with", "create", "alter", "drop", "begin", "commit",
+		"rollback", "set", "lock", "truncate", "grant", "revoke", "copy", "vacuum", "analyze", "explain",
+		"do", "call", "comment", "notify", "listen", "savepoint", "release", "refresh", "reindex", "cluster":
+		return true
+	}
+	return false
+}

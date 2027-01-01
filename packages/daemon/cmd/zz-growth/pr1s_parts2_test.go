@@ -83,6 +83,12 @@ func TestPR1sParts2(t *testing.T) {
 			pprof.StopCPUProfile()
 			f.Close()
 			os.WriteFile(fmt.Sprintf("/tmp/cpu%d.done", i+1), nil, 0o644)
+			runtime.GC()
+			if h, err := os.Create(fmt.Sprintf("/tmp/heap%d.prof", i+1)); err == nil {
+				_ = pprof.Lookup("heap").WriteTo(h, 0)
+				h.Close()
+				os.WriteFile(fmt.Sprintf("/tmp/heap%d.done", i+1), nil, 0o644)
+			}
 		}
 	}()
 	go func() {
@@ -112,6 +118,23 @@ func TestPR1sParts2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fmt.Printf("SCAN_DONE at %v\n", time.Since(debugStarted).Round(time.Second))
+	maxTexts, maxAt := 0, ""
+	for _, sink := range flow.sinks {
+		texts := 0
+		for o := range sink.values {
+			if o.kind == textOrigin || o.kind == baseOrigin {
+				texts++
+			}
+			if stringsOnly(o) || o.kind == unknownOrigin && o.text == pastUnknowns {
+				fmt.Printf("BOUNDSINK exec=%v kind=%s at=%s reason=%q from=%s\n", sink.exec, sink.kind, flow.program.position(sink.pos), o.text, flow.program.position(o.pos))
+			}
+		}
+		if !sink.exec && texts > maxTexts {
+			maxTexts, maxAt = texts, flow.program.position(sink.pos)
+		}
+	}
+	fmt.Printf("SINKTEXTS max=%d at=%s sinks=%d\n", maxTexts, maxAt, len(flow.sinks))
 	fmt.Printf("BOUND2 %s sinks=%d bounded=%q\n", ref[:8], len(flow.sinks), flow.bounded)
 	for _, sink := range flow.sinks {
 		at := flow.program.position(sink.pos)
