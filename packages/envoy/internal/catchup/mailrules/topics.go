@@ -1,17 +1,15 @@
 package mailrules
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // TopicFacts supplies rights and project-family facts known by the caller.
-// OwnSubagent says that the topic is the name of a subagent of Session. That name holds the session's id in another form,
-// so only the caller can read it there.
 type TopicFacts struct {
 	Session                string
-	OwnSubagent            bool
 	Allowed                []string
 	Member                 string
 	ProjectAccess          string
@@ -32,6 +30,21 @@ type TopicVerdict struct {
 	LeavesOut []string
 }
 
+const rateLane = "notifications.envoy.github_rate."
+
+var closedLanes = []string{"notifications.role.", "notifications.legion.", "notifications.envoy.", native.DispatchAgentPrefix, native.GithubMergeStatePrefix}
+
+// ClosedLane reports whether topic lies wholly in a lane that belongs to a role, to Legion's daemons, to one session or
+// to Envoy itself. notifications.envoy.github_rate.> is open, since nobody is its addressee. topic is a topic with or
+// without wildcards, or the public name of a stored message. The caller asks first whether it is for its own session,
+// since such mail lies in a closed lane too. The direct names, notifications.agent.>, are no part of this: whose they
+// are decides about them.
+func ClosedLane(topic string) bool {
+	return !strings.HasPrefix(topic, rateLane) && slices.ContainsFunc(closedLanes, func(lane string) bool {
+		return strings.HasPrefix(topic, lane)
+	})
+}
+
 // JudgeTopic judges topics, never the visibility of a stored copy.
 func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	out := TopicVerdict{Topic: topic}
@@ -40,23 +53,17 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 		return out
 	}
 	parts := strings.Split(topic, ".")
-	if subset(topic, "notifications.agent.>") {
-		own := parts[len(parts)-1] == f.Session || f.OwnSubagent
-		if own && len(parts) == 3 && !strings.ContainsAny(topic, "*>") {
-			out.Omit = true
-		} else {
-			out.Reason = "name_of_another_session"
-		}
-		return out
-	}
-	mergeState := subset(topic, native.GithubMergeStatePrefix+">")
-	private := subset(topic, "notifications.role.>") || subset(topic, "notifications.legion.>") || subset(topic, "notifications.envoy.>") || subset(topic, native.DispatchAgentPrefix+">")
-	ownNotice := strings.HasPrefix(topic, native.NoticePrefix) && len(parts) == 5 && parts[4] == f.Session && !strings.ContainsAny(topic, "*>")
-	if ownNotice {
+	ownMergeState := f.Session != "" && subset(topic, native.GithubMergeStatePrefix+f.Session+".>")
+	follow := native.FollowRefusal(f.Session, topic)
+	if ownMergeState && f.Member == "full" || !ownMergeState && follow.Kind == native.Direct {
 		out.Omit = true
 		return out
 	}
-	if private {
+	if subset(topic, "notifications.agent.>") {
+		out.Reason = follow.Reason
+		return out
+	}
+	if !ownMergeState && ClosedLane(topic) {
 		out.Reason = "private_lane"
 		return out
 	}
@@ -70,7 +77,7 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 		out.Reason = "limited_member"
 		return out
 	}
-	if !mergeState && len(parts) >= 5 && parts[1] == "github" && parts[4] == "ci" {
+	if len(parts) >= 5 && parts[1] == "github" && parts[4] == "ci" {
 		out.Reason = "ci_not_yet"
 		return out
 	}
@@ -105,7 +112,7 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	if overlap(topic, "notifications.github.*.*.ci.>") {
 		out.LeavesOut = append(out.LeavesOut, "ci_events")
 	}
-	if overlap(topic, "notifications.agent.*") || overlap(topic, "notifications.role.>") || overlap(topic, "notifications.envoy.>") || overlap(topic, native.DispatchAgentPrefix+">") {
+	if !strings.HasPrefix(topic, rateLane) && (overlap(topic, "notifications.agent.*") || slices.ContainsFunc(closedLanes, func(lane string) bool { return overlap(topic, lane+">") })) {
 		out.LeavesOut = append(out.LeavesOut, "direct_mail")
 	}
 	return out
