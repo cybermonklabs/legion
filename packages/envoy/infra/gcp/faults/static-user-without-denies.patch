@@ -1,15 +1,15 @@
-diff --git a/packages/envoy/infra/gcp/natshub.go b/packages/envoy/infra/gcp/natshub.go
---- a/packages/envoy/infra/gcp/natshub.go
-+++ b/packages/envoy/infra/gcp/natshub.go
-@@ -542,6 +542,11 @@
- 			Label: "listener", Kind: core.KindListener,
- 		})
+diff --git a/packages/envoy/infra/core/hub_users.go b/packages/envoy/infra/core/hub_users.go
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -130,6 +130,11 @@
+ 			auth.Users = append(auth.Users, topologyUser(user, l.MachineID, false, protected))
+ 		}
  	}
-+	watcher, _ := core.KindGrant(core.KindDaemon, "", false)
-+	auth.Users = append(auth.Users, core.User{
++	watcher, _ := KindGrant(KindDaemon, "", false)
++	auth.Users = append(auth.Users, User{
 +		Name: "example-watcher", NKey: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I",
-+		Publish: &watcher.Publish, Subscribe: &watcher.Subscribe, HasSeed: true, Kind: core.KindDaemon,
++		Publish: &watcher.Publish, Subscribe: &watcher.Subscribe, HasSeed: true, Kind: KindDaemon,
 +	})
- 	if session != nil {
+ 	if session := args.Session; session != nil {
  		if session.NKey == "" {
- 			return core.Authorization{}, core.InputErrorf("sessionUser", "sessionUser.nkey is required")
+ 			return Authorization{}, InputErrorf("sessionUser", "sessionUser.nkey is required")

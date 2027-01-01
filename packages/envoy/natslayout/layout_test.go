@@ -1430,12 +1430,13 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		name     string
 		call     CatchupStorageCall
 		exported Response
+		beside   []string
 	}{
-		{"put", CatchupStorageCall{Call: "$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_session_records.$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}},
-		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}},
+		{"put", CatchupStorageCall{Call: "$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
+		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
+		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_session_records", Target: "KV_envoy_session_records", Response: single}, Response{}, []string{"FANOUT"}},
+		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_session_records.$KV.envoy_session_records.k1", Target: "KV_envoy_session_records", Response: single}, Response{}, nil},
+		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1444,7 +1445,7 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 			require.Equal(t, []CatchupStorageCall{row.call}, in.CatchupStorageCalls)
 			for _, step := range declaredSteps {
 				exporter := mustAccount(t, declared(t, step, in), containmentHolderAt(step, row.call.Target))
-				require.Contains(t, exporter.ServiceExports, ServiceExport{Subject: row.call.Call, To: []string{"CATCHUP_STORE"}, Response: row.exported}, "%s's exports at %s", exporter.Name, step)
+				require.Contains(t, exporter.ServiceExports, ServiceExport{Subject: row.call.Call, To: append(slices.Clone(row.beside), "CATCHUP_STORE"), Response: row.exported}, "%s's exports at %s", exporter.Name, step)
 			}
 		})
 	}
@@ -1549,7 +1550,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 	for _, step := range declaredSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			bare, l := declared(t, step, Inputs{}), declared(t, step, in)
+			bare, l := declared(t, step, Inputs{FanoutReaders: in.FanoutReaders}), declared(t, step, in)
 			for _, stream := range []string{"KV_envoy_session_records"} {
 				require.Equal(t, containmentHolderAt(step, stream), holderOf(l, stream), "%s holds %s", step, stream)
 			}
