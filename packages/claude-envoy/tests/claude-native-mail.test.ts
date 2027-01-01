@@ -354,6 +354,17 @@ test("a person's message runs as their turn, is accepted once, and does not run 
   expect(await machine.shown()).toBe(1)
 })
 
+test("a person's message that is given again on purpose shows again", async () => {
+  const { envoy, machine } = await startNative()
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  expect(await envoy.library.give("m-1", raw)).toBe("handled")
+  expect(await machine.shown()).toBe(1)
+  const again = { mail: { seq: 2n }, givenAgain: true, givenAt: Date.now() } as const
+  await envoy.library.give("m-1", raw, again)
+  expect(await machine.shown()).toBe(2)
+})
+
 test.each(CARD_PATHS)(
   "on $path, a card that a killed process handed over and lost shows once more, and says that it may be a repeat",
   async (on) => {
@@ -1090,6 +1101,49 @@ test.each([
   expect(await word).toBe("handled")
   expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
 })
+
+test.each(
+  CARD_PATHS.flatMap((on) => (["before", "after"] as const).map((when) => ({ ...on, on, when }))),
+)(
+  "on $path, a person's message whose line is still being saved as a Stop comes, and is saved $when the Stop's answer, is not known to be read",
+  async ({ on, when }) => {
+    const machine = await new Machine().create()
+    const raw = personMail()
+    machine.dispatch.stores(raw)
+    const run = await on.start(machine)
+    const { process } = run
+    process.harness("left its row out")
+    const word = on.give(run, raw)
+    await until("Claude Code to have the row", process.holds)
+    expect(await process.entered()).toBe("written")
+    await process.endTurn("aborted")
+    process.harness("wrote it behind a busy reply")
+    const line = process.holdLine(WORDS)
+    process.startTurn()
+    await line.reached
+    const pressed = Promise.withResolvers<void>()
+    process.atStop(async () => pressed.resolve())
+    const stopping = process.stop()
+    await pressed.promise
+    await settled()
+    if (when === "before") line.letIn()
+    expect(await stopping).toEqual([])
+    line.letIn()
+    expect(await word()).toBe(on.shown)
+    await until("the message's line", async () => (await machine.shown()) === 1)
+
+    process.startTurn()
+    await settled()
+    expect(await toldBy(run)).toMatchObject([
+      { body: { attempt: 1, error: CLAUDE_STOP_NOT_KNOWN } },
+    ])
+    const ends = (await machine.completions()).filter(
+      ({ identity }) => identity.person?.id === MESSAGE,
+    )
+    expect(ends.map(({ outcome }) => outcome.kind)).toEqual(["stop-not-known"])
+    expect(await machine.shown()).toBe(1)
+  },
+)
 
 test("a Stop whose note Claude Code refuses ends each message that the mod gave up, and a later request reads the one that stays", async () => {
   const machine = await new Machine().create()

@@ -101,6 +101,7 @@ export interface NativeChannelHost {
   readonly ended: (topics: readonly string[]) => void
   readonly asked: () => readonly string[]
   readonly pathMoved: () => void
+  readonly awaitsRole?: NativeRegistryOptions["awaitsRole"]
   readonly tell: (
     runtime: ClaudeRecordRuntime,
     delivery: DispatchDelivery,
@@ -228,6 +229,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       began: host.began,
       ended: host.ended,
       roleMoved: host.pathMoved,
+      awaitsRole: host.awaitsRole,
     })
     mail = {
       way: current,
@@ -313,6 +315,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         roleAnswered(role, isHeld) {
           if (mail?.way === current) mail.registry.roleAnswered(role, isHeld)
         },
+        awaitsRole: host.awaitsRole,
         startRelay: (given) => startRelay(current, given),
       })
       way = current
