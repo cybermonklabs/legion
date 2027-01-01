@@ -720,30 +720,25 @@ test("once every change was in view, a small scroll down starts no wait, and Ent
   }
 });
 
-test("rows that come into view through a new drawing, with no scroll, start the 600 ms wait again, so Enter at once approves nothing", async () => {
+test("a click on the enabled Approve of a long plan, 600 ms after the plan was drawn, approves, though rows came into view since with no scroll event", async () => {
   const bar = openBar();
-  let view = VIEW;
-  const place = placePlan([140, 140, 140, 140], () => view);
+  const place = placePlan(Array.from({ length: 12 }, () => 140));
   try {
-    await planSeen(bar, rowsOf(4));
+    await planSeen(bar, rowsOf(12));
     await tick(700, 100);
-    view = 760;
-    expect(enterHint()).toBe("Enter to see the rest of the plan");
-    await bar.user.click(box());
-    await bar.user.paste("x");
-    await bar.user.clear(box());
-    await enter(bar);
-    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
-    await tick(700, 100);
-    await enter(bar);
+    runView().scrollTop = 450;
+    expect(approveControl().getAttribute("aria-disabled")).toBeNull();
+    await bar.user.click(approveControl());
+    await flush();
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
+    expect(earlyWords()).toBeNull();
   } finally {
     place.restore();
     bar.restore();
   }
 });
 
-test("rows that the Enter itself finds in view for the first time start the 600 ms wait, so that Enter approves nothing", async () => {
+test("Enter, 600 ms after the plan was drawn, approves once every row is in view, though they came into view with no scroll", async () => {
   const bar = openBar();
   let view = VIEW;
   const place = placePlan([140, 140, 140, 140], () => view);
@@ -751,10 +746,9 @@ test("rows that the Enter itself finds in view for the first time start the 600 
     await planSeen(bar, rowsOf(4));
     await tick(700, 100);
     view = 760;
-    expect(enterHint()).toBe("Enter to see the rest of the plan");
-    await enter(bar);
-    expect(writes(bar, "PUT", REVIEW)).toEqual([]);
-    await tick(700, 100);
+    await bar.user.click(box());
+    await bar.user.paste("x");
+    await bar.user.clear(box());
     await enter(bar);
     expect(writes(bar, "PUT", REVIEW)).toHaveLength(1);
   } finally {

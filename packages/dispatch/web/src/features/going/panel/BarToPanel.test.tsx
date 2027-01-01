@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -11,11 +11,15 @@ import {
   give,
   openShell,
   panel,
+  panelBox,
+  planned,
+  runOf,
   type Shell,
   searchBox,
   startsSent,
   typeInBar,
 } from "../plan-card/plan-bar-fixture";
+import { changePlan, planRow } from "../plan-card/plan-fixture";
 
 const QUESTION = "what is open on DEMO-1";
 
@@ -186,6 +190,41 @@ test("Keep at the side brings every turn of the bar's conversation to the panel"
     );
     expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("and DEMO-16");
   } finally {
+    shell.restore();
+  }
+});
+
+test("Keep at the side while a correction waits for its plan's stop brings the correction to the panel's box and starts nothing", async () => {
+  const shell = openShell();
+  const stopping = Promise.withResolvers<void>();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await planned(shell, "run-1", changePlan([planRow(0, { issue: "DEMO-15" })]));
+    await tick(700, 100);
+    shell.answers.set("PUT /api/v2/going-runs/run-1/state", async () => {
+      await stopping.promise;
+      const ended = {
+        ...runOf(shell, "run-1"),
+        state: "stopped" as const,
+        stop_reason: "SUPERSEDED: its person's next message replaced it",
+      };
+      shell.runs.set("run-1", ended);
+      return ended;
+    });
+    await shell.user.click(screen.getByRole("combobox", { name: "Say what to change" }));
+    await shell.user.paste("set it to P2 instead");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(shell.sent.filter((one) => one.method === "PUT")).toHaveLength(1);
+    await shell.user.click(screen.getByRole("button", { name: "Keep at the side" }));
+    await flush();
+    await act(async () => stopping.resolve());
+    await flush();
+    expect(bar()).toBeNull();
+    expect(startsSent(shell)).toHaveLength(1);
+    expect(panelBox().value).toBe("set it to P2 instead");
+  } finally {
+    stopping.resolve();
     shell.restore();
   }
 });
