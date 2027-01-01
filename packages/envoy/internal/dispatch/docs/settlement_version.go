@@ -80,7 +80,6 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 			state.settleFailures = 0
 		}
 	})
-	st.noteHold()
 	if err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit document settlement: %w", err))
 	}

@@ -267,16 +267,6 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 		}
 		return nil
 	}
-	if _, err := advisorystore.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {
-		return fmt.Errorf("lock the project's copied asks: %w", err)
-	}
-	return nil
-}
-
-func openWithProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
-	if owner.IssueKey != nil || owner.Project == "" {
-		return nil
-	}
 	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", advisorystore.ProjectCopiesNamespace), Arg: owner.Project})
 }
 

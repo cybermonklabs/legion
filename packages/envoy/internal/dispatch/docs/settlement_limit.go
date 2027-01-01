@@ -186,24 +186,12 @@ func (l *settlementLimit) named(err error) error {
 	return err
 }
 
-<<<<<<< eb335d009d76754bdfaa5dcf616895ac47c93215
-func (st *settlement) noteHold() {
-	l := st.limit
-	l.mu.Lock()
-	locked, hold := l.locked, l.holdLocked()
-	l.locked = time.Time{}
-	l.mu.Unlock()
-	if !locked.IsZero() {
-		st.service.store.Pool.NoteHold(store.BackgroundStep{Name: "settlement", Subject: st.room, Hold: hold}, l.clock.Now().Sub(locked))
-	}
-=======
 type settlementWait struct{ left time.Duration }
 
 type settlementWaitKey struct{}
 
 func withSettlementWait(ctx context.Context, wait *settlementWait) context.Context {
 	return context.WithValue(ctx, settlementWaitKey{}, wait)
->>>>>>> 0f754e8c273f7159d3cf2d5cbfc43c70d2bd4c41
 }
 
 func settlementWaitOf(ctx context.Context) *settlementWait {
@@ -309,7 +297,7 @@ func (st *settlement) setNext(next time.Time) {
 func (st *settlement) noteStop(cause error) {
 	s := st.service
 	next := s.clock.Now().Add(s.settlementLimits.nextTry)
-	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(context.WithoutCancel(st.parent)), settlementStopTimeout)
+	ctx, cancel := s.clock.WithTimeout(poolguard.WithTransactionTracking(store.AsideFromRequest(context.WithoutCancel(st.parent))), settlementStopTimeout)
 	defer cancel()
 	stops := st.stops + 1
 	if err := s.store.Pool.QueryRow(ctx, `

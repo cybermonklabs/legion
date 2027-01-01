@@ -145,6 +145,7 @@ func (s *Service) settleRoomWithin(parent context.Context, room string, generati
 			settle.noteStop(ended.err)
 		}
 		state.mu.Lock()
+		s.pauseOwedTryLocked(state)
 		state.settling--
 		s.unlockState(room, state)
 		if settle.gone && ended.next == settleEnded && ended.err == nil {
@@ -196,32 +197,6 @@ func (st *settlement) stoppedShort(err error) settleOutcome {
 func (st *settlement) run(ctx context.Context) (step settleStep, outcome settleOutcome) {
 	defer func() { st.ledger.Discard() }()
 	defer st.letClose()
-<<<<<<< eb335d009d76754bdfaa5dcf616895ac47c93215
-	st.cursor = s.cursorOf(st.doc)
-	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(ctx, ledger)), st.cursor))
-	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
-	tx, err = s.hooks.nameSettlement(ctx, s.store.Pool, tx, err)
-	if err != nil {
-		return settleDone, st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
-	}
-	defer st.noteHold()
-	defer tx.Rollback(ctx)
-	ledger.openQueue(tx)
-	st.tx = tx
-	owner, open, err := lockArtifactOwner(ctx, tx, room)
-	if err != nil {
-		return settleDone, st.stoppedShort(err)
-	}
-	st.limit.hasLock()
-	st.owner, st.issueClosed = owner, !open
-	st.gone = owner.Removed || owner.Retired
-	if owner.Removed {
-		return settleDone, settleOutcome{}
-	}
-	if st.copyLockFirst {
-		if err := lockProjectCopies(ctx, tx, owner); err != nil {
-			return settleDone, st.stoppedShort(err)
-=======
 	st.ledger, st.cursor = &Ledger{}, st.service.cursorOf(st.doc)
 	ctx = withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(ctx), st.cursor))
 	began, wait := st.service.clock.Now(), settlementWaitOf(st.parent)
@@ -243,7 +218,6 @@ func (st *settlement) run(ctx context.Context) (step settleStep, outcome settleO
 	if wait != nil {
 		if background.Wait = wait.left; background.Wait <= 0 {
 			return settleDone, st.stoppedShort(store.ErrStepWaited)
->>>>>>> 0f754e8c273f7159d3cf2d5cbfc43c70d2bd4c41
 		}
 	}
 	if err := st.service.store.Pool.InBackground(ctx, background); err != nil {
@@ -258,7 +232,7 @@ func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
 	st.ledger, st.tx = &Ledger{service: s, ownTx: true, pinned: true}, tx
 	ctx = withLedger(ctx, st.ledger)
 	if err := s.hooks.nameSettlement(ctx, s.store.Pool, tx); err != nil {
-		return fmt.Errorf("name the settlement transaction: %w", err)
+		return err
 	}
 	st.ledger.openQueue(tx)
 	owner, open, err := lockArtifactOwner(ctx, tx, st.room)
@@ -267,7 +241,7 @@ func (st *settlement) open(ctx context.Context, tx pgx.Tx, _ int) error {
 	}
 	st.owner, st.issueClosed = owner, !open
 	if st.copyLockFirst {
-		return openWithProjectCopies(ctx, tx, owner)
+		return lockProjectCopies(ctx, tx, owner)
 	}
 	return nil
 }

@@ -127,6 +127,9 @@ func TestAStoppingProcessSettlesFourAtATimeAndLeavesTheRestToTheNext(t *testing.
 	service := newSeamService(t, deps)
 	service.compactions.pause(context.Background())
 	documents := oweSettlements(t, service, count)
+	for _, document := range documents {
+		service.scheduleSettle(document)
+	}
 	gate := gateSettlements(t, service)
 
 	stopped := make(chan error, 1)
