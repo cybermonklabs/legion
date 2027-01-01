@@ -30,7 +30,11 @@ func TestCredentialTransportRequestHost(t *testing.T) {
 			files := TokenFiles{TokenFile: filepath.Join(dir, "token"), KeyFile: filepath.Join(dir, "key.pem"), URL: origin}
 			credentialFileWrite(t, files.TokenFile, []byte(token))
 			credentialFileWrite(t, files.KeyFile, credentialPEM(t, testKey(t)))
-			return NewTokenFilesTransport(files, base)
+			rt, err := NewTokenFilesTransport(files, base)
+			if err != nil {
+				t.Fatal("the transport refused valid settings")
+			}
+			return rt
 		}},
 	} {
 		t.Run(transport.name, func(t *testing.T) {

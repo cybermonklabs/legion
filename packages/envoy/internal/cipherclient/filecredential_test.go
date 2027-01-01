@@ -88,7 +88,10 @@ func TestDispatchFileCredentialReadsBothFilesAndSignsThePublicOrigin(t *testing.
 		assertCredentialProof(t, r.Header.Get("Authorization"), r.Header.Get("DPoP"), "GET", "https://dispatch.example/api/a%2Fb", key)
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})
-	rt := NewTokenFilesTransport(files, base)
+	rt, err := NewTokenFilesTransport(files, base)
+	if err != nil {
+		t.Fatal("the transport refused valid settings")
+	}
 	credentialFileWrite(t, files.TokenFile, []byte(" \nexample-one\n"))
 	credentialFileWrite(t, files.KeyFile, credentialPEM(t, key))
 	if _, err := credentialCall(t.Context(), rt, files.URL+"/a%2Fb?q=hidden#fragment"); err != nil {
@@ -118,7 +121,10 @@ func TestDispatchFileCredentialRefusesMalformedFilesAndForeignOrigin(t *testing.
 		t.Error("an invalid credential or foreign request reached the base transport")
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})
-	rt := NewTokenFilesTransport(files, base)
+	rt, err := NewTokenFilesTransport(files, base)
+	if err != nil {
+		t.Fatal("the transport refused valid settings")
+	}
 	const keyFormat = "which does not hold one P-256 private key in PKCS#8 PEM"
 	for _, tc := range []struct {
 		name, token string

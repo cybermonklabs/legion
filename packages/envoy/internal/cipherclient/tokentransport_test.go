@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -577,4 +578,65 @@ func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 		t.Fatalf("read the answer of GET %s: %v", target, err)
 	}
 	return response.StatusCode, string(body)
+}
+
+func TestTheTokenFilesTransportRefusesItsSettingsAtConstruction(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	token, key := filepath.Join(dir, "token.txt"), filepath.Join(dir, "key.pem")
+	credentialFileWrite(t, token, []byte("example-one\n"))
+	credentialFileWrite(t, key, credentialPEM(t, testKey(t)))
+	resolved := func(env map[string]string) TokenFiles {
+		t.Helper()
+		env["DISPATCH_BROKER_TOKEN_FILE"], env["DISPATCH_BROKER_DPOP_KEY_FILE"] = token, key
+		files, set, err := DispatchTokenFiles(func(name string) string { return env[name] })
+		if !set || err != nil {
+			t.Fatal("the resolver refused the fixture settings")
+		}
+		return files
+	}
+	const public, service = "https://dispatch.example", "http://dispatch.namespace.svc.cluster.local"
+	for _, row := range []struct {
+		name   string
+		files  TokenFiles
+		target string
+		accept bool
+	}{
+		{"the resolver's public URL", resolved(map[string]string{"DISPATCH_URL": public + "/api"}), public + "/api/issues", true},
+		{"the resolver's Service URL", resolved(map[string]string{"DISPATCH_URL": service + "/api", "DISPATCH_PUBLIC_URL": public}), service + "/api/issues", true},
+		{"no token file", TokenFiles{KeyFile: key, URL: public}, public + "/issues", false},
+		{"no key file", TokenFiles{TokenFile: token, URL: public}, public + "/issues", false},
+		{"no URL", TokenFiles{TokenFile: token, KeyFile: key}, public + "/issues", false},
+		{"a URL that is not http or https", TokenFiles{TokenFile: token, KeyFile: key, URL: "file:///dispatch"}, public + "/issues", false},
+		{"a proof origin with a path", TokenFiles{TokenFile: token, KeyFile: key, URL: service, ProofOrigin: public + "/api"}, service + "/issues", false},
+		{"a proof origin that is not http or https", TokenFiles{TokenFile: token, KeyFile: key, URL: service, ProofOrigin: "ftp://dispatch.example"}, service + "/issues", false},
+		{"a proof origin on port zero", TokenFiles{TokenFile: token, KeyFile: key, URL: service, ProofOrigin: public + ":0"}, service + "/issues", false},
+		{"a proof origin beside a URL off a Service name", TokenFiles{TokenFile: token, KeyFile: key, URL: "https://elsewhere.example", ProofOrigin: public}, "https://elsewhere.example/issues", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var sent atomic.Int64
+			transport, err := NewTokenFilesTransport(row.files, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				sent.Add(1)
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			}))
+			if row.accept {
+				if err != nil || transport == nil {
+					t.Fatalf("construction refused settings the resolver returned: error %t, transport %t", err != nil, transport != nil)
+				}
+				if status, err := credentialCall(t.Context(), transport, row.target); err != nil || status != http.StatusOK || sent.Load() != 1 {
+					t.Errorf("a request with the resolver's settings gave status %d, error %t and %d requests; want 200, no error and 1", status, err != nil, sent.Load())
+				}
+				return
+			}
+			if err == nil || transport != nil {
+				requests := int64(-1)
+				if transport != nil {
+					_, _ = credentialCall(t.Context(), transport, row.target)
+					requests = sent.Load()
+				}
+				t.Errorf("construction returned error %t and transport %t, and a request through that transport made %d requests; want a refusal at construction", err != nil, transport != nil, requests)
+			}
+		})
+	}
 }

@@ -85,7 +85,10 @@ func canaryCredentialRequest(t *testing.T, target string, logger *slog.Logger, b
 	}
 	var transport http.RoundTripper
 	if set {
-		transport = cipherclient.NewTokenFilesTransport(files, base)
+		transport, err = cipherclient.NewTokenFilesTransport(files, base)
+		if err != nil {
+			return 0, err
+		}
 	} else {
 		u, err := url.Parse(target)
 		if err != nil {

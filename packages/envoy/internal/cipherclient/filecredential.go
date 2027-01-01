@@ -84,12 +84,12 @@ func DispatchTokenFiles(getenv func(string) string) (TokenFiles, bool, error) {
 }
 
 // NewTokenFilesTransport reads and presents the files on each request to files.URL's origin.
-func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) http.RoundTripper {
+func NewTokenFilesTransport(files TokenFiles, base http.RoundTripper) (http.RoundTripper, error) {
 	if base == nil {
 		base = http.DefaultTransport
 	}
 	_, origin := parseCredentialURL(files.URL)
-	return &dispatchFileTransport{files: files, origin: origin, base: base}
+	return &dispatchFileTransport{files: files, origin: origin, base: base}, nil
 }
 
 type dispatchFileTransport struct {
