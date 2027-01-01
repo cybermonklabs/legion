@@ -1310,6 +1310,8 @@ func (d *recordingDocker) serve(t *testing.T, path string) string {
 		case "POST /networks/create":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"Id":"created-id"}`))
+		case "GET /images/skew-probe:1/json":
+			_, _ = w.Write([]byte(`{"Id":"sha256:0badc0de","Config":{}}`))
 		case "POST /containers/create":
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"message":"the probe stops before the container exists"}`))
