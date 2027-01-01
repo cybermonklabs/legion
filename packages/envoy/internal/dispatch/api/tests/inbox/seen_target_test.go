@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -121,7 +122,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range apptest.Table(false) {
 		ran := 0
 		resolve, hidden := api.ServerSeenTargetOfForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -252,7 +253,7 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	for _, route := range api.ServerRoutesForTest(s) {
+	for _, route := range apptest.Table(false) {
 		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
 			continue
 		}

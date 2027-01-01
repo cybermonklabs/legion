@@ -77,7 +77,7 @@ import (
 // long the checks took, and fails the binary on a body that holds to none, naming its operation,
 // its status and its code (takeHeldV2Refusals).
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
-func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+func RunTests(m *testing.M, hooked, deployed []core.ApiRouteForTest, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -114,7 +114,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 	if failed {
 		guards = 1
 	}
-	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
+	if undeclared := undeclaredContentWrites(hooked); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
 		guards = 1
@@ -124,8 +124,8 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 			strings.Join(refused, "\n\t"))
 		guards = 1
 	}
-	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
-	unreached, undeclared, reached := unreachedUndeclaredWrites()
+	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus(hooked)))
+	unreached, undeclared, reached := unreachedUndeclaredWrites(deployed)
 	if undeclared == 0 {
 		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
 	} else {

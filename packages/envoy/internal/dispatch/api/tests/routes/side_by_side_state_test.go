@@ -5,45 +5,36 @@ package routes_test
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func (w *callerWorld) Set(t *testing.T, state sidebyside.State) {
-	t.Helper()
-	if w.note != nil {
-		w.note(state)
-	}
-	testserver.WorldParts{Served: w.served}.Set(t, state)
-}
 
 // The compaction queue folds a document's updates on a timer, minutes after they were written, during whichever request
 // the run is then sending: another one on each side.
 func TestNoCallerWorldCompactsADocumentOnATimer(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	for name, world := range map[string]*callerWorld{
-		"the reads world":                 newCallerReads(t, callerServer{}, service, iap, callerQuiet),
-		"the writes world":                newCallerWrites(t, callerServer{}, service, iap, callerQuiet),
-		"the writes world with the hooks": newCallerWrites(t, callerServer{hooks: true}, service, iap, callerQuiet),
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	for name, world := range map[string]*callerfixture.CallerWorld{
+		"the reads world":                 callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet),
+		"the writes world":                callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet),
+		"the writes world with the hooks": callerfixture.NewCallerWrites(t, callerfixture.CallerServer{Hooks: true}, service, iap, callerfixture.CallerQuiet),
 	} {
-		documents, ok := api.ServerDepsForTest(world.served).Docs.(interface{ SchedulesCompaction() bool })
+		documents, ok := api.ServerDepsForTest(world.Served).Docs.(interface{ SchedulesCompaction() bool })
 		if !ok || documents.SchedulesCompaction() {
-			t.Errorf("%s: its document service (%T) runs a compaction queue, want none", name, api.ServerDepsForTest(world.served).Docs)
+			t.Errorf("%s: its document service (%T) runs a compaction queue, want none", name, api.ServerDepsForTest(world.Served).Docs)
 		}
 	}
 }
@@ -52,11 +43,11 @@ func TestNoCallerWorldCompactsADocumentOnATimer(t *testing.T) {
 // closes, also during whichever request the run is then sending.
 func TestNoCallerWorldClosesARoomForBeingIdle(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	reads, writes := newCallerReads(t, callerServer{}, service, iap, callerQuiet), newCallerWrites(t, callerServer{}, service, iap, callerQuiet)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	reads, writes := callerfixture.NewCallerReads(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet), callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, service, iap, callerfixture.CallerQuiet)
 	for name, options := range map[string]testserver.TestServerOptions{
-		"the reads world":  callerReadsOptions(t, reads.server, reads.fakes, reads.database, reads.appKey),
-		"the writes world": callerWritesOptions(t, writes.server, writes.fakes, writes.database, writes.appKey),
+		"the reads world":  callerfixture.CallerReadsOptions(t, reads.Server, reads.Fakes, reads.Database, reads.AppKey),
+		"the writes world": callerfixture.CallerWritesOptions(t, writes.Server, writes.Fakes, writes.Database, writes.AppKey),
 	} {
 		if options.DocumentRoomIdle != apitest.RepairRoomsNeverIdleOut {
 			t.Errorf("%s: its rooms close after %s without use, want never", name, options.DocumentRoomIdle)
@@ -70,21 +61,21 @@ func TestNoCallerWorldClosesARoomForBeingIdle(t *testing.T) {
 // they were.
 func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 	t.Parallel()
-	recorder := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	recorder := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
 	fakes := map[string]string{}
-	encoded, err := json.Marshal(recorder.fakes)
+	encoded, err := json.Marshal(recorder.Fakes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(encoded, &fakes); err != nil {
 		t.Fatal(err)
 	}
-	world := serveSideBySideWorld(t, storetest.Open(t), sidebyside.World{Name: "writes", Writes: true, Fakes: fakes, AppKey: recorder.appKey},
+	world := serveSideBySideWorld(t, storetest.Open(t), sidebyside.World{Name: "writes", Writes: true, Fakes: fakes, AppKey: recorder.AppKey},
 		slog.New(slog.DiscardHandler))
 	issue := apitest.CreateArtifactIssue(t, world.handler)
 	const session = "session-tour-subscriber-0001"
 	interests := sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")}}}
-	recorder.tour.Set(t, interests)
+	recorder.Tour.Set(t, interests)
 	drop := func(want int, when string) {
 		t.Helper()
 		if got := apitest.DispatchRequest(t, world.handler, http.MethodDelete, "/api/v2/issues/"+issue.Key+"/subscribers/"+session, nil, "alice"); got.Code != want {
@@ -104,11 +95,11 @@ func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 	}
 	tell(interests)
 	drop(http.StatusAccepted, "once the served world is told of it")
-	recorder.tour.Listener.Mu.Lock()
-	if kept := recorder.tour.Listener.Interests[session]; !slices.Equal(kept, interests.Interests.Topics) {
+	recorder.Tour.Listener.Mu.Lock()
+	if kept := recorder.Tour.Listener.Interests[session]; !slices.Equal(kept, interests.Interests.Topics) {
 		t.Errorf("the recorder's session listens to %q once the served world dropped its own, want %q", kept, interests.Interests.Topics)
 	}
-	recorder.tour.Listener.Mu.Unlock()
+	recorder.Tour.Listener.Mu.Unlock()
 
 	login := func(set *apitest.TourSecretsBroker) string {
 		record := "tour-record-" + uuid.NewString()
@@ -117,10 +108,10 @@ func TestAServedWorldHoldsWhatADriveSetOutsideTheDatabase(t *testing.T) {
 		return record
 	}
 	var set []sidebyside.State
-	recorder.tour.Secrets.Note = func(state sidebyside.State) { set = append(set, state) }
-	first := login(recorder.tour.Secrets)
-	recorder.tour.Secrets.Note = nil
-	login(recorder.tour.Secrets)
+	recorder.Tour.Secrets.Note = func(state sidebyside.State) { set = append(set, state) }
+	first := login(recorder.Tour.Secrets)
+	recorder.Tour.Secrets.Note = nil
+	login(recorder.Tour.Secrets)
 	for _, state := range set {
 		tell(state)
 	}
@@ -210,16 +201,16 @@ func TestASearchReadsNoDeadRowThatAnOpenTransactionKept(t *testing.T) {
 // recorder tours a world of each, so each of the three is served.
 func TestTheRecorderToursAWorldThatServesASessionNoProjectHolds(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	served := map[bool]int{}
 	for _, building := range sideBySideWorlds() {
 		if !building.tours() || building.part > 0 {
 			continue
 		}
-		world := newCallerWrites(t, building.server, service, iap, callerQuiet)
-		uploaded := apitest.MultipartRequest(t, world.handler, "/api/v1/agents/session-tour-files-0001/artifacts", map[string]string{"name": "tour-report.txt"},
+		world := callerfixture.NewCallerWrites(t, building.server, service, iap, callerfixture.CallerQuiet)
+		uploaded := apitest.MultipartRequest(t, world.Handler, "/api/v1/agents/session-tour-files-0001/artifacts", map[string]string{"name": "tour-report.txt"},
 			"tour-report.txt", "text/plain", []byte("A report.\n"), "alice")
-		served[building.server.public] = uploaded.Code
+		served[building.server.Public] = uploaded.Code
 	}
 	if served[false] != http.StatusNotFound || served[true] != http.StatusCreated {
 		t.Errorf("the upload answers %d on the toured world whose projects are private and %d on the one whose are public, want 404 and 201 (0: no such world tours)",
@@ -277,9 +268,9 @@ func TestTheRecorderNamesEachStepAWorldToursWithout(t *testing.T) {
 		}
 		var wantSent, wantNamed []string
 		if building.tours() {
-			toured[building.server.public] = true
+			toured[building.server.Public] = true
 			wantSent, wantNamed = []string{"by its author"}, []string{"of an agent no project holds", "in a world of its own"}
-			if building.server.public {
+			if building.server.Public {
 				wantSent, wantNamed = []string{"by its author", "of an agent no project holds"}, []string{"in a world of its own"}
 			}
 		}
@@ -322,7 +313,7 @@ func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
 	}
 	for _, building := range sideBySideWorlds() {
 		steps, unsent := sideBySideSteps(sidebyside.Selection{Mounts: mounts}, building, tour)
-		hooked := building == sideBySideWorld{server: callerServer{hooks: true}}
+		hooked := building == sideBySideWorld{server: callerfixture.CallerServer{Hooks: true}}
 		if want := map[bool]int{true: 2}[hooked]; len(steps) != want {
 			t.Errorf("%s: hooks' steps are sent to %d mounts, want %d", building, len(steps), want)
 		}
@@ -337,8 +328,8 @@ func TestATestHooksStepIsSentOnTheWritesWorldWithTheHooksOnAlone(t *testing.T) {
 // that document, once, and not the one an edit's own settlement settled.
 func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 	t.Parallel()
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.served}, database: w.database, outbox: &apitest.RecordingOutboxPublisher{}, agents: api.NewAgentPublishRecorder()}
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	side := &sideBySideServed{WorldParts: testserver.WorldParts{Served: w.Served}, database: w.Database, outbox: &apitest.RecordingOutboxPublisher{}, agents: api.NewAgentPublishRecorder()}
 	resumed := func(what string) []string {
 		t.Helper()
 		if _, err := side.do(t, "POST /settle", nil); err != nil {
@@ -350,7 +341,7 @@ func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 		}
 		return published.Resumed
 	}
-	edited, rebuilt := w.tour.Document(t), w.tour.UnloadableDocument(t)
+	edited, rebuilt := w.Tour.Document(t), w.Tour.UnloadableDocument(t)
 	resumed("the setup")
 	for _, write := range []struct {
 		path string
@@ -360,7 +351,7 @@ func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 		{"/api/v1/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}, nil},
 		{"/api/v1/artifacts/" + rebuilt + "/rebuild", map[string]any{"markdown": "Rebuilt.\n"}, []string{rebuilt}},
 	} {
-		answer := apitest.DispatchRequest(t, w.handler, http.MethodPost, write.path, write.body, "alice")
+		answer := apitest.DispatchRequest(t, w.Handler, http.MethodPost, write.path, write.body, "alice")
 		if answer.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", write.path, answer.Code, apitest.CutBody(answer.Body.String()))
 		}
@@ -372,7 +363,7 @@ func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 		}
 	}
 	for _, document := range []string{edited, rebuilt} {
-		if apitest.DocumentOwesSettlement(t, w.database, document) {
+		if apitest.DocumentOwesSettlement(t, w.Database, document) {
 			t.Errorf("%s still owes its settlement", document)
 		}
 	}

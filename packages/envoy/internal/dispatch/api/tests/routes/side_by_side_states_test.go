@@ -6,24 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var recordKinds = []string{"artifacts", "asks", "comments", "messages"}
@@ -38,36 +37,36 @@ func recordKind(pattern string) string {
 
 type sideBySideState struct {
 	name  string
-	needs func(mount callerMount) string
-	ready func(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (named callerBuilt, refused string, undone func(t *testing.T))
+	needs func(mount callerfixture.CallerMount) string
+	ready func(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (named callerfixture.CallerBuilt, refused string, undone func(t *testing.T))
 }
 
 var sideBySideStates = []sideBySideState{
 	{name: sidebyside.StateDeletedDocument, ready: deletedDocumentState, needs: needsDocument},
-	{name: sidebyside.StateSharedPrefix, ready: twinRecordState, needs: func(mount callerMount) string {
-		if recordKind(mount.pattern) == "" {
+	{name: sidebyside.StateSharedPrefix, ready: twinRecordState, needs: func(mount callerfixture.CallerMount) string {
+		if recordKind(mount.Pattern) == "" {
 			return "its path names no document, ask, comment or message by its id"
 		}
 		return ""
 	}},
-	{name: sidebyside.StateDeletedPost, ready: deletedPostState, needs: func(mount callerMount) string {
-		if kind := recordKind(mount.pattern); kind != "comments" && kind != "messages" {
+	{name: sidebyside.StateDeletedPost, ready: deletedPostState, needs: func(mount callerfixture.CallerMount) string {
+		if kind := recordKind(mount.Pattern); kind != "comments" && kind != "messages" {
 			return "its path names no comment or message"
 		}
 		return ""
 	}},
-	{name: sidebyside.StateClosedIssue, ready: closedIssueState, needs: func(mount callerMount) string {
+	{name: sidebyside.StateClosedIssue, ready: closedIssueState, needs: func(mount callerfixture.CallerMount) string {
 		switch {
-		case !strings.Contains(mount.pattern, "/issues/{key}") && recordKind(mount.pattern) == "":
+		case !strings.Contains(mount.Pattern, "/issues/{key}") && recordKind(mount.Pattern) == "":
 			return "its path names no issue and no record of one"
 		case !mount.Writes():
 			return "a read answers a closed issue's rows, and closing the seed's would change every later read"
 		}
 		return ""
 	}},
-	{name: sidebyside.StateAnsweredAsk, ready: answeredAskState, needs: func(mount callerMount) string {
+	{name: sidebyside.StateAnsweredAsk, ready: answeredAskState, needs: func(mount callerfixture.CallerMount) string {
 		switch {
-		case recordKind(mount.pattern) != "asks":
+		case recordKind(mount.Pattern) != "asks":
 			return "its path names no ask"
 		case !mount.Writes():
 			return "a read answers an answered ask, and answering the seed's would change every later read"
@@ -75,39 +74,39 @@ var sideBySideStates = []sideBySideState{
 		return ""
 	}},
 	{name: sidebyside.StateFile, ready: fileState, needs: needsDocument},
-	{name: sidebyside.StateUnloadable, needs: needsDocument, ready: spoiledDocumentState(func(t *testing.T, w *callerWorld, document string) {
+	{name: sidebyside.StateUnloadable, needs: needsDocument, ready: spoiledDocumentState(func(t *testing.T, w *callerfixture.CallerWorld, document string) {
 		t.Helper()
 		w.Set(t, sidebyside.State{Evicted: document})
-		apitest.BreakHistory(t, w.database, document)
+		apitest.BreakHistory(t, w.Database, document)
 	})},
 	{name: sidebyside.StateNewerContent, needs: needsDocument, ready: spoiledDocumentState(injected(docs.API.InjectUnknownElementForTest))},
 	{name: sidebyside.StateOutsideSchema, needs: needsDocument, ready: spoiledDocumentState(injected(docs.API.InjectSchemaInvalidForTest))},
 }
 
-func needsDocument(mount callerMount) string {
-	if !strings.Contains(mount.pattern, "/artifacts/{") {
+func needsDocument(mount callerfixture.CallerMount) string {
+	if !strings.Contains(mount.Pattern, "/artifacts/{") {
 		return noDocument
 	}
 	return ""
 }
 
-func (rec *sideBySideRecording) inState(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, state sideBySideState, target func(t *testing.T) callerBuilt) bool {
+func (rec *sideBySideRecording) inState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, as callerfixture.CapturedCaller, state sideBySideState, target func(t *testing.T) callerfixture.CallerBuilt) bool {
 	t.Helper()
 	if why := state.needs(mount); why != "" {
 		rec.cannot(mount.Name(), sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: state.name, Reason: why})
 		return false
 	}
 	rec.kind, rec.detail = sidebyside.KindRefusal, state.name
-	rec.Setup(as.id)
+	rec.Setup(as.Id)
 	named, refused, undone := state.ready(t, w, mount, target(t))
 	if refused != "" {
 		rec.cannot(mount.Name(), sidebyside.Unmade{Kind: sidebyside.KindRefusal, Detail: state.name, Reason: refused})
 		return mount.Writes()
 	}
-	named.send = named.send.rekeyed()
-	selected, bound := w.forCaller(t, mount, as)
-	presented := as.present(t, selected, callerReleaseProof(t, mount, as, named.send), named.target)
-	rec.sends(as.id)
+	named.Send = callerSendRekeyed(named.Send)
+	selected, bound := w.ForCaller(t, mount, as)
+	presented := as.Present(t, selected, callerReleaseProof(t, mount, as, named.Send), named.Target)
+	rec.sends(as.Id)
 	selected.Send(t, bound, presented)
 	if undone != nil {
 		undone(t)
@@ -115,13 +114,13 @@ func (rec *sideBySideRecording) inState(t *testing.T, w *callerWorld, mount call
 	return mount.Writes()
 }
 
-func (w *callerWorld) stopQueuedRuns(t *testing.T) {
+func callerWorldStopQueuedRuns(w *callerfixture.CallerWorld, t *testing.T) {
 	t.Helper()
-	if w.tour == nil {
+	if w.Tour == nil {
 		return
 	}
-	for _, run := range w.strings(t, `select id::text from going_runs where author_login = 'alice' and state = 'queued' order by created_at, id`) {
-		stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
+	for _, run := range w.Strings(t, `select id::text from going_runs where author_login = 'alice' and state = 'queued' order by created_at, id`) {
+		stopped := w.Tour.Send(t, w.Tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
 			testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourPerson("alice")}, "")
 		if stopped.Code != http.StatusOK {
 			t.Fatalf("stop the queued run %s: %d %s", run, stopped.Code, apitest.CutBody(stopped.Body.String()))
@@ -129,40 +128,40 @@ func (w *callerWorld) stopQueuedRuns(t *testing.T) {
 	}
 }
 
-func (w *callerWorld) builds(build func(t *testing.T) callerBuilt) func(t *testing.T) callerBuilt {
-	return func(t *testing.T) callerBuilt {
+func callerWorldBuilds(w *callerfixture.CallerWorld, build func(t *testing.T) callerfixture.CallerBuilt) func(t *testing.T) callerfixture.CallerBuilt {
+	return func(t *testing.T) callerfixture.CallerBuilt {
 		t.Helper()
-		w.stopQueuedRuns(t)
+		callerWorldStopQueuedRuns(w, t)
 		return build(t)
 	}
 }
 
-func renamed(t *testing.T, mount callerMount, built callerBuilt, change func(named map[string]string)) callerBuilt {
+func renamed(t *testing.T, mount callerfixture.CallerMount, built callerfixture.CallerBuilt, change func(named map[string]string)) callerfixture.CallerBuilt {
 	t.Helper()
-	named := mount.pathValues(built.send.target)
+	named := mount.PathValues(built.Send.Target)
 	change(named)
-	_, query, _ := strings.Cut(built.send.target, "?")
+	_, query, _ := strings.Cut(built.Send.Target, "?")
 	asked, err := url.ParseQuery(query)
 	if err != nil {
-		t.Fatalf("read the query of %s: %v", built.send.target, err)
+		t.Fatalf("read the query of %s: %v", built.Send.Target, err)
 	}
-	built.send.target = callerFilled(t, mount.pattern, named, asked)
+	built.Send.Target = callerfixture.CallerFilled(t, mount.Pattern, named, asked)
 	return built
 }
 
 const noDocument = "its path names no document of an issue or a project"
 
-func (w *callerWorld) artifactOwner(t *testing.T, mount callerMount, built callerBuilt) string {
+func callerWorldArtifactOwner(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) string {
 	t.Helper()
-	named := mount.pathValues(built.send.target)
+	named := mount.PathValues(built.Send.Target)
 	switch {
-	case strings.Contains(mount.pattern, "/issues/{key}/artifacts/{slug}"):
+	case strings.Contains(mount.Pattern, "/issues/{key}/artifacts/{slug}"):
 		return "/api/v1/issues/" + named["key"]
-	case strings.Contains(mount.pattern, "/projects/{key}/artifacts/{slug}"):
+	case strings.Contains(mount.Pattern, "/projects/{key}/artifacts/{slug}"):
 		return "/api/v1/projects/" + named["key"]
-	case strings.Contains(mount.pattern, "/artifacts/{id}"):
+	case strings.Contains(mount.Pattern, "/artifacts/{id}"):
 		var issue, project *string
-		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key, project_key from artifacts where id::text = $1`, named["id"]).Scan(&issue, &project); err != nil {
+		if err := w.Database.Pool.QueryRow(context.Background(), `select issue_key, project_key from artifacts where id::text = $1`, named["id"]).Scan(&issue, &project); err != nil {
 			t.Fatalf("read whose document %s is: %v", named["id"], err)
 		}
 		switch {
@@ -175,10 +174,10 @@ func (w *callerWorld) artifactOwner(t *testing.T, mount callerMount, built calle
 	return ""
 }
 
-func besideDocument(t *testing.T, mount callerMount, built callerBuilt, created *httptest.ResponseRecorder) (callerBuilt, model.Artifact) {
+func besideDocument(t *testing.T, mount callerfixture.CallerMount, built callerfixture.CallerBuilt, created *httptest.ResponseRecorder) (callerfixture.CallerBuilt, model.Artifact) {
 	t.Helper()
 	if created.Code != http.StatusCreated {
-		t.Fatalf("make an artifact beside the one %s names: status=%d body=%s", built.send.target, created.Code, apitest.CutBody(created.Body.String()))
+		t.Fatalf("make an artifact beside the one %s names: status=%d body=%s", built.Send.Target, created.Code, apitest.CutBody(created.Body.String()))
 	}
 	artifact := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
@@ -186,40 +185,40 @@ func besideDocument(t *testing.T, mount callerMount, built callerBuilt, created 
 	return renamed(t, mount, built, func(named map[string]string) { named["id"], named["slug"] = artifact.ID, artifact.Slug }), artifact
 }
 
-func deletedDocumentState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func deletedDocumentState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	owner := w.artifactOwner(t, mount, built)
+	owner := callerWorldArtifactOwner(w, t, mount, built)
 	if owner == "" {
 		return built, noDocument, nil
 	}
-	named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+	named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, owner+"/artifacts", map[string]string{
 		"name": "deleted-" + uuid.NewString()[:8] + ".md", "content": "# A document the run deletes\n\nIts one passage.\n",
 	}, "alice"))
-	testserver.AwaitSettled(t, w.database, document.ID)
-	apitest.MarkDeleted(t, w.database, document.ID, 1)
+	testserver.AwaitSettled(t, w.Database, document.ID)
+	apitest.MarkDeleted(t, w.Database, document.ID, 1)
 	return named, "", nil
 }
 
-func fileState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func fileState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	owner := w.artifactOwner(t, mount, built)
+	owner := callerWorldArtifactOwner(w, t, mount, built)
 	if owner == "" {
 		return built, noDocument, nil
 	}
 	name := "file-" + uuid.NewString()[:8] + ".txt"
-	named, _ := besideDocument(t, mount, built, apitest.MultipartRequest(t, w.handler, owner+"/artifacts", map[string]string{"name": name}, name, "text/plain", []byte("A file.\n"), "alice"))
+	named, _ := besideDocument(t, mount, built, apitest.MultipartRequest(t, w.Handler, owner+"/artifacts", map[string]string{"name": name}, name, "text/plain", []byte("A file.\n"), "alice"))
 	return named, "", nil
 }
 
-func injected(inject func(documents docs.API, ctx context.Context, document string) error) func(t *testing.T, w *callerWorld, document string) {
-	return func(t *testing.T, w *callerWorld, document string) {
+func injected(inject func(documents docs.API, ctx context.Context, document string) error) func(t *testing.T, w *callerfixture.CallerWorld, document string) {
+	return func(t *testing.T, w *callerfixture.CallerWorld, document string) {
 		t.Helper()
-		if err := inject(api.ServerDepsForTest(w.served).Docs, t.Context(), document); err != nil {
+		if err := inject(api.ServerDepsForTest(w.Served).Docs, t.Context(), document); err != nil {
 			t.Fatalf("write into the document %s: %v", document, err)
 		}
-		testserver.AwaitQuietDatabase(t, w.database, false)
-		apitest.SeedExec(t, w.database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
-		storeInOneUpdate(t, w.database, document)
+		testserver.AwaitQuietDatabase(t, w.Database, false)
+		apitest.SeedExec(t, w.Database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
+		storeInOneUpdate(t, w.Database, document)
 		w.Set(t, sidebyside.State{Evicted: document})
 	}
 }
@@ -243,23 +242,23 @@ func storedWhole(t *testing.T, database *store.Store, document string) []byte {
 	return whole.Update
 }
 
-func spoiledDocumentState(spoil func(t *testing.T, w *callerWorld, document string)) func(*testing.T, *callerWorld, callerMount, callerBuilt) (callerBuilt, string, func(*testing.T)) {
-	return func(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func spoiledDocumentState(spoil func(t *testing.T, w *callerfixture.CallerWorld, document string)) func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerMount, callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
+	return func(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 		t.Helper()
-		owner := w.artifactOwner(t, mount, built)
+		owner := callerWorldArtifactOwner(w, t, mount, built)
 		if owner == "" {
 			return built, noDocument, nil
 		}
-		named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+		named, document := besideDocument(t, mount, built, apitest.DispatchRequest(t, w.Handler, http.MethodPost, owner+"/artifacts", map[string]string{
 			"name": "spoiled-" + uuid.NewString()[:8] + ".md", "content": "# A document the run spoils\n\nIts one passage.\n",
 		}, "alice"))
-		testserver.AwaitSettled(t, w.database, document.ID)
-		whole := storedWhole(t, w.database, document.ID)
+		testserver.AwaitSettled(t, w.Database, document.ID)
+		whole := storedWhole(t, w.Database, document.ID)
 		spoil(t, w, document.ID)
 		return named, "", func(t *testing.T) {
 			t.Helper()
 			w.Set(t, sidebyside.State{Evicted: document.ID})
-			apitest.SeedExec(t, w.database, "the content of "+document.ID+" given back", `update doc_updates set update = $2 where artifact_id = $1`, document.ID, whole)
+			apitest.SeedExec(t, w.Database, "the content of "+document.ID+" given back", `update doc_updates set update = $2 where artifact_id = $1`, document.ID, whole)
 		}
 	}
 }
@@ -269,15 +268,15 @@ func spoiledDocumentState(spoil func(t *testing.T, w *callerWorld, document stri
 // recorder must hold the spoiled document in one update.
 func TestASpoiledDocumentIsOneStoredUpdate(t *testing.T) {
 	t.Parallel()
-	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	for want, spoil := range map[string]func(*testing.T, *callerWorld, string){
+	w := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	for want, spoil := range map[string]func(*testing.T, *callerfixture.CallerWorld, string){
 		"test_newer_block": injected(docs.API.InjectUnknownElementForTest),
 		"callout":          injected(docs.API.InjectSchemaInvalidForTest),
 	} {
-		document := w.tour.Document(t)
-		testserver.AwaitSettled(t, w.database, document)
+		document := w.Tour.Document(t)
+		testserver.AwaitSettled(t, w.Database, document)
 		spoil(t, w, document)
-		rows, err := w.database.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1`, document)
+		rows, err := w.Database.Pool.Query(t.Context(), `select update from doc_updates where artifact_id = $1`, document)
 		if err != nil {
 			t.Fatalf("list the updates of %s: %v", document, err)
 		}
@@ -301,19 +300,19 @@ func TestASpoiledDocumentIsOneStoredUpdate(t *testing.T) {
 	}
 }
 
-func answeredAskState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func answeredAskState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	target := "/api/v1/asks/" + mount.pathValues(built.send.target)["id"] + "/answer"
-	if answered := apitest.DispatchRequest(t, w.handler, http.MethodPost, target, map[string]any{"text": "That way.", "expected_edited_at": nil}, "alice"); answered.Code/100 != 2 {
+	target := "/api/v1/asks/" + mount.PathValues(built.Send.Target)["id"] + "/answer"
+	if answered := apitest.DispatchRequest(t, w.Handler, http.MethodPost, target, map[string]any{"text": "That way.", "expected_edited_at": nil}, "alice"); answered.Code/100 != 2 {
 		code, _ := testserver.RefusalOf(t, answered)
 		return built, fmt.Sprintf("alice may not answer what its drive makes: %d %s", answered.Code, code), nil
 	}
 	return built, "", nil
 }
 
-func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func twinRecordState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	table, id := recordKind(mount.pattern), mount.pathValues(built.send.target)["id"]
+	table, id := recordKind(mount.Pattern), mount.PathValues(built.Send.Target)["id"]
 	if _, err := uuid.Parse(id); err != nil {
 		return built, "its valid request names its record by no id", nil
 	}
@@ -334,38 +333,38 @@ func twinRecordState(t *testing.T, w *callerWorld, mount callerMount, built call
 		if err != nil {
 			t.Fatalf("encode a copy of %s: %v", id, err)
 		}
-		apitest.SeedExec(t, w.database, "a copy of "+table+" "+id, `insert into `+name+` select (jsonb_populate_record(null::`+name+`, to_jsonb(held) || $2::jsonb)).*
+		apitest.SeedExec(t, w.Database, "a copy of "+table+" "+id, `insert into `+name+` select (jsonb_populate_record(null::`+name+`, to_jsonb(held) || $2::jsonb)).*
 			from `+name+` held where held.id = $1::uuid`, id, string(changed))
 		twins = append(twins, twin)
 	}
 	return renamed(t, mount, built, func(named map[string]string) { named["id"] = shared }), "", func(t *testing.T) {
 		t.Helper()
-		for _, held := range w.strings(t, `select format('delete from %s where %I = any($1::uuid[])', c.conrelid::regclass, a.attname)
+		for _, held := range w.Strings(t, `select format('delete from %s where %I = any($1::uuid[])', c.conrelid::regclass, a.attname)
 			from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
 			where c.contype = 'f' and c.confdeltype = 'c' and cardinality(c.conkey) = 1 and c.confrelid = 'public.`+table+`'::regclass order by 1`) {
-			apitest.SeedExec(t, w.database, "what the copies of "+table+" "+id+" hold taken away", held, twins)
+			apitest.SeedExec(t, w.Database, "what the copies of "+table+" "+id+" hold taken away", held, twins)
 		}
-		apitest.SeedExec(t, w.database, "the copies of "+table+" "+id+" taken away", `delete from `+name+` where id = any($1::uuid[])`, twins)
+		apitest.SeedExec(t, w.Database, "the copies of "+table+" "+id+" taken away", `delete from `+name+` where id = any($1::uuid[])`, twins)
 	}
 }
 
-func besidePost(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string) {
+func besidePost(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string) {
 	t.Helper()
-	table := recordKind(mount.pattern)
-	issues := w.strings(t, `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1 and issue_key is not null`,
-		mount.pathValues(built.send.target)["id"])
+	table := recordKind(mount.Pattern)
+	issues := w.Strings(t, `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1 and issue_key is not null`,
+		mount.PathValues(built.Send.Target)["id"])
 	if len(issues) != 1 {
 		return built, "its drive's record is no issue's"
 	}
 	post := map[string]any{"body": "A post the run deletes."}
 	if table == "messages" {
-		post["target"], post["delivery"] = "session:"+w.session, "btw"
+		post["target"], post["delivery"] = "session:"+w.Session, "btw"
 	}
-	id := testserver.IdOf(t, "post beside the one a read names", apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues/"+issues[0]+"/"+table, post, "alice"))
+	id := testserver.IdOf(t, "post beside the one a read names", apitest.DispatchRequest(t, w.Handler, http.MethodPost, "/api/v1/issues/"+issues[0]+"/"+table, post, "alice"))
 	return renamed(t, mount, built, func(named map[string]string) { named["id"] = id }), ""
 }
 
-func deletedPostState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func deletedPostState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
 	if !mount.Writes() {
 		beside, refused := besidePost(t, w, mount, built)
@@ -374,21 +373,21 @@ func deletedPostState(t *testing.T, w *callerWorld, mount callerMount, built cal
 		}
 		built = beside
 	}
-	target := "/api/v1/" + recordKind(mount.pattern) + "/" + mount.pathValues(built.send.target)["id"]
-	if deleted := apitest.DispatchRequest(t, w.handler, http.MethodDelete, target, nil, "alice"); deleted.Code/100 != 2 {
+	target := "/api/v1/" + recordKind(mount.Pattern) + "/" + mount.PathValues(built.Send.Target)["id"]
+	if deleted := apitest.DispatchRequest(t, w.Handler, http.MethodDelete, target, nil, "alice"); deleted.Code/100 != 2 {
 		code, _ := testserver.RefusalOf(t, deleted)
 		return built, fmt.Sprintf("alice may not delete what its drive makes: %d %s", deleted.Code, code), nil
 	}
 	return built, "", nil
 }
 
-func closedIssueState(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+func closedIssueState(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) (callerfixture.CallerBuilt, string, func(*testing.T)) {
 	t.Helper()
-	named := mount.pathValues(built.send.target)
+	named := mount.PathValues(built.Send.Target)
 	key := named["key"]
-	if table := recordKind(mount.pattern); table != "" {
+	if table := recordKind(mount.Pattern); table != "" {
 		var issue *string
-		if err := w.database.Pool.QueryRow(context.Background(), `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1`, named["id"]).Scan(&issue); err != nil {
+		if err := w.Database.Pool.QueryRow(context.Background(), `select issue_key from `+pgx.Identifier{table}.Sanitize()+` where id::text = $1`, named["id"]).Scan(&issue); err != nil {
 			t.Fatalf("read whose the %s %s is: %v", table, named["id"], err)
 		}
 		if issue == nil {
@@ -396,7 +395,7 @@ func closedIssueState(t *testing.T, w *callerWorld, mount callerMount, built cal
 		}
 		key = *issue
 	}
-	if closed := apitest.DispatchRequest(t, w.handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+	if closed := apitest.DispatchRequest(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		code, _ := testserver.RefusalOf(t, closed)
 		return built, fmt.Sprintf("alice may not close the issue its drive makes: %d %s", closed.Code, code), nil
 	}
