@@ -83,11 +83,14 @@ async function productionRefresh(
 ) {
   const gitconfig = join(repo.root, "redirect.gitconfig");
   // insteadOf sends the GitHub address to the local repository; with it missing, HTTPS is
-  // refused instead of reaching the network.
+  // refused instead of reaching the network. A fetch starts no maintenance process after it: on a
+  // busy machine each process start costs a row hundreds of milliseconds, and the rows' small
+  // mirrors never need one.
   writeFileSync(
     gitconfig,
     `[url "${repo.remote}"]\n\tinsteadOf = https://github.com/example/project.git\n` +
-      `[protocol "https"]\n\tallow = never\n[protocol "http"]\n\tallow = never\n`
+      `[protocol "https"]\n\tallow = never\n[protocol "http"]\n\tallow = never\n` +
+      "[maintenance]\n\tauto = false\n"
   );
   const settings: Record<string, string | undefined> = {
     ...versionControlEnvironment(join(repo.root, "refresh-home")),
