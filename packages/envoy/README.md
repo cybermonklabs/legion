@@ -23,6 +23,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `event-jobs` | `cmd/event-jobs` | the Envoy image and the proof collector's image |
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
 | `envoy-catchup` | `cmd/catchup` | the Envoy image |
+| `envoy-fanout` | `cmd/fanout` ([its guide](cmd/fanout/README.md)) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 

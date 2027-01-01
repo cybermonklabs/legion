@@ -1,7 +1,7 @@
 # The rule of each alert on the listener's registration and consumer series, on the delivery
-# probe's series and on the read service's. packages/envoy/alerts/README.md describes the schema,
-# each rule and the reason of each production value; github.com/sjawhar/envoy/alertrules loads this
-# file and renders it.
+# probe's series, on the read service's and on fan-out's. packages/envoy/alerts/README.md describes
+# the schema, each rule and the reason of each production value; github.com/sjawhar/envoy/alertrules
+# loads this file and renders it.
 # A change here commits its render, delivery.rules.rendered.yaml, in the same change
 # (TestTheCommittedRenderIsAFreshRender).
 rules:
@@ -222,3 +222,56 @@ rules:
       cases:
         value: 0
         reason: A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right. A pass comes every 5 minutes and counts such a list each time. The 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes. A series that is younger than 8 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+
+  - name: envoy_fanout_away
+    owner: fanout
+    summary: For 2 minutes no replica of fan-out has been ready, so no message of the log reaches a mailbox.
+    expr: 'sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < ${replicas} and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}'
+    for: 2m
+    params:
+      replicas:
+        value: 1
+        reason: One ready replica takes all the slices, so below one nothing is copied. A replica counts once it has been ready for 30 seconds. The 2 minutes leave a single replica the time to move to another node.
+      wanted:
+        value: 0
+        reason: A Deployment that asks for no replica, or none at all, is no fault.
+
+  - name: envoy_fanout_replicas_short
+    owner: fanout
+    summary: For 10 minutes fan-out has had fewer ready replicas than its Deployment asks for.
+    expr: 'sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > ${missing}'
+    for: 10m
+    params:
+      missing:
+        value: 0
+        reason: A rollout takes no ready replica away before the next one is ready, so none is missing in good times. The 10 minutes leave a replica the time to get a new node. The others carry its slices meanwhile.
+
+  - name: envoy_fanout_hub_refused
+    owner: fanout
+    summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+    expr: max by (login) (envoy_fanout_hub_refused) > ${refused}
+    for: 1m
+    params:
+      refused:
+        value: 0
+        reason: The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect.
+
+  - name: envoy_fanout_slice_untaken
+    owner: fanout
+    summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
+    expr: max by (partition) (envoy_fanout_slice_untaken) > ${refused}
+    for: 1m
+    params:
+      refused:
+        value: 0
+        reason: A process raises the gauge only after 15 seconds of refused tries, and lowers it once the slice has an owner, so what then lasts for a minute does not end by itself.
+
+  - name: envoy_fanout_ownership_lost
+    owner: fanout
+    summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
+    expr: sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}
+    for: 0s
+    params:
+      claims:
+        value: 3
+        reason: A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none.

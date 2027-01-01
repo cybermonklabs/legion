@@ -14,6 +14,7 @@
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+| <a name="gcpfanout"></a>`gcp:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on GKE, which copies each message of the log into the mailboxes of its sessions. See [how to deploy it](#deploy-fan-out). |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
 The AWS and Google hubs build static users from the same topology grants.
@@ -197,6 +198,40 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## Deploy fan-out
+
+`gcp:Fanout` runs `envoy-fanout` in a cluster that the consumer names with `kubeconfig` or `gkeCluster`, as on `gcp:ClusteredNatsHub`.
+It makes a Deployment `<name>-fanout` with its ServiceAccount, and the objects that keep it available, closed to other pods and scraped.
+
+Do these steps in this order:
+
+1. Make the stores that the program reads and writes, since it creates none.
+   `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
+   Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
+2. Add fan-out's namespace to `clientNamespaces` of the hub.
+3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
+   The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
+4. Roll the auth service out, then the component.
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `kubeconfig` or `gkeCluster` | One is required | The cluster |
+| `namespace`, `name` | Required | Where the objects stand, and the start of their names |
+| `image` | Required | An Envoy image by digest that holds `envoy-fanout` |
+| `natsUrls` | Required | The NATS servers of the log |
+| `nativeNatsUrls` | The servers of the log | The NATS servers of the mailboxes |
+| `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
+| `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
+| `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
+| `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
+| `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
+| `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
+
+The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
+`/readyz` of a replica names what keeps it from being ready.
+A build whose fan-out runs no slice is never ready, so an update to one ends with an error.
+The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
 
 ## Census readers
 

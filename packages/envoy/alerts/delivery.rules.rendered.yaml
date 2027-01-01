@@ -121,3 +121,33 @@ groups:
         annotations:
           owner: catchup
           summary: In two passes one after the other the read service could not renew a list that the log last took more than 48 hours ago, and a list ends after 72 hours.
+      - alert: envoy_fanout_away
+        expr: sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < 1 and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > 0
+        for: 2m
+        annotations:
+          owner: fanout
+          summary: For 2 minutes no replica of fan-out has been ready, so no message of the log reaches a mailbox.
+      - alert: envoy_fanout_replicas_short
+        expr: sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > 0
+        for: 10m
+        annotations:
+          owner: fanout
+          summary: For 10 minutes fan-out has had fewer ready replicas than its Deployment asks for.
+      - alert: envoy_fanout_hub_refused
+        expr: max by (login) (envoy_fanout_hub_refused) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute fan-out has refused the build of a NATS server, or could not read it, so it opens no new connection there.
+      - alert: envoy_fanout_slice_untaken
+        expr: max by (partition) (envoy_fanout_slice_untaken) > 0
+        for: 1m
+        annotations:
+          owner: fanout
+          summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
+      - alert: envoy_fanout_ownership_lost
+        expr: sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > 3
+        for: 0s
+        annotations:
+          owner: fanout
+          summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.

@@ -28,6 +28,7 @@ depends_on:
   envoy-ci-evidence: build
   envoy-client: runtime
   envoy-eventline: build
+  envoy-fanout: build
   envoy-infra: runtime
   envoy-intake: build
   envoy-listener: build

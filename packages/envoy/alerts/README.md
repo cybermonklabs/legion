@@ -1,7 +1,7 @@
 # Alert rules
 
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, and on the read service's.
-`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's.
+`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on fan-out's.
+`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's and `cmd/fanout/README.md` fan-out's.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -62,6 +62,11 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_list_foreign`, `envoy_catchup_list_passed_over`, `envoy_catchup_list_number_too_high`, `envoy_catchup_number_went_back`, `envoy_catchup_move_unknown`, `envoy_catchup_value_too_large` | `young_or_increase(envoy_catchup_cases_total{case="…"}[10m]) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `0s` | `cases`: 0 | Each of them is a fault that one case shows |
 | `envoy_catchup_list_old` | `young_or_increase(envoy_catchup_cases_total{case="list_old"}[8m]) > ${cases}` | `10m` | `cases`: 0 | A list is renewed every 6 hours, so at 48 hours several renewals of it have failed, and a day is left to put that right; a pass comes every 5 minutes and counts such a list each time, so the 8 minutes join the cases of two passes, also where the second case comes a little later in its pass, and the cases of one pass alone show for less than 10 minutes |
 | `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
+| `envoy_fanout_away` | `sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) < ${replicas} and sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `2m` | `replicas`: 1; `wanted`: 0 | One ready replica takes all the slices, so below one nothing is copied. A replica counts once it has been ready for 30 seconds. The 2 minutes leave a single replica the time to move to another node. A Deployment that asks for no replica, or none at all, is no fault |
+| `envoy_fanout_replicas_short` | `sum by (deployment) (kube_deployment_spec_replicas{deployment=~".+-fanout"}) - sum by (deployment) (kube_deployment_status_replicas_available{deployment=~".+-fanout"}) > ${missing}` | `10m` | `missing`: 0 | A rollout takes no ready replica away before the next one is ready, so none is missing in good times. The 10 minutes leave a replica the time to get a new node. The others carry its slices meanwhile |
+| `envoy_fanout_hub_refused` | `max by (login) (envoy_fanout_hub_refused) > ${refused}` | `1m` | `refused`: 0 | The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect |
+| `envoy_fanout_slice_untaken` | `max by (partition) (envoy_fanout_slice_untaken) > ${refused}` | `1m` | `refused`: 0 | A process raises the gauge only after 15 seconds of refused tries, and lowers it once the slice has an owner, so what then lasts for a minute does not end by itself |
+| `envoy_fanout_ownership_lost` | `sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -293,10 +298,88 @@ A key `list.<session>` that this build cannot read does not count either, since 
 Without a pass nothing counts, and [`envoy_catchup_renewal_late`](#envoy_catchup_renewal_late) fires.
 One pass alone can fire the rule where it counts such lists for more than 2 minutes.
 
+## Fan-out's rules
+
+Each of these rules has the owner `fanout`.
+Fan-out copies each message of the log into the mailboxes of the sessions that it is for, so a fault here delays mail.
+It loses none while the log still holds the message, which is for 72 hours.
+The two rules on replicas read the series that kube-state-metrics serves of a Deployment whose name ends in `-fanout`, as the component [`gcp:Fanout`](../infra/README.md#gcpfanout) names it.
+
+### envoy_fanout_away
+
+No session of the native path gets mail, and Dispatch gets no answer to its question who follows a topic.
+The rule also fires while the first replica of a first deploy gets ready, where that takes longer than 2 minutes.
+
+Look first at whether the pods run.
+
+- Where a pod does not start, its events name the reason: no node with room for it, an image that the cluster cannot pull, or a token volume without its ServiceAccount.
+- Where it starts and ends at once, the last line of its log names the setting that the program refuses (`fan-out settings refused`).
+- Where it runs, the body of its `/readyz` names the login that is not open and the refusal.
+
+| What `/readyz` says | Where to look |
+| --- | --- |
+| The build of the server is refused | [`envoy_fanout_hub_refused`](#envoy_fanout_hub_refused) |
+| An authorization refusal of `fanout` or `fanout-answer` | The log of the auth service, which names why. `BROKER_NATS_SERVICES` needs an entry for each of the two, with fan-out's ServiceAccount |
+| `no servers available for connection` | The hub, and whether its network policy admits fan-out's namespace |
+| `this build runs no slice, so it copies nothing` | The image: roll to a build whose fan-out copies |
+
+A replica that is ready again goes on where the slices stored their places, so nothing has to be sent again by hand.
+
+### envoy_fanout_replicas_short
+
+The replicas that are left carry all slices, so mail still arrives.
+One more fault can stop it, so bring the missing replica back before you take a node or a NATS server down.
+
+Look at the pod that is not ready, as for [`envoy_fanout_away`](#envoy_fanout_away).
+During a rollout the missing one can be the new pod: the old ones stay until it is ready, so a build or a setting that never gets ready stops the rollout and takes nothing away.
+Roll that change back.
+A pod that waits for a node needs one on which no other replica runs.
+
+### envoy_fanout_hub_refused
+
+The alert's `login` says which of the two logins met the server: `fanout` copies the mail, and `fanout-answer` answers Dispatch.
+`natsversion` names the builds of the NATS server that fan-out takes, and a build outside that list can lose or repeat mail.
+The slices copy on until 5 seconds before their present connections end, at most 10 minutes after the login.
+Then each slice stores its place and stands still, so nothing is lost, and mail waits.
+
+The log line `fan-out opened no connection and tries again` has the refused build in `error`, and the body of `/readyz` names it too.
+Roll that server forward to a build that `natsversion` takes, or back to the one that it had.
+Do not roll fan-out back to an older build for this: that one may not know of the fault for which the server is refused.
+
+### envoy_fanout_slice_untaken
+
+The alert's `partition` is the slice, from 0 to 7.
+About one session in eight belongs to it, and these get no mail until a process owns the slice.
+Another process would meet the same refusal, so a restart does not help.
+
+The log line `no process can take a slice of fan-out` has the cause in `error`.
+It is about the key `owner.<slice>` of the bucket `envoy_fanout`:
+
+- The bucket refuses the write: look at whether the bucket has a leader and room, and at whether the login `fanout` may write to it.
+- The key cannot be read: its value is damaged or comes from a newer build.
+  Roll fan-out forward where a newer build wrote it.
+  Otherwise stop all replicas, delete the key and start them: the key says only who owns the slice, and the slice goes on from its place.
+
+### envoy_fanout_ownership_lost
+
+A process that loses its claim stops the slice at once, and a process that takes it goes on from the stored place.
+No mail is lost by that, but the slice stands still for some seconds each time.
+
+Look at `envoy_fanout_ownership_lost_total` of the alert's `partition` by `reason`, which the log line `fan-out lost its claim on a slice` has too:
+
+| `reason` | What it says | Where to look |
+| --- | --- | --- |
+| `liveness_unproven`, `liveness_gone` | The process could not write its key in `envoy_fanout_liveness` for 5 seconds | The leader of that bucket, the connections to the hub, and whether the process gets its CPU |
+| `another_process`, `another_revision`, `no_owner` | The owner key has another value than the process wrote | Whether somebody else writes to `envoy_fanout`, or restored it from an older copy |
+| `process_idle` | The process got no answer to its tries to take a slice, and ended itself | The leader of `envoy_fanout`, and the log of the process |
+| `number_lowered` | The store refuses the process a lower number than it has seen | What was done to `envoy_fanout` just before: it came back with older data |
+
+Claims on all slices that end at once point at the hub or at one process, and a single slice that goes on losing its claim points at its key.
+
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's, fan-out's and a Deployment's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, a list that could not be compared at 1 for 10 minutes and three of them that go back to 0 after nine and a half, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
@@ -308,6 +391,7 @@ With no alert it gives scrapes that fail for 15 minutes after another replica ha
 For the read service's list calls it also gives answers that are no failure, and a start at which each new replica has refused calls before its first scrape and none after it, which fires at the second scrape.
 For each case that fires at once it gives the first case of a running replica, which ends the alert after 10 minutes, and one that a new replica has counted before its first scrape, beside another case that is counted all the time.
 For each of the two that have to last a minute it gives a single refusal, which stays silent, one session that is refused once a minute, and a new replica that refuses from before its first scrape.
+For fan-out it gives a count of ready replicas of 0, 1 and 2 where the Deployment asks for two, and a Deployment that asks for none; for a refused build and for a slice that nobody can take, one that lasts and one that ends within the minute; and four lost claims on a slice within two and a half minutes, by two processes and for two reasons, beside the three of a restart of three NATS servers.
 For the lists that could not be renewed it gives cases of two passes 7 minutes apart, and of two passes of which the second runs in a new replica that counts before its first scrape, which both fire 10 minutes after the first case, and single cases 15 minutes apart, which stay silent.
 
 ## promtool
@@ -321,13 +405,13 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe and the read service serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe` and `cmd/catchup`.
-`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList` and `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and fan-out serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `cmd/fanout`.
+`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramServesTheSeriesOfItsListAndNoOther` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe or the read service, or is `kube_deployment_spec_replicas`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service or fan-out, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`.
   A matcher on a label the scrape adds rather than the process (`project_id`, `location`, `cluster`, `namespace`, `job`, `instance` and `pod`, Managed Prometheus's target labels) is not read against the lists, which hold the process's own labels only.
-  No list holds the labels of `kube_deployment_spec_replicas`, which kube-state-metrics serves: a matcher of it may name `deployment` or a label that the scrape adds, whose values the test does not read, and the test refuses every other label.
+  No list holds the labels of these two, which kube-state-metrics serves: a matcher of them may name `deployment` or a label that the scrape adds, whose values the test does not read, and the test refuses every other label.
   The test names each matcher whose value no listed sample carries, so a value renamed in code fails it once the served-series test writes its list again, and refuses a regular expression whose values that cannot list, such as `.+`.
   Each value of `outcome` that an input series of the rule tests names is one that a listed sample of the series carries, so a rule cannot go blind where an outcome is renamed.
   Each number an expression compares with is a parameter, found by a second render that gives each parameter a marker value, and the production render compares with that parameter's production value.
