@@ -170,6 +170,37 @@ func TestMergeBotStagingRouteKeepsTheStagedReadersOfADepartureWithNoIssue(t *tes
 	}
 }
 
+// A check ID comes from a project's issue, so a viewer who does not see every project reads no test
+// of a check_not_proven departure, also where the staging holds only pull requests the viewer sees.
+func TestMergeBotStagingRouteHidesAnUnprovenCheckFromAViewerWhoMissesAProject(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice", "bob")
+	apitest.CreateTestProject(t, handler, "OLD")
+	apitest.SeedExec(t, db, "a project alice does not see", `update projects set owner='bob', visibility='private' where key='OLD'`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{
+		{Number: 8, Head: "head-eight", Rank: mergewindow.DeliveryRank{Known: true}},
+		{Number: 9, Head: "head-nine", Rank: mergewindow.DeliveryRank{Known: true}},
+	})
+	apitest.SeedExec(t, db, "departures of pull requests with no issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,8,'head-eight','','own_failure',41,'//public:test'),
+		('acme/widgets',$1,9,'head-nine','','check_not_proven',41,'c-exact')`, id)
+	for _, tc := range []struct{ login, check string }{
+		{"bob", "c-exact"},
+		{"alice", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
+			left := report["stagings"].([]any)[0].(map[string]any)["left"].([]any)
+			own, check := left[0].(map[string]any), left[1].(map[string]any)
+			if own["test"] != "//public:test" || check["test"] != tc.check {
+				t.Fatalf("departures = %+v; want #8's test for every reader and #9's check %q", left, tc.check)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingRouteAnswersADayWithNoStagingWithAnEmptyList(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
