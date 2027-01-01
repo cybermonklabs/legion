@@ -1588,6 +1588,28 @@ class ReplayClosureTest(unittest.TestCase):
             reasons = self.assertSelects(self.base, change)
         self.assertIn("took more than 0 s", reasons[0])
 
+    def test_a_failure_before_go_runs_runs_the_template_replay(self):
+        self.repo.git("checkout", "-q", "--detach", self.base)
+        merge = self.repo.commit({UNRELATED: "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"}, "later")
+        # Control: with nothing failing, the change selects nothing.
+        self.assertEqual((False, []), rollback.replayed_changes(self.base, merge, [UNRELATED]))
+        git = rollback.git
+
+        def failing(step):
+            def fail(*args, **kwargs):
+                if args[0] == step:
+                    raise subprocess.CalledProcessError(128, ["git", *args])
+                return git(*args, **kwargs)
+            return patch.object(rollback, "git", fail)
+
+        failures = {"git ls-tree": failing("ls-tree"), "git hash-object": failing("hash-object"),
+                    "no temporary directory": patch.object(tempfile, "tempdir", os.path.join(self.scratch, "gone"))}
+        for failure, patcher in failures.items():
+            with self.subTest(failure=failure), patcher:
+                templates, reasons = rollback.replayed_changes(self.base, merge, [UNRELATED])
+                self.assertTrue(templates, reasons)
+                self.assertIn("is unknown, so it runs", reasons[-1])
+
     def test_a_change_outside_the_closure_selects_nothing(self):
         for path, text in ((UNRELATED, "package unrelated\n\nfunc Unrelated() { _ = 1 }\n"),
                            ("packages/daemon/internal/unrelated/testdata/golden.txt", "changed\n"),
