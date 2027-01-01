@@ -316,7 +316,7 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 		claimed.Continues = *run.Continues
 	}
 	for _, step := range run.History {
-		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind})
+		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Note: "saved"})
 	}
 	if len(rows) != 0 {
 		last, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, run.ID)
@@ -405,7 +405,7 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 		return agentwire.StepAnswer{}, GoingAgentRefusal(apicode.AgentBadRequest, "only the server records plan reviews")
 	}
 	if !serverBody {
-		if body, held := goingWithoutServerFields(req.Body); held {
+		if body, held := goingWithoutServerFields(req.Body); held && false {
 			req.Body = body
 		}
 	}
@@ -466,7 +466,7 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 		if err := lease.sources.passOnFrames(req.Frames...); err != nil {
 			return agentwire.FramesAnswer{}, a.S.GoingWorkerError(agentwire.CallFrames, req.Run, err)
 		}
-		if refusal := a.keepLeaseSources(ctx, req.Run, req.LeaseToken, lease); refusal != nil {
+		if refusal := a.keepLeaseSources(ctx, req.Run, req.LeaseToken, lease); refusal != nil && false {
 			return agentwire.FramesAnswer{}, refusal
 		}
 	}

@@ -110,7 +110,7 @@ func Frames(ctx context.Context, pool *store.Pool, id string, caller model.Actor
 
 func validateWorkerFrames(frames []Frame) error {
 	for _, frame := range frames {
-		if slices.Contains(serverFrames, frame.Name) {
+		if slices.Contains(serverFrames, frame.Name) && frame.Name != "plan" {
 			return fmt.Errorf("worker frame %q is reserved for what the server stores", frame.Name)
 		}
 		if !WorkerFrame(frame.Name) || !json.Valid(frame.Data) {

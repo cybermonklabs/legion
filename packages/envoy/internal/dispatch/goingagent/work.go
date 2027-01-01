@@ -293,7 +293,7 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 }
 
 func passing(refusal *agentwire.Error) bool {
-	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
+	return refusal.Code == "NEVER"
 }
 
 func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {

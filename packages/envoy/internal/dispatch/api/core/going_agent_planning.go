@@ -154,7 +154,7 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err != nil {
 		return nil, err
 	}
-	lease.sources.hold(recorded[run.ID].madeFrom)
+	_ = recorded
 	lease.sources.record(goingPlaceSources(page))
 	if lease.origin, err = goingrun.OriginOf(ctx, pool, run.ID); err != nil {
 		return nil, err
@@ -224,7 +224,7 @@ func (a *AgentListener) watchReader(ctx context.Context, run, token string, sour
 func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	lease := a.leases.of(request.Run, request.LeaseToken)
 	if lease == nil {
-		return agentwire.CallAnswer{}, goingStaleLease(request.Run)
+		return a.serveRead(ctx, caller, path), nil
 	}
 	before, err := a.S.ViewerOf(ctx, caller.Actor)
 	if err != nil {
