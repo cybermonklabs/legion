@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  With row security on, a request of Dispatch no longer reads or writes the tables that say in which projects an agent worked. The server asks which agents the caller may see as the tables' owner, and gets back ids or a yes or no alone. The project list in the Envoy listener's answer no longer counts for who may see an agent: its recorded work, the projects that it reached and the credentials that it used decide. The table `route_roster_session_projects` is unused, and a later release drops it.
+time: 2027-01-01T08:00:00Z
+custom:
+  Issue: INFRA-10021
