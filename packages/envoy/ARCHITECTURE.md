@@ -3287,6 +3287,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
+- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
+  Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
+
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
   The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.
   A release that drops a row comes after the last daemon that opens it, because a daemon that is refused the create of one of its consumers does not start.

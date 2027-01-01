@@ -1,0 +1,14 @@
+# nats-sets-todays-log-read-otherwise: today's stop reads only the last entries of its log.
+# package: ./internal/cipher/natshold/
+# must fail: TestTodaysRecordStaysAsItIs
+--- a/packages/envoy/internal/cipher/natshold/store.go
++++ b/packages/envoy/internal/cipher/natshold/store.go
+@@ -373,7 +373,7 @@
+ }
+ 
+ func (s Store) logIn(ctx context.Context, tx pgx.Tx) ([]LogEntry, error) {
+-	rows, err := tx.Query(ctx, `select gen, phase, hold_id, signed_at, sig from `+s.table("nats_hold_log")+` order by gen`)
++	rows, err := tx.Query(ctx, `select gen, phase, hold_id, signed_at, sig from `+s.table("nats_hold_log")+` where gen > (select max(gen) from `+s.table("nats_hold_log")+`) - 100 order by gen`)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("natshold: read the log: %w", err)
+ 	}

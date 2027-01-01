@@ -892,6 +892,49 @@ After that, treat a change of the address as a restore of that database. Never r
 below the release that knows the setting: an older one ignores the address, reads the broker's own
 database, and so knows neither the newest hold nor a stored path.
 
+### Two sets of servers
+
+`BROKER_NATS_URLS` names today's servers. `BROKER_NATIVE_NATS_URLS` names a second set beside them, whose
+servers render `accountLayout: native`. Each copy of the broker then answers both, on a connection to
+each, with the same seed files and entries. A request belongs to the set over whose connection it came.
+
+- **On the new servers** each program gets the account that the layout names for it. One that has no
+  account there is refused `no_account`, and a server that names no step has each client refused
+  `layout_unknown`. No session gets in yet (`path_not_here`), and a refused one leaves nothing stored.
+- **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
+  go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
+  refuses the service, is tried again until it answers.
+- **An end of a right is finished later.** Today's servers alone no longer prove that the last connection
+  of an ended login is gone, because it may have one on the new servers too, where the broker does not
+  look. So an end that today's servers have answered stays open for 16 minutes more, which is longer
+  than any login from before it lasts.
+- **Each set has a writer hold of its own**, with its row, log and records in tables of its own
+  ([Writer hold recovery](../README.md#writer-hold-recovery)). A hold of one set refuses nobody on the
+  other.
+
+**To add the new servers**, in this order:
+
+1. The release that knows the setting runs on every auth pod, at a login level that the new servers take.
+2. The new servers run with `accountLayout: native` and the same public keys in `authCallout` as today's.
+   The broker's pods may reach them, and they hold no store yet.
+3. Set `BROKER_NATIVE_NATS_URLS`, in a test deployment first. The address must not lead to today's
+   servers by another name: the broker refuses an address that both lists name, but it cannot see an
+   alias. It would then answer a part of today's sign-ins by the rules of the new set, and refuse their
+   sessions.
+4. Wait until `broker_nats_callout_login_level{hub="native"}` on each auth pod is the level that the new
+   servers run at. Only then make their stores, and give the programs the second address.
+5. Leave `BROKER_NATIVE_NATS_HOLD_READ` off, its default. No command can write the first row of the new
+   servers' hold yet. With the setting on and no row, every program there is refused `hold_unknown`, and
+   only the operator and the `connection-cut` login get in. So nothing can hold the new servers yet. Once
+   a command can write that row, write it `released` first, and only then turn the setting on.
+
+**To go back**, first take the second address off the programs. Empty the setting 16 minutes later, or
+run the older release then. If the setting goes first, today's servers finish an end whose connection may
+still stand on the new ones, for 15 minutes at most.
+
+**Memory.** At worst a copy holds 2,048 more waiting requests of 32 KiB each for the second set, so give
+the pod 64 MiB more.
+
 ### A session's mail path
 
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A

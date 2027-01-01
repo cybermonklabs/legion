@@ -1,0 +1,14 @@
+# nats-settings-new-switch-without-the-servers: the switch of the new servers' stop is taken where no such server is named.
+# package: ./internal/cipher/config/
+# must fail: TestNATSCalloutSettings/the_new_servers_the_switch_without_the_servers
+--- a/packages/envoy/internal/cipher/config/nats.go
++++ b/packages/envoy/internal/cipher/config/nats.go
+@@ -236,7 +236,7 @@
+ 	if settings.NativeHoldRead, err = natsSwitch(getenv, NativeNATSHoldReadVariable); err != nil {
+ 		return err
+ 	}
+-	if settings.NativeHoldRead && settings.NativeURLs == nil {
++	if settings.NativeHoldRead && settings.NativeURLs == nil && settings.HoldRead {
+ 		return fmt.Errorf("%s is true, and %s is unset: the auth service answers no new servers, so there is no stop of theirs to read", NativeNATSHoldReadVariable, NativeNATSURLsVariable)
+ 	}
+ 	if settings.StreamsOperatorMade, err = natsSwitch(getenv, "BROKER_NATS_STREAMS_OPERATOR_MADE"); err != nil {

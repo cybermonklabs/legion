@@ -3,7 +3,7 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -274,12 +274,12 @@
+@@ -275,12 +275,12 @@
  		fatal(err)
  		defer holdPool.Close()
  	}
@@ -14,6 +14,6 @@
  		defer endsPool.Close()
  	}
 -	fatal(login.start(ctx))
- 	holdFloor := &signedrecord.Floor{}
+ 	holdFloor, nativeHoldFloor := &signedrecord.Floor{}, &signedrecord.Floor{}
  	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
  	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example

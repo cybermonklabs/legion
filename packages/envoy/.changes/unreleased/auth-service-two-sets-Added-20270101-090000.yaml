@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  One secrets broker answers the NATS sign-ins of two sets of hub servers.
+  `BROKER_NATIVE_NATS_URLS` names the second set, whose servers render `accountLayout: native`: each program gets its account of that layout there, and no session gets in on them yet.
+  A fault of one set stops no sign-in on the other, and the second set holds up no start, no health check and no rollout.
+  It has a writer hold of its own, under `/v1/nats-hold/native` and the switch `BROKER_NATIVE_NATS_HOLD_READ`, which stays off until a command can write the first row of that hold. Its series carry the label `hub="native"`, so a page on `broker_nats_callout_login_refused` names `{hub=""}` from now on.
+  While a writer hold reads `held` and the auth service reads its row, each client but the operator is now refused `held`, on today's servers too.
+  Give each broker pod 64 MiB more memory before you set the address. Without the setting nothing else changes.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-9351

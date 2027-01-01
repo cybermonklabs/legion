@@ -1,0 +1,15 @@
+# nats-sets-one-floor-for-both-stops: the routes of both stops remember one highest row between them.
+# package: ./internal/holdrecord/
+# must fail: TestAWholeStopOfEachSet/todays_servers
+# must fail: TestAWholeStopOfEachSet/the_new_servers
+--- a/packages/envoy/internal/cipher/api/server.go
++++ b/packages/envoy/internal/cipher/api/server.go
+@@ -421,7 +421,7 @@
+ 	native := *s
+ 	hold := s.deps.NATSHold
+ 	hold.Store.Set, hold.HoldRead = signedrecord.Native, hold.Native.HoldRead
+-	native.deps.NATSHold, native.holdFloors, native.holdRowFloor = hold, newRecordFloors(), hold.Native.RowFloor
++	native.deps.NATSHold, native.holdFloors, native.holdRowFloor = hold, newRecordFloors(), s.holdRowFloor
+ 	if native.holdRowFloor == nil {
+ 		native.holdRowFloor = &signedrecord.Floor{}
+ 	}
