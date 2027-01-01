@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stoppedArchitectRig runs a child's own architect beside a live tester of the child with an open task.
 func stoppedArchitectRig(t *testing.T) (*childArchitectRig, *supervise.Machine) {
 	t.Helper()
 	rig := newTaskNativeChildArchitectRig(t)

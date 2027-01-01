@@ -28,7 +28,7 @@ type issueResultsQuery struct {
 type issueListQuery struct {
 	Order        string   `query:"order" enum:"status,rank"`
 	Pinned       bool     `query:"pinned"`
-	Project      string   `query:"project"`
+	Project      []string `query:"project"`
 	Status       []string `query:"status"`
 	Parent       string   `query:"parent"`
 	Label        []string `query:"label"`
