@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
@@ -15,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// HoldOwnListedProject counts the project of a token that writes by its list alone as seen for the rest of the request.
+// HoldOwnListedProject counts the project of a CI run's results token as seen for the rest of the request.
 func (s *Server) HoldOwnListedProject(r *http.Request) error {
 	caller, _, _ := core.AdmittedCallerOf(r)
 	viewer, carried := core.ViewerFrom(r.Context())
-	if !carried || !access.WritesByItsListAlone(caller.Credential) {
+	if !carried || caller.Credential == nil || !caller.Credential.ResultsOnly {
 		return nil
 	}
 	listed, err := s.CallerProject(r)
