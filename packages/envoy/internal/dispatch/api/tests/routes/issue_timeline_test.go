@@ -334,7 +334,8 @@ func TestIssueTimelineMergedPullRequestDoesNotFinishTask(t *testing.T) {
 	apitest.WritePullRequestHeads(t, tour.Database, apitest.PullRequestHead{Repo: repo, Number: 12, State: "merged", Issue: issue.Key, MergedAt: &at})
 	timelineRun(t, tour, issue, "work", "pull-worker", at.Add(-time.Minute), map[string]any{"repo": repo, "pull_request": 12})
 	answer := timelineAnswer(t, tour, issue.Key, "alice")
-	if len(answer.Tasks) != 2 || len(answer.Tasks[1].Outputs) != 1 || answer.Tasks[1].Outputs[0].Number != 12 || string(answer.Tasks[1].DoneAt) != "null" {
+	if len(answer.Tasks) != 2 || len(answer.Tasks[1].Outputs) != 1 || answer.Tasks[1].Outputs[0].Number != 12 || string(answer.Tasks[1].DoneAt) != "null" ||
+		answer.Tasks[1].Done == nil || *answer.Tasks[1].Done {
 		t.Fatalf("merged pull request must be shown without finishing its task: %+v", answer.Tasks)
 	}
 }

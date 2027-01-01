@@ -52,7 +52,7 @@
       "type": "integer"
     },
     "omitted_folded_agent_spans": {
-      "description": "The older spans that the limit of folded_agent_spans left out.",
+      "description": "The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200.",
       "type": "integer"
     },
     "omitted_tasks": {

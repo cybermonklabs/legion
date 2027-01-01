@@ -955,9 +955,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			}
 			failed = append(failed, err)
 		}
-		if err := r.markReviewsSeen(ctx, answered.full, pulls.Nodes); err != nil {
-			failed = append(failed, err)
-		}
+		r.markReviewsSeen(ctx, answered.full, pulls.Nodes)
 		if !pulls.PageInfo.HasNextPage {
 			return seen, nil
 		}
@@ -1001,8 +999,9 @@ func windowListPassesOver(pull windowGitHubPull) bool {
 // markReviewsSeen records, for each of pulls whose read shows an approving, change-requesting or
 // dismissed review, that Dispatch has seen a review of it, on the facts row of each spelling the
 // timeline reads. A read of an approval that leaves the decision at REVIEW_REQUIRED and holds no
-// single opinions shows nothing.
-func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pulls []windowGitHubPull) error {
+// single opinions shows nothing. Only the timeline reads the mark, so a failure to write it is
+// logged and fails nothing of the pass.
+func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pulls []windowGitHubPull) {
 	var numbers []int
 	for i := range pulls {
 		p := &pulls[i]
@@ -1021,11 +1020,12 @@ func (r *WindowReconcile) markReviewsSeen(ctx context.Context, repo string, pull
 		}
 	}
 	if len(numbers) == 0 {
-		return nil
+		return
 	}
-	_, err := r.pool.Exec(ctx, `update pull_request_window_facts set review_seen = true
-		where repo = any(array[$1, lower($1)]) and number = any($2::int[]) and not review_seen`, repo, numbers)
-	return err
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set review_seen = true
+		where repo = any(array[$1, lower($1)]) and number = any($2::int[]) and not review_seen`, repo, numbers); err != nil {
+		r.logger.Warn("dispatch: merge window: mark the reviews the read shows", "repo", repo, "numbers", numbers, "error", err)
+	}
 }
 
 func (r *WindowReconcile) passOverOwed(ctx context.Context, repo windowRepo, nodes []windowGitHubPull, repairs *windowRepairBatch) (map[int]bool, error) {
@@ -1143,9 +1143,7 @@ func (r *WindowReconcile) readDirectWithRepairs(ctx context.Context, repo window
 				repairs.record(answered, *pull, started)
 			}
 		}
-		if err := r.markReviewsSeen(ctx, answered.full, read); err != nil {
-			failed = append(failed, err)
-		}
+		r.markReviewsSeen(ctx, answered.full, read)
 	}
 	return errors.Join(failed...)
 }

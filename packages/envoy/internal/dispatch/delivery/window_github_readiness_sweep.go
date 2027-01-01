@@ -580,7 +580,8 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			}
 		}
 	}
-	return incomplete, r.markReviewsSeen(ctx, repo.full, pulls)
+	r.markReviewsSeen(ctx, repo.full, pulls)
+	return incomplete, nil
 }
 
 func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {

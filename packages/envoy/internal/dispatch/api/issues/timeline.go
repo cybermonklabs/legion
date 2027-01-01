@@ -42,7 +42,7 @@ type issueTimeline struct {
 	SignsIncomplete    bool                   `json:"signs_incomplete,omitempty" description:"At least one estimate or early sign calculation failed or ran out of the shared read budget."`
 	Outputs            []timelineOutput       `json:"outputs" nullable:"false"`
 	FoldedAgentSpans   []timelineAgentSpan    `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
-	OmittedAgentSpans  int                    `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out."`
+	OmittedAgentSpans  int                    `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200."`
 	childPlans         map[string]workflowstore.IssuePlans
 }
 
@@ -60,11 +60,13 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"without plans. It lists open issues first and closed issues by newest close time, with key order within ties. "+
 	"omitted_child_issues counts the remaining visible descendants. Each child's spans describe its own recorded in_progress, "+
 	"testing and needs_review statuses. A started child, one that is not closed, not done and not in triage, icebox, backlog "+
-	"or todo, carries its runs, at most %d, and the runs of the other children come only as folded_agent_spans, at most %d, "+
+	"or todo, carries its runs, its newest %d, and the runs of the other children come only as folded_agent_spans, at most %d, "+
 	"with omitted_folded_agent_spans counting the older spans left out; each leaves out a run that the steps route leaves out "+
-	"for this reader. The estimate history, the children's spans and the children's runs share one read budget of %s: "+
-	"signs_incomplete is true where the estimate history or the children's runs failed or ran out of it, with null runs on "+
-	"every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
+	"for this reader. Of each child the newest %[3]d runs are read: its omitted_runs counts the rest, which neither holds, and "+
+	"omitted_folded_agent_spans also counts one for each such run of a child whose runs come as folded_agent_spans. "+
+	"The estimate history, the children's spans and the children's runs share one read budget of %[5]s: "+
+	"signs_incomplete is true where the estimate history or the children's runs failed or ran out of it, with null runs and "+
+	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
@@ -137,6 +139,9 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 			return err
 		}
 		factsRead = true
+		if len(answer.ChildIssues) != 0 {
+			answer.FoldedAgentSpans = nil
+		}
 		deadline := time.Now().Add(issueTimelineOptionalBudget)
 		var ratio *timelineEstimateRatio
 		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
@@ -154,7 +159,6 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 		if len(answer.ChildIssues) == 0 {
 			return nil
 		}
-		answer.FoldedAgentSpans = nil
 		var spans [][]timelineChildStatusSpan
 		if complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			var err error

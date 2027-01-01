@@ -11,11 +11,18 @@
     "key": {
       "type": "string"
     },
+    "omitted_runs": {
+      "description": "The child's visible runs past its newest 200, which neither runs nor folded_agent_spans holds; null where the children's runs were not read.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
     "parent": {
       "type": "string"
     },
     "runs": {
-      "description": "A started child's runs in start order, at most 200; null for a child that is not started, done or closed, and for every child where the children's runs were not read.",
+      "description": "A started child's runs in start order, its newest 200; null for a child that is not started, done or closed, and for every child where the children's runs were not read.",
       "items": {
         "$ref": "#/components/schemas/TimelineRun"
       },
@@ -62,7 +69,8 @@
     "closed_at",
     "tasks",
     "spans",
-    "runs"
+    "runs",
+    "omitted_runs"
   ],
   "type": "object"
 }

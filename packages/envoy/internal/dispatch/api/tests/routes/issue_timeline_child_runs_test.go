@@ -5,6 +5,7 @@ package routes_test
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,9 +24,10 @@ type timelineChildRunsAnswer struct {
 		} `json:"runs"`
 	} `json:"tasks"`
 	ChildIssues []struct {
-		Key   string          `json:"key"`
-		Spans json.RawMessage `json:"spans"`
-		Runs  json.RawMessage `json:"runs"`
+		Key         string          `json:"key"`
+		Spans       json.RawMessage `json:"spans"`
+		Runs        json.RawMessage `json:"runs"`
+		OmittedRuns json.RawMessage `json:"omitted_runs"`
 	} `json:"child_issues"`
 	FoldedAgentSpans json.RawMessage `json:"folded_agent_spans"`
 	Omitted          int             `json:"omitted_folded_agent_spans"`
@@ -168,8 +170,106 @@ func TestIssueTimelineChildRunsNotReadInTheBudgetAreNullAndMarked(t *testing.T) 
 			len(faulted.ChildIssues), faulted.FoldedAgentSpans, faulted.SignsIncomplete)
 	}
 	for _, child := range faulted.ChildIssues {
-		if string(child.Runs) != "null" || string(child.Spans) == "null" {
-			t.Errorf("faulted: %s has runs %s and status spans %s, want null runs and the status spans still read", child.Key, child.Runs, child.Spans)
+		if string(child.Runs) != "null" || string(child.OmittedRuns) != "null" || string(child.Spans) == "null" {
+			t.Errorf("faulted: %s has runs %s, omitted_runs %s and status spans %s, want null runs and counts and the status spans still read",
+				child.Key, child.Runs, child.OmittedRuns, child.Spans)
 		}
+	}
+}
+
+// writeTimelineEndedRuns records 200 ended implement runs of issue, the k-th by session worker-k from
+// start plus k minutes to start plus k+1 minutes.
+func writeTimelineEndedRuns(t *testing.T, tour *testserver.RouteTour, issue string, start time.Time) {
+	t.Helper()
+	apitest.SeedExec(t, tour.Database, "record 200 ended runs of "+issue, `
+		with recorded as (
+			insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+			select 'step', gen_random_uuid()::text, 'step', 'live', 'project', jsonb_build_object(
+				'issue', $1::text, 'generation', 1, 'task', 'work', 'kind', 'step', 'step', 1, 'role', 'implementer',
+				'session', 'worker-' || k, 'started_at', $2::timestamptz + k * interval '1 minute',
+				'ended_at', $2::timestamptz + (k + 1) * interval '1 minute', 'result', 'passed'),
+				$2::timestamptz, jsonb_build_object('kind', 'session', 'id', 'legion-daemon'), 0
+			from generate_series(1, 200) k returning kind, id, made_at, made_by)
+		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select kind, id, 'part_of', 'issue', $1::text, made_at, made_by, 0 from recorded`, issue, start)
+}
+
+func timelineChildOmittedRuns(t *testing.T, answer timelineChildRunsAnswer, key string) string {
+	t.Helper()
+	for _, child := range answer.ChildIssues {
+		if child.Key == key {
+			return string(child.OmittedRuns)
+		}
+	}
+	t.Fatalf("the timeline has no row of %s", key)
+	return ""
+}
+
+func TestIssueTimelineStartedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	root := tour.Issue(t)
+	started, _ := writeTimelineChildren(t, tour, root)
+	start := apitest.DatabaseClock(t, tour.Database).Add(-10 * time.Hour)
+	writeTimelineEndedRuns(t, tour, started, start)
+	row := func(stage string) ([]timelineChildTestRun, string) {
+		t.Helper()
+		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
+		var runs []timelineChildTestRun
+		if err := json.Unmarshal(timelineChildRunRow(t, answer, started), &runs); err != nil {
+			t.Fatalf("%s: decode the runs of %s: %v", stage, started, err)
+		}
+		return runs, timelineChildOmittedRuns(t, answer, started)
+	}
+	held := func(runs []timelineChildTestRun, session string) bool {
+		return slices.ContainsFunc(runs, func(run timelineChildTestRun) bool { return run.Session == session })
+	}
+	if runs, omitted := row("200 runs"); len(runs) != 200 || omitted != "0" || !held(runs, "worker-1") {
+		t.Fatalf("control: the started child shows %d runs, worker-1's among them %t, and omitted_runs %s; want 200 with worker-1's and 0",
+			len(runs), held(runs, "worker-1"), omitted)
+	}
+	timelineRun(t, tour, apitest.TourIssue{Key: started}, "work", "currently-working", start.Add(300*time.Minute), nil)
+	runs, omitted := row("201 runs")
+	if len(runs) != 200 || omitted != "1" || !held(runs, "currently-working") || held(runs, "worker-1") {
+		t.Errorf("the started child shows %d runs and omitted_runs %s, the open run among them %t and the oldest %t; want 200, 1, the open run and not the oldest",
+			len(runs), omitted, held(runs, "currently-working"), held(runs, "worker-1"))
+	}
+}
+
+func TestIssueTimelineFoldedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	root := tour.Issue(t)
+	_, finished := writeTimelineChildren(t, tour, root)
+	start := apitest.DatabaseClock(t, tour.Database).Add(-10 * time.Hour)
+	writeTimelineEndedRuns(t, tour, finished, start)
+	read := func(stage string) ([]time.Time, int, string) {
+		t.Helper()
+		answer := timelineOf[timelineChildRunsAnswer](t, apitest.WantStatus(t, stage, tour.Serve(timelineRequest(t, root.Key, "alice")), http.StatusOK))
+		var spans []struct {
+			From time.Time `json:"from"`
+		}
+		if err := json.Unmarshal(answer.FoldedAgentSpans, &spans); err != nil {
+			t.Fatalf("%s: decode folded_agent_spans %s: %v", stage, answer.FoldedAgentSpans, err)
+		}
+		froms := make([]time.Time, len(spans))
+		for i, span := range spans {
+			froms[i] = span.From
+		}
+		return froms, answer.Omitted, timelineChildOmittedRuns(t, answer, finished)
+	}
+	oldest, newest := start.Add(time.Minute), start.Add(300*time.Minute)
+	held := func(froms []time.Time, at time.Time) bool {
+		return slices.ContainsFunc(froms, func(from time.Time) bool { return from.Equal(at) })
+	}
+	if froms, spans, runs := read("200 runs"); len(froms) != 200 || spans != 0 || runs != "0" || !held(froms, oldest) {
+		t.Fatalf("control: %d folded spans, the oldest run's among them %t, omitted_folded_agent_spans %d and omitted_runs %s; want 200 with the oldest, 0 and 0",
+			len(froms), held(froms, oldest), spans, runs)
+	}
+	writeTimelineReportedRun(t, tour, finished, "newest-worker", newest, uuid.NewString())
+	froms, spans, runs := read("201 runs")
+	if len(froms) != 200 || spans != 1 || runs != "1" || !held(froms, newest) || held(froms, oldest) {
+		t.Errorf("%d folded spans, the newest run's among them %t and the oldest's %t, omitted_folded_agent_spans %d and omitted_runs %s; want 200 with the newest and not the oldest, 1 and 1",
+			len(froms), held(froms, newest), held(froms, oldest), spans, runs)
 	}
 }

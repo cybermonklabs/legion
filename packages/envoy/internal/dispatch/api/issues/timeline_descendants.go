@@ -27,14 +27,15 @@ const (
 )
 
 type timelineChildIssue struct {
-	Key      string                    `json:"key"`
-	Parent   string                    `json:"parent"`
-	Title    string                    `json:"title"`
-	Status   string                    `json:"status" closedset:"issue_status"`
-	ClosedAt *time.Time                `json:"closed_at" required:"true"`
-	Tasks    int                       `json:"tasks" required:"true"`
-	Spans    []timelineChildStatusSpan `json:"spans" nullable:"true" required:"true"`
-	Runs     []timelineRun             `json:"runs" nullable:"true" required:"true" description:"A started child's runs in start order, at most 200; null for a child that is not started, done or closed, and for every child where the children's runs were not read."`
+	Key         string                    `json:"key"`
+	Parent      string                    `json:"parent"`
+	Title       string                    `json:"title"`
+	Status      string                    `json:"status" closedset:"issue_status"`
+	ClosedAt    *time.Time                `json:"closed_at" required:"true"`
+	Tasks       int                       `json:"tasks" required:"true"`
+	Spans       []timelineChildStatusSpan `json:"spans" nullable:"true" required:"true"`
+	Runs        []timelineRun             `json:"runs" nullable:"true" required:"true" description:"A started child's runs in start order, its newest 200; null for a child that is not started, done or closed, and for every child where the children's runs were not read."`
+	OmittedRuns *int                      `json:"omitted_runs" required:"true" description:"The child's visible runs past its newest 200, which neither runs nor folded_agent_spans holds; null where the children's runs were not read."`
 }
 
 var timelineChildIssues = `

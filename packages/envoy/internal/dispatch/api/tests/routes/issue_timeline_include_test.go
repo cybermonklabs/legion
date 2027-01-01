@@ -196,10 +196,11 @@ func TestTheIssueReadStatesEachTimelineBoundAndTheMemberThatMarksIt(t *testing.T
 		{"The list holds at most 1000 tasks, with omitted_tasks counting additional visible tasks.", "omitted_tasks"},
 		{"The child_issues list holds at most 1000 visible descendants", "child_issues"},
 		{"omitted_child_issues counts the remaining visible descendants.", "omitted_child_issues"},
-		{"carries its runs, at most 200", "child_issues"},
+		{"carries its runs, its newest 200", "child_issues"},
+		{"its omitted_runs counts the rest", "child_issues"},
 		{"come only as folded_agent_spans, at most 2000, with omitted_folded_agent_spans counting the older spans left out", "omitted_folded_agent_spans"},
 		{"share one read budget of 1s: signs_incomplete is true where the estimate history or the children's runs failed or ran out of it", "signs_incomplete"},
-		{"with null runs on every child and null folded_agent_spans", "folded_agent_spans"},
+		{"with null runs and omitted_runs on every child and null folded_agent_spans", "folded_agent_spans"},
 		{"a null span list means the child history could not be read in it", "child_issues"},
 		{"under a bound of its own of 20s counted from its start", ""},
 	} {
