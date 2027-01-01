@@ -30,7 +30,7 @@ func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading s
 		return storedReading{}, nil, err
 	}
 	written := asWritten(doc)
-	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{}.judging())}
+	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
 	if reading.difference != "" {
 		reading.found = misreads(written, read.Tree, skip{})
 	}

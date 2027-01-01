@@ -96,7 +96,7 @@ func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Lay
 			return TextReading{}
 		}
 		back, after, err := to.read(window.next)
-		if err != nil || readDifference(asWritten(to.part(window.next)), back, skip{}.judging()) != "" {
+		if err != nil || readDifference(asWritten(to.part(window.next)), back, skip{}) != "" {
 			return TextReading{}
 		}
 		counts = counts.replace(before, after)

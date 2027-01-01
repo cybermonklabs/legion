@@ -379,10 +379,10 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 	for _, test := range []struct {
 		name          string
 		before, after *Node
-		refused       bool
+		refused       string
 	}{
-		{"a task item that loses its words and with them its checkbox", document(intro, front, list, heading), document(intro, front, emptied, heading), true},
-		{"a list that moves before the heading", document(intro, front, heading, list), document(intro, front, list, heading), false},
+		{"a task item that loses its words and with them its checkbox", document(intro, front, list, heading), document(intro, front, emptied, heading), list.ID()},
+		{"a list that moves before the heading", document(intro, front, heading, list), document(intro, front, list, heading), ""},
 	} {
 		previous, err := Render(test.before)
 		if err != nil {
@@ -393,8 +393,61 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 			t.Fatal(err)
 		}
 		verdict, err := RefuseMisreadStored(test.before, previous, test.after, markdown, nil)
-		if err != nil || (verdict.Refusal != nil) != test.refused {
-			t.Errorf("%s: refused %v (%v), want refused %t", test.name, verdict.Refusal, err, test.refused)
+		if err != nil || verdict.Block != test.refused || (verdict.Refusal != nil) != (test.refused != "") {
+			t.Errorf("%s: refused %v at the block %q (%v), want a refusal at %q alone", test.name, verdict.Refusal, verdict.Block, err, test.refused)
+		}
+	}
+}
+
+func TestAPartOfEmptyParagraphsAloneReadsBack(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		paragraphs     func(block *Node) *Node
+	}{
+		{"a quote", "> One.\n>\n> Two.\n", func(block *Node) *Node { return block }},
+		{"a list item", "- One.\n\n  Two.\n", func(block *Node) *Node { return block.Children[0] }},
+		{"a callout", ":::callout{kind=\"note\"}\nOne.\n\nTwo.\n:::\n", func(block *Node) *Node { return block }},
+	} {
+		for _, headingID := range []string{"", "plan"} {
+			half, err := Parse("## Plan\n\n" + test.markdown + "\nText.\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			EnsureBlockIDs(half)
+			if headingID != "" {
+				core := attrsOf[HeadingAttrs](half.Children[0].Attrs.Core)
+				core.ID = Some(headingID)
+				half.Children[0].Attrs.Core = core
+			}
+			test.paragraphs(half.Children[1]).Children[0].Children = nil
+			half = SettleDerived(half, half, nil)
+			emptied := cloneNode(half)
+			test.paragraphs(emptied.Children[1]).Children[1].Children = nil
+			emptied = SettleDerived(half, emptied, nil)
+			beside := cloneNode(emptied)
+			beside.Children[2].Children[0].Text = "Text, changed."
+			for _, edit := range []struct {
+				name          string
+				before, after *Node
+			}{{"the edit that empties it", half, emptied}, {"an edit beside it", emptied, beside}} {
+				what := fmt.Sprintf("%s of empty paragraphs, a heading with the id %q, %s", test.name, headingID, edit.name)
+				if err := RefuseMisreadWrite(edit.before, edit.after, nil); err != nil {
+					t.Errorf("%s: the operation was refused: %v", what, err)
+				}
+				previous, err := Render(edit.before)
+				if err != nil {
+					t.Fatal(err)
+				}
+				markdown, err := Render(edit.after)
+				if err != nil {
+					t.Fatal(err)
+				}
+				verdict, err := RefuseMisreadStored(edit.before, previous, edit.after, markdown, nil)
+				if err != nil || verdict.Refusal != nil || len(verdict.Excused) > 0 || !verdict.Reading.Known() {
+					t.Errorf("%s: refused %v, excused %v (%v), want its text read back as the document", what, verdict.Refusal, verdict.Excused, err)
+				}
+			}
 		}
 	}
 }
