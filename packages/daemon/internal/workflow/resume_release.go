@@ -109,7 +109,7 @@ func (e *Engine) resumeReleasedInWorkflow(ctx context.Context, tx pgx.Tx, owners
 	}
 	for _, key := range keys {
 		c, run := held[key.Token()], runs[key.Token()]
-		if run.Claim == nil || !run.Claim.ProjectReleased() || run.Claim.StopHolds() {
+		if run.Claim == nil || !run.Claim.ProjectReleased() {
 			continue
 		}
 		issue := byKey[c.Issue]
