@@ -117,12 +117,14 @@ The four share one module, which pins their dependency versions, and one image; 
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
   It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`) and turns down a copy that its host can never take (`refuse`).
   It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
+  For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
   A connection from that queue that is lost while its login is being replaced counts as such a loss too.
   It uses two logins, so that the one that answers a session has no right on any store.
   Its stores can stand on two sets of NATS servers, the log's and the mail's: it then answers on the mail's servers alone, and its storage login signs in once on each set.
-  It works out the address of each answer from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
+  It works out the address of each answer to a session from the request's subject and `request_id`, and never uses one that it is given: between two accounts nobody can see where that leads.
+  Only the operator names an address itself, and the service answers there alone where it lies below `natsgrant.CatchupOperatorInbox`; for any other one it reads and stores nothing.
   It keeps a record of itself beside the presences, since every reader of a missing presence relies on it.
   A replica writes that record only while it takes heartbeats, and only once it has taken them for 41 seconds without a break: otherwise a service that comes back only for a moment, again and again, would make sessions at work look gone.
   The hub ends each login after at most 10 minutes, so a replica signs in anew before that and leaves the old logins only once the new ones take heartbeats.
@@ -143,7 +145,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A write keeps the JSON fields that this build doesn't know, nested ones too, so two builds side by side erase nothing of each other's.
   `internal/catchup/listentry` holds the form of a list's entry in the log and imports no NATS client.
   A store that names no `envoy_stream_id` is refused.
-  The topology step gives one to `envoy_session_records` and `envoy_private_projects`.
+  The topology step gives one to `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects`.
 
 - `internal/privatelist` keeps the list of private projects of one NATS connection in memory, for any service that judges by it, and imports nothing of the read service.
   It asks the leader of `envoy_private_projects` once a second for the state of the stream, and reads the whole list again once the last number, the time of the last message or the store has changed.
@@ -177,13 +179,17 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/backlog` (none of the others) decides which old copies to read next, and what a session hears of them.
   `internal/catchup/oldmail` (`backlog`, `chains`, `copies`, `lists`, `stores`) brings those copies from the servers.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
-  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session asks, and knows no subject of a call, no login and no metric.
-  A page of mail and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
+  `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session or an operator asks, and knows no subject of a call, no login and no metric.
+  A page of mail, a report and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
   The duties get two of its steps as functions, since both judge replaced sessions: the one through an open look, and the one through the names of a renewed list.
   `internal/catchup/stores` (`listentry`, `jsonobject`) reads and writes the stores of the session mail.
   `internal/catchup/listentry` (`jsonobject`) holds the form of a list's entry in the log, which fan-out reads too.
   `internal/catchup/jsonobject` (none of the others) reads and writes a JSON object, and keeps the fields that this build does not know.
   `internal/catchup` (all of them) holds what `calls` does not know: the logins, the subscriptions, the places and the metrics.
+
+- An operator's report goes through the page that the session would get now, so whatever ends that page is a reason in the report.
+  It writes nothing, and a fact that could not be read is absent and named in `unread`, never 0.
+  Only a page of mail is handed on to the replica that reads old mail: a report from another one names `old_copy` in `unread`, and a repair waits there, until the same call reaches that replica.
 
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
   A list is written in three steps: into the copy as one that is being written, into the log on the condition of the entry that stands there, and into the copy as the newest.
@@ -251,6 +257,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - A replica reads a copy by its number at the leader while fewer than 100,000 newer ones stand in the mailboxes.
   Older copies, all that the chain does not prove, and each one that the leader lacks or cannot read belong to a reader of old copies, and `chains.Old` is the one place where it joins.
   What a replica cannot read it never calls lost; only that reader's answer does.
+
+- After a heartbeat's answer has gone out, the replica looks at most once a minute at what the session is owed, for `envoy_catchup_oldest_owed_seconds`.
+  Between two looks it keeps in memory from which number on the mail waits and the oldest copy that it has found there, and nothing else: a replica that starts anew only counts a minute later.
+  A copy counts at the second look that finds it, and its age stands still until the next look, since another replica may have heard that it is handled.
+  A look reads one copy at the leader whatever its age, for its time alone: the mail that waits for the reader of old copies has to show too.
 
 - The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which any of the three servers can lead.
   Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and only one that has been told how much memory it may use takes that duty.
@@ -399,7 +410,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The broker mints the scoped credential before it reserves a forward.
   The initial quota check supplies the rate window before the broker can reserve a read.
 
-- `envoy-admin` reports session mail, asks the read service to give handled mail again, and moves a session to the native path.
+- `envoy-admin` reports session mail, asks the read service to give handled mail again or to repair a wrong place, and moves a session to the native path.
   For session mail it reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
   `internal/sessionmail` alone says whether a request may have taken effect, since only the code that sends it knows whether it went out.
   Its answer types hold no message text, topic or sender, so an unknown answer field cannot reach output.
@@ -412,7 +423,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
-  The listener and the command refuse that version until they act on those parts: the listener would serve from a wrong place, and the command would take the move over and close it without its place.
+  The listener takes both versions too: where the record brings a session back, its place and its topics count, and none that the listener holds from before.
+  The command refuses the other version until it acts on those parts: it would take the move over and close it without its place.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
@@ -794,6 +806,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a limited member each other project that they don't see counts too, unless the session also works in a project of theirs (`access.HiddenSessionClause`).
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
+  Where the request's person may not name the session because it is a Legion daemon's, the refusal comes before that rule: the session's name holds a project's key, so every such name gets one refusal (`core.NamesDaemonSession`).
   The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that now acts for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a project that is hidden from them.
   Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
@@ -932,7 +945,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
   The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
   Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run.
-  A read whose stages share a snapshot, `GET /api/v1/inbox` or `GET /api/v2/asks`, then runs whole once more in a new transaction without that statement, so its rows still come from one snapshot; any other read sends that stage again without it.
+  A read whose stages share a snapshot, `GET /api/v1/inbox`, `GET /api/v2/asks` or a list of the asks of an issue or a document, then runs whole once more in a new transaction without that statement, so its rows still come from one snapshot; any other read sends that stage again without it.
   A call to the listener itself waits until the transaction is over.
   This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
@@ -968,6 +981,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
   The answer holds its session ids in both orders of the agents lists, sorted once when it is built.
   `GET /api/v2/agents` keeps the ids its caller may see, cuts its page from them and only then reads open asks and last activity, so those two reads name at most one page of sessions however many are listed.
+  With `ids` or `role` it asks the database about the sessions that they name alone, and it looks for a record of each of those that the answer does not list.
+  With `include=pod` it reads the pods first and then decides the list with the caller's projects read again, since the pods can take many seconds.
   An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
@@ -1351,7 +1366,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A daemon's write with a borrowed token records it later, after the fence's first check.
   A read at a past time records the use too, because the agent gets what its credential may see now.
   A direct conversation that is read as a session records the use before the request answers anything, once the session is known to belong to it.
-  A personal token that reads an agent's answers, or a conversation with `?session=`, records the use unless the agent is known to act for another person (`ReadThroughSession`, `internal/dispatch/api/core/session_use.go`), whether or not the agent is in the conversation.
+  A personal token that reads an agent's answers, or a conversation with `?session=`, records the use unless the agent is known to act for another person or is a Legion daemon (`ReadThroughSession`, `internal/dispatch/api/core/session_use.go`), whether or not the agent is in the conversation.
   A person's look at a colleague's agent is no use of it, and the token's projects would hide the agent from everybody who does not see them.
   A browser records nothing, because its person looks at agents and does not go on as one.
   The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
@@ -1921,6 +1936,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Addresses that stand in text keep their punctuation with their digits masked, so PostgreSQL reads the surrounding text in the same context without matching a number inside the address.
   Candidate selection, parsing and paging share one snapshot and one deadline, and the split adds no cap beyond the existing list depths.
   Other searches use the shared ranking pieces in one final statement.
+
+- A reranked search sends the reranker only what its caller may read in the snapshot that answers the search: the search statement itself reads each hit's text for the reranker (`searchPresentPageAndTail`), so no second read can lend it another snapshot's text or an item that the caller cannot read.
+  The reranker only orders the first 50 hits (`SearchRerankDepth`), and the issues that the query names by key stay first; a reranker that fails, answers no result, answers a position twice or one that is no hit of the page, or is out of time, leaves the fused order (`rerank_fallback`).
+  A search whose every word is a key of a project its caller can read is never reranked: the statement that reads the query tests the keys' projects, the answering transaction tests them again where the first test failed, and both reads count in the request's access time.
 
 - A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.AttemptClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
   A new attempt gets the same answer, because its number and its time tell whether the first was still open; for the same reason a route that names a later attempt answers such a caller as if there were none.
@@ -2794,6 +2813,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An answer about another stream is no answer, and neither is a message of another subject or number than the one asked for (`bus.ErrOtherAnswer`).
   The bus compares both for each read of a stream's info, each open of a bucket and each read of a stored message that goes through it, and `presence`, `publish` and the role service's stores compare them in the reads that they send themselves.
+  `FirstStoredMessageSince` passes by a message from before its time and reads on behind it: that can be a right answer too, where a new leader's clock is behind.
   An error names no stream, so a "not found" that answers another question is taken for the answer wherever the reader does not look at the answer's type; a key list and a page of `presence.ReadSession`'s key list look at it.
   The ordinary `Get`, `GetWithin` and `GetRevision` of a bucket compare nothing, because nats.go puts the asked key on whatever message comes.
   nats.go's `StreamInfo` and its open of a bucket end the program on a successful answer of another type, before the bus can compare it.
@@ -3161,6 +3181,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The bucket's leader says what that is, and where it does not answer, no consumer is made, since a consumer never sends what lies before its start.
   The walk records nothing for a session once the record of its move permits the delete of the old consumer, since the new side delivers its mail and nothing on the old side says what it has read.
   Until then the move can still go back to the old side with the old consumer's place, so the walk counts the session's mail as before.
+  When the session comes back, an open set from its new place on stands for the mail that the walk has passed meanwhile, so a loss of that mail is told too.
   One listener walks the stream for every session, and the walk's place and its lease hold the server's time, so a listener whose own clock is wrong neither passes mail early nor takes the walk from another.
 
 - A session can still be told that mail may be missing which it had answered, among others in these orders:
@@ -3278,7 +3299,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Both times count by the greater of monotonic and wall time, so a slow read or a suspended process gives no list a younger age.
   A list that goes on through failed reads shows no refusal, so the listener repeats its WARN on them every 30 seconds.
 
-- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `envoy_private_projects`, `envoy_session_records` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
+- The topology step (`envoy-infra topology apply`) gives a store that carries an identity (`topology.Store.CarriesStreamID`: `ENVOY_MAILBOXES`, `envoy_private_projects`, `envoy_session_records` and `envoy_fanout`) its `envoy_stream_id`: with the store when it makes one, and once and in place where the store has none.
   It keeps an identity that stands, and each metadata key that starts with `envoy_recovery.`, which an operator's recovery writes beside a new identity.
   Where two steps make the store at the same time, the identity of the first stands.
   Where two give one to a store that has none, the later write stands.
@@ -4712,13 +4733,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - No message reaches two service imports of one account.
   The server gives an account with JetStream its own import of `$JS.API.>`, so such an account imports no `$JS.API.` call but a direct get and a pull's next, which that import does not take.
+  The verifier's rule `operator-import` refuses these two as well where they come from another account with JetStream.
   An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
-- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
+- The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions and the operator, so the login that answers holds no right on a store.
   Where the stores stand on two sets of NATS servers, `catchup-store` signs in on both and `catchup-answer` only on the mail's.
   The login that answers, `catchup-answer`, needs a hub with one account or with the layout `native`.
-  At the first hold and at the containment cut it stands in `SERVING`, which exports none of the addresses at which it answers the sessions.
-  At `native` it stands in `CLIENTS`, and its answers cross as a service that `SESSION` offers.
+  At the first hold and at the containment cut it stands in `SERVING`, which exports none of the addresses at which it answers the sessions and the operator.
+  At `native` it stands in `CLIENTS`, as the operator does, and its answers to the sessions cross as a service that `SESSION` offers.
   The hub retains the legacy `INTAKE` account and its storage imports during the cutover.
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports the production storage calls derived from its grant and `$JS.API.INFO`; every call names its target store and response kind.
   The verifier judges those rows against the family table but reads only the captures the code declares, so a declared capture does not provision one.
@@ -4754,6 +4776,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The verifier refuses a static user there that does, and an import of these subjects into any other account, under their own name or another.
   At `native` the sessions stand in `SESSION`, and the verifier refuses a login of `CLIENTS` that may send a session's call to the read service or the role service.
   It also refuses one that may hear such a call or send at the session's address for its answer, unless it is the login that answers the call.
+  At each of the three steps it refuses every login of `CLIENTS` but the operator's that publishes on one of the operator's three calls of the read service.
 
 - At the first hold and at the containment cut no static user changes one of fan-out's two stores or 24 readers, or takes a message from a reader.
   The verifier's rule `fanout-static-user` refuses each whose publish rules, less their denies, admit one of the calls of `natsgrant.FanoutCalls`.
@@ -4790,6 +4813,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two paths that serve one session deliver each message twice, so the record comes before what the session's token says of its path, and no answer about a token that permits the old side is kept for a later act.
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
+  A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
+  The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
   The mark names the registration that it follows and counts for that one alone, so the next registration that a listener accepts ends it everywhere, also where an older build copies the field into the new entry.
   Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.
   A side that is not the old one stays so until another answer is known, since the outage would else start what the listener has stopped.
@@ -4797,6 +4822,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The old consumer is deleted only where the open record permits it, after another read of the leader, and also while the registration stands.
   A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
   A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
+
+- A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
+  Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
+  One with another number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
+  A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
+  The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
+  A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
+  While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
+  Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.
+  The report says since when mail may be missing, which is the earliest time that the record names.
+  Where nobody knows what the session had read, the stored time of the first message that the consumer can bring counts too, and the letter names it.
+  It holds the letter back while the command can still find another loss, and sends a second one only where the end of the session's list on the native path, which can come late, names a new loss.
+  The record can name that loss while the session sleeps and has no consumer, so each registration compares the record with the last letter.
+  The letter's identity is written down before the letter is first sent, so two listeners, or one that was cut, send the same letter, and a host shows it once.
 
 - The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
@@ -5119,6 +5159,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So two of them at the same moment never wait for each other in a circle.
   One path goes the other way: a read trade of a sign-in locks its login and then the key that its token is bound to.
   That makes no circle, because this key is never the login's own: the exchange refuses a `DPoP-Holder` proof by the key that proves the sign-in.
+
+- The sign-ins at the hub that wait at the same moment write their paths and lists in one transaction (`logindb.Writes`), so a wave after a restart of the hub waits for the disk once for each batch, not once or twice for each session.
+  They wait as the reads below do (`logindb.Together`), for one batch at a time.
+  None is answered before that commit, and none waits for others to come: one that finds no batch under way goes out at once.
+  A batch that fails says nothing about the sign-ins in it, so each of them then writes alone.
+  A batch locks its rows in the order of table and session, and the clean-ups skip locked rows.
+  A new statement that locks several of these rows in one transaction has to do one of the two, or it can end in a deadlock with a batch.
+
+- A sign-in asks for its path and its list only in one of the 64 places for decisions, and for 200 ms a question (`logindb.Ask`).
+  Its write waits for the shared commit outside of them (`logindb.Wait`), as one of at most 1,024, so a disk that stands still holds up neither a service nor a session that writes nothing.
+  That wait may take what is left of the decision's 1.5 s, less the 200 ms of a list that is still to come and 100 ms for the answer, and never less than a question may.
+  Past the bound a write waits in its place, and for no longer than a question.
+  A new question about either has to go through `logindb.Ask`, or one that hangs keeps a place for the whole decision.
 
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   They leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.

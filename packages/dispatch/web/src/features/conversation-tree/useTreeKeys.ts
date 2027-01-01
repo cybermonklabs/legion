@@ -27,6 +27,7 @@ export interface TreeKeys {
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
   readonly show: (id: string) => void;
@@ -267,10 +268,16 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves nothing",
       id: "tree-reject",
       keys: "r",
-      label: "Reject the proposal",
+      label: "Reject the proposal; on any other row, write a new row under it",
       run: () => {
-        const row = waiting();
-        if (row !== undefined) keys().acts.reject(row);
+        const row = current();
+        if (row === undefined) return;
+        if (!isProposalKind(row.kind) || row.state !== "proposed") {
+          keys().openUnder(row.id);
+          return;
+        }
+        const proposal = waiting();
+        if (proposal !== undefined) keys().acts.reject(proposal);
       },
     },
     {

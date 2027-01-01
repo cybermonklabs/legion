@@ -18,8 +18,6 @@ var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTex
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
 	"search": {
-		issueKeyAnswered("POST /api/v1/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
-			setting(map[string]any{"kind": "issue", "id": "$"})),
 		issueKeyAnswered("POST /api/v2/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 			setting(map[string]any{"kind": "issue", "id": "$"})),
 		issueKeyRefused("POST /api/v2/projects/{key}/related-searches", "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
