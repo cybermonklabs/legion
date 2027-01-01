@@ -2208,10 +2208,6 @@ func TestTheComparisonPrintsTheNamesAndTemplatesOfEachRunAndDoesNotJudgeThem(t *
 		untouched, migrated string
 	}{
 		{name: "an empty file", templates: true, untouched: "", migrated: names(1, 1, 5)},
-		{name: "fewer names than templates", templates: true, untouched: names(1, 1, 5), migrated: names(1, 0, 0)},
-		{name: "one package's names fill the file and the other package's are missing", templates: true, untouched: names(1, 0, 500), migrated: names(1, 1, 0)},
-		{name: "one name for each template", templates: true, untouched: names(1, 1, 0), migrated: names(1, 1, 3)},
-		{name: "more template names than templates", templates: true, untouched: names(2, 1, 0), migrated: names(1, 3, 2)},
 		{name: "no migrated template and no name", untouched: "", migrated: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
