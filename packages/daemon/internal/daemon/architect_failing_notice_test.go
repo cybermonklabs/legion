@@ -2,12 +2,17 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -28,7 +33,20 @@ func TestAChildArchitectsRepeatedFailureReachesItsCurrentParentAlone(t *testing.
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	architectClaim(t, sup, "LEGION-2", supervise.StateWorking)
 	architectClaim(t, sup, "LEGION-3", supervise.StateQueued)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-3", failingArchitectNotice(t, "LEGION-3"), time.Now()))
+	st := outboxTreeStore(t, pool, "LEGION-1")
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
+	child, err := st.AdmitClaim(t.Context(), failingArchitect(t, "LEGION-3", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Budgets.LaunchFailures = 3
+	if _, err := st.PutClaim(t.Context(), child); err != nil {
+		t.Fatal(err)
+	}
+	if got := controllerNoticesOf(t, pool, child.Issue); got != 0 {
+		t.Fatalf("the child architect's failure queued %d controller notices, want none", got)
+	}
 	root := "LEGION-1"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Parent: &root, Title: "Grandchild", Phase: phase.Testing, Generation: 1, Status: "testing"})
@@ -115,7 +133,9 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3},
+		now: func() time.Time { return now }}
 	st := outboxTreeStore(t, pool, "LEGION-1")
 	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
 	c := failingArchitect(t, "LEGION-1", 0)
@@ -123,15 +143,38 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct{ failures, notices int }{{2, 0}, {3, 1}, {3, 1}, {5, 1}, {6, 2}, {0, 2}, {3, 3}} {
-		c.Budgets.LaunchFailures = step.failures
+	write := func(failures, architect, controller int) {
+		t.Helper()
+		c.Budgets.LaunchFailures = failures
+		c.LastStartFailureAt = now
 		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
-		if got := outboxRows(t, pool); got != step.notices {
-			t.Fatalf("claim written with %d failures: %d notice rows, want %d", step.failures, got, step.notices)
+		if got := len(noticesOfKind(t, pool, c.Issue, "worker-died")); got != architect {
+			t.Fatalf("claim written with %d failures: %d architect notices, want %d", failures, got, architect)
+		}
+		if got := controllerNoticesOf(t, pool, c.Issue); got != controller {
+			t.Fatalf("claim written with %d failures: %d controller notices, want %d", failures, got, controller)
 		}
 	}
+	write(2, 0, 0)
+	write(3, 1, 1)
+	if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`,
+		c.Issue, string(record.OutboxKindControllerNotice)); err != nil {
+		t.Fatal(err)
+	}
+	write(3, 1, 0)
+	write(5, 1, 0)
+	write(6, 2, 0)
+	write(0, 2, 0)
+	write(3, 3, 0)
+	now = now.Add(time.Minute)
+	c.State, c.LastReady = supervise.StateReady, now
+	write(0, 3, 0)
+	now = now.Add(time.Minute)
+	c.State = supervise.StateLaunching
+	write(2, 3, 0)
+	write(3, 4, 1)
 }
 
 func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T) {
@@ -182,7 +225,7 @@ func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T)
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("retry the claim write: %v", err)
 	}
-	if got := outboxRows(t, pool); got != 1 {
+	if got := len(noticesOfKind(t, pool, issue, "worker-died")); got != 1 {
 		t.Fatalf("the committed crossing queued %d notices, want one", got)
 	}
 	if _, err := pool.Exec(ctx, `delete from outbox where kind = 'notice'`); err != nil {
@@ -191,9 +234,101 @@ func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T)
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	if got := outboxRows(t, pool); got != 0 {
+	if got := len(noticesOfKind(t, pool, issue, "worker-died")); got != 0 {
 		t.Fatalf("repeating the already committed crossing queued %d notices after delivery, want zero", got)
 	}
+}
+
+func TestTheControllerHearsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	fails := func(ready time.Time, failures int) {
+		c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion", Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+			State: supervise.StateLaunching, Budgets: supervise.Budgets{LaunchFailures: failures}, LastStartFailure: "the session could not be opened", LastReady: ready}
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return r.w.tellRootArchitectCannotStart(ctx, tx, c)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says := func(wanted ...string) {
+		var reason string
+		if err := r.pool.QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1 order by id desc limit 1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range append(wanted, "architect of LEGION-1", "the session could not be opened",
+			"`legion controller retry --claim "+string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))+"`") {
+			if !strings.Contains(reason, want) {
+				t.Errorf("the notice %q does not say %q", reason, want)
+			}
+		}
+	}
+	ready := r.now
+	fails(ready, 3)
+	r.told(1, "after the architect could not start")
+	says("its last 3 starts failed")
+	fails(ready, 6)
+	r.told(1, "after the architect failed again")
+	for range 3 {
+		r.startFails(claim.RoleArchitect)
+	}
+	r.told(2, "after its pod could not start either, which stops the issue")
+	fails(ready, 9)
+	r.told(2, "after the architect failed once more")
+	fails(time.Now().Add(time.Hour), 1)
+	r.told(3, "after the architect was ready and then could not start")
+	says("its last start failed")
+}
+
+func TestTheControllerHearsOnceWhenThePodAndTheArchitectFailAtTheSameMoment(t *testing.T) {
+	t.Parallel()
+	for name, podFirst := range map[string]bool{"the pod first": true, "the architect first": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFailedPodRig(t)
+			r.updateFails()
+			r.updateFails()
+			r.told(0, "after two failed tries of an update")
+			c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+				Budgets: supervise.Budgets{LaunchFailures: 3}, LastReady: r.now.Add(-time.Hour)}
+			r.exec(`update claims set last_ready = $1`, c.LastReady)
+			update := runtime.PodFailure{Issue: "LEGION-1", Claim: mustClaimToken(t, "LEGION-1", claim.RoleTester), PodUID: "uid-old", Update: true, At: r.now.Add(time.Minute)}
+			first := func(ctx context.Context, tx pgx.Tx) error { return r.w.recordPodFailure(ctx, tx, update) }
+			second := func(ctx context.Context, tx pgx.Tx) error { return r.w.tellRootArchitectCannotStart(ctx, tx, c) }
+			if !podFirst {
+				first, second = second, first
+			}
+			r.overlap(first, func() error { return store.Transact(t.Context(), r.pool, second) })
+			r.told(1, "after the third failed try and the architect's failed starts")
+		})
+	}
+}
+
+func TestTheNoticeOfAnArchitectStandsWhenAPodFailureForgetsAnEarlierStop(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	made := r.now
+	for range 3 {
+		r.startFails(claim.RoleTester)
+	}
+	r.finishesATurn(claim.RoleImplementer)
+	r.ready(claim.RoleArchitect)
+	c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect,
+		Budgets: supervise.Budgets{LaunchFailures: 3}, LastReady: r.now}
+	r.now = r.now.Add(time.Minute)
+	r.w.now = func() time.Time { return r.now }
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.w.tellRootArchitectCannotStart(ctx, tx, c)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.want(2, false, "after a stop that an agent ended and an architect that could not start")
+
+	for _, pod := range []string{"uid-1", "uid-2", "uid-3", "uid-4"} {
+		r.fails(runtime.PodFailure{PodUID: pod, Frozen: true, Created: made})
+	}
+
+	r.want(2, false, "after four pods that froze before an agent was ready again")
 }
 
 func TestTheFailingArchitectsNoticeNamesItsLatestFailure(t *testing.T) {

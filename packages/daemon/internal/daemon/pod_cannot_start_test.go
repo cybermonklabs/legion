@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -610,6 +611,46 @@ func TestAFailureFromBeforeAnAgentWasReadyAgainIsNotInTheNewCount(t *testing.T) 
 	r.want(1, false, "after one late failure and two new ones")
 	r.startFails(claim.RoleImplementer)
 	r.want(2, true, "after a third new failure")
+}
+
+func TestTheControllerGetsOnlyThePodNoticeWhenTheRootArchitectCannotStartThere(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newFailedPodRig(t)
+	r.w.limits.LaunchFailures = 1
+	const issue = "LEGION-1"
+	noticeTree(t, r.pool, r.w.records, false)
+	st := outboxTreeStore(t, r.pool, issue)
+	st.PublishArchitectFailures(r.w.limits.LaunchFailures, r.w.queueArchitectFailure)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Limits.LaunchFailures = r.w.limits.LaunchFailures
+	sup.deps.Timeouts.Probe = time.Hour
+	onTheClaimsStore(sup, st, false)
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	c, found, err := st.ReadClaim(ctx, token)
+	if err != nil || !found {
+		t.Fatalf("read the root architect: found %t, err %v", found, err)
+	}
+	if _, err := sup.restore(ctx, []supervise.Claim{c}); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := sup.Machine(token)
+	if !ok {
+		t.Fatal("the supervisor did not restore the architect")
+	}
+	rt.ScriptSpawn(fake.SpawnResult{Err: fmt.Errorf("%w: timed out waiting for the pod", runtime.ErrPodFailed)})
+	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+		t.Fatalf("the failed pod start should leave the architect waiting: %v", err)
+	}
+	if got := m.Claim().Budgets.LaunchFailures; got != 0 {
+		t.Fatalf("the pod failure charged %d failed architect starts, want zero", got)
+	}
+	r.told(0, "before the pod's failure is recorded")
+	r.startFails(claim.RoleArchitect)
+	r.told(1, "at the pod limit")
+	if reason := r.notice(); !strings.Contains(reason, "The pod of LEGION-1 failed") {
+		t.Fatalf("the only controller notice says %q, want the failed pod notice", reason)
+	}
 }
 
 func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
