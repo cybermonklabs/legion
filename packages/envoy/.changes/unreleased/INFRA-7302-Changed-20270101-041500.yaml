@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  PostgreSQL now vacuums the table of the search items once 2% of its rows are dead, which is about
+  once a day at the rate of edits of December 2026. It waited for 20%, which took about nine days.
+  Only after a vacuum do the search indexes drop the old texts of edited documents when they join
+  their segments. Until then they keep those texts on disk and count them where they rank a text by
+  how rare its words are and how long it is.
+time: 2027-01-01T04:15:00Z
+custom:
+  Issue: INFRA-7302
