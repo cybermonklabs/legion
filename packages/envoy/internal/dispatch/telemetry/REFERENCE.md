@@ -2608,7 +2608,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `deploy_program` | `LowCardinality(String)` | A `deploy.recorded`'s program. |
 | `deploy_commit` | `String` | A `deploy.recorded`'s deployed commit. |
 | `deploy_at` | `Nullable(DateTime64(3, 'UTC'))` | A `deploy.recorded`'s deployment time, or an `issue.deployed`'s production job completion; NULL otherwise. |
-| `deploy_source` | `LowCardinality(String)` | A `deploy.recorded`'s source: `route` (`dispatch deploy`) or `delivery_run` (the delivery timeline's production run). |
+| `deploy_source` | `LowCardinality(String)` | A `deploy.recorded`'s source: `route` (`dispatch deploy`) or `delivery_run` (a production run that an earlier Dispatch release recorded). |
 | `deploy_pull_request` | `UInt64` | An `issue.deployed`'s pull request number; 0 otherwise. |
 | `deploy_run_id` | `UInt64` | An `issue.deployed`'s production run id; 0 otherwise. |
 
@@ -4068,7 +4068,7 @@ One row for each project and deploy, the row as its newest `deploy.written` left
 | `program` | `String` | The deployed program. |
 | `commit_sha` | `String` | The deployed build's commit. |
 | `deployed_at` | `DateTime64(6, 'UTC')` | The deployment time; for a production run, its production job's completion. |
-| `source` | `String` | `route` (a deploy `dispatch deploy` recorded) or `delivery_run` (a production run the delivery timeline recorded). |
+| `source` | `String` | `route` (a deploy `dispatch deploy` recorded) or `delivery_run` (a production run that an earlier Dispatch release recorded). |
 | `run_id` | `Nullable(UInt64)` | The production run; NULL for a route's deploy. |
 | `run_attempt` | `Nullable(UInt32)` | The run's attempt; NULL where GitHub has not supplied one, and for a route's deploy. |
 | `url` | `String` | The deploy's URL; empty where its writer gave none. |

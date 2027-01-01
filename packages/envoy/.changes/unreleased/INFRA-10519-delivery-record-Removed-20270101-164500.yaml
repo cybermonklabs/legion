@@ -11,6 +11,8 @@ body: |-
   - The deploys that Dispatch recorded from these runs stay. When Dispatch applies its row rules to the table `deploys`, only a reader who sees every project sees them. There is nothing to do: the next deploy that you record follows the project of its repository.
   - Dispatch does not read a merged pull request again to find another issue for it. The pull request keeps the issue that it has. To tie it to another issue too, link the pull request from that issue.
   - A pull request with a row in this record and no stored head no longer starts from its earlier issue. To keep that issue, name it in the pull request's branch or body, or link the pull request from it.
+  - Dispatch deletes the events of deploy runs that it kept for a later try, and does not apply them.
+  - If you go back to the release before this one, the merges and deploy runs that came in the meantime stay missing from its record.
   - The stored settings, merges, deploy runs and session groups are deleted with the tables. Export them as above to keep them.
 
   The other differences of such a deployment came with an earlier release and stand in its notes, under "Dispatch reads who may see a pull request".

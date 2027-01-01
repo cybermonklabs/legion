@@ -776,11 +776,11 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour, and one whose latest sync refused the source's notes (below).
-- `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
-  and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
+- `delivery_reconcile`: the read of pull request heads, and the work of the GitHub events that the
+  intake kept, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
   nowhere, which no event reaches.
-  The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
+  The webhook redelivery sweep recovers the event of a merge that was missed.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -883,8 +883,6 @@ These answers are not failures. The loop takes each one as data and goes on, so 
 `succeeded`:
 
 - a delivery that GitHub no longer has (the sweep marks it expired);
-- a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
-  longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
@@ -903,9 +901,7 @@ one point and a failure at another. It does not count a request that was cut off
 caller's time ran out or the server shut down. A failure of the database or NATS outside the
 points above is not a failure here: `db` and `nats` report those. What the files of an
 architecture source say is not a GitHub read either: the source's own error records a note larger
-than 1 MiB, a note that Dispatch cannot parse, or a model it refuses. The delivery reconcile's
-re-listings of older runs never fail its pass, but a failure of the first kind that they meet still
-counts.
+than 1 MiB, a note that Dispatch cannot parse, or a model it refuses.
 
 ## Metrics
 
