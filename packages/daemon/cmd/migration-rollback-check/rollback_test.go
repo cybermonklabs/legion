@@ -2520,6 +2520,8 @@ func TestAReleaseOfMainNamesThePreviousReleaseItChecked(t *testing.T) {
 func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T) {
 	const child = "MIGRATION_ROLLBACK_CHECK_RECORDS_ARGS"
 	if args := os.Getenv(child); args != "" {
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 		acceptedMigrations = nil
 		os.Args = append([]string{"migration-rollback-check"}, strings.Fields(args)...)
 		main()
