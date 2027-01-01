@@ -577,8 +577,9 @@ func admittedGroupMembersSQL(nameExpr string) string {
 }
 
 // SessionProof is what the broker says of a session's name beside a token that names the session
-// and a person. A token keeps the person of the moment it was made and lives on after the broker
-// gives the name to another person, so the token alone does not say whose session it is now.
+// and a person. A token keeps the person that it, or the grant it was made from, was given, also
+// after the broker gives the name to another person, so the token alone does not say whose session
+// it is now.
 type SessionProof int
 
 const (

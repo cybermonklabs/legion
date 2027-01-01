@@ -22,10 +22,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -34,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,21 +132,7 @@ func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, ope
 		}
 	case "rank":
 		issue := operation.Body["starting"].([]string)[0]
-		type band struct {
-			Band     string   `json:"band"`
-			Returned []string `json:"returned"`
-			Starting []string `json:"starting"`
-		}
-		answer := apitest.DecodeBody[struct {
-			Project string    `json:"project"`
-			Setting string    `json:"rank_order"`
-			Bands   []band    `json:"bands"`
-			ReadAt  time.Time `json:"read_at"`
-		}](t, response)
-		want := []band{{Band: "all", Returned: []string{}, Starting: []string{issue}}}
-		if answer.Project != "ACME" || answer.Setting != "board_rank_alone" || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, want) {
-			t.Fatalf("rank answer %s, want project ACME, board_rank_alone, bands %+v and snapshot time", response.Body.String(), want)
-		}
+		testserver.RequireDeliveryRank(t, response, "ACME", []issueswire.RankBand{{Band: deliveryrank.All, Returned: []string{}, Starting: []string{issue}}})
 	case "rank-order":
 		answer := apitest.DecodeBody[apiMoveIssues.DeliveryRankOrderForTest](t, response)
 		issue := operation.Body["issues"].([]string)[0]
@@ -317,25 +306,24 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 					scene := borrowedScene(t, rig, project, template.Name)
 					operation := borrowedOperations("/api/"+version, scene)[index]
 					borrowedTie(t, rig, false)
-					for _, row := range []struct{ name, epoch, code string }{
-						{"below", "ACME/1", contracts.StaleEpochCode},
-						{"missing", "", contracts.StaleEpochCode},
-						{"above", "ACME/3", contracts.EpochNotRaisedCode},
+					before := borrowedSnapshot(t, rig)
+					for _, row := range []struct {
+						name, epoch string
+						code        apicode.Code
+					}{
+						{"below", "ACME/1", apicode.StaleEpoch},
+						{"missing", "", apicode.StaleEpoch},
+						{"above", "ACME/3", apicode.EpochNotRaised},
+						{"malformed", "ACME-2", apicode.EpochInput},
 					} {
 						t.Run(row.name, func(t *testing.T) {
-							borrowedTie(t, rig, false)
-							before := borrowedSnapshot(t, rig)
 							response := rig.Serve(borrowedRequest(t, rig, operation, row.epoch, key+"-"+row.name))
-							borrowedUnchanged(t, rig, before)
 							borrowedTie(t, rig, false)
-							requireFenceRefusal(t, operation.Name, response, http.StatusConflict, row.code, "")
+							requireFenceRefusal(t, operation.Name, response, row.code.Status(), row.code.Name(), "")
 						})
 					}
+					borrowedUnchanged(t, rig, before)
 					t.Run("at the fence after refusal", func(t *testing.T) {
-						var before map[string]string
-						if operation.Event == "" {
-							before = borrowedSnapshot(t, rig)
-						}
 						response := rig.Serve(borrowedRequest(t, rig, operation, "ACME/2", key+"-below"))
 						borrowedOperationAnswer(t, rig, operation, response)
 						borrowedTie(t, rig, true)
@@ -410,7 +398,7 @@ func TestAReadWithABorrowedTokenRecordsItsSession(t *testing.T) {
 
 func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 	t.Parallel()
-	for _, gate := range []string{"the raise gate", "an outer permission layer"} {
+	for _, gate := range []string{"the raise gate", "the delegation policy refuses the route first"} {
 		t.Run(gate, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewDelegationAPIRig(t)
@@ -424,7 +412,7 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 			state := borrowedSnapshot(t, rig)
 			request := borrowedRequest(t, rig, apitest.DelegationOperation{Method: http.MethodPut, Path: "/api/v2/projects/ACME/legion/fence", Body: map[string]any{"epoch": 3}}, "ACME/2", "borrowed-raise")
 			response := httptest.NewRecorder()
-			if gate == "an outer permission layer" {
+			if gate == "the delegation policy refuses the route first" {
 				rig.Handler.ServeHTTP(response, request)
 			} else {
 				found := false
@@ -449,7 +437,7 @@ func TestABorrowedTokenRaisesNoFence(t *testing.T) {
 			}
 			borrowedUnchanged(t, rig, state)
 			borrowedTie(t, rig, false)
-			if gate == "an outer permission layer" {
+			if gate == "the delegation policy refuses the route first" {
 				requireDelegationRefusal(t, "a borrowed token's raise", response)
 			} else {
 				requireFenceRefusal(t, "a borrowed token admitted by the outer delegation layer", response, http.StatusForbidden, "FENCE_WRITER", "")
