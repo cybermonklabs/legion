@@ -24,7 +24,10 @@ cmd_shape() {
   public_projects_check shape "${OPT[public-projects]:-}" "$reuse" "$prepared"
   file_search_fits shape "$(given_settings)" "$reuse"
   search_index_rule shape
+  [ -z "${OPT[ci-lane]+set}${OPT[ci-backfill-commit]:+set}" ] ||
+    die "shape: --ci-lane and --ci-backfill-commit switch the copy's CI lane in its Postgres pod, and shape's copy is a clone on Cloud SQL, outside the pod: give neither. Nothing was cloned"
   replay_mix_check_opts shape
+  webhook_rates_needed shape "${OPT[github-fake]:-}" true "the run"
   [ -n "${OPT[legion-sample]:-}" ] ||
     die "shape: --legion-sample FILE is required: its replay of production's day runs the Legion daemons' stand-in on that day's whole read lines"
   [ -z "${OPT[merges-per-day]:-}" ] || [ -n "${OPT[github-fake]:-}" ] ||
@@ -100,8 +103,6 @@ cmd_shape() {
   ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS && SHAPE_WARMUP_S <= SHAPE_CACHE_WARMUP_SECONDS)) ||
     die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) must be at least 30 minutes and at most 2 hours"
   shape_cache_planned
-  [ -z "${OPT[webhook-rates]:-}" ] ||
-    die "shape: --webhook-rates sends for the warm-up and the window as planned, while the measured warm-up ends at its file or at 2 hours; the sender cannot follow that window"
   SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
   [[ -n $SHAPE_PREWARM_LOG_PATTERN && $SHAPE_PREWARM_LOG_PATTERN != *$'\n'* ]] ||
     die "shape: --prewarm-log-pattern is empty or holds a newline: it is the text the Dispatch pods' lines of the meaning-vector prewarm hold, one line"
@@ -432,8 +433,6 @@ shape_prewarm_opts() {
   [[ ${OPT[prewarm-scope-bytes]:-} =~ ^[1-9][0-9]{0,17}$ ]] ||
     die "shape: --prewarm-past-60 needs --prewarm-scope-bytes N, a whole number above 0, not '${OPT[prewarm-scope-bytes]:-}': the copy's bytes in the restart's prewarm scope, of which the step records those read and left"
   SHAPE_SCOPE_BYTES=${OPT[prewarm-scope-bytes]}
-  [ -z "${OPT[webhook-rates]:-}" ] ||
-    die "shape: --webhook-rates sends for the warm-up and the window as planned, and the step past 60 minutes (--prewarm-past-60) ends its window at its own time, up to the instance's life, so the sender would outlast the window and hold the step past its end; give --prewarm-past-60 no --webhook-rates"
 }
 
 shape_run() {

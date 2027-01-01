@@ -80,7 +80,7 @@ webhook_rates_needed() {
     return 0
   fi
   [ "$load" = true ] && [ -z "${OPT[webhook-rates]:-}${OPT[webhook-no-record]:-}" ] || return 0
-  die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state why the run sends none: the webhook sender is the only producer of what CI verify and the intakes work on"
+  die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, a shape run, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state why the run sends none: the webhook sender is the only producer of what CI verify and the intakes work on"
 }
 
 background_multiple_fits() {
@@ -162,6 +162,30 @@ replay_webhooks_start() {
   runner_start -w "$secrets" "$job" /work/loadgen webhooks -listener "http://${P}listener.$NS.svc:9020/webhook/github" \
     -secret-file "$secrets/github-webhook-secret" -rates "/work/steps/$name/webhook-rates.json" -heads "$COPY_DIR/seeded-heads.json" \
     -copy "$COPY_DIR/copy.json" -mix "$mix" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
+}
+
+replay_webhooks_stop() {
+  local name=$1 rc
+  note "replay-mix $name: stopping the webhook sender, since the replay has ended"
+  runner_stop "webhooks-$name" TERM || note "replay-mix $name: stopping loadgen webhooks returned non-zero"
+  rc=$(runner_wait "webhooks-$name" "$WEBHOOKS_STOP_SECONDS" "$2")
+  [ "$rc" = 0 ] || note "replay-mix $name: the webhook sender ended with exit $rc, and its record says what it sent (see $2/webhooks-$name.log)"
+}
+
+# The reader opens a database connection at each edge and holds none between them, and it takes the keys
+# of the CI records alone, so that it weighs little on what the window measures.
+replay_ci_records_start() {
+  local job=ci-records-$1
+  endpoints "$job"
+  note "replay-mix $1: starting loadgen ci-records, which reads how late the CI record watch is at the window's start and end"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen ci-records -meta "/work/steps/$1/meta.json" -pg-file "$JOB_SECRETS/pg-url" \
+    -nats "nats://${P}nats.$NS.svc:4222" -heads "$COPY_DIR/seeded-heads.json" -out "/work/steps/$1/ci-records.json"
+}
+
+replay_ci_records_ended() {
+  local rc
+  rc=$(runner_wait "ci-records-$1" 60 "$2") || rc=lost
+  [ "$rc" = 0 ] || note "replay-mix $1: loadgen ci-records ended with $rc, so the run may not say how late the CI record watch was, which no verdict reads (see $2/ci-records-$1.log)"
 }
 
 replay_pr_subscribers_start() {

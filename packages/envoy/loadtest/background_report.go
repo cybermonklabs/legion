@@ -49,10 +49,14 @@ type webhooksSummary struct {
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
 	Ended         time.Time           `json:"ended"`
+	PlannedEnd    time.Time           `json:"planned_end,omitzero"`
+	PlannedRate   float64             `json:"planned_per_second,omitempty"`
+	EndedBy       string              `json:"ended_by,omitempty"`
 	LastSent      *time.Time          `json:"last_sent,omitempty"`
 	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts,omitempty"`
 	Sent          []webhooksSent      `json:"sent"`
 	Dropped       int                 `json:"dropped"`
+	Minutes       []webhooksMinute    `json:"minutes,omitempty"`
 	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
 	Deliveries    int                 `json:"deliveries"`
 	Answered      map[string]int      `json:"answered"`
@@ -753,6 +757,12 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 		w.Source, w.From.UTC().Format(time.RFC3339), w.To.UTC().Format(time.RFC3339))
 	if w.Split != nil {
 		fmt.Fprintf(b, " Split by event and action: %s, %s to %s, %d lines.", w.Split.Source, w.Split.From.UTC().Format(time.RFC3339), w.Split.To.UTC().Format(time.RFC3339), w.Split.Lines)
+	}
+	switch w.EndedBy {
+	case webhooksEndedByStop:
+		fmt.Fprintf(b, " It was stopped, and would else have sent %.2f a second until %s.", w.PlannedRate, w.PlannedEnd.UTC().Format(time.RFC3339))
+	case webhooksEndedByPlan:
+		fmt.Fprintf(b, " It sent %.2f a second by plan and ended at its planned end.", w.PlannedRate)
 	}
 	fmt.Fprintf(b, " It dropped %d deliveries at its cap of %d in flight.", w.Dropped, webhookInflight)
 	if len(w.LeftOut) == 0 {

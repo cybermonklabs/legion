@@ -68,7 +68,7 @@ spec:
           command: [/opt/loadgen/loadgen, server-log, -dir, /var/run/server-log, -limit-bytes=536870912, -segment-bytes=16777216, --, /usr/local/bin/envoy-listener]
           env:
             - name: GOMEMLIMIT
-              value: 2560MiB
+              value: __LISTENER_GOMEMLIMIT__
             - name: PORT
               value: "9020"
             - name: ENVOY_LISTEN_HOST
@@ -142,12 +142,12 @@ spec:
             failureThreshold: 60
           resources:
             requests:
-              cpu: "1"
-              memory: 3Gi
+              cpu: "__LISTENER_CPU__"
+              memory: __LISTENER_MEMORY__
               ephemeral-storage: 2Gi
             limits:
-              cpu: "1"
-              memory: 3Gi
+              cpu: "__LISTENER_CPU__"
+              memory: __LISTENER_MEMORY__
               ephemeral-storage: 2Gi
           volumeMounts:
             - name: loadgen

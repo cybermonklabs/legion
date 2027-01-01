@@ -127,6 +127,7 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 	}
 	var b strings.Builder
 	sender := &webhooksSummary{Source: "relay's access lines", Hour: "peak", RateMultiple: 10, Share: 0.5, Deliveries: 1200,
+		PlannedRate: 2, PlannedEnd: ws.Add(time.Hour), EndedBy: webhooksEndedByStop,
 		Sent: []webhooksSent{{Event: "workflow_run", Action: "completed", Sent: 1200, Answered: map[string]int{"200": 1199, "500": 1}}}}
 	renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p, Webhooks: sender})
 	got := b.String()
@@ -160,6 +161,7 @@ func TestTheReportGivesThePrewindowPhasesCountsRateAndPodStops(t *testing.T) {
 		"Rates: relay's access lines",
 		"Split by event and action: listener's identity lines",
 		"The window's webhook sender (loadgen webhooks): 1200 deliveries at 10 times the day's rate and a share of 0.5 of that",
+		"It was stopped, and would else have sent 2.00 a second until " + ws.Add(time.Hour).UTC().Format(time.RFC3339) + ".",
 		"| workflow_run | completed | 1200 | 200 1199, 500 1 |",
 		"1 oldest-unsent readings of the window, the largest 60 s, name an event committed before it, the last at 2026-12-20T10:20:15Z.",
 		"Live deliveries of events committed before the process that delivered them started (" + liveDeliveryBeforeStartMetric + " over the window): 300 on the bus path, 0 on the socket path. The live delivery measure holds them too, each timed from its event's created_at.",

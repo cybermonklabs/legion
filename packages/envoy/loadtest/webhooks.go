@@ -14,12 +14,14 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/verify"
@@ -33,6 +35,11 @@ const webhookSender = "loadgen-webhooks"
 const webhookBase = "main"
 
 const webhookInflight = 256
+
+const (
+	webhooksEndedByPlan = "planned_end"
+	webhooksEndedByStop = "stop"
+)
 
 // The listener takes a commit status from this App's webhook alone (webhook.WithStatusApp), and
 // answers 200 to one from any other without recording it.
@@ -436,10 +443,14 @@ type webhooksRecord struct {
 	Copies        int                 `json:"copies"`
 	Started       time.Time           `json:"started"`
 	Ended         time.Time           `json:"ended"`
+	PlannedEnd    time.Time           `json:"planned_end"`
+	PlannedRate   float64             `json:"planned_per_second"`
+	EndedBy       string              `json:"ended_by"`
 	LastSent      *time.Time          `json:"last_sent,omitempty"`
 	Split         *webhookSplit       `json:"split,omitempty"`
 	Sent          []webhooksSent      `json:"sent"`
 	Dropped       int                 `json:"dropped"`
+	Minutes       []webhooksMinute    `json:"minutes"`
 	MadeUpIDs     int                 `json:"made_up_ids"`
 	LeftOut       []webhookLeft       `json:"left_out,omitempty"`
 	Deliveries    int                 `json:"deliveries"`
@@ -447,7 +458,41 @@ type webhooksRecord struct {
 	MergeState    *webhooksMergeState `json:"merge_state,omitempty"`
 	PhaseReceipts *phaseReceiptLedger `json:"phase_receipts,omitempty"`
 	statuses      map[string]*webhooksSent
+	byMinute      map[int64]*webhooksMinute
 	mu            sync.Mutex
+}
+
+type webhooksMinute struct {
+	Minute  time.Time `json:"minute"`
+	Due     int       `json:"due"`
+	Sent    int       `json:"sent"`
+	Dropped int       `json:"dropped"`
+}
+
+func (r *webhooksRecord) minuteOf(at time.Time) *webhooksMinute {
+	minute := at.UTC().Truncate(time.Minute)
+	m := r.byMinute[minute.Unix()]
+	if m == nil {
+		if r.byMinute == nil {
+			r.byMinute = map[int64]*webhooksMinute{}
+		}
+		m = &webhooksMinute{Minute: minute}
+		r.byMinute[minute.Unix()] = m
+	}
+	return m
+}
+
+func (r *webhooksRecord) due(at time.Time, n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.minuteOf(at).Due += n
+}
+
+func (r *webhooksRecord) drop(at time.Time, n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Dropped += n
+	r.minuteOf(at).Dropped += n
 }
 
 type webhooksMergeState struct {
@@ -478,7 +523,11 @@ func (r *webhooksRecord) add(event, action, answer string, sent time.Time) {
 	s.Answered[answer]++
 	r.Answered[answer]++
 	r.Deliveries++
-	if !sent.IsZero() && (r.LastSent == nil || sent.After(*r.LastSent)) {
+	if sent.IsZero() {
+		return
+	}
+	r.minuteOf(sent).Sent++
+	if r.LastSent == nil || sent.After(*r.LastSent) {
 		r.LastSent = &sent
 	}
 }
@@ -613,7 +662,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 	defer wg.Wait()
 	var inflight atomic.Int64
 	var seq int64
-	for _, at := range arrivals {
+	for i, at := range arrivals {
 		planned := w.plan.pick(r.Float64())
 		j := r.IntN(len(w.replicas[0]))
 		var subscribed, base bool
@@ -621,12 +670,17 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 			j, subscribed, base = w.subscriptions.place(r, planned, j)
 		}
 		if !w.sleep(ctx, at) {
+			for _, behind := range arrivals[i:] {
+				if behind.After(time.Now()) {
+					return
+				}
+				rec.due(behind, w.copies)
+			}
 			return
 		}
+		rec.due(at, w.copies)
 		if inflight.Load()+int64(w.copies) > w.inflight {
-			rec.mu.Lock()
-			rec.Dropped += w.copies
-			rec.mu.Unlock()
+			rec.drop(at, w.copies)
 			seq += int64(w.copies)
 			continue
 		}
@@ -653,7 +707,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
-				answer, sent := w.poster.post(ctx, d)
+				answer, sent := w.poster.post(context.WithoutCancel(ctx), d)
 				rec.add(d.event, d.action, answer, sent)
 			})
 		}
@@ -681,8 +735,10 @@ func runWebhooks(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
 		_, _ = fmt.Fprintln(fs.Output(), "Posts GitHub webhook deliveries to the copy's listener, signed with its secret, at the rate of each event and action")
 		_, _ = fmt.Fprintln(fs.Output(), "on the named day of -mix, which -rates must be of, each naming an open pull request head the copy holds, and writes")
-		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","share","copies","started","ended","last_sent","sent":[{"event","action","sent","answered"}],"dropped","made_up_ids","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
+		_, _ = fmt.Fprintln(fs.Output(), `{"from","to","source","hour","rate_multiple","share","copies","started","ended","planned_end","planned_per_second","ended_by","last_sent","sent":[{"event","action","sent","answered"}],"dropped","minutes":[{"minute","due","sent","dropped"}],"made_up_ids","left_out":[{"event","deliveries","why"}],"deliveries","answered",`)
 		_, _ = fmt.Fprintln(fs.Output(), `"merge_state":{"subscribed","subscribed_trigger_share","base_push_share","subscribed_triggers","base_pushes"}}, the last with -subscribed.`)
+		_, _ = fmt.Fprintln(fs.Output(), "A SIGTERM or SIGINT ends the sending before -duration: each delivery in flight still gets its answer, the record is written, and its ended_by is "+webhooksEndedByStop+", else "+webhooksEndedByPlan+".")
+		_, _ = fmt.Fprintln(fs.Output(), "minutes counts for each UTC minute the deliveries that the schedule puts in it, those that left in it, and those of its schedule that were dropped.")
 		_, _ = fmt.Fprintln(fs.Output(), "made_up_ids counts the deliveries that carry a made-up pull request id, since the copy holds none for the head.")
 		_, _ = fmt.Fprintln(fs.Output(), "Events: "+strings.Join(slices.Sorted(maps.Keys(webhookBodies)), ", ")+". Left out, with the reason in the record: "+strings.Join(slices.Sorted(maps.Keys(webhookLeftOut)), ", ")+".")
 		fs.PrintDefaults()
@@ -716,6 +772,8 @@ func runWebhooks(args []string) error {
 	if err := checkMixShare(*share); err != nil {
 		return err
 	}
+	ctx, forget := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer forget()
 	if err := readCredentials(credentialFile{"-secret", "-secret-file", *secretFile, &secret}); err != nil {
 		return err
 	}
@@ -809,15 +867,21 @@ func runWebhooks(args []string) error {
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: webhookInflight, subscriptions: subscriptions,
 		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts}, sleep: sleepUntil}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
-		Copies: sends, Started: start.UTC(), LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
-	run.send(context.Background(), start, start.Add(*duration), record)
+		Copies: sends, Started: start.UTC(), PlannedEnd: start.Add(*duration).UTC(), PlannedRate: plan.total * float64(sends), EndedBy: webhooksEndedByPlan, LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
+	run.send(ctx, start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
+	if ctx.Err() != nil {
+		record.EndedBy = webhooksEndedByStop
+	}
 	if receipts != nil {
 		ledger := receipts.snapshot()
 		record.PhaseReceipts = &ledger
 	}
 	for _, key := range slices.Sorted(maps.Keys(record.statuses)) {
 		record.Sent = append(record.Sent, *record.statuses[key])
+	}
+	for _, minute := range slices.Sorted(maps.Keys(record.byMinute)) {
+		record.Minutes = append(record.Minutes, *record.byMinute[minute])
 	}
 	if dir := filepath.Dir(*out); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -828,7 +892,7 @@ func runWebhooks(args []string) error {
 		return err
 	}
 	lg := newLogger("webhooks")
-	lg.Printf("wrote %s: %d deliveries (%d copies each, rate multiple %g, share %g, hour %s), answered %v, %d dropped", *out, record.Deliveries, sends, *rateMultiple, *share, *hour, record.Answered, record.Dropped)
+	lg.Printf("wrote %s: %d deliveries (%d copies each, rate multiple %g, share %g, hour %s), answered %v, %d dropped, ended by its %s", *out, record.Deliveries, sends, *rateMultiple, *share, *hour, record.Answered, record.Dropped, record.EndedBy)
 	if record.Deliveries > 0 && record.Answered["200"] == 0 {
 		return fmt.Errorf("the listener answered none of %d deliveries 200 (%v): see its log", record.Deliveries, record.Answered)
 	}
