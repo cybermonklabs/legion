@@ -765,7 +765,7 @@ test("by touch each half of the split button has a press area of its own, and th
         const { card } = await openSurface(page, "conversation", seeded, "phone");
         await page.addStyleTag({ content: `html { font-size: ${font}px !important; }` });
         const split = card.locator('[data-control="split-button"]');
-        await split.scrollIntoViewIfNeeded();
+        await split.evaluate((button) => button.scrollIntoView({ block: "center" }));
         await expect.soft(split, "the split button is cut").toBeInViewport({ ratio: 1 });
         await expectClearPresses(split.locator("button"), `at ${width} px`);
         await card.locator("[data-ask-menu-button]").tap();

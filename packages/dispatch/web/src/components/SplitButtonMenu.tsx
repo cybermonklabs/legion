@@ -83,7 +83,7 @@ export function SplitButtonMenu({
                   }
                   title={tooltips ? item.refused : undefined}
                 >
-                  <span className="flex-1 pr-2" {...wordsMark}>
+                  <span className="min-w-0 flex-1 wrap-anywhere" {...wordsMark}>
                     {item.label}
                   </span>
                   <Kbd shift={shifted}>{item.hotkey}</Kbd>
