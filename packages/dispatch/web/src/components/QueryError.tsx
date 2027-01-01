@@ -12,7 +12,9 @@ export interface QueryErrorProps {
   message: string;
   onRetry?: () => unknown;
   retryLabel?: string;
+  retryName?: string;
   retrying?: boolean;
+  tone?: string;
 }
 
 export function AgentListRefilling({ className }: { className?: string }): ReactNode {
@@ -31,13 +33,15 @@ export function QueryError({
   message,
   onRetry,
   retryLabel = "Retry",
+  retryName,
   retrying = false,
+  tone = dangerText,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
   const retryPress = useReadPress(retrying, () => onRetry?.());
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
@@ -51,6 +55,7 @@ export function QueryError({
           {onRetry === undefined ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
+              aria-label={retryName}
               className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
               {...retryPress}
               type="button"

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/queue_subscriptions.go
++++ b/packages/envoy/internal/bus/queue_subscriptions.go
+@@ -102,7 +102,7 @@
+ 		return err
+ 	case refusal != nil:
+ 		q.client.releaseAttempt(conn, sub)
+-		return refusal
++		return conn.LastError()
+ 	case !q.keep(subject, sub):
+ 		_ = sub.Drain()
+ 		return errQueueEnded

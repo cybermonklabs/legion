@@ -7,14 +7,14 @@ body: |-
   `gcp:Dispatch`'s `roles`, out of every entry, and leave it out for a rollback. From
   `legion-envoy-v66.0.0` on, Dispatch refuses to start with it above 0 in a process without
   `worker`, and below the number of its lease callers in a process with it: 52 in
-  `legion-envoy-v66.0.0`, 50 in this release. `config check`, `migrate` and `gcp:Dispatch` refuse it
+  `legion-envoy-v66.0.0`, 51 in this release. `config check`, `migrate` and `gcp:Dispatch` refuse it
   too.
   Where you set a connection budget (`DISPATCH_CONNECTION_BUDGET` with
   `DISPATCH_CONNECTION_PROCESSES`), give each process the larger number of connections that the two
   releases open, both before the deploy and before a rollback. At the default pool sizes, a process
   with `api` and without `worker` opens 78 in `legion-envoy-v66.0.0` and 81 in the release before it,
   one with `worker` and without `api` opens 142 and 140, and one with both opens 144 and 145. In this
-  release the three numbers are 78, 141 and 142. The budget is the number for one process times
+  release the three numbers are 77, 141 and 142. The budget is the number for one process times
   `DISPATCH_CONNECTION_PROCESSES`.
   Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and
   `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`, and keep them on those with

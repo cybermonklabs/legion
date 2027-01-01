@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -172,6 +173,36 @@ func TestAJobAttemptNotedWhileItsRecordIsMadeIsPlaced(t *testing.T) {
 	}
 	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6302]; got != 2 {
 		t.Fatalf("the record places job 6302 in attempt %d, want 2", got)
+	}
+}
+
+func TestARecordWhoseCreateLostItsAnswerTakesInItsPendingAttempts(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	writer := openStore(t, conn)
+	h := head{"example-org", "example-repo", "68", fmt.Sprintf("%040x", 0x68)}
+	noteBeforeRecord(t, writer, h, 6802)
+	var landed sync.Once
+	writer.casHook = func(key string) {
+		if key != h.key() {
+			return
+		}
+		landed.Do(func() {
+			buf, err := encodeRecord(&State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true})
+			if err == nil {
+				_, err = writer.kv().Create(key, buf)
+			}
+			if err != nil {
+				t.Errorf("land the create whose answer is lost: %v", err)
+			}
+		})
+	}
+	if _, err := writer.Record(t.Context(), pendingRun(h, "b", 6802)); err != nil {
+		t.Fatalf("record the run: %v", err)
+	}
+	if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6802]; got != 2 {
+		t.Fatalf("the record places job 6802 in attempt %d, want 2 from the pending entry", got)
 	}
 }
 
@@ -351,6 +382,7 @@ func TestADroppedRunWaitsForItsUnreadPendingAttemptBeforeCreatingARecord(t *test
 	run := actionsRun(h, "build", 7001, dropped.SuiteID, "2026-11-19T16:01:00Z", "2026-11-19T16:04:00Z")
 	run.RunAttempt = 2
 	r.record(run, completedSuite(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z"))
+	r.attemptEnds(h, dropped.SuiteID, 2, "2026-11-19T16:05:00Z")
 	if got := r.settle(h); got != 1 {
 		t.Fatalf("the healed attempt-2 suite published %d settlements, want 1", got)
 	}
@@ -722,6 +754,29 @@ func TestAJobAttemptIsRefusedWhereItsBucketWasReplaced(t *testing.T) {
 	}
 }
 
+// TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch: the bucket is made anew after the note's pending
+// entry was stored and before the note lists the commit's records.
+func TestAJobAttemptIsRefusedWhereItsBucketWasReplacedWithNoRewatch(t *testing.T) {
+	t.Parallel()
+	r := newRewatchRig(t)
+	stored := r.proxy.WithholdPublishAck("KV_"+bus.CIStateBucket, r.lastSequence()+1)
+	noted := r.noteUntilHeld(stored)
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	makeBucket(t, deleteBucket(t, direct))
+	stored.Release()
+	if err := testwait.Receive(t, "the note to return", noted); !errors.Is(err, errKVRewatched) {
+		t.Fatalf("the note whose bucket was replaced = %v, want %v", err, errKVRewatched)
+	}
+	r.writer = openStore(t, direct)
+	later := head{r.job.Owner, r.job.Repo, "137", r.job.SHA}
+	putRecord(t, r.writer, later, func(*State) {})
+	if _, err := r.store.NoteJobAttempt(testwait.Context(t), r.job); err != nil {
+		t.Fatalf("the redelivered note = %v, want no error", err)
+	}
+	r.requireNoted([]head{later})
+}
+
 func TestAJobAttemptReadsItsPendingEntryAgainAfterARewatch(t *testing.T) {
 	t.Parallel()
 	r := newRewatchRig(t)
@@ -985,4 +1040,115 @@ func TestPendingJobAttemptsPastTheBoundGiveWay(t *testing.T) {
 		t.Fatalf("the new record is overflowed %t with %d job attempts and %d checks, want it made whole without the attempts", st.Overflowed, len(st.JobAttempts), len(st.Checks))
 	}
 	assertWarning(t, &logs, "ci record refused a note past its bound", h, map[string]any{"note": "pending job attempts"})
+}
+
+// A create that lands and whose answer never comes leaves a record that the redelivered message only
+// finds, so the write that sent the create takes in the pending attempts, past the end of its wait.
+func TestARecordWhoseCreateIsNeverAnsweredTakesInItsPendingAttempts(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "69", fmt.Sprintf("%040x", 0x69)}
+	for _, row := range []struct {
+		name  string
+		write func(ctx context.Context, s *Store) error
+	}{
+		{"a webhook's check run", func(ctx context.Context, s *Store) error {
+			_, err := s.Record(ctx, pendingRun(h, "b", 6902))
+			return err
+		}},
+		{"a read's suites and statuses", func(ctx context.Context, s *Store) error {
+			_, err := (&Writer{store: s}).RecordHeadEvidence(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+				[]contracts.CIObservation{{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, SuiteID: "61001", AppID: contracts.GithubActionsAppID,
+					Status: "completed", Conclusion: "success", ObservedAt: "2026-11-19T16:05:00Z", SuiteLatestRuns: 1}}, nil)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			conn := bustest.Connect(t, hold.URL())
+			t.Cleanup(conn.Close)
+			fake := clocktest.New(time.Now())
+			writer := openStore(t, conn, WithClock(fake))
+			noteBeforeRecord(t, writer, h, 6902)
+			held := hold.Hold("$KV." + bus.CIStateBucket + "." + h.key())
+			wrote := make(chan error, 1)
+			go func() { wrote <- row.write(t.Context(), writer) }()
+			testwait.Receive(t, "the answer to the create to be withheld", held.Withheld())
+			hold.Release()
+			fake.Advance(RecordWait)
+			if err := testwait.Receive(t, "the write whose create is never answered to end", wrote); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("the write whose create is never answered ended with %v, want its wait's end", err)
+			}
+			if err := row.write(t.Context(), writer); err != nil {
+				t.Fatalf("the redelivered write: %v", err)
+			}
+			if got := getState(t, writer, h.owner, h.repo, h.number, h.sha).JobAttempts[6902]; got != 2 {
+				t.Fatalf("the record places job 6902 in attempt %d, want 2 from the pending entry", got)
+			}
+		})
+	}
+}
+
+func TestTakingInPendingAttemptsOutlastsAReconnect(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		cut     time.Duration
+		attempt int
+		refused int
+	}{
+		{"a cut that ends within the wait", 3 * time.Second, 2, 0},
+		{"a cut that outlasts the wait", RecordWait, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCILossRig(t)
+			fake := clocktest.New(time.Now())
+			var logs logtest.Buffer
+			writer := openStoreLogging(t, r.conn, logging.NewWithWriter("test", &logs), WithClock(fake))
+			h := head{"example-org", "example-repo", "70", fmt.Sprintf("%040x", 0x70)}
+			noteBeforeRecord(t, writer, h, 7002)
+			putRecord(t, writer, h, func(*State) {})
+
+			r.hold.Cut()
+			testwait.Until(t, "the client to notice the cut", func() (string, bool) { return r.conn.Status().String(), r.conn.IsReconnecting() })
+			began, ended := fake.Now(), make(chan struct{})
+			go func() {
+				defer close(ended)
+				writer.takePendingJobs(t.Context(), h.owner, h.repo, h.number, h.sha)
+			}()
+			waits := func(what string, enough func(time.Duration) bool) {
+				t.Helper()
+				testwait.Until(t, what, func() (time.Duration, bool) {
+					waited := fake.Now().Sub(began)
+					select {
+					case <-ended:
+						return waited, true
+					default:
+					}
+					if enough(waited) {
+						return waited, true
+					}
+					fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+						if len(armed) == 0 || armed[0].After(now.Add(recordBackoffCap)) {
+							return now, false
+						}
+						return armed[0], true
+					})
+					return waited, false
+				})
+			}
+			waits("the cut to last", func(waited time.Duration) bool { return waited >= row.cut })
+			r.hold.Restore()
+			testwait.Until(t, "the client to reconnect", func() (string, bool) { return r.conn.Status().String(), r.conn.IsConnected() })
+			waits("the taking in to end", func(time.Duration) bool { return false })
+
+			if got := getState(t, r.store, h.owner, h.repo, h.number, h.sha).JobAttempts[7002]; got != row.attempt {
+				t.Errorf("after a cut of %s the record places job 7002 in attempt %d, want %d", row.cut, got, row.attempt)
+			}
+			if got := strings.Count(logs.String(), "ci record did not take in the pending job attempts of its commit"); got != row.refused {
+				t.Errorf("after a cut of %s the log names %d losses, want %d:\n%s", row.cut, got, row.refused, logs.String())
+			}
+		})
+	}
 }

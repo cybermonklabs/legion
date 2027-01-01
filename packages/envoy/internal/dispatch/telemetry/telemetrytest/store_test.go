@@ -1,6 +1,7 @@
 package telemetrytest
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,7 +28,11 @@ func TestMigrateBaseHoldsTheBasesVersions(t *testing.T) {
 		versions[index] = migration.Version
 	}
 	newest := len(migrations) - 1
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, statement *http.Request) {
+		if _, err := io.Copy(io.Discard, statement.Body); err != nil {
+			t.Errorf("read a statement: %v", err)
+		}
+	}))
 	t.Cleanup(server.Close)
 	client := telemetry.NewClient(server.URL, Schema)
 	for _, row := range []struct {

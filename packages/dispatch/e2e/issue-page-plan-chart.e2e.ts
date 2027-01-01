@@ -1,13 +1,18 @@
 /** @stack real the chart is drawn from the plan blocks the real server stores, each task's size
  *  among their attributes, and from the step records Legion's daemon persists through the steps
  *  route, which the server's steps read answers task by task in its own order */
-import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
+import type { Locator } from "@playwright/test";
+import { ANSWER_LINES, PLAN_WORDS } from "../web/src/features/issue-page/page-words";
+import { setDefaultFont } from "./default-font";
+import { watchLiveGap } from "./inbox-pane-scroll";
+import { issuePage } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { planChart, stepLayouts } from "./issue-page-k";
 import {
   type ArrowMarks,
   axisFaults,
   chartArrows,
+  coveredTicks,
   DEFAULT_TASK,
   DUE_AT,
   forcedPaint,
@@ -180,6 +185,72 @@ test("the Plan view's chart draws each task's estimate as its planned bar and it
     await assertPageFits(page);
     await screenshot(page, "plan-chart-phone");
   });
+});
+
+// SLOW(>=2s): one seeded plan loaded, then read at two widths in three font sizes.
+test("in a browser font of 16, 20 and 32 px the chart's head row draws Due, Now and the ticks each on a line of its own, and no tick on the next one", async ({
+  browser,
+}) => {
+  const seeded = await seedTimedPlan();
+  await inTheReadersZone(browser, Date.parse(PLAN_NOW), DESKTOP, async (page) => {
+    await openPlan(page, seeded.key, Date.parse(PLAN_NOW));
+    const head = planChart(page).locator("[data-plan-head]");
+    const edges = async (mark: string) => {
+      const words = head.locator(`[${mark}]`);
+      await expect(words.first(), `the head row draws no ${mark}`).toBeVisible();
+      return words.evaluateAll((drawn) => {
+        const boxes = drawn.map((one) => one.getBoundingClientRect());
+        return {
+          bottom: Math.max(...boxes.map((box) => box.bottom)),
+          top: Math.min(...boxes.map((box) => box.top)),
+        };
+      });
+    };
+    for (const width of [DESKTOP.width, 900]) {
+      await page.setViewportSize({ height: DESKTOP.height, width });
+      for (const font of [16, 20, 32]) {
+        await setDefaultFont(page, font);
+        const at = `at ${width} px in a font of ${font} px`;
+        await expect.poll(() => coveredTicks(page), { message: `the ticks ${at}` }).toEqual([]);
+        const due = await edges("data-plan-due");
+        const now = await edges("data-plan-now");
+        const ticks = await edges("data-plan-tick");
+        expect(due.bottom, `Due runs into Now ${at}`).toBeLessThanOrEqual(now.top);
+        expect(now.bottom, `Now runs into the ticks ${at}`).toBeLessThanOrEqual(ticks.top);
+      }
+    }
+  });
+});
+
+// SLOW(>=2s): one seeded plan loaded in two languages, each read at nine widths.
+test("where the reader's language writes long dates, no date of the chart's head row covers the hour before it", async ({
+  browser,
+}) => {
+  const seeded = await seedTimedPlan();
+  for (const [locale, date] of [
+    ["pt-BR", "25 de nov."],
+    ["de-DE", "25. Nov."],
+  ] as const) {
+    await inTheReadersZone(
+      browser,
+      Date.parse(PLAN_NOW),
+      DESKTOP,
+      async (page) => {
+        await openPlan(page, seeded.key, Date.parse(PLAN_NOW));
+        await expect(
+          planChart(page).locator("[data-plan-head] [data-plan-tick]").getByText(date),
+          `in ${locale} the head row writes other dates`
+        ).toBeVisible();
+        for (let width = 940; width >= 780; width -= 20) {
+          await page.setViewportSize({ height: DESKTOP.height, width });
+          const axis = await headAxis(page);
+          const at = `in ${locale} at ${width} px, on a column of ${Math.round(axis.width)} px`;
+          await expect.poll(() => coveredTicks(page), { message: `the ticks ${at}` }).toEqual([]);
+        }
+      },
+      locale
+    );
+  }
 });
 
 // v-plan's second row, the root's check k6, at now `PLAN_NOW`, `RUNS_AT` less 30 minutes. On the
@@ -427,6 +498,63 @@ test("on a phone the Plan view's chart draws each task as a card whose track hol
         `${where} a card's track does not hold its bars, its now line, its due mark and its due label`
       ).toEqual([]);
       await assertPageFits(page);
+    }
+  });
+});
+
+// SLOW(>=2s): a seeded plan read at two sizes, with a gap and a held read of the runs at each.
+test("while Legion's runs are read again after a gap, the Plan view's rows stay where they stood, and the line that says so stands below them @phone", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seeded = await seedTimedPlan();
+  let now = Date.parse(PLAN_NOW);
+  await inTheReadersZone(browser, now, DESKTOP, async (page) => {
+    const gap = await watchLiveGap(page);
+    let held: Promise<void> | undefined;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${seeded.key}/steps`,
+      async (route) => {
+        await held;
+        await route.continue();
+      }
+    );
+    await openPlan(page, seeded.key, now);
+    const row = planChart(page).locator(`[data-plan-bar-row][data-node-id="${seeded.tasks.a}"]`);
+    const loading = issuePage(page).getByText(ANSWER_LINES.steps_loading);
+    const top = (where: Locator) => where.evaluate((one) => one.getBoundingClientRect().top);
+    for (const [where, size] of [
+      ["at 1440 px", { height: DESKTOP.height, width: 1440 }],
+      ["on the phone", PHONE],
+    ] as const) {
+      await page.setViewportSize(size);
+      await expect(row, `${where} the chart does not draw task A's row`).toBeVisible();
+      await expect(loading).toBeHidden();
+      const before = await top(row);
+      let release = () => {};
+      held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      now += 5_000;
+      await page.clock.setFixedTime(now);
+      await gap.open();
+      await expect(loading, `${where} no line says that Legion's runs load`).toBeVisible();
+      const during = await top(row);
+      const line = await top(loading);
+      now += 5_000;
+      await page.clock.setFixedTime(now);
+      held = undefined;
+      release();
+      await expect(loading, `${where} the runs are not read again`).toBeHidden({ timeout: 15_000 });
+      const after = await top(row);
+      expect(
+        { after, during },
+        `${where} task A's row moved while the runs were read again, or after`
+      ).toEqual({ after: before, during: before });
+      expect(
+        line,
+        `${where} the line that says the runs load stands above the rows`
+      ).toBeGreaterThan(before);
     }
   });
 });

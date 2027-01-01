@@ -1,6 +1,6 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
-import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { dispatchActionBarPlugin, positionBar, setAccess } from "../dispatch-action-bar.js";
+import type { TextRanges } from "../selected-text.js";
 import { test } from "./harness.js";
 
 function assert(condition: boolean, message: string): void {
@@ -27,6 +27,20 @@ function withMockWindow<T>(
 
 type Listener = (event: Event) => void;
 
+const BAR_HEIGHT = "--dispatch-action-bar-height";
+
+function fakeStyle(): CSSStyleDeclaration {
+  const style: Record<string, unknown> = {
+    removeProperty: (name: string) => {
+      style[name] = "";
+    },
+    setProperty: (name: string, value: string) => {
+      style[name] = value;
+    },
+  };
+  return style as unknown as CSSStyleDeclaration;
+}
+
 class FakeElement {
   className = "";
   type = "";
@@ -36,7 +50,7 @@ class FakeElement {
   parentElement: FakeElement | null = null;
   readonly children: FakeElement[] = [];
   readonly dataset: Record<string, string> = {};
-  readonly style = {} as CSSStyleDeclaration;
+  readonly style = fakeStyle();
   private readonly listeners = new Map<string, Listener[]>();
 
   addEventListener(type: string, listener: Listener): void {
@@ -82,8 +96,10 @@ class FakeElement {
     this.parentElement = null;
   }
 
+  rect = { width: 120, height: 40, top: 0, bottom: 40, left: 0, right: 120 };
+
   getBoundingClientRect() {
-    return { width: 120, height: 40, top: 0, bottom: 40, left: 0, right: 120 };
+    return this.rect;
   }
 }
 
@@ -263,10 +279,10 @@ await test("centers the bar on the selection, above it, on a wide viewport with 
   const selection: Box = { top: 200, bottom: 220, left: 379, right: 600 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 120, height: 40 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   const barLeft = parseFloat(bar.style.left);
@@ -290,10 +306,10 @@ await test("never docks in the gutter even when there is ample room past where a
   const selection: Box = { top: 300, bottom: 320, left: 40, right: 90 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 100, height: 32 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   assert(
@@ -308,14 +324,38 @@ await test("never docks in the gutter even when there is ample room past where a
   );
 });
 
+await test("stands over the box of every range, not of the first and the last alone", () => {
+  const line = (top: number, left: number, right: number): [Box, Box] => [
+    { top, bottom: top + 20, left, right: left },
+    { top, bottom: top + 20, left: right, right },
+  ];
+  const edges = [...line(300, 400, 420), ...line(330, 400, 800), ...line(360, 400, 430)];
+  const view = makeView({ from: edges[0], to: edges[1] });
+  view.coordsAtPos = (pos) => edges[pos];
+  const bar = makeBar({ width: 120, height: 40 });
+
+  withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
+    positionBar(bar, view, [
+      { from: 0, to: 1 },
+      { from: 2, to: 3 },
+      { from: 4, to: 5 },
+    ]);
+  });
+
+  const center = Number.parseFloat(bar.style.left) + 60;
+  assert(center === 600, `Expected the bar centered on the widest range, got center x=${center}`);
+  const bottom = Number.parseFloat(bar.style.top) + 40;
+  assert(bottom <= 300, `Expected the bar above the first range, got bottom=${bottom}`);
+});
+
 await test("falls back to below the selection when there is no room above", () => {
   const selection: Box = { top: 5, bottom: 25, left: 700, right: 900 };
   const view = makeView({ from: selection, to: selection });
   const bar = makeBar({ width: 120, height: 40 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1600, innerHeight: 900 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   const barTop = parseFloat(bar.style.top);
@@ -327,10 +367,10 @@ await test("never rises above the editor: a first-line selection puts the bar be
   const editor: Box = { top: 230, bottom: 900, left: 344, right: 1192 };
   const view = makeView({ from: selection, to: selection }, editor);
   const bar = makeBar({ width: 195, height: 36 });
-  const range: MarkRange = { from: 0, to: 1 };
+  const ranges: TextRanges = [{ from: 0, to: 1 }];
 
   withMockWindow({ innerWidth: 1280, innerHeight: 720 }, () => {
-    positionBar(bar, view, range);
+    positionBar(bar, view, ranges);
   });
 
   const barTop = parseFloat(bar.style.top);
@@ -376,7 +416,7 @@ await test("several updates read the current view and range once in the next fra
     assert(oldViewReads === 0, "Expected the frame not to read the previous view");
     assert(positions.join() === "2,3", `Expected one read of the current range, got ${positions}`);
     const expected = makeBar({ width: 120, height: 40 });
-    positionBar(expected, makeView({ from, to }), { from: 0, to: 1 });
+    positionBar(expected, makeView({ from, to }), [{ from: 0, to: 1 }]);
     assert(
       bar.style.top === expected.style.top && bar.style.left === expected.style.left,
       "Expected the frame to position the bar as positionBar does for the current range"
@@ -390,7 +430,7 @@ await test("several updates read the current view and range once in the next fra
     assert(positions.length === 2, "Expected the next update to defer its coordinate read too");
     fixture.runFrame();
     assert(positions.join() === "2,3,2,3", "Expected a fresh range read in the later frame");
-    positionBar(expected, makeView({ from, to }), { from: 0, to: 1 });
+    positionBar(expected, makeView({ from, to }), [{ from: 0, to: 1 }]);
     assert(
       bar.style.top === expected.style.top && bar.style.left === expected.style.left,
       "Expected the later frame to use fresh coordinates rather than the previous frame's rect"
@@ -639,6 +679,52 @@ await test("a cancelled touch debounce cannot show a destroyed action bar", asyn
     controller.destroy();
     fixture.runLastTimer();
     assert(bar.style.display === "none", "Expected a destroyed action bar to remain hidden");
+  } finally {
+    fixture.restore();
+  }
+});
+
+await test("a touch bar gives the host its height, and one the host docks above the screen comes down to the screen's top margin", async () => {
+  const fixture = installActionBarDom(true);
+  try {
+    const controller = await createActionBarController(fixture.view);
+    controller.update(fixture.view);
+    const bar = fixture.actionBar() as FakeElement;
+    assert(bar !== undefined, "Expected action bar element to be attached");
+    const place = (top: number, height: number) => {
+      bar.rect = { width: 360, height, top, bottom: top + height, left: 15, right: 375 };
+      fixture.document.dispatch("selectionchange");
+      fixture.runTimers();
+      assert(bar.style.display === "flex", "Expected the settled touch selection bar to show");
+      assert(fixture.pendingFrames() === 1, "Expected the shown touch bar to be placed in a frame");
+      fixture.runFrame();
+    };
+
+    // Three rows of 44 px buttons over a phone's open review panel, 88 px from the screen's top.
+    place(-62, 150);
+    const height = () => (bar.style as unknown as Record<string, string>)[BAR_HEIGHT];
+    assert(height() === "150px", `Expected the bar to give its height, got ${height()}`);
+    assert(
+      bar.style.bottom === `${900 - 12 - 150}px`,
+      `Expected the bar's top at the 12 px margin, got bottom=${bar.style.bottom}`
+    );
+
+    // One row that fits over the panel keeps the place the host's rules give it.
+    place(34, 54);
+    assert(height() === "54px", `Expected the bar to give its new height, got ${height()}`);
+    assert(
+      bar.style.bottom === "",
+      `Expected no inline bottom on a bar inside the screen, got ${bar.style.bottom}`
+    );
+
+    // A mouse selection is placed beside its words, and the bar gives no height for a host rule.
+    (fixture.view.dom as unknown as FakeElement).dispatch("pointerdown", {
+      pointerType: "mouse",
+    } as PointerEvent);
+    fixture.document.dispatch("pointerup");
+    controller.update(fixture.view);
+    assert(height() === "", `Expected a mouse selection's bar to give no height, got ${height()}`);
+    controller.destroy();
   } finally {
     fixture.restore();
   }

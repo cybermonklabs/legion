@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { buttonLook } from "./Button";
+import { buttonLook } from "./button-look";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -106,10 +106,11 @@ function useHighlightAtFocus(positioner: HTMLElement | null) {
 export type MenuTriggerProps<Payload = unknown> = Omit<
   BaseMenu.Trigger.Props<Payload>,
   "className"
-> & { className?: string; keepSelection?: boolean };
+> & { className?: string; keepSelection?: boolean; variant?: "ghost" | "plain" };
 
 export function MenuTrigger<Payload = unknown>({
   keepSelection = false,
+  variant = "ghost",
   className,
   render,
   onKeyDown,
@@ -124,7 +125,7 @@ export function MenuTrigger<Payload = unknown>({
       {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
-      className={render ? className : `${buttonLook("ghost", false)} ${className ?? ""}`}
+      className={render ? className : `${buttonLook(variant, false)} ${className ?? ""}`}
       aria-disabled={held || props["aria-disabled"] || undefined}
       onKeyDown={(event) => {
         if (event.repeat && isPressKey(event.key)) {

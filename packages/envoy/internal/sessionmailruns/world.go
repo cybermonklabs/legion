@@ -120,8 +120,9 @@ type world struct {
 	savesTake                                                                                             time.Duration
 	slowFor, lateFor                                                                                      time.Duration
 	lateUntil                                                                                             time.Time
+	unknownWait                                                                                           time.Duration
 	awayUntil, unknownUntil, changesFindNone, noListUntil, mailWaitsUntil, listWaitsUntil, listEndedUntil time.Time
-	longWait                                                                                              bool
+	longWait                                                                                              time.Duration
 
 	running
 	judge
@@ -331,6 +332,10 @@ func (o *Outside) Call(conn int, verb, context string, body []byte, answer func(
 	if !stands() || time.Now().Before(w.awayUntil) {
 		f.deaf = true
 		return
+	}
+	if !f.can(f.due) {
+		// A client whose pauses are random can make another call here than in the play that the fault was planned by.
+		f.due = ""
 	}
 	w.takes(f)
 	first := true

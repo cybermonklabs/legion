@@ -557,6 +557,7 @@ type verifySim struct {
 	clock            *simClock
 	gitHub           *fakeGitHubLatency
 	gitHubAt         string
+	writers          *envoybustest.Client
 	sends            *simSends
 	answers          *simAnswers
 	processes        []*Reconciler
@@ -700,7 +701,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 				s.storage.advance("bind lookup")
 			}
 		}
-		writer, err := cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
+		writer, err := cirecord.OpenWriter(s.writers.Connection(), s.writers.JS(), logging.New("writer"), requests, options...)
 		if err != nil {
 			return nil, err
 		}
@@ -726,6 +727,7 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 		clock:    sim,
 		gitHub:   gitHub,
 		gitHubAt: server.URL,
+		writers:  h.bus,
 		sends:    &simSends{base: gitHub, sim: sim},
 		answers: &simAnswers{clock: sim, asked: map[contracts.CIHead]time.Time{}, readAsked: map[contracts.CIHead]time.Time{},
 			verified: map[contracts.CIHead]time.Time{}, held: map[contracts.CIHead]time.Time{}, heldWait: map[contracts.CIHead]time.Duration{},

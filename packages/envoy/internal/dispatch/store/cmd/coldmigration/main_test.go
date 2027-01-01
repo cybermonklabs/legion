@@ -36,6 +36,18 @@ func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T
 	}
 }
 
+func TestTheProcessorAndTheLoadAreReadFromTheTextsOfLinux(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ cpus, load, processor, lastMinute string }{
+		{"processor\t: 0\nvendor_id\t: AuthenticAMD\nmodel\t\t: 17\nmodel name\t: AMD EPYC 9V74 80-Core Processor\nmodel name\t: another\n", "3.41 2.07 0.98 5/512 4021\n", "AMD EPYC 9V74 80-Core Processor", "3.41"},
+		{"processor\t: 0\nCPU implementer\t: 0x41\n", "", "unknown", "unknown"},
+	} {
+		if processor, lastMinute := processorOf(row.cpus), lastMinuteOf(row.load); processor != row.processor || lastMinute != row.lastMinute {
+			t.Errorf("a record of %q and %q names %q and %q; want %q and %q", row.cpus, row.load, processor, lastMinute, row.processor, row.lastMinute)
+		}
+	}
+}
+
 func TestACalibrationNamesWhatItsRecordNeeds(t *testing.T) {
 	t.Parallel()
 	const canary = "not-a-secret-calibration"

@@ -2,10 +2,11 @@ import { type ComponentProps, createContext, type ReactNode } from "react";
 
 export const PanelShown = createContext(true);
 
-export function KeptPanel({
-  shown,
-  ...panel
-}: Omit<ComponentProps<"div">, "aria-hidden" | "hidden" | "role"> & { shown: boolean }): ReactNode {
+type KeptProps = Omit<ComponentProps<"div">, "aria-hidden" | "hidden" | "role"> & {
+  shown: boolean;
+};
+
+export function KeptPanel({ shown, ...panel }: KeptProps): ReactNode {
   return (
     <PanelShown value={shown}>
       <div {...panel} aria-hidden={!shown} hidden={!shown} role="tabpanel" />

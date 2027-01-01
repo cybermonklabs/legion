@@ -3,6 +3,8 @@ package mailrules
 import (
 	"cmp"
 	"slices"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // List is the currently counting list supplied after the caller's recovery checks.
@@ -164,9 +166,9 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 		current = nil
 	}
 	next := List{LogID: f.LogID, Kind: "list", CameBy: f.CameBy}
-	var followed []string
+	var followed map[string]bool
 	if r.Whole && !f.FirstAfterMove && countingList(f.Current) {
-		followed = f.Current.Topics
+		followed = setOf(f.Current.Topics)
 	}
 	if prior := f.Current; prior != nil && !prior.BeforeMove {
 		next.CameBy = prior.CameBy
@@ -197,112 +199,116 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 	if r.Start {
 		next.ListID = f.NewListID
 	}
-	for _, topic := range r.Saved {
-		next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
-	}
-	for _, topic := range r.Remove {
-		forgetTopic(&next.TopicList, topic)
-	}
+	saved, removed := setOf(r.Saved), setOf(r.Remove)
+	next.Topics = slices.DeleteFunc(next.Topics, func(topic string) bool { return removed[topic] })
+	next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return removed[v.Topic] || saved[v.Topic] })
+	next.Waiting = slices.DeleteFunc(next.Waiting, func(w WaitingTopic) bool { return removed[w.Topic] })
 	out := ListDecision{Status: "stored", Write: true, List: &next, NewSession: r.NewSession && f.NewSession, BaseLost: f.BaseLost, Gap: ListAnswerGap("stored", f.BaseLost, false, f.Gap)}
-	var requests []string
-	for _, topic := range r.Add {
-		if !slices.Contains(requests, topic) {
-			requests = append(requests, topic)
-		}
-	}
+	requests := distinct(r.Add)
 	var old []string
 	if r.Start {
-		for _, topic := range f.OldTopics {
-			if !slices.Contains(r.Add, topic) && !slices.Contains(r.Remove, topic) && !slices.Contains(old, topic) {
-				old = append(old, topic)
-			}
-		}
+		old = distinct(f.OldTopics, setOf(r.Add), removed)
 	}
+	named := len(requests)
 	if f.FirstAfterMove {
 		requests = append(requests, old...)
 	}
-	for _, topic := range requests {
-		verdict := verdictOn(verdicts, topic)
+	verdictOn, follows, waitsSince := verdictsByTopic(verdicts), setOf(next.Topics), make(map[string]int64, len(next.Waiting))
+	for _, w := range next.Waiting {
+		waitsSince[w.Topic] = w.Since
+	}
+	room := topicListMaxBytes - len("[")
+	full := func(topic string) bool {
+		size := native.ListedTopicSize(topic)
+		if size > room {
+			out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
+			return true
+		}
+		room -= size
+		return false
+	}
+	stopped, judged := make(map[string]bool), make(map[string]bool)
+	for i, topic := range requests {
+		verdict := verdictOn[topic]
 		if verdict == nil {
 			return ListDecision{Status: "unavailable"}
 		}
-		wasWaiting := int64(0)
-		for _, w := range next.Waiting {
-			if w.Topic == topic {
-				wasWaiting = w.Since
-			}
-		}
-		next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
 		if verdict.Omit {
-			forgetTopic(&next.TopicList, topic)
+			stopped[topic], judged[topic] = true, true
 			continue
 		}
 		if verdict.Later {
-			if slices.Contains(followed, topic) && !slices.Contains(next.Topics, topic) {
+			switch {
+			case followed[topic]:
+				if full(topic) {
+					continue
+				}
 				next.Topics = append(next.Topics, topic)
-				if topicBytes(next.TopicList) > topicListMaxBytes {
-					next.Topics = next.Topics[:len(next.Topics)-1]
-					out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
+			case r.Whole && !out.NewSession:
+				if full(topic) {
 					continue
 				}
-			} else if r.Whole && !out.NewSession && !slices.ContainsFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
 				next.Waiting = append(next.Waiting, WaitingTopic{topic, f.At})
-				if topicBytes(next.TopicList) > topicListMaxBytes {
-					next.Waiting = next.Waiting[:len(next.Waiting)-1]
-					out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
-					continue
-				}
 			}
 			out.Later = append(out.Later, topic)
 			continue
 		}
-		next.Waiting = slices.DeleteFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic })
+		judged[topic] = true
 		if verdict.Reason != "" {
-			next.Topics = slices.DeleteFunc(next.Topics, func(s string) bool { return s == topic })
+			stopped[topic] = true
 			out.Refused = append(out.Refused, TopicRefusal{topic, verdict.Reason, verdict.Instead})
 			continue
 		}
-		if !slices.Contains(next.Topics, topic) {
-			next.Topics = append(next.Topics, topic)
-			if r.Whole && topicBytes(next.TopicList) > topicListMaxBytes {
-				next.Topics = next.Topics[:len(next.Topics)-1]
-				out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
+		if !follows[topic] {
+			if r.Whole && full(topic) {
 				continue
 			}
+			next.Topics = append(next.Topics, topic)
 		}
-		if wasWaiting != 0 && !out.NewSession && (out.GapSince == 0 || wasWaiting < out.GapSince) {
-			out.GapSince = wasWaiting
+		if since := waitsSince[topic]; since != 0 && !out.NewSession && (out.GapSince == 0 || since < out.GapSince) {
+			out.GapSince = since
 		}
-		if slices.Contains(old, topic) {
+		if i >= named {
 			out.Added = append(out.Added, topic)
 		}
 	}
+	requested := setOf(requests)
+	next.Topics = slices.DeleteFunc(next.Topics, func(topic string) bool { return stopped[topic] })
+	next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return requested[v.Topic] })
+	next.Waiting = slices.DeleteFunc(next.Waiting, func(w WaitingTopic) bool { return judged[w.Topic] })
 	if topicBytes(next.TopicList) > topicListMaxBytes {
 		return ListDecision{Status: "list_too_large"}
 	}
-	reasonSaid := func(topic string) bool {
-		return f.Current != nil && (current != nil || slices.Contains(r.Saved, topic)) && slices.ContainsFunc(f.Current.TakenOff, func(v TopicRefusal) bool { return v.Topic == topic })
+	said := make(map[string]bool)
+	if f.Current != nil {
+		for _, v := range f.Current.TakenOff {
+			said[v.Topic] = current != nil || saved[v.Topic]
+		}
 	}
-	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdicts, reasonSaid) {
+	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdictOn, said) {
 		return ListDecision{Status: "unavailable"}
 	}
 	return out
 }
 
-func nameOldTopics(out *ListDecision, old []string, verdicts []TopicVerdict, reasonSaid func(topic string) bool) bool {
+func nameOldTopics(out *ListDecision, old []string, verdictOn map[string]*TopicVerdict, said map[string]bool) bool {
+	follows, waits := setOf(out.List.Topics), make(map[string]bool, len(out.List.Waiting))
+	for _, w := range out.List.Waiting {
+		waits[w.Topic] = true
+	}
 	for _, topic := range old {
-		if slices.Contains(out.List.Topics, topic) {
+		if follows[topic] {
 			out.Added = append(out.Added, topic)
 			continue
 		}
-		if slices.ContainsFunc(out.List.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
+		if waits[topic] {
 			out.Later = append(out.Later, topic)
 			continue
 		}
-		if reasonSaid(topic) {
+		if said[topic] {
 			continue
 		}
-		verdict := verdictOn(verdicts, topic)
+		verdict := verdictOn[topic]
 		if verdict == nil {
 			return false
 		}
@@ -313,13 +319,35 @@ func nameOldTopics(out *ListDecision, old []string, verdicts []TopicVerdict, rea
 	return true
 }
 
-func verdictOn(verdicts []TopicVerdict, topic string) *TopicVerdict {
+func setOf(topics []string) map[string]bool {
+	set := make(map[string]bool, len(topics))
+	for _, topic := range topics {
+		set[topic] = true
+	}
+	return set
+}
+
+func distinct(topics []string, besides ...map[string]bool) []string {
+	var out []string
+	seen := make(map[string]bool, len(topics))
+	for _, topic := range topics {
+		if seen[topic] || slices.ContainsFunc(besides, func(set map[string]bool) bool { return set[topic] }) {
+			continue
+		}
+		seen[topic] = true
+		out = append(out, topic)
+	}
+	return out
+}
+
+func verdictsByTopic(verdicts []TopicVerdict) map[string]*TopicVerdict {
+	first := make(map[string]*TopicVerdict, len(verdicts))
 	for i := range verdicts {
-		if verdicts[i].Topic == topic {
-			return &verdicts[i]
+		if topic := verdicts[i].Topic; first[topic] == nil {
+			first[topic] = &verdicts[i]
 		}
 	}
-	return nil
+	return first
 }
 
 // ListAnswerGap uses the gap held when the answer is made, after any finishing gap write.

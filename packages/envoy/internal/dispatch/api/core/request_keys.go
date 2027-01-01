@@ -36,7 +36,7 @@ import (
 const (
 	KeyedAnswerKept = 1 << 20
 
-	keyedBodyMax     = maxArtifactBlobSize + 1<<20
+	KeyedBodyMax     = MaxArtifactBlobSize + 1<<20
 	KeyedBookkeeping = 10 * time.Second
 )
 
@@ -57,20 +57,24 @@ type KeyedRoute struct {
 	Reread                 keyedReread                                                               `json:"-" dispatch:"private"`
 	ReadsRow               func(w http.ResponseWriter, r *http.Request) bool                         `json:"-" dispatch:"private"`
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
-}
-
-func CommentReplay(s *Server) KeyedReplay { return ReplayRecovered(s, s.ReplayComment) }
-
-func UploadReplayV1(s *Server) KeyedReplay {
-	return ReplayKeptOrRecovered(s, s.ReplayUpload(s.replayedUploadV1))
 }
 
 func (row RouteRow) Keyed() KeyedRoute {
 	return KeyedRoute{
 		Replay: row.Replay, Resumes: row.Resumes, Reread: row.Reread, Refuse: row.RefuseKey,
-		authorizeStoredSuccess: row.AuthorizeStoredSuccess,
+		authorizeStoredSuccess: row.AuthorizeStoredSuccess, withholdsStoredSuccess: row.WithholdsStoredSuccess,
 	}
+}
+
+// ReleasesRefusals is whether the route withholds a kept success from a caller who may not read
+// what it names, and so its request key keeps no 4xx answer, since a refusal can name such a node
+// too: a repeat of a refused request runs again as its own caller's. Such a route also releases a 4xx
+// that an earlier build kept under the key for the same method and path, where that request has no
+// commit mark and no recovery point; any other kept 4xx stays.
+func (row RouteRow) ReleasesRefusals() bool {
+	return row.WithholdsStoredSuccess != nil
 }
 
 // JudgesStoredSuccess is whether the route itself decides who gets this kept success.
@@ -128,19 +132,6 @@ func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status i
 	WriteJSON(w, status, current)
 }
 
-func KeyedMethod(route ApiRoute) bool {
-	if route.NoRequestKey {
-		return false
-	}
-	switch route.Method {
-	case http.MethodPost, http.MethodPatch:
-		return true
-	case http.MethodPut, http.MethodDelete:
-		return route.v2Bound()
-	}
-	return false
-}
-
 type RequestKeyClaim struct {
 	Login      string    `json:"-" dispatch:"private"`
 	Key        string    `json:"-" dispatch:"private"`
@@ -168,13 +159,15 @@ func markReadCheckPassed(ctx context.Context) {
 	}
 }
 
+// ReplayedRefusal marks the refusal of a repeat as replayed where the repeat names something Hidden from its caller. A
+// failure of the server is no answer to the repeat, so it isn't marked.
 type ReplayedRefusal struct {
 	http.ResponseWriter
-	hidden bool
+	Hidden bool
 }
 
 func (w *ReplayedRefusal) WriteHeader(status int) {
-	if w.hidden {
+	if w.Hidden && status < http.StatusInternalServerError {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		mergeWriteVary(w.Header(), nil)
 	}
@@ -396,7 +389,14 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 	}
 }
 
+// ReplayStoredAnswer answers a repeat with its kept answer. On a route that declares WithholdsStoredSuccess, a kept
+// success goes only to a caller who may read now each node of the graph that it names, and any other caller gets
+// ANSWER_NOT_KEPT at the kept status. A kept 4xx is replayed as a kept refusal is on any route; RouteRow.ReleasesRefusals
+// says which 4xx such a route keeps.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
+	if held.Kept && !ended && held.Succeeded() && route.withholdsStoredSuccess != nil && s.withheldKeptSuccess(w, r, route, held) {
+		return
+	}
 	if held.Kept && !ended {
 		if route.JudgesStoredSuccess(held) && !route.authorizeStoredSuccess(w, r, held.Response) {
 			return
@@ -411,6 +411,13 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		headers := held.Headers
 		body = s.RefreshWriteRecipients(r.Context(), body)
+		if *held.Status >= http.StatusBadRequest {
+			body, err = s.withoutHiddenHolder(r, body)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
@@ -462,6 +469,19 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	s.RefuseAnswerNotKept(w, r, route, held, cause)
 }
 
+func (s *Server) withheldKeptSuccess(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey) bool {
+	withheld, err := route.withholdsStoredSuccess(r, held.Response)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+	case withheld:
+		s.Hooks.RunAfterKeptSuccessWithheld(r)
+		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf(
+			"Dispatch ran this request and answered %d, but that answer is not replayed, since it names a node of the graph that can't be read now", *held.Status))
+	}
+	return err != nil || withheld
+}
+
 // RefuseAnswerNotKept answers a repeat whose first answer isn't given back, for cause, and says whether the request
 // wrote.
 func (s *Server) RefuseAnswerNotKept(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, cause string) {
@@ -486,15 +506,21 @@ func (s *Server) RefuseAnswerSaying(w http.ResponseWriter, r *http.Request, rout
 	s.RefuseKeyed(w, r, route, err, held.Recovery)
 }
 
+// OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
+// refused the request's body.
 func OutlivingTheClient(r *http.Request) context.Context {
 	if _, keyed := r.Context().Value(RequestKeyClaimKey{}).(RequestKeyClaim); keyed {
+		return r.Context()
+	}
+	if BodyRefused(context.Cause(r.Context())) {
 		return r.Context()
 	}
 	return context.WithoutCancel(r.Context())
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery | InterruptRecovery
+	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
+		NodeOperationsRecovery | AskRecovery | InterruptRecovery
 }
 
 // The mark that BeforeOutsideWrite leaves says only that an outcome is open, so a recovery point takes its place.
@@ -514,27 +540,6 @@ func RequestKeyRecoveryArgs[T RecoveryPoint](ctx context.Context, point T) (args
 		return nil, false, fmt.Errorf("encode a recovery point: %w", err)
 	}
 	return []any{claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt}, true, nil
-}
-
-// HoldRequestKeyUntilBound keeps another attempt under the request's key from taking it over until tx ends. It is for a write that
-// binds its recovery point after other rows: the key takes its projects from the rows that the point names.
-func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
-	claim, keyed := ctx.Value(RequestKeyClaimKey{}).(RequestKeyClaim)
-	if !keyed {
-		return nil
-	}
-	tag, err := store.ExecLockWaitTag(ctx, tx, `
-		select 1 from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
-		for no key update
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
-	if err != nil {
-		return fmt.Errorf("hold an idempotency key: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrRequestKeyTakenOver
-	}
-	return nil
 }
 
 func BindRequestKeyRecovery[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
@@ -758,4 +763,12 @@ func RequestKeyLogin(actor model.Actor, human bool) string {
 	default:
 		return requestKeyAgentToken
 	}
+}
+
+const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
+
+const StoredWriter = StoredSuccessorValue + "writer"
+
+type KeySettlement struct {
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
 }

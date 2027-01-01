@@ -1,6 +1,6 @@
---- a/packages/envoy/internal/dispatch/api/route_callers.go
-+++ b/packages/envoy/internal/dispatch/api/route_callers.go
-@@ -103,7 +103,7 @@
+--- a/packages/envoy/internal/dispatch/api/core/requestkit/route_callers.go
++++ b/packages/envoy/internal/dispatch/api/core/requestkit/route_callers.go
+@@ -56,7 +56,7 @@
  		timed.Start()
  		refusal := callerScopesRefusal(actor, facts)
  		timed.Stop()
@@ -11,7 +11,7 @@
  		}
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
-@@ -1301,7 +1301,7 @@
+@@ -1371,7 +1371,7 @@
  	if !ok {
  		return model.Actor{}, ErrNoAdmittedCaller
  	}
@@ -19,4 +19,4 @@
 +	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && r.URL.Path == "/api/v2/me/agent-tokens") {
  		return model.Actor{}, err
  	}
- 	return s.actingPersonFrom(r, actor)
+ 	return s.ActingPersonFrom(r, actor)

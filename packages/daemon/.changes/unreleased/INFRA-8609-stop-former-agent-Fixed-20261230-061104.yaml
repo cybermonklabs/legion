@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    When a task goes to another agent, for example after a failed review, the daemon first ends the
+    process of the task's former agent. The other agent starts when that end is confirmed. Before, the
+    former agent got no stop, so two agents could work on one task in one working copy. In a pod, the
+    end counts only when nothing that the former agent left there still runs, or when the pod is gone.
+    When this takes longer than ten minutes, the architect gets one notice that names the pod to
+    delete, with its UID, so that a notice read late does not cost a later pod. A former agent that
+    works on another task of the issue finishes that turn first. The architect is not stopped. While a
+    task waits, the daemon asks again every five seconds, and at once when the launcher of the new kind
+    of agent tells its state. An agent that starts again waits in the same way for what its own last
+    process left, when that process ran in another pod, such as the warm pod the issue adopted.
+time: 2026-12-30T06:11:19Z
+custom:
+    Issue: INFRA-8609

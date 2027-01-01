@@ -168,11 +168,11 @@ func newSeedDispatch(t *testing.T, refuseReview bool) *seedDispatch {
 			}
 		})
 	}
-	handle("POST /api/v1/projects", "project")
-	handle("POST /api/v1/issues", "issue")
-	handle("POST /api/v1/issues/{issue}/artifacts", "document")
-	handle("POST /api/v1/issues/{issue}/comments", "thread")
-	handle("POST /api/v1/comments/{id}/resolve", "resolve")
+	handle("POST /api/v2/projects", "project")
+	handle("POST /api/v2/issues", "issue")
+	handle("POST /api/v2/issues/{issue}/artifacts", "document")
+	handle("POST /api/v2/issues/{issue}/comments", "thread")
+	handle("PUT /api/v2/comments/{id}/state", "resolve")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, pattern := mux.Handler(r); pattern == "" {
 			t.Errorf("unexpected seed request: %s %s", r.Method, r.URL.Path)

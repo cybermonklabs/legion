@@ -186,8 +186,6 @@ export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
 export const controlHoverBorder = "hover:border-accent";
-export const forcedColorsPressedOutline =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
 registerText("focus ring on surface", FOCUS_ACCENT, SURFACE, 3);
@@ -201,7 +199,6 @@ export const SUCCESS_TEXT = THEME_COLORS.success;
 export const SUCCESS_HOVER_TEXT = THEME_COLORS["success-hover"];
 
 export const dangerHoverText = "hover:text-danger-hover";
-export const dangerHoverBorder = "hover:border-danger-hover-line";
 export const successText = "text-success";
 export const hoverToDangerText = "hover:text-danger";
 
@@ -675,7 +672,6 @@ export const pagePersonBg = "bg-page-person";
 export const pageIssueBg = "bg-page-issue";
 export const pageWaitingBg = "bg-page-waiting";
 
-export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 export const pageField =
   "border-page-hair bg-page-paper text-page-ink placeholder:text-page-quiet focus:border-page-ink";
 export const pageStatusProgressText = "text-page-in-progress";
@@ -683,7 +679,6 @@ export const pageStatusDoneText = "text-page-passed";
 export const pageStatusIdleText = "text-page-not-run";
 export const pageWaitingChip = "border-page-waiting bg-page-waiting-tint text-page-waiting-text";
 export const pageLabelChip = "border-page-hair bg-page-pane text-page-muted";
-export const pageAvatar = "bg-page-ink text-page-paper";
 export const pageSegmentProgressBg = "bg-page-in-progress";
 export const pageSegmentBg = "bg-page-hair";
 export const pageRowBorder = "border-page-line";
@@ -782,7 +777,7 @@ export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
 export const pageRowOption =
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 rounded-[5px] px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+  "relative -ml-1 before:absolute before:inset-0 before:rounded-md hover:before:bg-page-waiting-tint any-pointer-coarse:before:inset-y-1 md:any-pointer-coarse:before:inset-y-2 has-aria-pressed:font-semibold has-aria-pressed:text-page-ink has-aria-pressed:before:bg-page-waiting-tint";
 
 export const pageMenu =
   "min-w-[260px]! rounded-[10px]! border-page-hair! p-1.5! shadow-[0_12px_30px_var(--color-menu-shadow)]!";
@@ -944,10 +939,6 @@ export const referencePillBorder = "border-reference-line";
 export const newDividerLine = "bg-callout-info-line";
 
 export const progressBarFill = "bg-focus";
-
-export const switchOnBg = "bg-switch-on";
-export const switchOffBg = "bg-line-strong";
-export const switchThumbBg = "bg-on-accent";
 
 export const answerChart = {
   bar: "fill-focus",

@@ -26,7 +26,7 @@ import (
 // answer for) and the SQL every author-private read binds (AuthorIsSQL, which states the same
 // test over a stored author). A run's owner is no question of it: the stream and a write made for
 // a run hold the run to the credential that asked it, through NamesCredential and
-// model.Actor.SameCredential (api's goingRunIsTheCallers).
+// model.Actor.SameCredential (api's GoingRunIsTheCallers).
 func ProvesAuthor(actor model.Actor) bool {
 	_, proved := provedAuthor(actor)
 	return proved
@@ -153,7 +153,7 @@ func ActingCredential(actor model.Actor) any {
 // proved an author: nil and false for a credential that proves none. AuthorIsSQL and
 // AuthorCredentialIsSQL read nothing of the bound value but these bytes, so two actors that answer
 // the same bytes are answered alike by every predicate, and a value kept for one reader is keyed
-// by them (api's readerCredential) rather than by an assertion of what type ActingCredential binds.
+// by them (api's ReaderCredential) rather than by an assertion of what type ActingCredential binds.
 func ActingCredentialBytes(actor model.Actor) ([]byte, bool) {
 	proved, ok := provedAuthor(actor)
 	if !ok {
@@ -235,7 +235,7 @@ func AuthorCredentialIsSQL(column, param string) string {
 
 // NamesCredential reports whether a recorded actor names a credential at all: an id, an owner or
 // a workload. It is the test a run's owner is held to beside model.Actor.SameCredential (api's
-// goingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
+// GoingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
 // shared bearer's empty author names none, so SameCredential's reading of two such authors as one
 // credential reaches nobody's run. It is no test of the one rule (ProvesAuthor): a run is read by
 // the credential that asked it, whatever that credential's record proves.
@@ -342,7 +342,7 @@ func AuthorOnlyKinds() []string {
 // VisibilityNotAdmittedError naming the kind the graph addresses it by (AddressKind), unless the
 // read registry admitted that kind (AdmitAuthorOnly). Any other visibility passes, the values the
 // attribute takes being CheckAttributeValue's to hold. A writer that keeps a thing out of the
-// store and so reaches no node write - a comment past the address bound (api's commentStored) -
+// store and so reaches no node write - a comment past the address bound (api's CommentStored) -
 // asks it itself, so the thing is refused as its node would have been.
 func CheckVisibilityAdmitted(kind, id, visibility string) error {
 	if visibility != VisibilityAuthor {

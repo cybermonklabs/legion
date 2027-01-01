@@ -53,7 +53,7 @@ func TestTheMoveBackSenderCheckActsOnlyOnTheOperatorEntrysWholeBlock(t *testing.
 		{name: "two Nats-Request-Info lines",
 			raw: "NATS/1.0\r\nNats-Request-Info: " + operator + "\r\nNats-Request-Info: " + operator + "\r\n\r\n"},
 		{name: "a direct get's answer crossing back to the subject",
-			raw: "NATS/1.0\r\nNats-Stream: ENVOY_SESSION_ENDS\r\nNats-Subject: x\r\nNats-Sequence: 4\r\nNats-Time-Stamp: 2026-12-24T08:00:00Z\r\nNats-Request-Info: " + operator + "\r\n\r\n"},
+			raw: "NATS/1.0\r\nNats-Stream: EXAMPLE\r\nNats-Subject: x\r\nNats-Sequence: 4\r\nNats-Time-Stamp: 2026-12-24T08:00:00Z\r\nNats-Request-Info: " + operator + "\r\n\r\n"},
 		{name: "a key beside Nats-Request-Info", raw: "NATS/1.0\r\nNats-Msg-Id: 1\r\nNats-Request-Info: " + operator + "\r\n\r\n"},
 		{name: "the key in another case", raw: "NATS/1.0\r\nnats-request-info: " + operator + "\r\n\r\n"},
 		{name: "another account", raw: "NATS/1.0\r\nNats-Request-Info: " + requestInfo(t, "STORE", "", "operator/x", "operator/x") + "\r\n\r\n"},

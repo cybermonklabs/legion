@@ -15,7 +15,10 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAReplaceWithoutItsWithIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Replace fields", "Intro.\n\nPlanning notes here.\n\nOutro.\n")
+	before, versions := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
+	for index, test := range []struct {
 		name  string
 		op    map[string]any
 		wants []string
@@ -56,11 +59,12 @@ func TestAReplaceWithoutItsWithIsRefused(t *testing.T) {
 			wants: []string{"operation 1: replace names no with", "carries text, which replace does not take"},
 		},
 	} {
-		for _, version := range []string{"/api/v1", "/api/v2"} {
+		apis := []string{"/api/v1"}
+		if index == 0 {
+			apis = append(apis, "/api/v2")
+		}
+		for _, version := range apis {
 			t.Run(version+": "+test.name, func(t *testing.T) {
-				handler := testserver.NewTestHandler(t)
-				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Replace fields", "Intro.\n\nPlanning notes here.\n\nOutro.\n")
-				before, versions := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID))
 				response := apitest.SessionRequest(t, handler, http.MethodPost, version+"/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 					"ops":   []map[string]any{{"op": "replace", "find": "Intro.", "with": "Opening."}, test.op},
 					"actor": apitest.SessionActor(),

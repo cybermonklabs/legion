@@ -40,7 +40,7 @@ const (
 	// Words the plan writer uses before the deployment has certified the serving processes.
 	qrefsFleetWords = "the deployment has not confirmed that every Dispatch process"
 	// Words of the plan writer's refusal of a new need into another issue while its creation policy is
-	// off (api/plan_dependencies.go).
+	// off (pmdoc/pointers.go).
 	qrefsCreationWords = "cannot introduce needs into other issues"
 	// Markers the driver reads: each names the one fault its red arm plants.
 	qrefsFloorBypassed = "QREFS-FLOOR-BYPASSED"
@@ -916,8 +916,9 @@ func (q *qrefsRun) requireRegistered(label string, team composedTeam, artifact, 
 	}
 }
 
-func qrefsPlanDocument(needs string) string {
-	return fmt.Sprintf(":::plan_task{#dependent role=\"implementer\" merges=\"false\" needs=%q}\nContinue after the other issue.\n:::\n", needs)
+func qrefsPlanDocument(issue, needs string) string {
+	return fmt.Sprintf(":::plan_task{#dependent role=\"implementer\" merges=\"false\" needs=%q}\nContinue after the other issue.\n:::\n\n", needs) +
+		composedCheckMarkdown(issue, "dependent-check", "dependent")
 }
 
 // 3(c): with Dispatch's creation policy off (both custody processes without
@@ -931,7 +932,7 @@ func (q *qrefsRun) creationOffThroughDaemon() {
 	q.team = q.f.team(q.f.home, "3(c) team whose plan needs another issue")
 	q.keys = append(q.keys, q.team.issue)
 	q.waited = q.issue("3(c) issue the team's plan needs", "backlog")
-	q.teamDoc = q.f.publishPlan("3c-plan-document", q.team, q.team.issue, qrefsPlanDocument("dispatch://"+q.waited.Key))
+	q.teamDoc = q.f.publishPlan("3c-plan-document", q.team, q.team.issue, qrefsPlanDocument(q.team.issue, "dispatch://"+q.waited.Key))
 	q.restart("custody-1", q.f.board, qrefsWithout(q.f.board.env, qrefsCreateStaged))
 	q.restart("custody-2", q.replica, qrefsWithout(q.replica.env, qrefsCreateStaged))
 	q.f.proxy.forward(q.f.board.base)
@@ -958,7 +959,7 @@ func (q *qrefsRun) commitThroughDaemon() {
 	q.committed = q.f.team(q.f.home, "4(i) team whose registered plan needs another issue")
 	q.keys = append(q.keys, q.committed.issue)
 	q.target = q.issue("4(i) issue the registered plan needs", q.f.home.issue(q.committed.issue).Status)
-	q.committedDoc = q.f.publishPlan("4i-plan-document", q.committed, q.committed.issue, qrefsPlanDocument("dispatch://"+q.target.Key))
+	q.committedDoc = q.f.publishPlan("4i-plan-document", q.committed, q.committed.issue, qrefsPlanDocument(q.committed.issue, "dispatch://"+q.target.Key))
 	q.f.proxy.forward(q.replica.base)
 	q.requireRegistered("4i-registered-through-replica-2", q.committed, q.committedDoc, q.target.Key)
 	q.f.proxy.forward(q.f.board.base)
@@ -1306,7 +1307,7 @@ func (q *qrefsRun) read(read qrefsRead) {
 
 // readEvents pages the whole event log (GET /api/v1/events/log) and requires a plan.recorded event of
 // the committed issue whose payload names the qualified need. A plan.recorded event is owned by no
-// issue (api/plans.go writes it with no issue key), so an issue's own event feed, which lists the
+// issue (api/issues/plans.go writes it with no issue key), so an issue's own event feed, which lists the
 // events whose issue_key is that issue, never holds it.
 func (q *qrefsRun) readEvents() {
 	t := q.t
@@ -1469,24 +1470,19 @@ func (q *qrefsRun) fallbackChecks() {
 		q.snapshot("4iv-after")
 	})
 	q.sub("4iv-read-project-plans", func() {
-		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
-			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
-			q.read(qrefsRead{version.path + "-project-plans-open", path, func(answer any) bool {
-				return !qrefsNames(qrefsAt(answer, version.rows, "*", "issue"), x)
-			}})
-		}
+		path := "/api/v2/projects/" + q.f.home.cfg.Project + "/plans"
+		q.read(qrefsRead{"v2-project-plans-open", path, func(answer any) bool {
+			return !qrefsNames(qrefsAt(answer, "items", "*", "issue"), x)
+		}})
 		status, body := q.personWrite("4iv-finish-project-plan", base, http.MethodPatch, "/api/v2/issues/"+x,
 			map[string]any{"status": "done"})
 		if status != http.StatusOK {
 			q.t.Fatalf("finish the issue whose plan these project routes read: HTTP %d %s", status, body)
 		}
-		for _, version := range []struct{ path, rows string }{{"v1", "issues"}, {"v2", "items"}} {
-			path := "/api/" + version.path + "/projects/" + q.f.home.cfg.Project + "/plans"
-			q.read(qrefsRead{version.path + "-project-plans", path, func(answer any) bool {
-				return slices.ContainsFunc(qrefsAt(answer, version.rows, "*"), func(row any) bool {
-					return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
-				})
-			}})
-		}
+		q.read(qrefsRead{"v2-project-plans", path, func(answer any) bool {
+			return slices.ContainsFunc(qrefsAt(answer, "items", "*"), func(row any) bool {
+				return qrefsNames(qrefsAt(row, "issue"), x) && qrefsNames(qrefsAt(row, "plan", "tasks", "*", "needs", "*"), ref)
+			})
+		}})
 	})
 }

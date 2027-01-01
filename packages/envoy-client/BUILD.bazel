@@ -44,6 +44,7 @@ _RUNTIME_READS = {
         "test/ci-results-stack.ts",
         "test/dispatch-cli-live.ts",
     ]),
+    "README.md": "src/__tests__/native-session-readme.test.ts",
     "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
@@ -150,6 +151,7 @@ _CONNECTION_TESTS = glob(
 ) + ["src/token-file-credential.test.ts"]
 
 _DELIVERY_TESTS = [
+    "src/__tests__/consumer-delivery-admission.test.ts",
     "src/__tests__/consumer-delivery-follows.test.ts",
     "src/__tests__/consumer-delivery-gap.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
@@ -171,6 +173,8 @@ _NATIVE_HUB_LIVE = [
     "src/host/transport-path-hub.test.ts",
 ]
 
+_NATIVE_SESSION_HUB_LIVE = ["src/__tests__/native-session-hub.test.ts"]
+
 _NATIVE_ROLE_FAULTS = ["src/__tests__/native-role-mail-runs.test.ts"]
 
 _NATIVE_ROLE_ORDERS = ["src/__tests__/native-role-orders.test.ts"]
@@ -181,22 +185,39 @@ _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
 _NATIVE_SESSION_ORDERS = ["src/__tests__/native-session-orders.test.ts"]
 
+_NATIVE_SESSION_SEARCH = glob(
+    [
+        "src/__tests__/native-session-judge*.test.ts",
+        "src/__tests__/native-session-orders*.test.ts",
+    ],
+    exclude = _NATIVE_SESSION_ORDERS,
+)
+
+_NATIVE_SESSION_LONG = [
+    "src/__tests__/native-list-random.test.ts",
+    "src/__tests__/native-mailbox-random.test.ts",
+    "src/__tests__/native-session-call-bound.test.ts",
+    "src/__tests__/native-session-list-row.test.ts",
+    "src/__tests__/native-session-steady.test.ts",
+]
+
 _NATIVE_SESSION = glob(
     [
         "src/__tests__/native-follows*.test.ts",
-        "src/__tests__/native-list-random.test.ts",
         "src/__tests__/native-mailbox*.test.ts",
         "src/__tests__/native-session*.test.ts",
     ],
-    exclude = _NATIVE_SESSION_ORDERS,
+    exclude = _NATIVE_SESSION_HUB_LIVE + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_SEARCH,
 ) + ["src/__tests__/native-read-session-copy.test.ts"]
 
 _NATIVE_ROLES = glob(
     ["src/__tests__/native-*.test.ts"],
-    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_SESSION + _NATIVE_SESSION_ORDERS,
+    exclude = _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_SEARCH,
 )
 
 _TRANSPORT_PATH = [
+    "src/host/session-outage.test.ts",
+    "src/host/session-transport.test.ts",
     "src/host/transport-path-lifetime.test.ts",
     "src/host/transport-path-orders.test.ts",
     "src/host/transport-path.test.ts",
@@ -250,7 +271,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_ORDERS + _NATIVE_HUB + _NATIVE_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -262,6 +283,8 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_native_roles", _NATIVE_ROLES),
         ("bun_test_native_role_hub", _NATIVE_HUB),
         ("bun_test_native_session", _NATIVE_SESSION),
+        ("bun_test_native_session_long", _NATIVE_SESSION_LONG),
+        ("bun_test_native_session_search", _NATIVE_SESSION_SEARCH),
         ("bun_test_transport_path", _TRANSPORT_PATH),
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
@@ -282,6 +305,23 @@ envoy_bun_test(
         "--timeout",
         "45000",
     ] + _NATIVE_HUB_LIVE,
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    env = {"LEGION_E2E": "1"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+    tools = ["nats_servers"],
+)
+
+envoy_bun_test(
+    name = "bun_test_native_session_hub",
+    size = "small",
+    srcs = _NATIVE_SESSION_HUB_LIVE,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + _NATIVE_SESSION_HUB_LIVE,
     candidates = _TEST_SUPPORT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
@@ -324,7 +364,11 @@ envoy_bun_test_shares(
     script = None,
     share_env = "LEGION_TEST_SESSION_SHARE",
     shares = 400,
-    tests = [":bun_test_native_session"],
+    tests = [
+        ":bun_test_native_session",
+        ":bun_test_native_session_long",
+        ":bun_test_native_session_search",
+    ],
     tmpdir_left_empty = True,
 )
 
@@ -691,7 +735,6 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "src/__tests__/**",
-            "src/native/**",
         ],
     ) + [
         "bunfig.toml",
@@ -712,6 +755,7 @@ filegroup(
         "src/dispatch-file-text.ts",
         "src/dispatch-login-command.ts",
         "src/dispatch-proxy-command.ts",
+        "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
         "src/shell-quote.ts",
@@ -721,14 +765,22 @@ filegroup(
 )
 
 filegroup(
-    name = "test_support",
+    name = "test_sources",
     srcs = glob(
         ["test/**"],
         exclude = ["**/*.test.ts"],
     ) + [
         ":srcs",
-        "//packages/contracts:api_documents",
         "//packages/test-fixtures:srcs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "test_support",
+    srcs = [
+        ":test_sources",
+        "//packages/contracts:api_documents",
     ],
     visibility = ["//visibility:public"],
 )

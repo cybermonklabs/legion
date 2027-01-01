@@ -2,11 +2,11 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef } from "r
 
 import type { ApiError } from "../../api/client";
 import { causedByReader, focusLost, pressMadeIn, pressOfWrite } from "../../components/focus-place";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { ROW_SELECTOR } from "../../components/row-marker";
 import { pressStillReaders } from "../writes/write-store";
 import { answerFormOf } from "./answer-form-element";
-import { useSendFormRef } from "./own-send-landing";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
+import { useSendFormRef } from "./send-form-landing";
 
 export const InboxItemFocusContext = createContext(false);
 

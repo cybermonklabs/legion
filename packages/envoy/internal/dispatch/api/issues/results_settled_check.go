@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -22,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func (s *Server) resolveCheck(ctx context.Context, q core.Queryer, issueKey, caller, value string) (ResolvedCheck, error) {
+func (s *Server) resolveCheck(ctx context.Context, q core.Queryer, issueKey string, caller core.ProjectTie, value string) (ResolvedCheck, error) {
 	check, err := s.ResolveCheckRows(ctx, q, issueKey, caller, value)
 	if err != nil {
 		return ResolvedCheck{}, err
@@ -36,7 +38,7 @@ func (s *Server) resolveCheck(ctx context.Context, q core.Queryer, issueKey, cal
 	return check, nil
 }
 
-func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey, caller, value string) (ResolvedCheck, error) {
+func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey string, caller core.ProjectTie, value string) (ResolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
 		return ResolvedCheck{}, err
@@ -51,7 +53,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 		}
 		blockID = ref.Block
 		pin = ref.Pin
-		document, held, err := s.VerificationDocument(ctx, q, ref.IssueKey, ref.ID)
+		document, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, ref.IssueKey, ref.ID)
 		if err != nil {
 			return ResolvedCheck{}, err
 		}
@@ -61,31 +63,24 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 		artifactFilter = document.ID
 	}
 
-	latest := "0"
-	if pin != 0 {
-		latest = resultLatestStoredSQL
-	}
 	rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
-		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private', `+latest+`
+		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private',
+		       case when $4 or owed.artifact_id is not null then `+resultLatestStoredSQL+` else 0 end
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
 		left join lateral (`+approvedCheckCandidateSQL+`) approved on true
 		left join `+resultCheckIndexJoinSQL+`
+		left join document_block_versions owed on owed.artifact_id = a.id and owed.version is null
 		where `+inboxsql.AliasedVerificationRole+`
-		  and a.issue_key = any($1) and (approved.version is not null or d.block_id is not null or $4)
+		  and a.issue_key = any($1)
+		  and (approved.version is not null or d.block_id is not null or owed.artifact_id is not null or $4)
 		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
 	`, scope, blockID, artifactFilter, pin != 0)
 	if err != nil {
 		return ResolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
-	}
-	type matchedCheck struct {
-		check         ResolvedCheck
-		slug, project string
-		private       bool
-		latest        int
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
 		match := matchedCheck{check: ResolvedCheck{CheckBlockRef: CheckBlockRef{BlockID: blockID}}}
@@ -102,7 +97,7 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 			return ResolvedCheck{}, err
 		}
 		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
-			return !core.SeesAnswerProject(readCtx, caller, match.project, match.private)
+			return !issuekit.SeesAnswerProject(readCtx, caller, match.project, match.private)
 		})
 	}
 	if pin != 0 {
@@ -111,55 +106,141 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey,
 		}
 		match := found[0]
 		check := match.check
-		check.Pin = pin
-		check.checkResolution, err = s.resolveCheckPin(ctx, q, check.CheckBlockRef, check.indexedCheck, match.latest, pin, value)
+		check.Pin, check.pinned = pin, value
+		check.checkResolution, err = s.resolveNamedCheckPin(ctx, q, check.CheckBlockRef, check.indexedCheck, match.latest, pin, value)
 		return check, err
 	}
-	matches := found[:0]
+	var matches []matchedCheck
+	var candidates []string
+	var unread, behind error
 	for _, match := range found {
-		if version := match.check.approvalCandidate; version != 0 {
-			approved, held, err := approvedCheckResolution(ctx, q, match.check.CheckBlockRef, version)
-			if err != nil {
-				var unreadable *core.UnreadableCheckVersion
-				if artifactFilter == "" && match.check.Version == 0 && errors.As(err, &unreadable) {
-					continue
-				}
-				return ResolvedCheck{}, err
-			}
-			if held {
-				match.check.checkResolution = approved
-			}
-		}
-		if match.check.Version == 0 {
+		held, err := s.resolveMatchedCheck(ctx, q, &match)
+		var unreadable *refs.UnreadableVersionError
+		var refusal *apicode.Refused
+		switch {
+		case err == nil && !held:
 			continue
+		case err == nil:
+			matches = append(matches, match)
+		case artifactFilter != "":
+			return ResolvedCheck{}, s.unreadableNamedCheck(ctx, q, err, match.check.approvalCandidate, match.reference())
+		case errors.As(err, &unreadable) && match.latest != 0:
+			unread = cmp.Or(unread, err)
+		case errors.As(err, &unreadable) && match.check.Version == 0:
+			continue
+		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
+			behind = cmp.Or(behind, err)
+		default:
+			return ResolvedCheck{}, err
 		}
-		matches = append(matches, match)
+		candidates = append(candidates, match.reference())
 	}
-	found = matches
-	if len(found) == 0 {
-		return ResolvedCheck{}, unknownCheck(value)
-	}
-	if len(found) > 1 {
-		issues := make([]string, len(found))
-		var references []string
-		for index, match := range found {
-			issues[index] = match.check.IssueKey
-			if reference, ok := text.FormatBlockRef(text.Ref{
-				Kind: "block", IssueKey: match.check.IssueKey, ID: match.slug, Block: blockID,
-			}); ok {
-				references = append(references, reference)
-			}
+	switch {
+	case len(matches) > 1:
+		issues := make([]string, len(matches))
+		references := make([]string, len(matches))
+		for index, match := range matches {
+			issues[index], references[index] = match.check.IssueKey, match.reference()
 		}
 		return ResolvedCheck{}, core.Errorf(apicode.CheckAmbiguous,
 			"check %s is a check of the Verification document of %s: name one with its reference, %s",
 			blockID, strings.Join(issues, " and "), strings.Join(references, " or "))
+	case unread != nil:
+		return ResolvedCheck{}, unreadableCandidate(unread, blockID, candidates)
+	case behind != nil:
+		return ResolvedCheck{}, behind
+	case len(matches) == 0:
+		return ResolvedCheck{}, unknownCheck(value)
 	}
-	return found[0].check, nil
+	return matches[0].check, nil
+}
+
+type matchedCheck struct {
+	check         ResolvedCheck
+	slug, project string
+	private       bool
+	latest        int
+}
+
+func (m matchedCheck) reference() string {
+	named, _ := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: m.check.IssueKey, ID: m.slug, Block: m.check.BlockID})
+	return named
+}
+
+func (s *Server) resolveMatchedCheck(ctx context.Context, q core.Queryer, match *matchedCheck) (held bool, err error) {
+	check := &match.check
+	if version := check.approvalCandidate; version != 0 {
+		approved, held, err := approvedCheckResolution(ctx, q, check.CheckBlockRef, version)
+		if err != nil {
+			return false, err
+		}
+		if held {
+			check.checkResolution = approved
+		}
+	}
+	// An index behind its document can hold the check's earlier words, and a result of those never
+	// counts. So the result is of the newest version, as if the caller had named that one.
+	if match.latest != 0 && check.ApprovedDocumentVersion == 0 {
+		check.Pin = match.latest
+		check.pinned, _ = text.FormatBlockRef(text.Ref{
+			Kind: "block", IssueKey: check.IssueKey, ID: match.slug, Block: check.BlockID, Pin: check.Pin,
+		})
+		resolution, err := s.resolveCheckPin(ctx, q, check.CheckBlockRef, check.indexedCheck, match.latest, check.Pin, check.pinned)
+		var refusal *apicode.Refused
+		if errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		check.checkResolution = resolution
+	}
+	return check.Version != 0, nil
+}
+
+// unreadableCandidate answers a check named by a bare id while a document in scope owes its index at a version
+// that this build cannot read: the check can be that document's too.
+func unreadableCandidate(err error, blockID string, candidates []string) error {
+	return owedCheckRefusal("the block index of a Verification document in scope is owed, and this server cannot read check %s there: %v. Nothing was written. Name the check with its document: %s",
+		blockID, err, strings.Join(candidates, " or "))
+}
+
+func owedCheckRefusal(format string, args ...any) error {
+	refusal := core.Errorf(apicode.BlockIndexOwed, format, args...)
+	refusal.RetryAfter = core.BlockIndexOwedRetryAfter
+	return refusal
+}
+
+// unreadableNamedCheck answers a check that the caller named with its document, where err says that this build
+// cannot read a version it needs. No pass over the index settles an approved version, or an index that is
+// complete, so those are refused for their cause.
+func (s *Server) unreadableNamedCheck(ctx context.Context, q core.Queryer, err error, approved int, value string) error {
+	var unreadable *refs.UnreadableVersionError
+	if !errors.As(err, &unreadable) || unreadable.Version == approved {
+		return err
+	}
+	var owed bool
+	if err := q.QueryRow(ctx, `select `+refs.BlockIndexBehind("$1"), unreadable.ArtifactID).Scan(&owed); err != nil {
+		return fmt.Errorf("read whether the index of document %s is owed: %w", unreadable.ArtifactID, err)
+	}
+	if !owed {
+		return docs.StoredVersionError(err)
+	}
+	return owedCheckRefusal("the block index of the document of %s is owed, and this server cannot tell which words the check has: %v. Nothing was written. Send a new request once the index is complete: a write sent again under the same Idempotency-Key gets this answer again",
+		value, err)
+}
+
+func (s *Server) resolveNamedCheckPin(ctx context.Context, q core.Queryer, check CheckBlockRef, indexed indexedCheck, latest, pin int, value string) (checkResolution, error) {
+	resolution, err := s.resolveCheckPin(ctx, q, check, indexed, latest, pin, value)
+	if err != nil {
+		return checkResolution{}, s.unreadableNamedCheck(ctx, q, err, indexed.approvalCandidate, value)
+	}
+	return resolution, nil
 }
 
 const resultIndexWait = time.Second
 
-func withResultIndexRetry[T any](ctx context.Context, s *apiMoveCore.Server, waited *bool, read func() (T, error)) (T, error) {
+func withResultIndexRetry[T any](ctx context.Context, s *core.Server, waited *bool, read func() (T, error)) (T, error) {
 	result, err := read()
 	refusal, ok := err.(*apicode.Refused)
 	if !ok || refusal.Code != apicode.BlockIndexOwed || *waited {
@@ -220,7 +301,7 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 		if err != nil {
 			return checkResolution{}, err
 		}
-		if !held || (pinned != current && !core.EqualCheckWords(pinned, current)) {
+		if !held || (pinned != current && !checkkit.EqualCheckWords(pinned, current)) {
 			return checkResolution{}, unknownResultPin(value, currentVersion)
 		}
 	}
@@ -239,11 +320,11 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 		if err != nil {
 			return checkResolution{}, err
 		}
-		behind = !held || (stamped != current && !core.EqualCheckWords(stamped, current))
+		behind = !held || (stamped != current && !checkkit.EqualCheckWords(stamped, current))
 	}
 	if behind {
 		document, _, _ := strings.Cut(value, "#")
-		return checkResolution{}, core.BlockIndexOwed(document, value, latest)
+		return checkResolution{}, core.BlockIndexOwed(ctx, document, value, latest)
 	}
 	return checkResolution{
 		indexedCheck:          indexed,
@@ -253,7 +334,7 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 }
 
 func approvedCheckResolution(ctx context.Context, q core.Queryer, ref CheckBlockRef, version int) (checkResolution, bool, error) {
-	checks, err := core.ApprovedCheckBlocks(ctx, q, ref.ArtifactID, version, ref.BlockID, nil)
+	checks, err := checkkit.ApprovedCheckBlocks(ctx, q, ref.ArtifactID, version, ref.BlockID, nil)
 	if err != nil || len(checks) == 0 {
 		return checkResolution{}, false, err
 	}
@@ -275,5 +356,5 @@ var approvedCheckCandidateSQL = `
 		order by t.version desc limit 1
 	), false)`
 
-const approvedCheckIndexSQL = core.ApprovedCheckHistorySQL + `
+const approvedCheckIndexSQL = checkkit.ApprovedCheckHistorySQL + `
 	  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = $2)`

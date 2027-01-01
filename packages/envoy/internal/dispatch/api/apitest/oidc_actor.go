@@ -33,7 +33,12 @@ func (ti *ServiceTokenIssuer) MintMethod(t *testing.T, audience string) string {
 
 func (ti *ServiceTokenIssuer) Verifier(t *testing.T) *oidc.VerifierSet {
 	t.Helper()
-	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: ti.URL()}}, ServiceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
+	return ServiceVerifierAt(t, ti.URL())
+}
+
+func ServiceVerifierAt(t *testing.T, issuer string) *oidc.VerifierSet {
+	t.Helper()
+	return oidc.NewVerifierSet([]oidc.NamedIssuer{{URL: issuer}}, ServiceTokenAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 }
 
 func (ti *ServiceTokenIssuer) DiscoveredVerifier(t *testing.T) *oidc.VerifierSet {
