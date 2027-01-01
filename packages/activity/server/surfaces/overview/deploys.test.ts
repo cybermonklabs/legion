@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -54,6 +54,12 @@ function rowDirectory(name: string) {
   return directory;
 }
 const setupTimeoutMs = 20_000;
+/**
+ * The environment of the rows' git. The code under test runs the `git` that PATH names. A machine
+ * may put a wrapper script first on PATH; git runs the binary in its own exec path for its child
+ * processes, and beforeAll puts that one first, so no row pays a shell start before its git.
+ */
+let gitEnvironment: Record<string, string | undefined> = process.env;
 const signal = new AbortController().signal;
 const widgets = "example/widgets";
 const oneApp = "example/one-app";
@@ -81,7 +87,7 @@ async function build(
   setupSignal: AbortSignal
 ): Promise<Built> {
   const home = join(root, "home", repository.replace("/", "-"));
-  const env = { ...process.env, ...versionControlEnvironment(home) };
+  const env = { ...gitEnvironment, ...versionControlEnvironment(home) };
   const git = systemGit(env);
   const mirrors = join(root, "data", "change-effect-mirrors");
   const directory = mirrorPath(mirrors, repository);
@@ -145,13 +151,18 @@ let widgetsMirror: Built;
 let oneAppMirror: Built;
 beforeAll(async () => {
   const setupSignal = AbortSignal.timeout(setupTimeoutMs);
+  const execPath = await systemGit(process.env)(["--exec-path"], setupSignal);
+  if (execPath.code !== 0) throw new Error(`git --exec-path: ${execPath.stderr}`);
+  const path = [execPath.stdout.trim(), process.env.PATH].filter((part) => part).join(delimiter);
+  gitEnvironment = { ...process.env, PATH: path };
   [widgetsMirror, oneAppMirror] = await Promise.all([
     build(fileRoot, widgets, ["alpha", "nested/beta"], setupSignal),
     build(fileRoot, oneApp, ["alpha"], setupSignal),
   ]);
 }, 20_000);
 
-const systemMirrorRead = systemGit(process.env);
+const systemMirrorRead: Git = (args, signal, input) =>
+  systemGit(gitEnvironment)(args, signal, input);
 
 /**
  * A git for the step's rows: each mirror holds the history `build` wrote and nothing else, so the
