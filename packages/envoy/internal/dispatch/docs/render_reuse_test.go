@@ -5,12 +5,16 @@ package docs
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -29,6 +33,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func profileReloadCase(t *testing.T) {
+	t.Helper()
+	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
+		return
+	}
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		t.Fatal("missing Bazel test outputs directory")
+	}
+	file, err := os.Create(filepath.Join(dir, "reload-room.pprof"))
+	if err != nil {
+		t.Fatalf("create reload room CPU profile: %v", err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		file.Close()
+		t.Fatalf("start reload room CPU profile: %v", err)
+	}
+	t.Cleanup(func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Errorf("close reload room CPU profile: %v", err)
+		}
+	})
+}
 
 func renderReuseDocument() string {
 	var b strings.Builder
@@ -845,14 +874,20 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 	t.Parallel()
+	profileReloadCase(t)
 	for _, afterCommit := range []bool{false, true} {
 		name := "before the append"
 		if afterCommit {
 			name = "after the commit"
 		}
 		t.Run(name, func(t *testing.T) {
+			started := time.Now()
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			warmed := time.Now()
+			var reloadTime time.Duration
 			reload := func() {
+				reloadStart := time.Now()
+				defer func() { reloadTime += time.Since(reloadStart) }()
 				closeDocumentRoom(t, service, artifactID)
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("reload the room: %v", err)
@@ -876,7 +911,10 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
+			writeStart := time.Now()
 			write := sh.op(t, joined, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "delete", Find: "Paragraph 21 opens the section with enough words"}))
+			writeTime := time.Since(writeStart)
+			reloadInWrite := reloadTime
 			sh.onForkRead = nil
 			if err := ledger.writes.Commit(ctx); err != nil {
 				t.Fatalf("commit the write: %v", err)
@@ -902,10 +940,14 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			if afterCommit && roomRender.position(live) != rendering.seq {
 				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
 			}
+			publishStart := time.Now()
 			ledger.publish()
 			sh.check(t)
 			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 			sh.versions(t, write)
+			t.Logf("docs reload path warm=%v write=%v reload=%v reload-in-write=%v other-before-publish=%v publish-and-check=%v",
+				warmed.Sub(started), writeTime, reloadTime, reloadInWrite,
+				publishStart.Sub(warmed)-writeTime, time.Since(publishStart))
 		})
 	}
 }

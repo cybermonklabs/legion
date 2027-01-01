@@ -5775,6 +5775,7 @@ func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
+	started := time.Now()
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin seed text: %v", err)
@@ -5782,11 +5783,16 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 	defer tx.Rollback(context.Background())
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
+	seedStart := time.Now()
 	if _, err := service.SeedText(seedCtx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"}); err != nil {
 		t.Fatalf("seed service text: %v", err)
 	}
+	seeded := time.Now()
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatalf("commit seed text: %v", err)
+	}
+	if strings.HasPrefix(t.Name(), "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") {
+		t.Logf("docs reload seed begin-and-join=%v seed-text=%v commit=%v", seedStart.Sub(started), seeded.Sub(seedStart), time.Since(seeded))
 	}
 }
 
