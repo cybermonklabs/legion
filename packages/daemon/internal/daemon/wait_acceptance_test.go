@@ -37,6 +37,7 @@ type acceptedTaskWaits struct {
 	project  string
 	issue    string
 	held     outboxHold
+	now      func() time.Time
 	listener *noticeListener
 	sent     chan acceptedWaitDelivery
 	workers  map[string]waitWorker
@@ -54,6 +55,11 @@ type waitWorker struct {
 
 func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	t.Helper()
+	return newAcceptedTaskWaitsWithClock(t, time.Now, ids...)
+}
+
+func newAcceptedTaskWaitsWithClock(t *testing.T, now func() time.Time, ids ...string) *acceptedTaskWaits {
+	t.Helper()
 	ctx := t.Context()
 	natsURL := testnats.URL(t)
 	github := blockersGitHub(t)
@@ -64,7 +70,7 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	if err != nil {
 		t.Fatal(err)
 	}
-	walk := &acceptedTaskWaits{t: t, project: project, listener: newNoticeListener(), sent: make(chan acceptedWaitDelivery, 8),
+	walk := &acceptedTaskWaits{t: t, project: project, listener: newNoticeListener(), now: now, sent: make(chan acceptedWaitDelivery, 8),
 		workers: make(map[string]waitWorker)}
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
@@ -77,7 +83,7 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 			return
 		}
 		if strings.HasPrefix(message.Message, "The time of your wait ") {
-			walk.sent <- acceptedWaitDelivery{request: message, at: time.Now()}
+			walk.sent <- acceptedWaitDelivery{request: message, at: now()}
 		}
 		_, _ = io.WriteString(w, `{}`)
 	}))
@@ -116,6 +122,7 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	o.githubAPI, o.workflowTokens = github, &workflowTokenRecorder{}
 	o.holdOutbox = walk.held.holds
 	o.outboxSweep = 100 * time.Millisecond
+	o.outboxNow = now
 	walk.d = startDaemon(t, cfg, o)
 	// The daemon's own pool is gated: it sends a statement only inside a transaction. The fixture's
 	// trigger, timer schedule and reads are raw statements, so they take a pool of their own.
@@ -261,11 +268,20 @@ func (w *acceptedTaskWaits) noDelivery() {
 	}
 }
 
+func (w *acceptedTaskWaits) admissionPassed() {
+	w.t.Helper()
+	testwait.Eventually(w.t, "the admission pass of the task's wait to commit", func() bool {
+		return slices.ContainsFunc(loggedLines(w.t, w.d.logs.String(), "admission: pass"), func(line map[string]any) bool {
+			return line["fact"] == "task wait"
+		})
+	})
+}
+
 func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
 	t := w.t
 	t.Helper()
 	w.held.release(w.issue)
-	deadline := testwait.ReceiveWithin(t, max(0, time.Until(wait.WakeAt))+taskCutoverObservation,
+	deadline := testwait.ReceiveWithin(t, max(0, wait.WakeAt.Sub(w.now()))+taskCutoverObservation,
 		"the deadline for wait "+wait.ID, "Dispatch recorded the original deadline", w.sent)
 	message := deadline.request
 	if deadline.at.Before(wait.WakeAt) || message.TargetSession != wait.Session || !strings.Contains(message.Message, "The time of your wait "+wait.ID+" came.") ||
@@ -278,19 +294,23 @@ func (w *acceptedTaskWaits) applyTimer(wait report.TaskWait) {
 
 func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *testing.T) {
 	t.Parallel()
-	w := newAcceptedTaskWaits(t, "ci")
-	wakeAt := time.Now().UTC().Add(30 * time.Second).Truncate(time.Microsecond)
+	clock := new(hourClock)
+	w := newAcceptedTaskWaitsWithClock(t, clock.Now, "ci")
+	wakeAt := clock.Now().UTC().Add(30 * time.Second).Truncate(time.Microsecond)
 	wait := w.declare("ci", "the continuous integration run of the checked revision", wakeAt)
 	if span := wait.WakeAt.Sub(wait.DeclaredAt); span <= 0 || span >= time.Minute {
 		t.Fatalf("wait span = %s, want a future deadline under a minute", span)
 	}
 	w.noDelivery()
+	early := wait.DeclaredAt.Add(20 * time.Second)
 	if tag, err := w.pool.Exec(t.Context(), `update outbox set next_at = $3
-		where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, w.issue, wait.ID, wait.DeclaredAt.Add(20*time.Second)); err != nil || tag.RowsAffected() != 1 {
+		where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, w.issue, wait.ID, early); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("schedule wait %s's early timer: %d rows, %v", wait.ID, tag.RowsAffected(), err)
 	}
 	w.held.release(w.issue)
+	clock.pass(max(0, early.Sub(clock.Now())))
 	testwait.Eventually(t, "the early timer to return to its original deadline", func() bool {
+		w.noDelivery()
 		var retried bool
 		if err := w.pool.QueryRow(t.Context(), `select exists (select 1 from outbox where issue = $1 and kind = 'wait_due'
 			and payload->>'id' = $2 and attempts > 0 and next_at = $3 and last_error like '%task wait deadline has not arrived%')`, w.issue, wait.ID, wakeAt).Scan(&retried); err != nil {
@@ -300,6 +320,7 @@ func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *test
 	})
 	w.standing(wait)
 	w.noDelivery()
+	clock.pass(max(0, wakeAt.Sub(clock.Now())))
 	w.applyTimer(wait)
 	w.noDelivery()
 }
@@ -312,6 +333,7 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	if !wait.WakeAt.Before(wait.DeclaredAt) {
 		t.Fatalf("wait %+v did not keep its past deadline", wait)
 	}
+	w.admissionPassed()
 	w.applyTimer(wait)
 	w.noDelivery()
 	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, w.listener.acceptedOn)

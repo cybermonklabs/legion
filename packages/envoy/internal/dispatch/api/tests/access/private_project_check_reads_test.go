@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 )
 
 func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
@@ -27,7 +27,7 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 		apitest.RequireDuplicateRefusal(t, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body))
 		var id string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text from near_copy_checks where project_key = $1 and outcome = $2`,
-			project, core.NearCopyRefusedForTest).Scan(&id); err != nil {
+			project, graphkit.NearCopyRefusedForTest).Scan(&id); err != nil {
 			t.Fatalf("read the refused create of %s: %v", project, err)
 		}
 		return id
@@ -44,8 +44,7 @@ func TestAPrivateProjectsNearCopyChecksReadAsAMissingProjects(t *testing.T) {
 		{"the list", list + apitest.PrivateTestProject, list + apitest.MissingProject, list + apitest.BrokerTestProject},
 		{"the list after a row", list + apitest.PrivateTestProject + "&after=" + private, list + apitest.MissingProject + "&after=" + absent, ""},
 		{"the v2 list", listV2(apitest.PrivateTestProject), listV2(apitest.MissingProject), listV2(apitest.BrokerTestProject)},
-		{"v1 by id", "/api/v1/near-copy-checks/" + private, "/api/v1/near-copy-checks/" + absent, "/api/v1/near-copy-checks/" + public},
-		{"v2 by id", "/api/v2/near-copy-checks/" + private, "/api/v2/near-copy-checks/" + absent, "/api/v2/near-copy-checks/" + public},
+		{"by id", "/api/v2/near-copy-checks/" + private, "/api/v2/near-copy-checks/" + absent, "/api/v2/near-copy-checks/" + public},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			hidden := read(apitest.UnlistedPerson, route.private)

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -40,14 +41,18 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 	}
 	h.mu.Unlock()
 	newest, _ := log.taken.Newest()
-	h.note(deliveryHubNote{what: "events seeded", eventID: newest})
+	h.hooks.note(deliveryHubNote{what: "events seeded", eventID: newest})
 	return true
 }
 
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
-	pool := h.Server.Deps.Store.Pool
+	pool, horizon := h.Server.Deps.Store.Pool, h.Server.Horizon()
 	var log hubEventLog
-	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, h.Server.Horizon(), h.Server.BootMark)
+	began, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands before its start is read: %w", err)
+	}
+	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, horizon, h.Server.BootMark)
 	if err != nil {
 		return log, nil, err
 	}
@@ -65,6 +70,16 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 			return log, nil, fmt.Errorf("read the newest event through %d: %w", floor, err)
 		}
 		log.taken.Reached(id, at)
+	}
+	if _, err := horizon.Safe(ctx); err != nil {
+		return log, nil, err
+	}
+	ended, err := events.EventLogIdentity(ctx, pool)
+	if err != nil {
+		return log, nil, fmt.Errorf("read which event log stands after its start was read: %w", err)
+	}
+	if ended != began {
+		return log, nil, errors.New("the event log was reset while its start was read")
 	}
 	log.passTo(floor)
 	p0, err := delivery.OpenP0Keys(ctx, pool)
@@ -102,7 +117,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 		if len(page) < deliveryLivePage {
 			g.log.passTo(safe)
 			newest, _ := g.log.taken.Newest()
-			h.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
+			h.hooks.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
 			break
 		}
 	}
@@ -116,7 +131,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	newest, _ := g.log.taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
-	h.Server.EventMarks.LogWasReset(h.Server.Horizon())
+	h.Server.Horizon().Reset()
 	if !h.untilRead(g, h.seedEvents) {
 		return
 	}
@@ -162,7 +177,7 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.mu.Lock()
 	h.applyEventLocked(g, event, now)
 	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "event", eventID: event.ID})
+	h.hooks.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 
 func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
@@ -240,7 +255,7 @@ func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, dec
 	case issue.Status == "done":
 		return issue.Key, false, true
 	case !issue.NoResolvedPriority:
-		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
+		return issue.Key, IsPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
 		return issue.Key, *issue.Priority == 0, true
 	default:

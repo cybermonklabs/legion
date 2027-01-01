@@ -48,8 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing_to_stop changes nothing. 409 AGENT_NO_ANSWER does not cause a keyed retry. Dispatch cannot " +
 			"recall a publish that is already in progress. Dispatch skips late collection if shutdown already " +
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
-			"reply. Blocked stop transport calls do not count toward the shutdown drain. The withdrawal write " +
-			"has its own deadline, and Dispatch logs late replies apart from the HTTP result.",
+			"reply. The withdrawal write has its own deadline, and Dispatch logs late replies apart from the " +
+			"HTTP result.",
 		Handler:     (&Server{Server: s}).createAgentInterrupt,
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
 		Resource:    "interrupts", Kind: core.KindCollectionForAPI,
@@ -66,6 +66,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.InterruptUnanswered, Code: apicode.AgentNoAnswer},
 			{Condition: apicode.InterruptUnavailable, Code: apicode.StreamUnavailable},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

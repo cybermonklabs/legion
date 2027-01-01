@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/internal/copyform/copyform.go
+--- a/packages/envoy/internal/copyform/copyform.go
++++ b/packages/envoy/internal/copyform/copyform.go
+@@ -68,9 +68,6 @@
+ //
+ // An error means that no copy can be made of the message for anybody.
+ func Read(message Message, first string) (Form, error) {
+-	if reason := message.Frame.Refusal(); reason != "" {
+-		return Form{}, fmt.Errorf("copyform: the message at %d is refused: %s", message.Seq, reason)
+-	}
+ 	envelope, err := decodeEnvelope(message.Frame.Data())
+ 	if err != nil {
+ 		return Form{}, err

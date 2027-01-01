@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { decode } from "@toon-format/toon";
 import { type ConsumerGapNotice, gapNoticeText } from "../consumer-delivery";
 import { closeReplayedRemoval } from "../delivery-ledger";
+import { FollowedTopics } from "../host/followed-topics";
+import { expandSubscriptionTopics } from "../transport";
 
 const ISSUE = "notifications.dispatch.issue.DSP-1.>";
 const OTHER_ISSUE = "notifications.dispatch.issue.DSP-2.>";
@@ -20,7 +22,7 @@ describe("a stored subscription removal", () => {
     });
 
   const host = (followed: Record<string, boolean>) => {
-    const open = new Set(Object.keys(followed));
+    const open = new FollowedTopics(Object.keys(followed));
     const calls: string[] = [];
     let unregistered = false;
     return {
@@ -30,6 +32,7 @@ describe("a stored subscription removal", () => {
       removalHost: {
         sessionID: "ses-1",
         relay: { followedBefore: (topic: string) => followed[topic] === true },
+        endedBy: (named: readonly string[]) => open.endedBy(named),
         close: (topic: string) => open.delete(topic),
         unregister: async (topics: readonly string[]) => {
           calls.push(`unregister ${topics.join(" ")}`);
@@ -86,6 +89,29 @@ describe("a stored subscription removal", () => {
     expect([...session.open]).toEqual([ISSUE]);
     expect([...later.open]).toEqual([OTHER_ISSUE]);
     expect(session.calls).toEqual([]);
+  });
+
+  const TOPIC = "notifications.dispatch.issue.DSP-1";
+  const BOTH = [TOPIC, ISSUE] as const;
+  test.each([
+    ["the wide form alone leaves a topic that the agent asked for", BOTH, [ISSUE], [TOPIC]],
+    ["the wide form alone takes a topic that the agent did not ask for", [ISSUE], [ISSUE], []],
+    ["the topic alone leaves its wide form", BOTH, [TOPIC], [ISSUE]],
+    ["both leaves neither", BOTH, BOTH, []],
+  ] as const)("that names %s", async (_, asked, named, left) => {
+    const session = host(
+      Object.fromEntries(expandSubscriptionTopics(asked).map((topic) => [topic, true]))
+    );
+    session.open.ask(asked);
+
+    const closed = await closeReplayedRemoval(
+      { data: removal("ses-1", named), storedAtMs: STORED_AT },
+      session.removalHost
+    );
+
+    expect(closed).toEqual(BOTH.filter((topic) => !(left as readonly string[]).includes(topic)));
+    expect([...session.open]).toEqual([...left]);
+    expect(session.open.asked()).toEqual([...left]);
   });
 });
 

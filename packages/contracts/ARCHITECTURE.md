@@ -15,11 +15,13 @@ The side that defines a shape holds its source; the other side is generated from
   Each reader keeps to the other's limits: `parseDeliveryReadyReport` refuses a payload nested deeper than `encoding/json` reads, and `DecodeDeliveryReady` reads a number as `JSON.parse` does, past the exponent `strconv` stops counting at.
   The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
+  The key grammar also generates an import-free Go leaf, `internal/contracts/keyshape`, which the listener's pull-request reader and Dispatch text can both import without reaching contracts normalization.
+  Canonical issue numbers are positive without leading zeros; project extraction for transport and generated-comment concealment also accepts zero and leading-zero decimal suffixes.
 
 - Fan-out's copy header, copy and removal bodies, gap entry, keys and stored values are generated into `packages/envoy/listenerwire/native` too, as `copy_generated.go` and `fanout_generated.go`: each type, reader and writer comes from the field tables of `src/envoy-native-copy.ts` and `src/envoy-native-fanout.ts`, which `src/envoy-native-forms.ts` reads in TypeScript.
   `src/envoy-native-forms.ts` also holds the one rule that both languages follow for where a field stands and which numbers it holds (`standingsOf`, `numberRange`): TypeScript reads it by the presence of the fields it names, the generator by their zero values, and it refuses a table that the two readings would split.
   A `uint` or an `ms` holds 1 to 2^53 − 1 and a `time` 1 to the int64 bound, unless a field's `zero` attribute cites the part of the contract that lets it hold 0.
-  `numberRange` gives TypeScript both ends and the generator the least; `forms.go` holds Go's upper ends by hand.
+  `numberRange` gives TypeScript both ends and the generator the least; `forms.go` holds Go's upper ends by hand, and the generator that of an `ms`.
   `fixtures/envoy-native/fanout-numbers.json`, generated from the tables, gives the cases of each number field to one test in each language, which reads and writes them through the codecs and requires an error for each value that the field does not hold; under a `readOptional` field the reader leaves the form out instead.
   The TypeScript test also holds the fields that take 0 to a list of its own, so a change of a table's zero set fails until that list changes with it.
   A word field with `openWords` reads any word that `SESSION_WORD_PATTERN` takes, the rule for the words of a session's calls, so a reader of an older release takes a word that a newer writer added, and its writer still writes only the listed words.
@@ -29,7 +31,7 @@ The side that defines a shape holds its source; the other side is generated from
   `forms.go` holds by hand the reader of a copy's header lines, the key builders, and `copyBodyKind`, by which `DecodeCopyBody` and `CopyBody.Encode` refuse every kind but message and too_large before they call the generated `decodeCopyBody` and `encode`.
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file or `src/publisher-source.ts` and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
-  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go`, `sizes.go` and the checks of topics in `follow.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `session_list.go` of `envoy-native-session-list.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over to a listener, which only Go speaks; `marks.go` of `envoy-native-marks.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
+  The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go`, `sizes.go` and the checks of topics in `follow.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `session_list.go` of `envoy-native-session-list.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over of a send to a listener, which only Go speaks; `role_pass.go` of `envoy-native-role-pass.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
   One Go copy stands in `packages/envoy/rolecaller`: `rolecaller.go` of `envoy-native-role-question.ts`, for the rule which callers may ask who holds a role as a service.
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
@@ -38,7 +40,10 @@ The side that defines a shape holds its source; the other side is generated from
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
-- The listener's `frameDeliveryMode` and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
+- `fixtures/envoy-native/session-mail-runs.json` is the same for a session's own mail, with what each step and each fault means, and in `statements` both halves of what a runner judges.
+  Go's runner is `packages/envoy/internal/sessionmailruns`.
+
+- `listenerwire/native.DeliveryMode`, which the listener and the role service use, and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
 
@@ -71,6 +76,11 @@ The side that defines a shape holds its source; the other side is generated from
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
+- The attributes of a typed block's opener are read in Go (`text.ParseDirectiveAttributes`); `src/dispatch-block-ref.ts` copies that reader by hand.
+  The rows of `src/dispatch-code-ranges.ts` hold it to Go: a test keeps them equal to the rows that the Go reader runs, and the web app's reader runs them with the copy.
+
+- The scan for a document's ask blocks is written in Go (`pmdoc.QuestionBlocks`); `src/dispatch-block-reader.ts` copies it by hand, held to it by `ask-block-scanner.json` in `pmdoc`'s test data, which a test in each language reads.
+
 - The command with which a Legion pane starts Claude Code is written in Go (`Argv` in `packages/daemon/internal/claudelaunch`).
   `PANE_OPTIONS` in `packages/claude-envoy/src/claude-launch.ts` copies by hand the options of it that the plugin accepts from Legion's bridge alone: `--append-system-prompt-file`, `--input-format` and `--thinking-display`.
   `fixtures/claude-pane/argv.json` holds a fresh and a resumed start: a Go test compares both with what it builds, and the plugin's tests read both, so an option that the plugin does not know fails them.
@@ -84,6 +94,9 @@ The side that defines a shape holds its source; the other side is generated from
 - What the `dispatch` command sends for each argument is written in TypeScript (`packages/envoy-client/src/dispatch-commands/`); `commandCallOf` in the Dispatch server's `internal/dispatch/api` copies it by hand, for `POST /api/v2/me/capability-checks`.
   Nothing holds the copy to its source: a change to what a command sends changes `commandCallOf` too.
 
+- Which `PUT` and `DELETE` routes of `/api/v2` read no `Idempotency-Key` is decided by the route rows of the Dispatch server; `UNKEYED_V2_ROUTES` in `src/dispatch-api-constants.ts` copies them by hand, so that a client promises no single write where the server drops the key.
+  `src/request-keys.test.ts` holds the copy to the server's OpenAPI document.
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/launcher.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 
@@ -93,7 +106,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.
-  The shared schemas derive from it; the `dispatch_send_to_agent` spec, the listener's `isDeliveryMode`, the Dispatch server's `validDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
+  The shared schemas derive from it; the `dispatch_send_to_agent` spec, `native.DeliveryMode`, with which the listener and the role service read a payload, the Dispatch server's `ValidDelivery` and the delivery checks of the server's tables spell the set by hand, so a new mode changes each of them too.
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.

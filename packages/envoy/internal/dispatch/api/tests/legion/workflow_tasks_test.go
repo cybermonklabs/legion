@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -554,7 +556,7 @@ func TestPersonReopensExactPreparedOutsideLaunchWithoutItsDaemon(t *testing.T) {
 		caller testserver.TourCaller
 		want   string
 	}{{"executing daemon", taker.Daemon, binding}, {"source daemon", rig.Daemon, ""}, {"person", person, ""}} {
-		show := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the prepared launch",
+		show := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the prepared launch",
 			rig.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK))
 		shown := slices.IndexFunc(show.TaskWorkflow.Attempts, func(a workflowstore.TaskAttempt) bool { return a.ID == attempt })
 		if shown < 0 || len(show.TaskWorkflow.Attempts[shown].Launches) != 1 ||
@@ -1107,7 +1109,7 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 		rig.Issue.Key).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), held); err != nil {
+	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
 	waiters := func(backend int) int {
@@ -1238,6 +1240,13 @@ func TestTaskLaunchPinsDefaultBranchHead(t *testing.T) {
 }
 
 func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *testing.T) {
+	for role, kind := range map[string]string{"implementer": "implementation", "reviewer": "review"} {
+		t.Run(role, func(t *testing.T) { checkImportedWorktreeLaunch(t, role, kind) })
+	}
+}
+
+func checkImportedWorktreeLaunch(t *testing.T, role, kind string) {
+	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const task = "recorded"
 	const repo = "acme/widgets"
@@ -1257,7 +1266,7 @@ func TestImportedWorktreeLaunchRetainsRecordedPlacementAfterCheckoutMismatch(t *
 	importBody := map[string]any{
 		"import_id": importID, "team_run": team,
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 2, "tasks": []map[string]any{{
-			"id": task, "role": "implementer", "type": "implementation", "workspace": "worktree", "merges": false,
+			"id": task, "role": role, "type": kind, "workspace": "worktree", "merges": false,
 		}}},
 		"attempts": []map[string]any{{
 			"id": attempt, "task": task, "team_run": team, "current": true, "legacy_task": task, "legacy_place": 1,

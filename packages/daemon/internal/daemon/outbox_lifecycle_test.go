@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -55,8 +54,8 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("implementer = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("implementer = %s, want exhausted", got)
 	}
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
@@ -127,8 +126,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	}
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(ctx, supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("implementer = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("implementer = %s, want exhausted", got)
 	}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now,
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -136,8 +135,8 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("implementer = %s after the suspend, want still failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("implementer = %s after the suspend, want still exhausted", got)
 	}
 }
 
@@ -502,6 +501,7 @@ func TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn(t *test
 
 func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing.T) {
 	t.Parallel()
+	var logs syncBuffer
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
@@ -514,7 +514,7 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, jsonLogger(&logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger(), limits: sup.deps.Limits}).claimDurableState)
 	planner, err := claim.NewToken("legion", issue.Key, claim.RolePlanner)
 	if err != nil {
@@ -567,48 +567,14 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 		t.Fatal("the death whose relaunch the runtime refused answered nil, want the refusal")
 	}
 	failed := machine.Claim()
-	if failed.State != supervise.StateFailed {
-		t.Fatalf("after its relaunches ran out the planner is %s, want failed", failed.State)
+	if failed.State != supervise.StateExhausted {
+		t.Fatalf("after its relaunches ran out the planner is %s, want exhausted", failed.State)
 	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RolePlanner, Phase: phase.Implementing,
-		Reason: "the planner does not work LEGION-208's phase implementing; nothing is held",
-		Failure: &record.NoticeFailure{Cause: string(supervise.CauseDied), Detail: failed.Failure,
-			LaunchFailures: record.FailureBudget{Count: 2, Limit: 2}, Deaths: record.FailureBudget{Limit: 2},
-			PromptFailures: record.FailureBudget{Limit: 2}, PromptRetires: record.FailureBudget{Limit: 2},
-			Death: failed.LastDeathCause, StartFailure: failed.LastStartFailure}}
 	if failed.LastDeathCause == "" || failed.LastStartFailure == "" {
-		t.Fatalf("the failed planner recorded death %q and start failure %q; want both, since the record below is what carries them to the architect",
+		t.Fatalf("the failed planner recorded death %q and start failure %q; want both, since its claim is where they can be read",
 			failed.LastDeathCause, failed.LastStartFailure)
 	}
-	var notices []record.OutboxPayload
-	testwait.Eventually(t, "the architect to be told of the finished planner's failure", func() bool {
-		notices = nil
-		rows, err := pool.Query(ctx, "select id, kind, issue, payload from outbox where kind in ('notice', 'controller_notice') order by id")
-		if err != nil {
-			t.Fatalf("read the notice rows: %v", err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var row record.OutboxRow
-			if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
-				t.Fatalf("scan a notice row: %v", err)
-			}
-			payload, err := record.DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("decode notice row %d: %v", row.ID, err)
-			}
-			notices = append(notices, payload)
-		}
-		return len(notices) > 0
-	})
-	if len(notices) != 1 || !reflect.DeepEqual(notices[0], record.OutboxPayload(died)) {
-		var got *record.NoticeFailure
-		if notice, ok := notices[0].(record.Notice); ok && len(notices) == 1 {
-			got = notice.Failure
-		}
-		t.Fatalf("notices = %+v with failure %+v, want the one worker-died %+v with failure %+v",
-			notices, got, died, died.Failure)
-	}
+	wantFailureOnlyLogged(t, pool, &logs, claim.RolePlanner, supervise.CauseDied)
 	var current phase.Phase
 	var held bool
 	if err := pool.QueryRow(ctx, "select phase, held_from is not null from issues where key = $1", issue.Key).Scan(&current, &held); err != nil {
@@ -616,6 +582,26 @@ func TestAFinishedWorkerThatDiesIsRelaunchedAndItsFailureHoldsNothing(t *testing
 	}
 	if current != phase.Implementing || held {
 		t.Fatalf("after the finished planner failed the issue is in %s, held %t; want implementing and not held", current, held)
+	}
+}
+
+// wantFailureOnlyLogged waits until the engine applied the failure of a claim that holds nothing, and wants a log
+// line of it and no notice to anyone.
+func wantFailureOnlyLogged(t *testing.T, pool *store.Pool, logs *syncBuffer, role claim.Role, cause supervise.FailureCause) {
+	t.Helper()
+	const line = "workflow: a claim that does not work the issue's phase failed; nothing is held"
+	testwait.Eventually(t, "the failure of the finished "+string(role)+" to be applied", func() bool {
+		return len(loggedMessages(t, logs.String(), line)) > 0
+	})
+	if said := loggedMessages(t, logs.String(), line); len(said) != 1 || said[0]["role"] != string(role) || said[0]["cause"] != string(cause) {
+		t.Fatalf("the log says %v, want one line of the %s's failure for %s", said, role, cause)
+	}
+	var notices int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind in ('notice', 'controller_notice')").Scan(&notices); err != nil {
+		t.Fatalf("count the notice rows: %v", err)
+	}
+	if notices != 0 {
+		t.Fatalf("the failure of a claim that holds nothing queued %d notices, want none", notices)
 	}
 }
 

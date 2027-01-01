@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -36,17 +37,18 @@ import (
 // The row's revision cannot fence the removal against a registration that lands meanwhile, since
 // that one leaves the row unwritten where it holds the topics already. So the topics that the removal
 // took out of the row, and no others, are stored again where the entry, read after the removal, is a
-// newer registration's (keepNewerTopics), and only while the row stands as the removal wrote it: a
-// topic that the session unsubscribed from stays out. And a registration reads the row again after it
-// wrote its entry (listenerDeps.rowKeeps). Each side writes before it reads what the other wrote, so
-// one of them sees the other. Where another writer of the row comes between the removal and the
-// restoring, the topic stays out until the session's next heartbeat, which asks for all its topics.
+// newer registration's (keepNewerTopics), also where another writer has changed the row since. A topic
+// that an unsubscribe through this listener has named since stays out (store.TopicRemoval). And a
+// registration reads the row again after it wrote its entry (listenerDeps.rowKeeps). Each side writes
+// before it reads what the other wrote, so one of them sees the other. Where other writers change the
+// row under every attempt to restore, the topic stays out until a registration or a subscribe names it.
 //
 // A role claim's revision can: a newer registration renews the claims of the session after it wrote
 // its entry, and a newer role claim writes the role's. So only a claim that still stands as it did
 // when this registration was judged is released (readRecorded, store.Registry.
-// ReleaseUnrenewedRoleClaims). One released between a newer registration's entry and its renewal is
-// given back by the same read of the entry. That step alone decides about a claim: the removal of the
+// ReleaseUnrenewedRoleClaims), and none that a newer registration may hold by the entry as it stands
+// before the release. One released between a newer registration's entry and its renewal is given back
+// by a read of the entry after the release. That step alone decides about a claim: the removal of the
 // topics writes none, since a claim it marked as handed back would not be renewed, and the newer
 // registration would lose the role to the reaper. A role claim writes the role's claim before the row
 // and its entry last, so the lane of a role that the session holds after the removal is stored again,
@@ -63,7 +65,7 @@ import (
 // route writes in place of the 403, counted under its cause (registrationRefusals), and which the
 // client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
 // edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
-// judge the stored topics for want of a list it may act on (refusedTopics' one error), and, for a
+// judge the session's role claims or its stored topics for want of a list it may act on, and, for a
 // read, a removal, a filter repair or a known-session record write that failed, whatever its cause
 // - a consumer update the listener's grant denied included, which the store's answer would make a
 // 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
@@ -85,6 +87,29 @@ import (
 // What the row or the held filter still matches of the refused project is no leak: the route
 // narrowed the session's recorded projects first (narrowRecorded), and each listener's relay
 // withholds by those.
+//
+// topic_not_in_project (edgeTopicHold.refusal): an edge listener gets a topic of no project the
+// token lists, answered 403. So does any caller except Dispatch on a listener that is not an edge
+// for an explicit topic of a private project its own broker token does not name
+// (privateHold.refusedTopics). Where no known-session record holds a session's key and entryRule
+// refuses a caller with a broker token, the answer is 503 known_record_unreadable with
+// Retry-After: 1, whatever the topic.
+// Registration continuity is checked before dropRefusedStored holds the session's stored
+// interests and role claims to that rule. Where the listener found a newer registration, or has
+// no known-session store open, a registration with a broker token is refused without that.
+// With no store open, one without a broker token is answered known_record_unreadable, or 403
+// where the session's entry names a key. Wildcard interests stay accepted and their messages are
+// judged at delivery.
+//
+// registration_repair_failed (narrowRecorded, dropRefusedStored): a listener could not narrow the
+// session's recorded projects to those the token of its registration names
+// (session.SessionRegistry.NarrowTokenProjectsWithin), or a listener that is not an edge refused a
+// caller other than Dispatch for a topic of a private project its own broker token does not name and
+// could not hold the session's stored interests to that rule. Its narrowing, its read of the interest
+// row from the bucket's leader, its judgement of a row missing there, its removal of the refused
+// topics, its storing again of the topics of a newer registration (keepNewerTopics), its strict
+// repair of the consumer's filter (sessionDelivery.refollowStrict) or its write of the known-session
+// record failed, answered 503 with Retry-After: 1.
 func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, sessionID string, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 	unavailable := func(what string, err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
@@ -130,15 +155,15 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 			}
 		}
 		if len(refused) > 0 {
-			removed, revision, err := d.registry.RemoveTopics(ctx, sessionID, refused, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+			removal, err := d.registry.RemoveTopics(ctx, sessionID, refused, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 			if err != nil {
 				return unavailable("remove the stored topics of a private project", err)
 			}
-			if len(removed) > 0 {
+			if len(removal.Taken) > 0 {
 				logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-					slog.String("session_id", sessionID), slog.Any("topics", removed))
+					slog.String("session_id", sessionID), slog.Any("topics", removal.Taken))
 			}
-			if err := keepNewerTopics(ctx, d, hold, held, removed, revision); err != nil {
+			if err := keepNewerTopics(ctx, d, hold, held, removal); err != nil {
 				return unavailable("keep the topics of a newer registration", err)
 			}
 		}
@@ -162,7 +187,11 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 }
 
 func releaseJudgedRoles(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) error {
-	released, err := d.registry.ReleaseUnrenewedRoleClaims(ctx, held.roles)
+	leaving, err := rolesNoNewerHolds(ctx, d, hold, held)
+	if err != nil {
+		return errors.Join(held.rolesErr, err)
+	}
+	released, err := d.registry.ReleaseUnrenewedRoleClaims(ctx, leaving)
 	err = errors.Join(held.rolesErr, err)
 	for len(released) > 0 {
 		hold.logReleased(released)
@@ -199,34 +228,50 @@ func releaseJudgedRoles(ctx context.Context, d *listenerDeps, hold *edgeTopicHol
 	return err
 }
 
+func rolesNoNewerHolds(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (map[string]store.RoleClaim, error) {
+	if len(held.roles) == 0 {
+		return nil, nil
+	}
+	entry, newer, err := newerEntry(ctx, d, hold, held)
+	if err != nil {
+		return nil, fmt.Errorf("read the entry of %s before its roles are released: %w", hold.sessionID, err)
+	}
+	leaving := maps.Clone(held.roles)
+	maps.DeleteFunc(leaving, func(role string, _ store.RoleClaim) bool { return newer && !leavesRoleOut(entry, role) })
+	return leaving, nil
+}
+
 func leavesRoleOut(entry session.SessionEntry, role string) bool {
 	return entry.BrokerToken && !roleOfProjects(role, entry.TokenProjects().Received())
 }
 
 func newerEntry(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess) (entry session.SessionEntry, newer bool, err error) {
-	entry, found, err := d.sessions.StoredByWriter(ctx, hold.sessionID)
+	entry, found, err := d.sessions.ReadEntry(ctx, hold.sessionID)
 	return entry, err != nil || found && !(held.entry.SameRegistration(entry) && !leavesOut(entry.TokenProjects().Received(), hold.projects)), err
 }
 
-func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removed []string, revision uint64) error {
+func keepNewerTopics(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, removal *store.TopicRemoval) error {
+	defer func() { removal.End() }()
 	for {
-		kept, err := newerTopics(ctx, d, hold, held, removed)
+		kept, err := newerTopics(ctx, d, hold, held, removal.Taken)
 		if len(kept) == 0 {
 			return err
 		}
-		restored, restoreErr := d.registry.RestoreTopics(ctx, hold.sessionID, kept, revision,
-			sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
-		if err != nil || restoreErr != nil || !restored {
+		restored, restoreErr := removal.Restore(ctx, kept, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		if err != nil || restoreErr != nil || len(restored) == 0 {
 			return errors.Join(err, restoreErr)
 		}
-		still, err := newerTopics(ctx, d, hold, held, kept)
-		removed = slices.DeleteFunc(slices.Clone(kept), func(topic string) bool { return slices.Contains(still, topic) })
-		if err != nil || len(removed) == 0 {
+		still, err := newerTopics(ctx, d, hold, held, restored)
+		leaving := slices.DeleteFunc(restored, func(topic string) bool { return slices.Contains(still, topic) })
+		if err != nil || len(leaving) == 0 {
 			return err
 		}
-		if removed, revision, err = d.registry.RemoveTopics(ctx, hold.sessionID, removed, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused")); err != nil {
+		again, err := d.registry.RemoveTopics(ctx, hold.sessionID, leaving, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		if err != nil {
 			return err
 		}
+		removal.End()
+		removal = again
 	}
 }
 
@@ -326,9 +371,8 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-func entryNames(sessions *session.SessionRegistry, sessionID string, projects []string) (names, narrowing bool) {
-	entry, err := sessions.Get(sessionID)
-	return err == nil && len(projects) > 0 && sameProjects(projects, entry.TokenProjects().Received()), sessions.Narrowing(entry)
+func entryNames(sessions *session.SessionRegistry, entry session.SessionEntry, projects []string) (names, narrowing bool) {
+	return len(projects) > 0 && sameProjects(projects, entry.TokenProjects().Received()), sessions.Narrowing(entry)
 }
 
 const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed
@@ -453,6 +497,20 @@ func (p *privateProjects) current() ([]string, bool) {
 	return view.projects, true
 }
 
+func (p *privateProjects) visibilityList() visible.PrivateList {
+	if p == nil {
+		return visible.PrivateList{State: visible.ListWhole}
+	}
+	view := p.fresh()
+	switch {
+	case view == nil:
+		return visible.PrivateList{State: visible.ListUnread}
+	case view.absent:
+		return visible.PrivateList{State: visible.ListAbsent}
+	}
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0
@@ -465,11 +523,6 @@ func (p *privateProjects) absent() int64 {
 		return 1
 	}
 	return 0
-}
-
-func (p *privateProjects) present() bool {
-	view := p.fresh()
-	return view != nil && !view.absent
 }
 
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
@@ -683,6 +736,13 @@ func (h *privateHold) over(sessionID string) *privateHold {
 		return h
 	}
 	return h.asIssued()
+}
+
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{allowed: projects, issued: projects, source: p}
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {

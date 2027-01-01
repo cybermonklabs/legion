@@ -24,7 +24,7 @@ func TestStoreContract(t *testing.T) {
 	t.Run("presence", func(t *testing.T) {
 		TestPresence(t, func(*testing.T) PresenceRig {
 			w := world()
-			return PresenceRig{Store: w.Stores().Presence, Seen: w.Seen, Gone: w.Gone, Lose: w.LosePresence}
+			return PresenceRig{Store: w.Stores().Presence, Seen: w.Seen, Takes: w.SeenTaking, Gone: w.Gone, Lose: w.LosePresence}
 		})
 	})
 	t.Run("projects", func(t *testing.T) {

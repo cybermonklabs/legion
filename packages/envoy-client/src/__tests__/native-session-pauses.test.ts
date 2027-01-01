@@ -79,6 +79,26 @@ test("rule 7: the pauses begin anew once the change itself is stored", () => {
   expect(rig.calls("list")).toHaveLength(lists + 1);
 });
 
+test("rule 7: a sign-in goes again at once after its first changed, also where a question about another list has heard changed before", () => {
+  const rig = idle();
+  saveAll(rig);
+  beat(rig, { ...known(), list_seq: 2n });
+  const [question, ...signIns] = [1n, 2n, 3n].map((list_seq) => {
+    const { request } = rig.last("list");
+    const other = { ...list, log_id: "l2", list_seq };
+    rig.answer("list", { status: "changed", context_id: "c", list: other });
+    saveAll(rig);
+    return { request, lists: rig.calls("list").length };
+  });
+  expect(question?.request).toMatchObject({ request: { start: false } });
+  expect(signIns).toMatchObject([
+    { request: { request: { start: true } }, lists: 4 },
+    { request: { request: { start: true } }, lists: 4 },
+  ]);
+  expect(rig.advance(4_999).calls("list")).toHaveLength(4);
+  expect(rig.advance(5_000).calls("list")).toHaveLength(5);
+});
+
 const SIGN_INS = [
   { why: "another log", beatOf: { log_id: "l2" } },
   { why: "the names of replaced sessions", beatOf: { replaces_wanted: true } },
@@ -407,6 +427,25 @@ test("rule 13: a late answer that names the mailbox which its own call has named
   expect(rig.state.mailbox).toMatchObject({ store: "m2", reading: "stands" });
 });
 
+test("rule 13: a late success of a receipt says nothing of the present mailbox but where its call named another one", () => {
+  for (const [name, more] of [
+    ["m1", 0],
+    ["m3", 1],
+  ] as const) {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, copy(1)).word("m1", "handled");
+    const old = rig.last("receipt");
+    rig.advance(6_250);
+    beat(rig, { ...known(), mailbox_id: "m2" });
+    answerTo(rig, rig.last("receipt"), refusal("other_mailbox", { mailbox_id: "m2" }));
+    rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
+    const reads = rig.calls("mail").length;
+    answerTo(rig, old, { result: { mailbox_id: name, log_id: "l1", places: new Map() } });
+    expect(rig.advance(1_000).calls("mail")).toHaveLength(reads + more);
+  }
+});
+
 test("rule 7: the pause of a change that was overtaken goes on where the service has called a newer try wrong", () => {
   const { rig } = new Overtaken().changed().changed();
   const older = rig.advance(5_000).last("list");
@@ -418,7 +457,31 @@ test("rule 7: the pause of a change that was overtaken goes on where the service
   saveAll(rig);
   const { length } = rig.calls("list");
   const fence = heartbeatFence(rig.state, rig.now);
-  rig.event({ kind: "heartbeat", regular: true, fence, mail: { ...known(), list_seq: 9n } }).run();
+  rig.event({ kind: "beat" }).run();
+  rig.event({ kind: "heartbeat", fence, mail: { ...known(), list_seq: 9n } }).run();
   expect(rig.advance(19_999).calls("list")).toHaveLength(length);
   expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);
 });
+
+for (const kind of ["receipt", "refuse"] as const) {
+  test(`rule 11: the pause after another mailbox was named goes on over a new connection, but for one ${kind}`, () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, copy(1)).word("m1", kind === "receipt" ? "handled" : "never");
+    const calls = () => rig.calls(kind).length;
+    const isElsewhere = () => {
+      answerTo(rig, rig.last(kind), refusal("other_mailbox", { mailbox_id: "m2" }));
+      rig.answer("mail", page([copy(1)]));
+    };
+    isElsewhere();
+    rig.advance(6_250);
+    isElsewhere();
+    const before = calls();
+    reconnect(rig).answer("mail", page([copy(1)]));
+    expect(calls()).toBe(before + 1);
+    rig.advance(rig.now + 9_999);
+    expect(calls()).toBe(before + 1);
+    rig.advance(rig.now + 2_501);
+    expect(calls()).toBe(before + 2);
+  });
+}

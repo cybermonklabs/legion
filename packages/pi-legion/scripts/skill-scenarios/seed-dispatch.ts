@@ -1,4 +1,4 @@
-import type { Handoff, HandoffSummary } from "@legion/contracts";
+import type { Handoff } from "@legion/contracts";
 import {
   answerAsk,
   baseUrl,
@@ -79,11 +79,12 @@ export async function agentPost(route: string, input: unknown): Promise<void> {
 }
 
 export async function handoffsOf(issue: string): Promise<Handoff[]> {
-  const summaries = await agentGet<HandoffSummary[]>(
-    `/api/v1/issues/${encodeURIComponent(issue)}/handoffs`
-  );
   const records: Handoff[] = [];
-  for (const summary of summaries)
-    records.push(await agentGet<Handoff>(`/api/v1/handoffs/${encodeURIComponent(summary.id)}`));
-  return records;
+  for (;;) {
+    const { items, total } = await agentGet<{ items: Handoff[]; total: number }>(
+      `/api/v2/issues/${encodeURIComponent(issue)}/handoffs?include=body&limit=20&offset=${records.length}`
+    );
+    records.push(...items);
+    if (items.length === 0 || records.length >= total) return records;
+  }
 }

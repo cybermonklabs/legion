@@ -208,16 +208,11 @@ type pass struct {
 }
 
 func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
-	raws, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
-	passes := make(map[string]pass, len(raws))
-	answered := make([]string, 0, len(raws))
+	answers, err := r.ask(ctx, "", natsgrant.HoldCensusAccountz, struct{}{})
+	passes := make(map[string]pass, len(answers))
+	answered := make([]string, 0, len(answers))
 	var problems []string
-	for _, raw := range raws {
-		a, malformed := decodeAnswer(raw)
-		if malformed != nil {
-			err = cmp.Or(err, malformed)
-			continue
-		}
+	for _, a := range answers {
 		name := a.Server.Name
 		answered = append(answered, name)
 		if !slices.Contains(r.o.Servers, name) {
@@ -385,8 +380,8 @@ func (r reader) eachAccount(ctx context.Context, server string, accounts []strin
 	var quiet, loud error
 	twice := false
 	for i, account := range accounts {
-		if errors.Is(errs[i], ErrServerSilent) {
-			quiet = cmp.Or(quiet, errs[i])
+		if unanswered, ok := errors.AsType[silent](errs[i]); ok {
+			quiet = cmp.Or(quiet, error(silent{fmt.Errorf("%w about the account %q", unanswered.error, account)}))
 			continue
 		}
 		if _, again := errors.AsType[repeated](errs[i]); again {
@@ -408,15 +403,11 @@ func restartedAs(server, id, began string) error {
 }
 
 func (r reader) one(ctx context.Context, server, subject string, body any) (answer, error) {
-	raws, err := r.ask(ctx, server, subject, body)
-	answers := make([]answer, 0, len(raws))
-	for _, raw := range raws {
-		a, malformed := decodeAnswer(raw)
-		if malformed == nil && a.Server.Name != server {
-			malformed = fmt.Errorf("%w: %q answered the %s asked of %q", ErrPartial, a.Server.Name, subject, server)
-		}
-		if malformed != nil {
-			err = cmp.Or(err, malformed)
+	heard, err := r.ask(ctx, server, subject, body)
+	answers := make([]answer, 0, len(heard))
+	for _, a := range heard {
+		if a.Server.Name != server {
+			err = cmp.Or(err, fmt.Errorf("%w: %q answered the %s asked of %q", ErrPartial, a.Server.Name, subject, server))
 			continue
 		}
 		answers = append(answers, a)
@@ -432,7 +423,7 @@ func (r reader) one(ctx context.Context, server, subject string, body any) (answ
 	return answer{}, silent{fmt.Errorf("%w: %q did not answer %s", ErrPartial, server, subject)}
 }
 
-func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]byte, error) {
+func (r reader) ask(ctx context.Context, server, subject string, body any) ([]answer, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -446,9 +437,18 @@ func (r reader) ask(ctx context.Context, server, subject string, body any) ([][]
 	if err := r.nc.PublishRequest(subject, inbox, data); err != nil {
 		return nil, fmt.Errorf("natscensus: send %s: %w", subject, err)
 	}
-	answers, err := r.listen(ctx, sub, subject, nil)
-	for err == nil && r.o.seam.owed(server, subject, len(answers)) {
-		answers, err = r.listen(ctx, sub, subject, answers)
+	raws, err := r.listen(ctx, sub, subject, nil)
+	for err == nil && r.o.seam.owed(server, subject, len(raws)) {
+		raws, err = r.listen(ctx, sub, subject, raws)
+	}
+	answers := make([]answer, 0, len(raws))
+	for _, raw := range raws {
+		a, malformed := decodeAnswer(raw)
+		if malformed != nil {
+			err = cmp.Or(err, malformed)
+			continue
+		}
+		answers = append(answers, a)
 	}
 	return answers, err
 }
@@ -491,6 +491,7 @@ type answer struct {
 		ID       string            `json:"id"`
 		Version  string            `json:"ver"`
 		Metadata map[string]string `json:"metadata"`
+		Seq      uint64            `json:"seq"`
 	} `json:"server"`
 	Data  json.RawMessage `json:"data"`
 	Error *struct {
@@ -553,11 +554,15 @@ func decodeAccountList(a answer) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return accountListOf(a.Server.Name, data)
+}
+
+func accountListOf(server string, data []byte) ([]string, error) {
 	var accountz struct {
 		Accounts []string `json:"accounts"`
 	}
 	if err := json.Unmarshal(data, &accountz); err != nil {
-		return nil, fmt.Errorf("natscensus: %q's account list: %w", a.Server.Name, err)
+		return nil, fmt.Errorf("natscensus: %q's account list: %w", server, err)
 	}
 	return accountz.Accounts, nil
 }
@@ -567,6 +572,10 @@ func decodeAccountDetail(server, account string, a answer) (json.RawMessage, err
 	if err != nil {
 		return nil, err
 	}
+	return accountDetailOf(server, account, data)
+}
+
+func accountDetailOf(server, account string, data []byte) (json.RawMessage, error) {
 	var accountz struct {
 		Detail json.RawMessage `json:"account_detail"`
 	}

@@ -71,6 +71,7 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 	m.log.Warn("supervise: the process was displaced through no fault of its own, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over",
 		"incarnation", incarnation, "process", process, "observed", string(observation.Kind),
 		"podEndReading", string(observation.EndReading), "detail", observation.Detail, "cause", cause)
+	m.processEnded(cause)
 	m.recordGoneEnd(ctx, cause, "", fromOutside, !fromOutside, false)
 }
 
@@ -279,7 +280,7 @@ func (m *Machine) endReached(found string, parked *wake) ProcessEnd {
 		}
 		return EndRelaunched
 	}
-	if m.claim.State == StateFailed {
+	if IsGone(m.claim.State) {
 		return EndFailed
 	}
 	return EndRelaunchPending
