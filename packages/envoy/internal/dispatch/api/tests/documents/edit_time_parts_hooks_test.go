@@ -499,6 +499,25 @@ func nestedStatements(t *testing.T, rig *editRig, shape string, statement partsS
 	}
 }
 
+func nextVersion(t *testing.T, insert partsStatement) partsStatement {
+	t.Helper()
+	if sql := strings.Join(strings.Fields(insert.sql), " "); !strings.Contains(sql, "artifact_versions (artifact_id, number,") || !strings.Contains(sql, "values ($1, $2,") {
+		t.Fatalf("the insert does not take the number as its second argument: %s", sql)
+	}
+	insert.args = slices.Clone(insert.args)
+	switch number := insert.args[1].(type) {
+	case int:
+		insert.args[1] = number + 1
+	case int32:
+		insert.args[1] = number + 1
+	case int64:
+		insert.args[1] = number + 1
+	default:
+		t.Fatalf("the number of the version is a %T", number)
+	}
+	return insert
+}
+
 func textFunctions(t *testing.T, rig *editRig, shape, markdown string, rounds int) {
 	t.Helper()
 	ctx := context.Background()
@@ -607,6 +626,7 @@ func TestThePartsOfStoringAVersion(t *testing.T) {
 			}
 			fmt.Printf("PARTS-SIZES shape=%s markdown=%d stored-markdown=%d vector=%d words=%d\n", shape.name, markdown, kept, inRow, lexemes)
 
+			insert = nextVersion(t, insert)
 			versionParts, triggersOff, indexesOff := partsVariants(t, rig, "artifact_versions")
 			bare := slices.Concat(triggersOff["artifact_versions"], indexesOff["artifact_versions"])
 			noTriggers := triggersOff["artifact_versions"]
