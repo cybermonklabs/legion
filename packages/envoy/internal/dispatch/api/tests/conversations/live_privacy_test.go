@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -56,6 +58,11 @@ type privacyRig struct {
 
 func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privacyRig {
 	t.Helper()
+	return newPublicRigAt(t, tracer, noticeLost, nil)
+}
+
+func newPublicRigAt(t *testing.T, tracer pgx.QueryTracer, noticeLost bool, at clock.Clock) *privacyRig {
+	t.Helper()
 	memory := agentstream.NewMemory()
 	rig := &privacyRig{asked: new(atomic.Int32), held: &testserver.HeldWrites{}, tokens: ciphertokentest.NewStubBroker(t)}
 	rig.source = &historyTestSource{Memory: memory, history: func(ctx context.Context, session, before string) (agentstream.Frame, error) {
@@ -67,7 +74,7 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privac
 		database = apitest.TracePublicSocketStore(t, database, tracer)
 	}
 	rig.lostProjectRig = newLostProjectRigOn(t, database, noticeLost, testserver.TestServerOptions{
-		AgentStream: rig.source, BrokerTokens: apitest.StubBrokerTokens(t, rig.tokens),
+		AgentStream: rig.source, BrokerTokens: apitest.StubBrokerTokens(t, rig.tokens), Clock: at,
 	}, rig.held.Listen)
 	for _, login := range []string{bob, carol, dave} {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
@@ -143,7 +150,7 @@ func (rig *privacyRig) openAgentView(t *testing.T, client *testserver.SocketClie
 
 func (rig *privacyRig) passQuietCheck(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(api.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiMoveAccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers, limitAndNextCheck := api.ServerSocketAccessForTest(rig.Served).Epoch(), rig.fake.Arms()+2
 	rig.fake.Set(due)
@@ -263,7 +270,7 @@ func (rig *privacyRig) everyKind(t *testing.T) []writtenEvent {
 		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
 		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
 		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
-		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, CommitSHA: vaultWords}}, false, false},
+		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, Supersedes: vaultWords}}, false, false},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(hiddenConversation, vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openConversation, openAgent, "hello"), true, false},
@@ -1016,6 +1023,34 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 	}
 }
 
+func TestAnAgentViewThatLostItsReaderIsCountedUntilItsRelayReturned(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	leaving, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release)
+	rig.source.leaving = func() {
+		close(leaving)
+		<-held
+	}
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.openAgentView(t, client, vaultAgent)
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) })
+	testwait.Receive(t, "the relay to begin to leave the agent's frames", leaving)
+	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+		t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+	}
+	uncounted := make(chan struct{})
+	go func() {
+		rig.Served.AgentSubscriptions.Wait()
+		close(uncounted)
+	}()
+	testwait.Quiet(t, "the end of the view's count while its relay is held", uncounted, 500*time.Millisecond,
+		"the page has heard the view's end, and no state shows whether the view still waits for the relay that the test holds")
+	release()
+	testwait.Receive(t, "the end of the view's count once its relay returned", uncounted)
+}
+
 func TestAnAgentViewThatEndsByItselfKeepsItsQueuedFramesBack(t *testing.T) {
 	t.Parallel()
 	const first, queued = `{"kind":"status","n":1}`, 10
@@ -1090,9 +1125,9 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 		what  string
 		after time.Duration
 	}{
-		{"the check of open sockets' access", api.SocketAccessRefreshIntervalForTest},
-		{"the limit of that check", 2 * api.SocketAccessRefreshIntervalForTest},
-		{"the limit of the view's question", 2*api.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
+		{"the check of open sockets' access", apiMoveAccess.SocketAccessRefreshIntervalForTest},
+		{"the limit of that check", 2 * apiMoveAccess.SocketAccessRefreshIntervalForTest},
+		{"the limit of the view's question", 2*apiMoveAccess.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
 	} {
 		due := lost.Add(step.after)
 		rig.fake.AwaitArmedAt(t, step.what, due)

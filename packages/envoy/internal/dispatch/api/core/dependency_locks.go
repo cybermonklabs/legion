@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,23 +20,23 @@ type TreeLockSeries struct {
 	Trees                     *metrics.FixedHistogram
 }
 
-type dependencyWriteMark struct{}
+type DependencyWriteMark struct{}
 
-type dependencyWrite struct {
-	locks atomic.Bool
+type DependencyWrite struct {
+	Locks atomic.Bool `json:"-" dispatch:"private"`
 
 	mu     sync.Mutex
 	series *metrics.FixedHistogram
 	trees  int
 }
 
-func (w *dependencyWrite) count(series *metrics.FixedHistogram, trees int) {
+func (w *DependencyWrite) Count(series *metrics.FixedHistogram, trees int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.series, w.trees = series, max(w.trees, trees)
 }
 
-func (w *dependencyWrite) end() {
+func (w *DependencyWrite) end() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.series != nil {
@@ -50,58 +49,13 @@ func (w *dependencyWrite) end() {
 // write, however often that write runs again. The caller runs ended when the write is over: the series
 // of trees then gets one count for it, the largest of its attempts.
 func MarkDependencyWrites(ctx context.Context) (marked context.Context, ended func()) {
-	write := new(dependencyWrite)
-	return context.WithValue(ctx, dependencyWriteMark{}, write), write.end
-}
-
-// MarkDependencyWrite notes in ctx a dependency write. A write calls it before it waits for its first
-// lock, whatever that lock is: PostgreSQL can end it as a deadlock there, long before it asks for a
-// tree. So a write whose request can change the graph is noted, also where its issue then shows that
-// it changes nothing, and so is a plan write that changes no need: it takes issue owners in two steps,
-// beside writes that take the same owners in one.
-func MarkDependencyWrite(ctx context.Context) {
-	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); ok {
-		write.locks.Store(true)
-	}
+	write := new(DependencyWrite)
+	return context.WithValue(ctx, DependencyWriteMark{}, write), write.end
 }
 
 func isDependencyWrite(ctx context.Context) bool {
-	write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite)
-	return ok && write.locks.Load()
-}
-
-// LockDependencyWrite is treelocks.Lock with refusals: tooMany is the code of a write that would
-// lock more trees than one write may. It notes the write as MarkDependencyWrite does, so that a write
-// without a note of its own is known at least from its trees on.
-func (s *Server) LockDependencyWrite(ctx context.Context, tx pgx.Tx, write treelocks.Write, tooMany apicode.Code) (*treelocks.Trees, error) {
-	MarkDependencyWrite(ctx)
-	trees, err := treelocks.Lock(ctx, tx, write)
-	if many, ok := errors.AsType[*treelocks.TooManyError](err); ok {
-		s.countTrees(ctx, many.Rounds, many.Trees)
-		return nil, Errorf(tooMany, "the dependency graph reads more than 1,024 issue trees")
-	}
-	if conflict, ok := errors.AsType[*treelocks.ConflictError](err); ok {
-		s.countTrees(ctx, conflict.Rounds, conflict.Needed)
-		return nil, s.WriteConflict(ctx, "its issue trees changed in each round", "trees", conflict.Trees, "rounds", conflict.Rounds)
-	}
-	if failed, ok := errors.AsType[*treelocks.FailedError](err); ok {
-		s.countTrees(ctx, failed.Rounds, failed.Trees)
-		return nil, failed.Err
-	}
-	if err != nil {
-		return nil, err
-	}
-	s.countTrees(ctx, trees.Rounds, trees.Count())
-	return trees, nil
-}
-
-func (s *Server) countTrees(ctx context.Context, rounds, trees int) {
-	s.Deps.TreeLocks.RoundsRepeated.Add(int64(rounds - 1))
-	if write, ok := ctx.Value(dependencyWriteMark{}).(*dependencyWrite); ok {
-		write.count(s.Deps.TreeLocks.Trees, trees)
-	} else {
-		s.Deps.TreeLocks.Trees.Observe(float64(trees))
-	}
+	write, ok := ctx.Value(DependencyWriteMark{}).(*DependencyWrite)
+	return ok && write.Locks.Load()
 }
 
 // RefuseWriteConflict maps the error of a write's transaction. A check that meets an issue created
@@ -119,18 +73,6 @@ func (s *Server) RefuseWriteConflict(ctx context.Context, err error) error {
 		return refusal
 	}
 	return err
-}
-
-// RefuseMissedTrees counts a write that starts over: under the locks of its issues it found that it
-// changes trees that it does not hold. Trees are those, and needed is how many it changes in all. It
-// refuses the write that found so as often as treelocks.Lock looks for the trees of one.
-func (s *Server) RefuseMissedTrees(ctx context.Context, rounds int, trees []string, needed int) error {
-	s.countTrees(ctx, 1, needed)
-	if rounds == treelocks.RoundLimit {
-		return s.WriteConflict(ctx, "it changes issue trees that it did not hold, in each round", "trees", trees, "rounds", rounds)
-	}
-	s.Deps.TreeLocks.RoundsRepeated.Inc()
-	return nil
 }
 
 // WriteConflict refuses a write that lost to another one, counts it, and logs its route and its cause.

@@ -35,6 +35,10 @@ No other table has a longer limit, because a fill that asks for one more lock af
 A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
+Until the row is filled, `waits_for` in `key_fill_control` names it too, in a line such as `a row of comments, (12,3) {"id": "…"}, could not finish within half the server's deadlock_timeout; until it is filled, the fill leaves out comments and every table that takes keys from it`.
+The log line and `waits_for` leave out each column of a primary key that the role `dispatch_reader` may not read, such as `idempotency_key` in `request_keys`.
+That column has one line for each thing that the fill waits for, and `a migration` is another one.
+To see what holds the fill, run `select paused, stopped_because, waits_for from key_fill_control;`.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
 Before each batch of that table the job waits until no mark in `session_tuple_marks` is left, which a worker of its own works off, and it logs each minute how many there are.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.

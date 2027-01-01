@@ -1,4 +1,8 @@
-import { legacyAgentSubject, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import {
+  legacyAgentSubject,
+  ROLE_TOPIC_PREFIX,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { z } from "zod"
 import { renderInbound } from "../../envoy-client/src/delivery"
 import {
@@ -6,7 +10,7 @@ import {
   subscribeAnswer,
   unsubscribeAnswer,
 } from "../../envoy-client/src/host/follow-answers"
-import { FollowedTopics } from "../../envoy-client/src/host/followed-topics"
+import { FollowedTopics, noLongerFollowed } from "../../envoy-client/src/host/followed-topics"
 import type {
   InboundConnection,
   InboundSubscription,
@@ -44,6 +48,7 @@ import {
   mergeInterestSources,
 } from "../../envoy-client/src/transport"
 import { realZodSchemaApi } from "../../envoy-client/src/zod-schema-api"
+import { deliveryIdentity, relayDeliveryKey } from "./channel-topics"
 
 export type { AcpContentBlock, LauncherDeliveryOutcome, StopAnswer }
 export { LAUNCHER_SOCKET_VARIABLE }
@@ -364,10 +369,20 @@ export function mcpResult(value: unknown): {
 export interface TopicTracker {
   readonly epoch: string
   readonly followed: FollowedTopics
+  inOrder<T>(change: () => Promise<T>): Promise<T>
 }
 
 export function createTopicTracker(): TopicTracker {
-  return { epoch: crypto.randomUUID(), followed: new FollowedTopics() }
+  let changes: Promise<unknown> = Promise.resolve()
+  return {
+    epoch: crypto.randomUUID(),
+    followed: new FollowedTopics(),
+    inOrder(change) {
+      const changed = changes.then(change)
+      changes = changed.catch(() => undefined)
+      return changed
+    },
+  }
 }
 
 export async function executeFallbackTool(
@@ -431,45 +446,47 @@ export async function executeFallbackTool(
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
       const { named, refusals } = refusingEmptyTopics(args.topics)
-      const requested = expandSubscriptionTopics(named)
-      const followedBefore = new Set(
-        requested.filter((topic) => topic === inbox || followed.has(topic)),
-      )
-      const fresh = requested.filter((topic) => !followedBefore.has(topic))
-      for (const topic of fresh) followed.add(topic)
-      try {
-        const answer = await client.subscribe({
-          sessionID: identity.id,
-          topics: [...followed],
-          directory: identity.directory,
-          port: 0,
-          title: "envoy-fallback",
-          driving: false,
-          delivery: { consumer: true, epoch },
-          plugin: { name: "envoy-fallback", version: "1.0.0" },
-          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
-        })
-        followed.ask(named)
-        const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
-        return subscribeAnswer({ requested, followedBefore, warnings })
-      } catch (error) {
-        for (const topic of fresh) followed.delete(topic)
-        throw error
-      }
+      return await topicTracker.inOrder(async () => {
+        const { requested, followedBefore, fresh } = followed.follow(named, inbox)
+        try {
+          const answer = await client.subscribe({
+            sessionID: identity.id,
+            topics: [...followed],
+            directory: identity.directory,
+            port: 0,
+            title: "envoy-fallback",
+            driving: false,
+            delivery: { consumer: true, epoch },
+            plugin: { name: "envoy-fallback", version: "1.0.0" },
+            transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+          })
+          followed.ask(named)
+          const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
+          return subscribeAnswer({ requested, followedBefore, warnings })
+        } catch (error) {
+          for (const topic of fresh) followed.delete(topic)
+          throw error
+        }
+      })
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
-      const ended = (named ?? [...followed]).filter((topic) => followed.has(topic))
-      if (ended.length > 0) {
-        await client.unsubscribe({
-          sessionID: identity.id,
-          topics: ended,
-          exactTopics: true,
-        })
-      }
-      const removed = ended.filter((topic) => followed.delete(topic))
-      return unsubscribeAnswer({ named, removed, inbox })
+      return await topicTracker.inOrder(async () => {
+        const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
+        const ending = (named ?? [...followed]).filter((topic) => followed.has(topic))
+        const isForRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX)
+        const followedForRole = ending.filter(isForRole)
+        const ended = new Set(ending.filter((topic) => !isForRole(topic)))
+        const topics = noLongerFollowed(
+          expandSubscriptionTopics([...ended]),
+          (form) => form === inbox || (followed.has(form) && !ended.has(form)),
+        )
+        if (topics.length > 0) {
+          await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
+        }
+        const removed = [...ended].filter((topic) => followed.delete(topic))
+        return unsubscribeAnswer({ named, removed, inbox, followedForRole })
+      })
     }
     case EnvoyToolOperation.listInterests: {
       parseArguments(spec, input)
@@ -600,12 +617,8 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
       reply: string,
       streamSeq: number,
     ): Promise<void> => {
-      let messageId: string | undefined
-      try {
-        const parsed = JSON.parse(data) as Record<string, unknown>
-        const id = parsed["event_id"] ?? parsed["dedupe_key"]
-        messageId = typeof id === "string" && id !== "" ? id : undefined
-      } catch {}
+      const identity = deliveryIdentity(data)
+      const messageId = identity?.event_id ?? relayDeliveryKey(identity, subject)
 
       if (messageId === undefined) {
         options.warn(

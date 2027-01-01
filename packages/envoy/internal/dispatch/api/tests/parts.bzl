@@ -154,12 +154,35 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
+    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+        "branch_discovery",
+        "carried_results",
+        "defined_terms",
+        "gate_answers",
+        "listener_results",
+        "open_head_states",
+        "published_states",
+        "read_only_results",
+        "settle_stops",
+        "settler_ci_record",
+        "spec_form_carries",
+        "spec_form_documents",
+        "spec_form_versions",
+        "state_marks",
+    ]
+} | {
+    "failed_discovery_%d_test" % part: _part(
+        ["failed_discovery_%d" % part],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:5000"],
+    )
+    for part in range(1, 6)
 } | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),
         check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
     ),
     "architecture_notes_test": _part(
         ["architecture_notes"],
@@ -311,6 +334,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = _MEMORY + ["cpu:4"],
     ),
+    "live_visibility_test": _part(
+        ["live_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
@@ -321,6 +349,59 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    "one_list_depth_test": _part(
+        ["one_list_depth"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_indexes_test": _part(
+        ["one_list_indexes"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_kind_scans_test": _part(
+        ["one_list_kind_scans"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_order_test": _part(
+        ["one_list_order"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_private_full_test": _part(
+        ["one_list_private_full"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_private_keywords_test": _part(
+        ["one_list_private_keywords"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_scores_test": _part(
+        ["one_list_scores"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_settings_test": _part(
+        ["one_list_settings"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_ties_test": _part(
+        ["one_list_ties"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_totals_test": _part(
+        ["one_list_totals"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_twins_test": _part(
+        ["one_list_twins"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_upkeep_test": _part(
+        ["one_list_upkeep"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_ways_test": _part(
+        ["one_list_ways"],
+        check = _SKIPS_CHECK,
+    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -384,6 +465,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
+    # Its test reads a skill: an edit under skills/ runs this part and no other.
+    "route_index_test": _part(["route_index"], **dict(_NO_DATABASE, data = ["//skills:tree"])),
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
@@ -582,6 +665,7 @@ _PARTS = {
             "DISPATCH_BENCH_OUT",
             "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
+            "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
             "DISPATCH_PRIORITIES_CORPUS_URL",
             "DISPATCH_PRIORITIES_HEAVY",
@@ -628,6 +712,14 @@ _PARTS = {
         plain = True,
         tags = _ALONE,
     ),
+} | {
+    "sight_walk_%d_test" % part: _part(
+        ["sight_walk_%d" % part],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    )
+    for part in range(1, 13)
 }
 
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves

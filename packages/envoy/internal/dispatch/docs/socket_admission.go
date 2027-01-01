@@ -140,6 +140,7 @@ func socketRoom(r *http.Request) string {
 // The document's schema and delete-count fences also apply before the socket joins its room.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	caller, checkWrite, signIn := s.resolveSocketCaller(r)
+	w = withUpgradeWriteBound(w)
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 		w = WithUpgradeHeader(w, r, ProcessHeader, s.hostname)
@@ -206,13 +207,22 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission.joining.Store(true)
-	if !s.reserveConnection() {
+	if err := s.awaitRoomRetirement(r.Context(), room); err != nil {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	if !s.reserveRoom(room) {
+	if !s.reserveConnection() {
+		s.refuseBusy(w, r, room, unreadCharge)
+		return
+	}
+	charge, fits, err := s.reserveRoom(r.Context(), room)
+	if !fits {
 		s.releaseConnection()
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		if err != nil {
+			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		s.refuseBusy(w, r, room, charge)
 		return
 	}
 	admission.earlierPage, admission.deletes = earlier, deletes
@@ -364,6 +374,53 @@ func (c *upgradeHeaderConn) Write(p []byte) (int, error) {
 		written = status
 	default:
 		written -= len(line)
+	}
+	return written, err
+}
+
+// UpgradeWriteWait bounds the write of a socket's 101 Switching Protocols: the document socket's,
+// through withUpgradeWriteBound, and the live socket's, whose upgrader takes it as its
+// HandshakeTimeout. An upgrade writes its 101 once it has taken the connection over, past net/http's
+// write deadline, so a page that stops reading holds its handler in that write without one.
+const UpgradeWriteWait = 10 * time.Second
+
+func withUpgradeWriteBound(w http.ResponseWriter) http.ResponseWriter {
+	return &upgradeWriteBoundWriter{ResponseWriter: w}
+}
+
+type upgradeWriteBoundWriter struct {
+	http.ResponseWriter
+}
+
+func (w *upgradeWriteBoundWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, buffered, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &upgradeWriteBoundConn{Conn: conn}, buffered, nil
+}
+
+func (w *upgradeWriteBoundWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type upgradeWriteBoundConn struct {
+	net.Conn
+	upgraded bool
+}
+
+// CloseWrite shuts the connection's write side alone (closeWrite).
+func (c *upgradeWriteBoundConn) CloseWrite() error { return closeWrite(c.Conn) }
+
+func (c *upgradeWriteBoundConn) Write(p []byte) (int, error) {
+	if c.upgraded {
+		return c.Conn.Write(p)
+	}
+	c.upgraded = true
+	if err := c.SetWriteDeadline(time.Now().Add(UpgradeWriteWait)); err != nil {
+		return 0, err
+	}
+	written, err := c.Conn.Write(p)
+	if cleared := c.SetWriteDeadline(time.Time{}); err == nil {
+		err = cleared
 	}
 	return written, err
 }
