@@ -1,0 +1,3 @@
+package zzdel
+
+func Help() {}
