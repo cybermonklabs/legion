@@ -442,7 +442,6 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 
 const (
 	owedPassOrderLimit = 4 * time.Second
-	listingOrderLimit  = time.Second
 )
 
 func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Duration) {

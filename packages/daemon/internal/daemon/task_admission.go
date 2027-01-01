@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -309,7 +310,7 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		return err
 	}
 	if !boot {
-		w.readOrderForPass(ctx, listingOrderLimit)
+		w.readOrderForPass(ctx, time.Hour)
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
