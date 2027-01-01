@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -78,7 +79,9 @@ const SearchAuthorMaxForTest = searchAuthorMax
 
 const SearchItemsDrainedForTest = searchItemsDrained
 
-var SearchItemsWorkerForTest = searchItemsWorker
+func SearchItemsWorkerForTest(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
+	return searchItemsWriterLoop(database.NewSearchItemsWriters()[0], wake, c)
+}
 
 const SearchMaxLimitForTest = searchMaxLimit
 
