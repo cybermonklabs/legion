@@ -118,44 +118,9 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 PostgreSQL runs it once for each row, also when its first run does the work of the whole transaction.
 Where each later run still reads past the rows that the first one deleted, the time of the commit grows faster than the number of rows.
 
-**A rollback run by hand is one transaction.**
-Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends because it did not get a lock.
-One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
-Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
-Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
-The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
-Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
-Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
-
-**What a down file drops or replaces comes back without what later migrations did to it.**
-A table can come back open to `dispatch_app` or with an older primary key, a column unreadable to `dispatch_reader`, and a function with an older text.
-No rollback goes below the [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process), so none needs the down file of a migration that the release at the floor holds.
-
-Before you run a down file, look for each object that it drops or replaces, such as a table, a column, a function or a policy.
-Run `grep -lw '<name>' internal/dispatch/store/migrations/*.up.sql` from `packages/envoy` with the bare name, without its schema and without quotes, since the files write a name in more than one way.
-For a column, a trigger, a policy or a constraint, only the files that name its table too count.
-Of the files with a higher number than the down file, a baseline left out, read each one.
-It matters where one of its statements changes the object, and not where it only reads or calls it:
-
-- Where the file has a down file of its own, run that one first, the newest of them before the others, and look for its objects in the same way.
-  PostgreSQL refuses a down file while another object depends on what it drops: the down file of the migration that last made or replaced that object then goes first too.
-  Run no further down file unless the whole release goes back, because a down file can drop a table with its rows.
-
-- Where it has none and, beside its locks and settings, runs only `grant`, `revoke`, `validate constraint` and `create or replace`, also in a `do` block, delete its row.
-  Its second run puts back its own text of every function that it replaces and every right that it names, so look for each of them in the same way, not only for the object that led you to the file.
-  The author of a new down file lets the file delete such a row itself.
-
-- Where it has none and does anything else, leave its row, because a second run can stop the deploy or write rows again.
-  `20261231190000_worker_tables_closed` makes policies on four tables, and `create policy` fails on a table that still has them.
-  `20270101160000_going_rows_closed` starts steps of the key fill again and pauses it.
-  As soon as the deploy has made the object again, run by hand the statements of the file that change it, without one that replaces a function which a later file replaces too.
-  Put them in a file, and run it with the command for a rollback above.
-  Until then the object is without them: a table of the first of these two files is open to `dispatch_app`, and a row that is written can keep what an older trigger function gave it.
-
-Delete no row of a version that the newest baseline names: the next start then refuses the database.
-The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
-A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
+**A down file deletes the row of a later migration that has no down file and has to run again with it.**
+The down file of `20270101061117` does so for `20270101061119`, which fills the column that `20270101061117` makes.
+Do this only where the later migration can run a second time and brings back no older text of a function.
 
 **A cold migration of the whole set stays under 40 s.**
 `cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).
@@ -236,6 +201,47 @@ So three statements run in a task of the store once the catalog reads the index 
 `storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
 It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
 No test looks for a constraint that has no such rows.
+
+## Rolling back a migration by hand
+
+**No rollback goes below the [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process).**
+So none needs the down file of a migration that the release at the floor holds.
+
+**A rollback run by hand is one transaction.**
+Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends because it did not get a lock.
+One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
+Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
+Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
+Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
+The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
+Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
+
+**What a down file drops or replaces comes back without what later migrations did to it.**
+A table can come back open to `dispatch_app` or with an older primary key, a column unreadable to `dispatch_reader`, and a function with an older text.
+
+Before you run a down file, look for each object that it drops or replaces, such as a table, a column with its constraints, a function or a policy.
+Run `grep -lw '<name>' internal/dispatch/store/migrations/*.up.sql` from `packages/envoy` with the bare name, without its schema and without quotes, since the files write a name in more than one way.
+For a column, a trigger, a policy or a constraint, only the files that name its table too count.
+Of the files with a higher number than the down file, a baseline left out, read each one.
+It matters where one of its statements changes the object, and not where it only reads or calls it:
+
+- Where the file has a down file of its own, run that one first, the newest of them before the others.
+  Look for its objects in the same way, and count from its number: the work of a file before it still stands.
+  PostgreSQL refuses a down file while another object depends on what it drops: the down file of the migration that last made or replaced that object then goes first too.
+  Where a down file stops with a message of its own, do what the message says before you run another.
+  Run no further down file unless the whole release goes back, because a down file can drop a table with its rows.
+
+- Where it has none, leave its row, and after the next `envoy-dispatch migrate` run by hand the statements of the file that change the object, in the order of the files.
+  Run earlier, they do not last, because `migrate` makes the object again.
+  Leave out a statement that replaces a function which a later file replaces too.
+  Do not run such a file again as a whole: it can fail, write rows again or bring back an older text of a function that the rollback did not touch.
+  `20270101194000_limited_member_own_agents`, for example, makes a function with a plain `create function`, which fails the second time.
+  A file whose row the down file deletes itself needs nothing more.
+
+Put these statements in a file, and run it with the command for a rollback above before a server of the new release takes requests.
+Until then an older function can show a row to somebody who may not read it, and a row that is written can keep keys that let them read it later.
+
+Delete no row of a version that the newest baseline names: the next start then refuses the database.
 
 ## Background index builds
 
@@ -1759,7 +1765,7 @@ Without the second and the third, their versions stay recorded, and a later upgr
 The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
 The last file locks events, state and rollout in writer order before comparing the eight values.
 It refuses removal while `legacy_writes` is off or any state differs from its event.
-Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
+Run each down file in one transaction as [Rolling back a migration by hand](#rolling-back-a-migration-by-hand) requires.
 Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
 The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
 
