@@ -54,6 +54,7 @@ type Ledger struct {
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
+	leftIndexes     []leftIndexSeries
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
@@ -103,6 +104,20 @@ func (l *Ledger) AfterWrites(step writequeue.Step) error { return l.writes.After
 func (l *Ledger) Now(ctx context.Context) (time.Time, error) { return l.writes.Now(ctx) }
 
 func (l *Ledger) SeedNow(now time.Time) { l.writes.SeedNow(now) }
+
+func (l *Ledger) changedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.live)), maps.Keys(l.owedRows))
+}
+
+func (l *Ledger) versionedDocuments() []string {
+	if l == nil {
+		return nil
+	}
+	return slices.AppendSeq(slices.Collect(maps.Keys(l.latest)), maps.Keys(l.reviews))
+}
 
 func queueFor(ctx context.Context, tx pgx.Tx) *Ledger {
 	if ledger := ledgerFrom(ctx); ledger != nil && ledger.writes.Holds(tx) {
@@ -413,6 +428,10 @@ func (l *Ledger) PendingIssue(key string) bool {
 	}
 	_, pending := l.issues[key]
 	return pending
+}
+
+func (l *Ledger) createsIssueOf(artifactID string) bool {
+	return l != nil && l.PendingIssue(l.artifacts[artifactID].IssueKey)
 }
 
 func (l *Ledger) PendingArtifact(refKey string) (string, string, bool) {
@@ -740,6 +759,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}
 	l.noteAppended()
 	l.publishSignals()
+	l.countLeftIndexes()
 	l.flushes = nil
 	l.creditRooms()
 	l.logUploads()
