@@ -80,10 +80,10 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		t.Fatalf("read the comment row's node columns: %v", err)
 	}
 	if nodeKindCol != nil {
-		t.Fatalf("the comment row names node %q, want null columns so the old arm answers it", *nodeKindCol)
+		t.Fatalf("the comment row names node %q, want null columns", *nodeKindCol)
 	}
 	requireNoFarEndTuple(t, database, graphstore.KindComment, commentID, graphstore.TupleOwnedBy)
-	requireGraphEdge(t, database, graphstore.KindComment, commentID, graphstore.TupleOwnedBy, refKey)
+	requireNoGraphEdge(t, database, graphstore.KindComment, commentID, graphstore.TupleOwnedBy, refKey)
 }
 
 func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T) {
@@ -153,7 +153,7 @@ func requireNoFarEndTuple(t *testing.T, database *store.Store, fromKind, fromID,
 	}
 }
 
-func requireGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kind, toID string) {
+func requireNoGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kind, toID string) {
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -161,8 +161,8 @@ func requireGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kin
 	`, fromKind, fromID, kind, toID).Scan(&count); err != nil {
 		t.Fatalf("count the %s edges of %s %s: %v", kind, fromKind, fromID, err)
 	}
-	if count != 1 {
-		t.Fatalf("graph_edges answers %d %s edge(s) of %s %s, want exactly one from the old arm", count, kind, fromKind, fromID)
+	if count != 0 {
+		t.Fatalf("graph_edges answers %d %s edge(s) of %s %s, want none: the view reads the store alone", count, kind, fromKind, fromID)
 	}
 }
 
