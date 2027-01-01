@@ -1,0 +1,19 @@
+kind: Added
+body: >-
+  The build-service tester takes a run's target inventory from an inventory Job of its own, apart
+  from the plan Job, and gives no result where either Job fails or the plan disagrees with the
+  inventory. The inventory gives each target that a part may run its platform, and the plan may
+  not put a target on a part of another platform, nor drop as manual or as a test suite a target
+  that the inventory gives a platform. With remote execution, a native part gives its tests the
+  environment that main's full suite on the build service gives its own, so a test action with
+  the same inputs as one of main's has the same key and can hit main's action cache.
+  The plan records the platforms it read in `plan.json`, and each part Job tests on them, also where
+  `native_platform` or `arm_platform` changed after the plan. The tester gives no result where a
+  part's BEP tested on another platform, as a Kata part's fixed entrypoint could, or holds no
+  canonical command line. A `--platforms` option in `bazel_options` is refused. A plan Job that ran
+  before this change recorded no platforms, so its run gives no result once and the staging runs
+  again.
+  `GET /api/v2/merge-bot/staging` shows the inventory Job with the role `inventory`.
+time: 2027-01-01T00:42:03Z
+custom:
+  Issue: INFRA-7964

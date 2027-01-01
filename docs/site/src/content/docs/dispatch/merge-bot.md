@@ -474,6 +474,9 @@ The build-service tester reads `failed-targets.json` from the accepted manifest 
 The deployment pins a released writer for each architecture, and the part checks the archive's digest before using it to collect evidence from the staging checkout.
 Missing or unusable evidence leaves the cause unknown.
 The plan must account for every test before the bot prepares the part Jobs. If a test has no compatible runner or a part's Job template is missing or unusable, the bot records no result before creating any part Job. The record names the affected tests and retains the accepted plan and target inventory.
+The target inventory comes from a Job of its own, which the tester submits with the plan Job and names after it (`-inventory`). It queries `//...` apart from the plan and gives each target that a part may run, every rule not tagged `manual` and each test that such a test suite names, the platform it builds for: `amd64` where the native parts' platform builds it, `arm64` where only `arm_platform` does, and `none` where neither does. It asks Bazel about those targets alone, since a manual target can fail analysis where nothing builds it. The tester sends no part Job before both Jobs end and the plan agrees with the inventory.
+A failed or lost plan or inventory Job gives the run no result, and so does a plan that omits, invents or changes a target of the inventory, puts a target on a part of another platform (an `amd64` target on the Arm part, or an `arm64` target on a native or Kata part), drops as incompatible a target that the inventory gives a platform, or drops as manual or as a test suite a target that the inventory gives any platform (the inventory gives one only to a target a part may run). A plan Job that writes the inventory itself is refused.
+`GET /api/v2/merge-bot/staging` shows the inventory Job with the role `inventory`.
 The bot also records no result when every failed part shows a recognized worker setup failure or a lost action result, with no evidence that a test ran in that part. The reason distinguishes a failure before the action was sent to the worker from loss of its result. The bot retries the whole staging within its existing limit; a real compile or test failure still goes through failure attribution.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
@@ -1054,7 +1057,7 @@ Kubernetes sends each change, and a change of a Job or pod of a run that the bot
 After a lost connection, each watch reads its objects once and opens again after the last change it delivered, so a change made while the watch was closed still arrives, deletes included; where the cluster can no longer resume there, the watch opens after that read, and a worker's Job or pod that the watch saw and that this read lacks counts as deleted. A watch that the cluster did not open, also one whose request had no connection, TLS handshake or response headers within 60 seconds, or whose refusal's text did not arrive within 60 seconds, opens again from the same place, with no new read; a watch that opened has no time limit. After a failed read, a watch that did not open, or a watch that ends with no change, it waits before the next try; the wait grows from one second to one minute.
 A run reads the manager only on its first read in a process, after the manager's Jobs were read again or a worker's Jobs or pods were read for the first time, after a change of one of its Jobs or pods, after a read of the run that failed or that started its part Jobs, or when one of its Jobs reaches a limit: its admission limit, its deadline and the grace after it, or the grace after a manager end whose pod end the tester has not seen. A read at the time that the tester gave for its next read applies the limit of that time.
 When a staging ends while its run waits, also while Dispatch starts, the tester stops reading that run's Jobs and pods; it also stops once the run's result is saved, and not before, so a save that fails keeps what the watches saw for the next read.
-When a staging ends before its run has a result, for example because a member is no longer ready, the tester also deletes that run's plan and part Jobs that have not ended, by the rules of its other deletes: only a Job whose journaled create, run token and unique identifier match, and with a precondition on that identifier; it journals each delete as `job_deleted` and each Job it refuses as `refusal`. A create that got no answer is not deleted, and that Job runs to its deadline.
+When a staging ends before its run has a result, for example because a member is no longer ready, the tester also deletes that run's plan, inventory and part Jobs that have not ended, by the rules of its other deletes: only a Job whose journaled create, run token and unique identifier match, and with a precondition on that identifier; it journals each delete as `job_deleted` and each Job it refuses as `refusal`. A create that got no answer is not deleted, and that Job runs to its deadline.
 The tester keeps the last version of each Job that the manager's watch delivered, so a Job that the manager removes after the watch saw it complete keeps its result; the tester reads that version only after the manager answers that the Job is gone. Each read of the manager's Jobs counts a kept Job that it lacks as deleted: the tester keeps that Job's last version only for a run that it reads.
 A version in which the Job is complete or failed stays against a later version of the same Job that is neither, since a watch that opens again after a read can first deliver older changes.
 From the start of the manager's watch until the tester has read from the journal the runs that have no result, it also keeps the last version of each Job that the manager deletes, and after that read it keeps those versions only for the runs it read.
@@ -1088,18 +1091,40 @@ action-cache write. A Kata template's fixed entrypoint receives `MB_REMOTE_EXECU
 Jobs carry none of these, and a Kata Job sets each empty, even where the template sets them. The
 native and Arm scripts then run Bazel with no remote executor or cache, and a Kata entrypoint must
 do the same for an empty `MB_REMOTE_EXECUTOR`.
+With remote execution, a native part also gives its tests the client environment and flags that
+`main`'s full suite on the build service gives its own: `CI`, `GITHUB_ACTIONS`, `LEGION_PLATFORM`
+(`remote_exec_image` and `/kata-amd64`), `GOROOT` (the Go SDK under `main`'s output root), `GOCACHE`,
+`GOMODCACHE` and `GOPATH`, no `GOPROXY`, the repository environment of a merged-range registry check
+and `--nozip_undeclared_test_outputs`. A test action with the same inputs as one of `main`'s then
+has the same key, and the build service's action cache can answer it with `main`'s result. The part
+finds that Go SDK with the checkout's `.github/actions/setup-bazel/host-go.sh`, to which it gives its
+own checkout as `GITHUB_WORKSPACE`, whatever the Job's launcher sets. A test that fetches Go modules fetches them
+from the internet, as `main`'s tests do. The values follow `main`'s full-suite runner, so a change
+there needs the same change in the part's script. A native part that `native_platform` moves off
+Bazel's default platform has other keys. The Arm part has no `main` test to match and keeps its own
+environment.
 `max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
 it. The tester then runs at most that many part Jobs at once, counted across every run and staging:
 before it creates a part Job, it counts the Jobs in its namespace that carry the run-token label,
-have not completed or failed, are not being deleted and are not the plan Job of a run with no
+have not completed or failed, are not being deleted and are not the plan or inventory Job of a run with no
 result. A run sends its parts in the plan's order while the count is below the cap, and the end of
 any of those Jobs lets a held run send its next part, also the end of a Job of a staging that is
 over. The count comes from the manager and the journal, so a restarted Dispatch holds the same
-parts back. The plan Job is not a part. Each time a run starts to hold parts back, the tester
+parts back. The plan and inventory Jobs are not parts. Each time a run starts to hold parts back, the tester
 journals `parts_held` with the count it read, the cap and the parts left (`running`,
 `max_running_parts`, `waiting`) and logs one line with the same fields; a read that holds the same
 parts again, also after a restart, writes neither. Each part Job's intent records the plan's
-number of parts, so a read after the last part is sent reads no plan from the bucket.
+number of parts, so a read that has sent every part reads no plan from the bucket while the parts
+run. The read after every Job of the run has ended reads the plan and the inventory again for the
+verdict.
+The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is the repository's `//bazel/remote:linux_arm64`; the Arm part tests on it. That platform names an arm64 Linux host and no cgo setting, so cgo targets build with cgo as on an arm64 host; rules_go's `@rules_go//go/toolchain:linux_arm64` names `cgo_off`.
+Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
+The plan records the platforms it read in `plan.json` (`platforms.native`, empty for Bazel's default, and `platforms.arm`), and the tester sends each part Job with those platforms, not with the settings of that moment: where `native_platform` or `arm_platform` changes after the plan, the run's parts still test on the plan's platforms. A plan that names no Arm platform gives the run no result.
+Each part's BEP must hold one canonical command line, and the last `--platforms` value in it must be the plan's platform for the part's architecture (none for Bazel's default); otherwise the run has no result. This also holds a Kata part, whose fixed entrypoint takes no platform from Dispatch, to its plan. The settings give the platforms only as `native_platform` and `arm_platform`: a `--platforms` option in `bazel_options` is refused.
+An Arm part selects its plan's targets again on its arm64 host, whose default platform is arm64: where its plan read no native platform, it reads which targets the native parts run on the repository's `//bazel/remote:linux_x86_64`, which names an amd64 Linux host as the plan's default platform does.
+Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
+Each Bazel command of a plan, inventory or part Job starts Bazel's server with a 4 GiB heap, the heap that main's hosted CI setup gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
+The plan and the inventory read each target's label from `str(target)` in their compatibility queries, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label and has the platform of the target it names, and a part runs only targets that the plan's queries listed.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 A Job's `end` is `running` until the journal shows its end: `complete` with its accepted evidence,
 `lost` with `lost_reason`, or `deleted` where the tester deleted the Job and journaled no loss, as at

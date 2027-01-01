@@ -80,9 +80,48 @@ HELPER
 		"--remote_default_exec_properties=container-image=$MB_REMOTE_EXEC_IMAGE")
 }
 
+# mb_main_test_env gives the tests of a part on amd64 the client values and flags that main's full
+# suite (agent-infra cluster-grants/merge-bot-full/runner.sh) gives its own, so that each test action
+# has the key of main's and the build service's action cache answers it: .bazelrc's ci-test-env
+# passes CI, GITHUB_ACTIONS, LEGION_PLATFORM, GOROOT, GOCACHE, GOMODCACHE, GOPATH and GOPROXY from
+# the client into every test. The suite runs in the runner image on Kata with HOME /work, its
+# checkout at /work/run/source and Bazel's output root at /work/run/bazel-root, so its GOROOT is the
+# Go SDK repository that host-go.sh finds, under that output base. It sets no GOPROXY, so a test
+# fetches Go modules from the internet, as main's do. Main tests on Bazel's default platform, so a
+# part that MB_NATIVE_PLATFORM moves to another has other keys.
+mb_main_test_env() {
+	local host_go=.github/actions/setup-bazel/host-go.sh go_env go_path goroot output_base
+	if [[ ! -f $host_go ]]; then
+		echo "merge-bot: the checkout has no $host_go, which gives main's GOROOT" >&2
+		exit 2
+	fi
+	go_env=$(mktemp "$RUNNER_TEMP/mb-go-env.XXXXXX")
+	go_path=$(mktemp "$RUNNER_TEMP/mb-go-path.XXXXXX")
+	GITHUB_WORKSPACE=$PWD GITHUB_ENV=$go_env GITHUB_PATH=$go_path bash "$host_go"
+	goroot=$(sed -n 's/^GOROOT=//p' "$go_env")
+	output_base=$(bazel info output_base)
+	if [[ $goroot != "$output_base"/external/* ]]; then
+		echo "merge-bot: $host_go gave GOROOT $goroot, which is not a repository under the output base $output_base" >&2
+		exit 2
+	fi
+	export CI=true LEGION_PLATFORM="$MB_REMOTE_EXEC_IMAGE/kata-amd64" GOTOOLCHAIN=local \
+		GOROOT="/work/run/bazel-root/$(printf '%s' /work/run/source | md5sum | cut -d' ' -f1)/${goroot#"$output_base"/}" \
+		GOCACHE=/work/.cache/go-build GOMODCACHE=/work/go/pkg/mod GOPATH=/work/go
+	unset GOPROXY
+	bazel_args+=(--repo_env=REGISTRY_MODE=merged-range "--repo_env=REGISTRY_BASE_SHA=$MB_BASE" "--repo_env=REGISTRY_HEAD_SHA=$MB_COMMIT")
+	test_args+=(--test_env=GITHUB_ACTIONS=true --nozip_undeclared_test_outputs)
+}
+
+# bazel starts Bazel's server with the 4 GiB heap that main's hosted CI setup
+# (.github/actions/setup-bazel/home-rc.sh) gives the full CI graph: the 1 GiB heap of the
+# workspace's .bazelrc runs out of memory in the plan's cquery. It is exported, so that the
+# Bazel commands of host-go.sh, which mb_main_test_env runs in a child shell, start the same server.
+bazel() { command bazel --host_jvm_args=-Xmx4g "$@"; }
+export -f bazel
 mb_check_checkout
 read -r -a options <<<"$MB_BAZEL_OPTIONS"
 bazel_args=("${options[@]}")
+test_args=()
 base_metadata=()
 base_hook=bazel/stage-change-base.py
 if [[ -f $base_hook ]]; then
@@ -99,34 +138,7 @@ else
 fi
 if [[ -n ${MB_REMOTE_EXECUTOR:-} ]]; then
 	mb_remote_execution
+	if [[ $MB_ROLE == part && $MB_ARCH != arm64 ]]; then
+		mb_main_test_env
+	fi
 fi
-bazel query --output=label_kind '//...' >"$out/label-kinds.every"
-bazel query --output=streamed_jsonproto 'attr(tags, "\bmanual\b", //...)' |
-	jq -r 'select(any(.rule.attribute[]?; .name == "tags" and any(.stringListValue[]?; . == "manual"))) | .rule.name | @json' >"$out/manual-labels"
-{
-	printf 'let direct = //... except set('
-	tr '\n' ' ' <"$out/manual-labels"
-	printf '%s\n' ') in $direct union tests(kind("^test_suite rule$", $direct))'
-} >"$out/selected.query"
-bazel query --output=label_kind --query_file="$out/selected.query" >"$out/label-kinds.selected"
-awk '$1 != "test_suite"' "$out/label-kinds.selected" >"$out/label-kinds.all"
-awk '$1 == "test_suite" { print $NF, "test_suite" }' "$out/label-kinds.selected" >"$out/dropped"
-awk 'FILENAME == ARGV[1] { kept[$NF] = 1; next } !kept[$NF] { print $NF, "manual" }' "$out/label-kinds.selected" "$out/label-kinds.every" >>"$out/dropped"
-compatible() {
-	{ printf 'set('; awk '{ printf "\"%s\" ", $NF }' "$1"; printf ')\n'; } >"$1.cquery"
-	[[ -s $1 ]] || return 0
-	bazel cquery "${bazel_args[@]}" "${@:2}" --query_file="$1.cquery" --output=starlark \
-		--starlark:expr='"" if "IncompatiblePlatformProvider" in providers(target) else str(target.label)' |
-		sed -E -e 's/^@{1,2}//' -e '/^$/d' | sort -u
-}
-compatible "$out/label-kinds.all" "--platforms=$MB_NATIVE_PLATFORM" >"$out/native"
-awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } !keep[$NF]' "$out/native" "$out/label-kinds.all" >"$out/label-kinds.other"
-compatible "$out/label-kinds.other" "--platforms=$MB_ARM_PLATFORM" >"$out/arm"
-cat "$out/native" "$out/arm" >"$out/compatible"
-awk 'FILENAME == ARGV[1] { ok[$0] = 1; next } !ok[$NF] { print $NF, "incompatible" }' "$out/arm" "$out/label-kinds.other" >>"$out/dropped"
-sort -u -o "$out/dropped" "$out/dropped"
-awk 'FILENAME == ARGV[1] { keep[$0] = 1; next } keep[$NF]' "$out/compatible" "$out/label-kinds.all" >"$out/label-kinds"
-awk '{ print $NF }' "$out/label-kinds" | sort -u >"$out/targets.txt"
-sha256sum "$out/targets.txt" | cut -d' ' -f1 >"$out/targets.sha256"
-sort -u "$out/native" | awk -v parts="$MB_PARTS" '{ print (NR - 1) % parts + 1, $0 }' >"$out/split"
-sort -u "$out/arm" | awk -v part="$((MB_PARTS + 1))" '{ print part, $0 }' >>"$out/split"

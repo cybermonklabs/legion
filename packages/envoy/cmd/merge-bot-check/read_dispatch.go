@@ -113,7 +113,7 @@ type dispatchBuildJob struct {
 	closedObject
 	Name           string                `json:"name"`
 	Run            string                `json:"run"`
-	Role           string                `json:"role" enum:"plan|part"`
+	Role           string                `json:"role" enum:"plan|inventory|part"`
 	Part           int                   `json:"part"`
 	Arch           string                `json:"arch"`
 	Token          string                `json:"token"`

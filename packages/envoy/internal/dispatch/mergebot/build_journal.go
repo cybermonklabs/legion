@@ -83,8 +83,9 @@ func (r BuildRunRef) valid() bool { return r.Staging != uuid.Nil && r.Push > 0 }
 
 // Roles of a build-service Job.
 const (
-	BuildRolePlan = "plan"
-	BuildRolePart = "part"
+	BuildRolePlan      = "plan"
+	BuildRoleInventory = "inventory"
+	BuildRolePart      = "part"
 )
 
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
@@ -205,13 +206,23 @@ func buildPartsLeft(parts []*buildJobState) bool {
 	return true
 }
 
-func (r buildRunState) plan() *buildJobState {
+func (r buildRunState) plan() *buildJobState { return r.first(BuildRolePlan) }
+
+func (r buildRunState) inventory() *buildJobState { return r.first(BuildRoleInventory) }
+
+func (r buildRunState) first(role string) *buildJobState {
 	for _, name := range r.order {
-		if j := r.jobs[name]; j.role == BuildRolePlan {
+		if j := r.jobs[name]; j.role == role {
 			return j
 		}
 	}
 	return nil
+}
+
+// planned is the run's plan Job, its inventory Job and its part Jobs, in that order; a Job the
+// journal does not hold yet is nil.
+func (r buildRunState) planned() []*buildJobState {
+	return append([]*buildJobState{r.plan(), r.inventory()}, r.parts()...)
 }
 
 func (r buildRunState) parts() []*buildJobState {

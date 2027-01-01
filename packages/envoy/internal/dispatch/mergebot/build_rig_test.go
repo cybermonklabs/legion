@@ -970,7 +970,7 @@ func (r *buildRig) plan() buildPlan {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
-		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels),
+		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels), Platforms: r.tester.Settings.platforms(),
 		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
@@ -1105,8 +1105,8 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 			worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
 		}
 	}
-	arch := r.jobEvent(name, BuildJobIntent).Arch
-	if claim := run.claim; claim != "-" && arch != BuildArchArm {
+	intent := r.jobEvent(name, BuildJobIntent)
+	if claim := run.claim; claim != "-" && intent.Arch != BuildArchArm {
 		if claim == "" {
 			claim = publisher.Name
 		}
@@ -1114,6 +1114,9 @@ func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
 	}
 	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256,
 		Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID}
+	if intent.Role == BuildRoleInventory {
+		m.TargetsSHA256 = r.inventorySHA256(run.objects[BuildInventoryObject])
+	}
 	var data []byte
 	if run.upload != nil {
 		data = run.upload(publisher, workerUID)
@@ -1192,13 +1195,95 @@ func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
 	r.run(run, jobRun{objects: objects})
 }
 
-func (r *buildRig) planObjects() map[string][]byte {
+// inventory is the target inventory of r's plan: each listed target on the platform of the part
+// the plan gives it, an Arm target on arm64 unless a Kata part runs it, each target dropped as
+// incompatible on none, and each other dropped target, a manual target or a test suite, with no
+// platform, as the inventory Job gives them.
+func (r *buildRig) inventory() []buildTarget {
 	p := r.plan()
-	inventory := slices.Clone(p.Targets)
-	for _, target := range p.Dropped {
-		inventory = append(inventory, buildTarget{Label: target.Label})
+	inventory := make([]buildTarget, 0, len(p.Targets)+len(p.Dropped))
+	for _, target := range p.Targets {
+		target.Platform = BuildArchNative
+		if slices.Contains(r.armTargets, target.Label) && r.extraArch != BuildArchKata {
+			target.Platform = BuildArchArm
+		}
+		inventory = append(inventory, target)
 	}
-	return map[string][]byte{BuildPlanObject: mustJSON(p), BuildInventoryObject: mustJSON(inventory)}
+	for _, target := range p.Dropped {
+		platform := ""
+		if target.Reason == droppedIncompatible {
+			platform = buildPlatformNone
+		}
+		inventory = append(inventory, buildTarget{Label: target.Label, Platform: platform})
+	}
+	return inventory
+}
+
+func (r *buildRig) planObjects() map[string][]byte {
+	return map[string][]byte{BuildPlanObject: mustJSON(r.plan()), BuildInventoryObject: mustJSON(r.inventory())}
+}
+
+// inventorySHA256 is the list digest that an inventory Job's manifest gives: that of the labels of
+// the inventory the Job stores, or of r's inventory where it stores none that decodes.
+func (r *buildRig) inventorySHA256(object []byte) string {
+	inventory := r.inventory()
+	var stored []buildTarget
+	if object != nil && json.Unmarshal(object, &stored) == nil {
+		inventory = stored
+	}
+	labels := make([]string, len(inventory))
+	for i, target := range inventory {
+		labels[i] = target.Label
+	}
+	return targetsSHA256(labels)
+}
+
+// splitPlanObjects gives the plan Job every object of objects but the inventory, and the inventory
+// Job the inventory alone, or nil where objects hold none.
+func splitPlanObjects(objects map[string][]byte) (plan, inventory map[string][]byte) {
+	plan = map[string][]byte{}
+	for name, object := range objects {
+		if name == BuildInventoryObject {
+			inventory = map[string][]byte{name: object}
+		} else {
+			plan[name] = object
+		}
+	}
+	return plan, inventory
+}
+
+// runPlan ends the run's planning with objects: the plan Job stores all of them but the inventory,
+// which the inventory Job stores, and both complete.
+func (r *buildRig) runPlan(objects map[string][]byte) {
+	r.t.Helper()
+	r.runPlanJob(jobRun{objects: objects})
+}
+
+// runPlanJob ends the run's plan Job with run, less the inventory among its objects, and then the
+// run's inventory Job with that inventory, or with r's where run holds none.
+func (r *buildRig) runPlanJob(run jobRun) {
+	r.t.Helper()
+	var inventory map[string][]byte
+	if run.objects != nil {
+		run.objects, inventory = splitPlanObjects(run.objects)
+	}
+	r.run(r.jobsOf(BuildRolePlan)[0], run)
+	r.runInventory(jobRun{objects: inventory})
+}
+
+// planJobObjects is what r's plan Job stores: the plan alone.
+func (r *buildRig) planJobObjects() map[string][]byte {
+	return map[string][]byte{BuildPlanObject: mustJSON(r.plan())}
+}
+
+// runInventory ends the run's inventory Job with run, where run stores no objects with r's
+// inventory.
+func (r *buildRig) runInventory(run jobRun) {
+	r.t.Helper()
+	if run.objects == nil && run.upload == nil {
+		run.objects = map[string][]byte{BuildInventoryObject: mustJSON(r.inventory())}
+	}
+	r.run(r.jobsOf(BuildRoleInventory)[0], run)
 }
 
 func bepCompletion(label, config string, success bool) string {
@@ -1251,7 +1336,7 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 	if len(part.Targets) == 0 {
 		exit = 4
 	} else {
-		bep.WriteString(bepIdentity(r.s.SHA, p.Base))
+		bep.WriteString(bepIdentityOn(r.s.SHA, p.Base, p.Platforms.of(part.Arch)))
 	}
 	for _, label := range part.Targets {
 		isTest := slices.ContainsFunc(r.targets, func(target buildTarget) bool { return target.Label == label && target.Test })
@@ -1294,9 +1379,19 @@ func (r *buildRig) partObjects(i int, exit int, results map[string]string) map[s
 }
 
 func bepIdentity(commit, base string) string {
+	return bepIdentityOn(commit, base, "")
+}
+
+// bepIdentityOn is bepIdentity of a Bazel command that tests on platform, or on Bazel's default
+// platform where platform is empty.
+func bepIdentityOn(commit, base, platform string) string {
+	options := fmt.Sprintf(`{"optionName":"repo_env","optionValue":%q}`, "LEGION_BASE_SHA="+base)
+	if platform != "" {
+		options = fmt.Sprintf(`{"optionName":"platforms","optionValue":%q},`, platform) + options
+	}
 	return fmt.Sprintf(`{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}
-{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[{"optionName":"repo_env","optionValue":%q}]}}]}}
-`, commit, "LEGION_BASE_SHA="+base)
+{"id":{"structuredCommandLine":{"commandLineLabel":"canonical"}},"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"sectionLabel":"command options","optionList":{"option":[%s]}}]}}
+`, commit, options)
 }
 
 func bepEnd(exit int) string {
@@ -1305,13 +1400,16 @@ func bepEnd(exit int) string {
 
 func (r *buildRig) toParts(plan jobRun) []string {
 	r.t.Helper()
-	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePlan)) != 1 {
-		r.t.Fatalf("the first read made %d plan Jobs, state %v", len(r.jobsOf(BuildRolePlan)), read.State)
+	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePlan)) != 1 || len(r.jobsOf(BuildRoleInventory)) != 1 {
+		r.t.Fatalf("the first read made %d plan Jobs and %d inventory Jobs, state %v", len(r.jobsOf(BuildRolePlan)), len(r.jobsOf(BuildRoleInventory)), read.State)
 	}
 	if plan.objects == nil {
 		plan.objects = r.planObjects()
 	}
+	var inventory map[string][]byte
+	plan.objects, inventory = splitPlanObjects(plan.objects)
 	r.run(r.jobsOf(BuildRolePlan)[0], plan)
+	r.runInventory(jobRun{objects: inventory, workerCluster: plan.workerCluster})
 	read := r.read()
 	parts := r.jobsOf(BuildRolePart)
 	if read.State != BuildPending || len(parts) != len(r.plan().Parts) {
@@ -1412,15 +1510,22 @@ func TestBuildAdmissionBindsTheWorker(t *testing.T) {
 			r.admit(plan)
 			if row.name == "placement changed" {
 				r.read()
-				r.completeServiceJob(plan, r.planObjects())
+				r.runPlan(r.planObjects())
 			}
 			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.workload.Cluster = row.placement })
 			read := r.read()
 			if row.reason != "" {
 				wantNoResult(t, read, row.reason)
-				if refused, lost, deleted := r.jr.kinds(BuildJobRefused), r.jr.kinds(BuildJobLost), r.jr.kinds(BuildJobDeleted); row.refused &&
-					(len(refused) != 1 || len(lost) != 0 || len(deleted) != 1 || deleted[0].Name != r.jobName(plan)) {
-					t.Fatalf("a Job placed outside the workers: refusals %+v, losses %+v, deletes %+v; want one refusal, no loss and the manager Job deleted", refused, lost, deleted)
+				refused, lost, deleted := r.jr.kinds(BuildJobRefused), r.jr.kinds(BuildJobLost), r.jr.kinds(BuildJobDeleted)
+				var names []string
+				for _, e := range deleted {
+					names = append(names, e.Name)
+				}
+				slices.Sort(names)
+				want := []string{r.jobName(plan), r.jobName(r.jobsOf(BuildRoleInventory)[0])}
+				slices.Sort(want)
+				if row.refused && (len(refused) != 1 || len(lost) != 0 || !slices.Equal(names, want)) {
+					t.Fatalf("a Job placed outside the workers: refusals %+v, losses %+v, deletes %+v; want one refusal, no loss and the run's plan and inventory Jobs deleted", refused, lost, deleted)
 				}
 			} else if read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 0 {
 				t.Fatalf("Workload with no worker gave state %v and admission events %v", read.State, r.jr.kinds(BuildJobAdmitted))
@@ -1499,7 +1604,7 @@ func TestBuildRunsAtMostMaxRunningPartsAtOnce(t *testing.T) {
 		t.Fatalf("no Job of part %d", part)
 	}
 	read()
-	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.runPlan(r.planObjects())
 	read(1, 2)
 	read(1, 2)
 	r.restart(nil)
@@ -1546,7 +1651,7 @@ func TestBuildCapsThePartJobsOfEveryStagingTogether(t *testing.T) {
 	runPlan := func(s Staging, push StagingPush) {
 		t.Helper()
 		on(s, push)
-		r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+		r.runPlan(r.planObjects())
 	}
 	runPart := func(s Staging, push StagingPush, i int) {
 		t.Helper()

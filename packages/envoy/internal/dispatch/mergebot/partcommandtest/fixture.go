@@ -29,9 +29,12 @@ const OtherLabel = "//pkg:other_test"
 // when SPECIMEN_OTHER is true. //:gazelle_test depends on //:tree where the checkout has the base
 // hook, and fails with the attempts of SPECIMEN_ATTEMPTS, or with the build failure
 // SPECIMEN_FAILURE. When SPECIMEN_OOM_KILL is true, its test run raises the out-of-memory kill
-// count in the proc/vmstat of MB_TEST_OOM_ROOT from 0 to 1.
+// count in the proc/vmstat of MB_TEST_OOM_ROOT from 0 to 1. Its test run writes its arguments, one
+// per line, to SPECIMEN_BAZEL_ARGS, and its environment to SPECIMEN_BAZEL_ENV, where each is set.
+// Where SPECIMEN_BAZEL_LOG is set, it appends each call's arguments there, one call to a line.
 const Bazel = `#!/usr/bin/env bash
 set -euo pipefail
+[[ -z ${SPECIMEN_BAZEL_LOG:-} ]] || printf '%s\n' "$*" >>"$SPECIMEN_BAZEL_LOG"
 labels=(//:gazelle_test)
 if [[ ${SPECIMEN_OTHER:-} == true ]]; then labels+=(//pkg:other_test); fi
 while [[ $1 == --* ]]; do shift; done
@@ -63,7 +66,7 @@ query)
 	*'//pkg:other_test'*'source file'*) printf '%s\n' '//pkg:BUILD.bazel' '//pkg:other.txt'; exit 0 ;;
 	*) echo "unexpected query: $expr" >&2; exit 2 ;;
 	esac ;;
-cquery) printf '@@%s\n' "${labels[@]}" ;;
+cquery) printf 'compatible <target @@%s>\n' "${labels[@]}" ;;
 info)
 	case ${*: -1} in
 	bazel-testlogs|output_base) printf '%s\n' "$SPECIMEN_LOGS" ;;
@@ -72,6 +75,9 @@ info)
 test)
 	if [[ -n ${SPECIMEN_BAZEL_ARGS:-} ]]; then
 		printf '%s\n' "$@" > "$SPECIMEN_BAZEL_ARGS"
+	fi
+	if [[ -n ${SPECIMEN_BAZEL_ENV:-} ]]; then
+		env >"$SPECIMEN_BAZEL_ENV"
 	fi
 	if [[ ${SPECIMEN_OOM_KILL:-} == true ]]; then
 		printf 'oom_kill 1\n' >"$MB_TEST_OOM_ROOT/proc/vmstat"

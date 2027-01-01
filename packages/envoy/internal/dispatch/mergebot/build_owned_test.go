@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -52,10 +53,12 @@ func TestMergeBotDeletesOnlyItsOwnJobs(t *testing.T) {
 		t.Parallel()
 		r, name := own(t)
 		uid := uidOf(r, name)
+		inventory := r.jobName(r.jobsOf(BuildRoleInventory)[0])
+		want := []string{name + "/" + uid, inventory + "/" + uidOf(r, inventory)}
 		r.now = r.now.Add(61 * r.tester.Settings.AdmitLimit / 60)
 		wantNoResult(t, r.read(), "not admitted")
-		if len(r.mgr.deletes) != 1 || r.mgr.deletes[0] != name+"/"+uid {
-			t.Fatalf("deletes %v, want the cancel as one delete with the precondition on UID %s", r.mgr.deletes, uid)
+		if !slices.Equal(r.mgr.deletes, want) {
+			t.Fatalf("deletes %v, want the cancel as one delete of each of the run's Jobs with the precondition on its UID: %v", r.mgr.deletes, want)
 		}
 	})
 	t.Run("other_sender_job_refused", func(t *testing.T) {

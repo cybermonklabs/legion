@@ -53,7 +53,7 @@ func TestBuildConfigLoadsWithTheSpecsDefaults(t *testing.T) {
 	}
 	s := l.Settings
 	if s.Namespace != "builds" || s.Parts != 4 || s.AdmitLimit != 60*time.Minute || s.Deadline != 2*time.Hour ||
-		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || s.NativePlatform != "@rules_go//go/platform:linux_amd64" ||
+		s.MaxRunBytes != mergebot.DefaultBuildMaxRun || s.NativePlatform != "" || s.ArmPlatform != "//bazel/remote:linux_arm64" ||
 		l.Manager.Server != "https://manager.example.invalid" ||
 		len(l.Workers) != 1 || l.Workers["dispatch"].Server != "https://worker.example.invalid" ||
 		l.GoogleServiceAccount != "builder@example.invalid" || l.WorkloadAPIVersion != "v1beta1" || len(s.NativeJob) == 0 {

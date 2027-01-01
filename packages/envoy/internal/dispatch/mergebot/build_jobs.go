@@ -30,12 +30,19 @@ const (
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
-	// DefaultBuildNativePlatform is the platform used to query and run native parts.
-	DefaultBuildNativePlatform = "@rules_go//go/platform:linux_amd64"
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
-	// the native platform cannot run.
-	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
-	maxBuildManifestBytes   = 4 << 20
+	// the native platform cannot run, and on which the Arm part tests: the repository's arm64 Linux
+	// platform, which names an arm64 Linux host and no cgo setting, so that cgo targets build with
+	// cgo as on an arm64 host. rules_go's toolchain:linux_arm64 names cgo_off, and its go/platform
+	// labels are config settings, which Bazel refuses as a platform.
+	DefaultBuildArmPlatform = "//bazel/remote:linux_arm64"
+	// buildNativeSelectPlatform is the platform on which a part Job on arm64 reads which targets the
+	// native parts run, where its plan read no native platform: the repository's amd64 Linux
+	// platform, which names an amd64 Linux host as the default platform of the plan's amd64 host
+	// does. The default platform of an arm64 host is arm64, so on it the part would select other
+	// targets than its plan.
+	buildNativeSelectPlatform = "//bazel/remote:linux_x86_64"
+	maxBuildManifestBytes     = 4 << 20
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
 	BuildServiceWork   = "build-service"
@@ -88,7 +95,9 @@ type BuildSettings struct {
 	WriterPin       map[string]WriterPin
 }
 
-// WithDefaults fills each unset limit with the spec's value.
+// WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
+// the native parts test, and the plan queries them, on Bazel's default platform, the one main's
+// full suite tests on.
 func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Parts == 0 {
 		s.Parts = DefaultBuildParts
@@ -108,16 +117,14 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
 	}
-	if s.NativePlatform == "" {
-		s.NativePlatform = DefaultBuildNativePlatform
-	}
 	if s.ArmPlatform == "" {
 		s.ArmPlatform = DefaultBuildArmPlatform
 	}
 	return s
 }
 
-// Validate refuses settings that leave a name of the build service unset.
+// Validate refuses settings that leave a name of the build service unset, or that give a platform
+// among the Bazel options, where the plan would not record it.
 func (s BuildSettings) Validate() error {
 	var missing []string
 	for name, v := range map[string]string{"namespace": s.Namespace, "token label": s.TokenLabel, "bucket": s.Bucket, "prefix": s.Prefix} {
@@ -137,6 +144,11 @@ func (s BuildSettings) Validate() error {
 	}
 	if !strings.HasSuffix(s.Prefix, "/") {
 		return fmt.Errorf("build-service tester: prefix %q does not end in /", s.Prefix)
+	}
+	for _, option := range s.BazelOptions {
+		if option == "--platforms" || strings.HasPrefix(option, "--platforms=") {
+			return fmt.Errorf("build-service tester: bazel_options sets --platforms (%q); give native_platform or arm_platform, which the plan records and its parts test on", option)
+		}
 	}
 	return s.validateRemoteExecution()
 }
@@ -238,8 +250,14 @@ func (s BuildSettings) object(job, name string) string { return s.Prefix + job +
 //go:embed build_command/common.sh
 var buildCommonScript string
 
+//go:embed build_command/select.sh
+var buildSelectScript string
+
 //go:embed build_command/plan.sh
 var buildPlanScript string
+
+//go:embed build_command/inventory.sh
+var buildInventoryScript string
 
 //go:embed build_command/part.sh
 var buildPartScript string
@@ -255,6 +273,8 @@ type buildJobRequest struct {
 	Ref                     string
 	TargetsSHA256           string
 	Labels                  []string
+	// Platforms, for a part Job, are the platforms its plan read, which it tests on.
+	Platforms buildPlatforms
 }
 
 type preparedBuildJob struct {
@@ -315,6 +335,8 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 			return err
 		}
 		req.Name = stem + fmt.Sprintf("-p%d", req.Part)
+	case req.Role == BuildRoleInventory:
+		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + "-inventory"
 	default:
 		req.Name = strings.TrimSuffix(req.PlanJob, "-plan") + fmt.Sprintf("-p%d", req.Part)
 	}
@@ -330,13 +352,36 @@ func (s BuildSettings) bindJobRequest(staging Staging, push int, req *buildJobRe
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+// platforms are the platforms that a plan Job these settings render reads: the native_platform and
+// arm_platform settings.
+func (s BuildSettings) platforms() buildPlatforms {
+	return buildPlatforms{Native: s.NativePlatform, Arm: s.ArmPlatform}
+}
+
+// nativeSelect is the platform on which a Job on arch reads which targets the native parts run:
+// Native where it is set, else Bazel's default platform (empty), or buildNativeSelectPlatform on an
+// Arm host, whose default platform is another.
+func (p buildPlatforms) nativeSelect(arch string) string {
+	if p.Native == "" && arch == BuildArchArm {
+		return buildNativeSelectPlatform
+	}
+	return p.Native
+}
+
+// command is the command of the Job that req asks for. A plan or inventory Job reads the platforms
+// that the settings give, and a part Job tests on the ones its plan read, which req carries.
 func (s BuildSettings) command(req buildJobRequest) string {
+	platforms := s.platforms()
+	if req.Role == BuildRolePart {
+		platforms = req.Platforms
+	}
 	vars := [][2]string{
 		{"MB_ROLE", req.Role}, {"MB_JOB", req.Name}, {"MB_COMMIT", req.Commit}, {"MB_BASE", req.Base},
 		{"MB_PART", fmt.Sprint(req.Part)}, {"MB_PARTS", fmt.Sprint(req.Parts)}, {"MB_ARCH", req.Arch},
 		{"MB_PLAN_JOB", req.PlanJob}, {"MB_BUCKET", s.Bucket}, {"MB_PREFIX", s.Prefix},
 		{"MB_BAZEL_OPTIONS", strings.Join(s.BazelOptions, " ")},
-		{"MB_NATIVE_PLATFORM", s.NativePlatform}, {"MB_ARM_PLATFORM", s.ArmPlatform},
+		{"MB_NATIVE_PLATFORM", platforms.Native}, {"MB_SELECT_NATIVE_PLATFORM", platforms.nativeSelect(req.Arch)},
+		{"MB_ARM_PLATFORM", platforms.Arm},
 		{"MB_MAX_OBJECT_BYTES", fmt.Sprint(s.MaxObjectBytes)}, {"MB_MAX_RUN_BYTES", fmt.Sprint(s.MaxRunBytes)},
 	}
 	if s.RemoteExecutor != "" {
@@ -352,9 +397,14 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		fmt.Fprintf(&b, "%s=%s\n", v[0], shellQuote(v[1]))
 	}
 	b.WriteString(buildCommonScript)
-	if req.Role == BuildRolePlan {
+	switch req.Role {
+	case BuildRolePlan:
+		b.WriteString(buildSelectScript)
 		b.WriteString(buildPlanScript)
-	} else {
+	case BuildRoleInventory:
+		b.WriteString(buildInventoryScript)
+	default:
+		b.WriteString(buildSelectScript)
 		b.WriteString(buildFailedTargetsScript)
 		b.WriteString(buildPartScript)
 	}
@@ -362,9 +412,11 @@ func (s BuildSettings) command(req buildJobRequest) string {
 }
 
 // PartCommand is the command of the part Job named job: it tests part of parts on arch at commit,
-// for a staging on base, and hands the pinned writer the failed targets' outputs.
+// for a staging on base, on the platforms that a plan these settings render reads, and hands the
+// pinned writer the failed targets' outputs.
 func (s BuildSettings) PartCommand(job, arch string, part, parts int, commit, base string) string {
-	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base})
+	return s.command(buildJobRequest{Name: job, Role: BuildRolePart, Arch: arch, Part: part, Parts: parts, Commit: commit, Base: base,
+		Platforms: s.platforms()})
 }
 
 func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, bool, error) {

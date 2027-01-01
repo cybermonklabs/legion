@@ -294,3 +294,21 @@ func TestBuildJobWithoutRemoteExecutionCarriesNone(t *testing.T) {
 		t.Fatalf("max_running_parts with no remote execution: %v, want a refusal", err)
 	}
 }
+
+// The settings give the platforms only as native_platform and arm_platform, which the plan records
+// and its parts test on. A --platforms option among the Bazel options would move the plan, the
+// inventory and the native parts to a platform the plan does not record, so it is refused.
+func TestBuildSettingsRefuseAPlatformAmongTheBazelOptions(t *testing.T) {
+	t.Parallel()
+	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/",
+		NativeJob: rigNativeJob, BazelOptions: []string{"--test_output=errors"}}.WithDefaults()
+	if err := s.Validate(); err != nil {
+		t.Fatalf("control: settings with no platform among the Bazel options: %v, want valid", err)
+	}
+	for _, options := range [][]string{{"--platforms=//example:custom_amd64"}, {"--test_output=errors", "--platforms", "//example:custom_amd64"}} {
+		s.BazelOptions = options
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "bazel_options sets --platforms") {
+			t.Errorf("the Bazel options %q: %v, want a refusal", options, err)
+		}
+	}
+}

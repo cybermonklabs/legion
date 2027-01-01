@@ -1,6 +1,8 @@
 package mergebot
 
 import (
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -93,6 +95,164 @@ func prepareFailedPartCommand(t *testing.T) partcommandtest.Fixture {
 	return partcommandtest.Prepare(t, "../../..")
 }
 
+// fakeHostGo stands in for the checkout's .github/actions/setup-bazel/host-go.sh: it gives the path
+// of the Go SDK repository under Bazel's output base as GOROOT, as the real one does, and, as the
+// real one's go-version.sh does, reads go.work from the checkout that GITHUB_WORKSPACE names.
+const fakeHostGo = `#!/usr/bin/env bash
+set -euo pipefail
+if [[ ! ${GITHUB_WORKSPACE:?GITHUB_WORKSPACE must name the checkout} -ef $(git rev-parse --show-toplevel) ]]; then
+	echo "host-go: GITHUB_WORKSPACE $GITHUB_WORKSPACE is not the checkout" >&2
+	exit 1
+fi
+output_base=$(bazel info --config=ci output_base)
+printf 'GOTOOLCHAIN=local\nGOROOT=%s\n' "$output_base/external/rules_go++go_sdk+main___download_0" >>"$GITHUB_ENV"
+printf '%s\n' "$output_base/external/rules_go++go_sdk+main___download_0/bin" >>"$GITHUB_PATH"
+`
+
+// A part on the build service runs its tests with the client values and flags that main's full
+// suite (agent-infra cluster-grants/merge-bot-full/runner.sh) gives every test action's key, so
+// that a test action of the part can hit main's action cache: --config=ci, whose ci-test-env passes
+// CI, GITHUB_ACTIONS, LEGION_PLATFORM, GOROOT, GOCACHE, GOMODCACHE, GOPATH and GOPROXY from the
+// client into each test, with main's values for them, and main's other test flags. The suite's
+// checkout is /work/run/source and its Bazel output root /work/run/bazel-root, so its GOROOT is
+// the Go SDK repository under that output base. The part gives the Go SDK helper its own checkout
+// as GITHUB_WORKSPACE, whatever its launcher gives.
+func TestBuildPartTestsWithMainsCISettings(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	specimen := t.TempDir()
+	partcommandtest.Run(t, fixture.Dir, "git", "clone", "-q", fixture.Checkout, specimen)
+	partcommandtest.Write(t, specimen, ".github/actions/setup-bazel/host-go.sh", fakeHostGo)
+	partcommandtest.Run(t, specimen, "git", "add", ".")
+	partcommandtest.Run(t, specimen, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "add host-go.sh")
+	commit := partcommandtest.Run(t, specimen, "git", "rev-parse", "HEAD")
+	tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+	settings := withRemoteExecution(t, BuildSettings{Bucket: "bucket", Prefix: "out/legion/",
+		WriterPin: map[string]WriterPin{"amd64": {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}}}, 1)
+	base := strings.Repeat("b", 40)
+	req := buildJobRequest{Name: "mbb-1-p1", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: commit, Base: base, Platforms: settings.platforms()}
+	argLog, envLog := filepath.Join(tmp, "bazel-args"), filepath.Join(tmp, "bazel-env")
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
+	cmd.Dir = specimen
+	keys := []string{"CI", "GITHUB_ACTIONS", "LEGION_PLATFORM", "GOROOT", "GOCACHE", "GOMODCACHE", "GOPATH", "GOPROXY", "GOTOOLCHAIN", "XDG_CACHE_HOME", "HOME"}
+	cmd.Env = slices.DeleteFunc(partcommandtest.GitEnv(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(keys, name)
+	})
+	cmd.Env = append(cmd.Env, "PATH="+fixture.Bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
+		"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.Archive, "SPECIMEN_EMPTY_INPUTS=false",
+		`SPECIMEN_ATTEMPTS=[{"run":1,"shard":1,"attempt":1,"status":"PASSED"}]`, "SPECIMEN_FAILURE=null",
+		"SPECIMEN_BAZEL_ARGS="+argLog, "SPECIMEN_BAZEL_ENV="+envLog,
+		"HOME="+t.TempDir(), "GOPATH=/work/gopath", "GOCACHE=/work/gocache", "GOMODCACHE=/work/gopath/pkg/mod",
+		"GOPROXY=file:///work/gomod-proxy,https://proxy.golang.org|direct", "GOTOOLCHAIN=local", "XDG_CACHE_HOME=/work/cache",
+		"GITHUB_WORKSPACE="+t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the part command: %v\n%s", err, out)
+	}
+	args, err := os.ReadFile(argLog)
+	if err != nil {
+		t.Fatalf("read the Bazel test invocation: %v", err)
+	}
+	actual := strings.Split(string(args), "\n")
+	requireRemoteExecution(t, actual, settings)
+	for _, want := range []string{"--config=ci", "--test_env=GITHUB_ACTIONS=true", "--nozip_undeclared_test_outputs",
+		"--repo_env=LEGION_BASE_SHA=" + base, "--repo_env=LEGION_BASE_KIND=merged-range",
+		"--repo_env=REGISTRY_MODE=merged-range", "--repo_env=REGISTRY_BASE_SHA=" + base, "--repo_env=REGISTRY_HEAD_SHA=" + commit} {
+		if !slices.Contains(actual, want) {
+			t.Errorf("the Bazel test invocation has no %q", want)
+		}
+	}
+	for _, arg := range actual {
+		if strings.HasPrefix(arg, "--platforms") {
+			t.Errorf("the Bazel test invocation of a native part has %q; main's full suite tests on Bazel's default platform, and a --platforms value changes each test action's key", arg)
+		}
+	}
+	envText, err := os.ReadFile(envLog)
+	if err != nil {
+		t.Fatalf("read the Bazel test client's environment: %v", err)
+	}
+	env := map[string]string{}
+	for _, line := range strings.Split(string(envText), "\n") {
+		if name, value, ok := strings.Cut(line, "="); ok {
+			env[name] = value
+		}
+	}
+	outputBase := md5.Sum([]byte("/work/run/source"))
+	want := map[string]string{
+		"CI":              "true",
+		"LEGION_PLATFORM": settings.RemoteExecImage + "/kata-amd64",
+		"GOROOT":          "/work/run/bazel-root/" + hex.EncodeToString(outputBase[:]) + "/external/rules_go++go_sdk+main___download_0",
+		"GOCACHE":         "/work/.cache/go-build",
+		"GOMODCACHE":      "/work/go/pkg/mod",
+		"GOPATH":          "/work/go",
+		"GOTOOLCHAIN":     "local",
+	}
+	for name, value := range want {
+		if got, ok := env[name]; !ok || got != value {
+			t.Errorf("the Bazel test client's %s = %q (set: %t), want main's %q", name, got, ok, value)
+		}
+	}
+	if got, ok := env["GOPROXY"]; ok {
+		t.Errorf("the Bazel test client's GOPROXY = %q, want it unset as in main's full suite", got)
+	}
+}
+
+// A part tests on the platforms that its plan read its targets' compatibility on, also where the
+// settings changed after the plan: a native part on Bazel's default platform (no --platforms)
+// unless the plan read another, and the Arm part on the plan's Arm platform, whose default,
+// //bazel/remote:linux_arm64, names an arm64 Linux host and no cgo setting, so that the cgo targets
+// build as on an arm64 host.
+func TestBuildPartTestsOnThePlatformItsPlanRead(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	for _, tc := range []struct {
+		name, arch string
+		plan       buildPlatforms
+		settings   buildPlatforms
+		want       []string
+	}{
+		{name: "native_part", arch: BuildArchNative, plan: buildPlatforms{Arm: DefaultBuildArmPlatform},
+			settings: buildPlatforms{Native: "//settings:native", Arm: "//settings:arm64"}},
+		{name: "native_part_on_native_platform", arch: BuildArchNative,
+			plan:     buildPlatforms{Native: "//bazel/remote:linux_x86_64", Arm: DefaultBuildArmPlatform},
+			settings: buildPlatforms{Arm: DefaultBuildArmPlatform}, want: []string{"--platforms=//bazel/remote:linux_x86_64"}},
+		{name: "arm_part", arch: BuildArchArm, plan: buildPlatforms{Arm: DefaultBuildArmPlatform},
+			settings: buildPlatforms{Arm: "//settings:arm64"}, want: []string{"--platforms=//bazel/remote:linux_arm64"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+			settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", NativePlatform: tc.settings.Native, ArmPlatform: tc.settings.Arm,
+				WriterPin: map[string]WriterPin{tc.arch: {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}}}.WithDefaults()
+			req := buildJobRequest{Name: "mbb-1-p1", Role: BuildRolePart, Arch: tc.arch, Part: 1, Parts: 1, Commit: fixture.Commit, Base: strings.Repeat("b", 40),
+				Platforms: tc.plan}
+			argLog := filepath.Join(tmp, "bazel-args")
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
+			cmd.Dir = fixture.Checkout
+			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+fixture.Bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
+				"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.Archive, "SPECIMEN_EMPTY_INPUTS=false",
+				`SPECIMEN_ATTEMPTS=[{"run":1,"shard":1,"attempt":1,"status":"PASSED"}]`, "SPECIMEN_FAILURE=null",
+				"SPECIMEN_BAZEL_ARGS="+argLog)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the part command: %v\n%s", err, out)
+			}
+			args, err := os.ReadFile(argLog)
+			if err != nil {
+				t.Fatalf("read the Bazel test invocation: %v", err)
+			}
+			var platforms []string
+			for _, arg := range strings.Split(string(args), "\n") {
+				if strings.HasPrefix(arg, "--platforms") {
+					platforms = append(platforms, arg)
+				}
+			}
+			if !slices.Equal(platforms, tc.want) {
+				t.Fatalf("the Bazel test invocation of the %s part has the platform flags %q, want %q", tc.arch, platforms, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 	t.Parallel()
 	fixture := prepareFailedPartCommand(t)
@@ -154,6 +314,14 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 				partcommandtest.Run(t, specimen, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "remove the base hook")
 				specimenCommit = partcommandtest.Run(t, specimen, "git", "rev-parse", "HEAD")
 			}
+			if tc.remote {
+				specimen = t.TempDir()
+				partcommandtest.Run(t, dir, "git", "clone", "-q", checkout, specimen)
+				partcommandtest.Write(t, specimen, ".github/actions/setup-bazel/host-go.sh", fakeHostGo)
+				partcommandtest.Run(t, specimen, "git", "add", ".")
+				partcommandtest.Run(t, specimen, "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "add host-go.sh")
+				specimenCommit = partcommandtest.Run(t, specimen, "git", "rev-parse", "HEAD")
+			}
 			tmp, uploads := t.TempDir(), t.TempDir()
 			logs := t.TempDir()
 			attempts := make([]map[string]any, 0, len(tc.attempts))
@@ -191,7 +359,8 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 			if tc.remote {
 				settings = withRemoteExecution(t, settings, 1)
 			}
-			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40)}
+			req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: "amd64", Part: 1, Parts: 1, Commit: specimenCommit, Base: strings.Repeat("b", 40),
+				Platforms: settings.platforms()}
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 			cmd.Dir = specimen
 			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
@@ -291,7 +460,8 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					return data
 				}
 				r.run(job, jobRun{upload: func(pod BuildPod, workerUID string) []byte {
-					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA}
+					req := buildJobRequest{Name: job, Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: r.s.SHA, Base: r.s.BaseSHA,
+						Platforms: settings.platforms()}
 					cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
 					cmd.Dir = checkout
 					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
@@ -388,6 +558,44 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 	}
 }
 
+// Each Bazel command of a part Job starts Bazel's server with the 4 GiB heap that main's hosted CI
+// setup gives, as each of the plan Job's does.
+func TestBuildPartGivesBazelTheHeapOfMainsCI(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+	partcommandtest.Write(t, logs, "gazelle_test/test.log", "--- BUILD.bazel\n+++ BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after\n")
+	attempts := []map[string]any{{"run": 1, "shard": 1, "attempt": 1, "status": "FAILED", "uri": "file://" + filepath.Join(logs, "gazelle_test", "test.log")}}
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
+		WriterPin: map[string]WriterPin{BuildArchNative: {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}}}
+	req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: fixture.Commit, Base: strings.Repeat("b", 40),
+		Platforms: settings.platforms()}
+	calls := filepath.Join(tmp, "bazel-calls")
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
+	cmd.Dir = fixture.Checkout
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+fixture.Bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
+		"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.Archive, "SPECIMEN_EMPTY_INPUTS=false",
+		"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null", "SPECIMEN_BAZEL_LOG="+calls)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the part command: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	for _, call := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' }) {
+		startup, command, _ := splitBazelCall(call)
+		if !slices.Equal(startup, []string{"--host_jvm_args=-Xmx4g"}) {
+			t.Errorf("the part's bazel %s has the startup options %q, want only --host_jvm_args=-Xmx4g", command, startup)
+		}
+		commands = append(commands, command)
+	}
+	if !slices.Contains(commands, "test") {
+		t.Fatalf("control: the part's Bazel commands are %q, with no bazel test", commands)
+	}
+}
+
 func TestBuildServicePartCarriesTheFailureDetailAndStderr(t *testing.T) {
 	t.Parallel()
 	fixture := prepareFailedPartCommand(t)
@@ -399,6 +607,7 @@ func TestBuildServicePartCarriesTheFailureDetailAndStderr(t *testing.T) {
 		Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
 		WriterPin: map[string]WriterPin{req.Arch: {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}},
 	}
+	req.Platforms = settings.platforms()
 	read := func(t *testing.T, path string) []byte {
 		t.Helper()
 		payload, err := os.ReadFile(path)

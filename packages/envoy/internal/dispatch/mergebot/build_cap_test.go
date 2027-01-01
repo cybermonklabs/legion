@@ -36,7 +36,7 @@ func (r *buildRig) startParts(c capRun) []string {
 	r.t.Helper()
 	r.on(c)
 	r.read()
-	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.runPlan(r.planObjects())
 	r.read()
 	return r.jobsOf(BuildRolePart)
 }
@@ -199,7 +199,7 @@ func TestBuildHeldPartsReadNoPlanOnceEveryPartIsSent(t *testing.T) {
 		}
 		return got, n
 	}
-	r.run(plan, jobRun{objects: r.planObjects()})
+	r.runPlan(r.planObjects())
 	if _, n := planReads(r.read); n == 0 || len(r.jobsOf(BuildRolePart)) != 2 {
 		t.Fatalf("control: the read that sent the parts read %d objects of the plan Job and sent %d parts; want the plan read and 2 parts",
 			n, len(r.jobsOf(BuildRolePart)))
@@ -225,14 +225,14 @@ func TestBuildHeldRunWakesAtTheEndOfAJobItDoesNotTrack(t *testing.T) {
 	first, second := capRuns(r)
 	r.on(first)
 	r.read()
-	r.run(r.jobsOf(BuildRolePlan)[0], jobRun{objects: r.planObjects()})
+	r.runPlan(r.planObjects())
 	r.mgr.mu.Lock()
 	r.mgr.noAnswer = true
 	r.mgr.mu.Unlock()
 	r.read()
 	r.mgr.mu.Lock()
 	r.mgr.noAnswer = false
-	names := slices.Clone(r.mgr.creates[1:])
+	names := slices.Clone(r.mgr.creates[2:])
 	r.mgr.mu.Unlock()
 	parts := r.jobsOf(BuildRolePart)
 	if len(parts) != 2 || len(names) != 2 || len(r.jr.kinds(BuildJobUnknown)) != 2 {

@@ -1,0 +1,24 @@
+kind: Fixed
+body: >-
+  The build-service tester's plan queries the native parts' targets, and the native parts test
+  them, on Bazel's default platform, the one main's full suite tests on, unless `native_platform`
+  is set. The default `arm_platform` is now the repository's `//bazel/remote:linux_arm64`, which
+  names an arm64 Linux host and no cgo setting, so the Arm part builds cgo targets with cgo as an
+  arm64 host does (rules_go's `@rules_go//go/toolchain:linux_arm64` names `cgo_off`). The old
+  defaults, rules_go's `go/platform` labels, are config settings, which Bazel refuses as a
+  platform, so every plan Job failed at its first query.
+  An Arm part, which selects its plan's targets again on its arm64 host, reads which targets the
+  native parts run on `//bazel/remote:linux_x86_64` where its plan read no native platform: the
+  default platform of an arm64 host is arm64, so the Arm part would select other targets than its
+  plan. A native part with remote execution gives the checkout's Go SDK helper its own checkout as
+  `GITHUB_WORKSPACE`, instead of the one its launcher sets.
+  Each Bazel command of a plan, inventory or part Job now starts Bazel's server with a 4 GiB heap,
+  the heap that main's hosted CI setup gives the full CI graph: with the 1 GiB heap of the
+  workspace's `.bazelrc`, the plan Job's query ran out of memory on the repository.
+  The plan now runs each alias by its own label: it read an alias's label from cquery's
+  `target.label`, which names the target the alias names, so on the repository it dropped all
+  110 aliases as incompatible and gave the parts external-repository and patch-file labels that
+  their `bazel test` refused.
+time: 2027-01-01T00:26:30Z
+custom:
+  Issue: INFRA-7964
