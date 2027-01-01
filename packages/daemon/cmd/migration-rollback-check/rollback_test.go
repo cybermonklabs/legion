@@ -2653,91 +2653,13 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 		findings: []string{probeTriggerFinding, probeForeignKeyFinding}, reason: "the probe's audit"}
 }
 
-// taskwayRecord is the record that accepted.go held for 20261230032324_taskway_runs_and_turn_ends
-// until a release shipped that migration. Its path, SHA-256 and six findings are those of
-// taskwaySQL, the file that record's audit read.
-var taskwayRecord = acceptedMigration{
-	version:    20261230032324,
-	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
-	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990",
-	findings: []string{
-		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
-		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
-		"CREATE TRIGGER taskway_turn_ends_tree_fence ON public.taskway_turn_ends",
-		"CREATE TRIGGER taskway_turn_ends_truncate_fence ON public.taskway_turn_ends",
-		"FOREIGN KEY public.taskway_runs REFERENCES public.claims (token)",
-		"FOREIGN KEY public.taskway_turn_ends REFERENCES public.claims (token)",
-	},
-	reason: "the taskway migration's audit",
-}
+var probeMigrations = []migrations.Migration{{Version: 20990101000000, Name: "20990101000000_probe.up.sql", SQL: probeSQL}}
 
-// taskwaySQL is a frozen copy of 20261230032324_taskway_runs_and_turn_ends.up.sql as legion-v42.0.24,
-// the first published release to ship it, has it (blob 70cf357e): the file whose audit taskwayRecord
-// holds. Since it is a copy, an edit of the embedded migration, such as a comment, does not change the
-// fixture. Do not edit the copy, not even its comments or the link on its line 10 to a page that #19038
-// deleted. An edit of the copy or of the SHA-256 that taskwayRecord holds fails
-// TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design. An edit of the copy
-// alone or of the record's SHA-256 alone also fails
-// TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path and
-// TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord.
-const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
---
--- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
--- because the launcher sends an end again until it has the daemon's answer.
---
--- Both tables carry the write fence of the claim's tree, as each table with a claim's rows does
--- (record/fence_test.go). It refuses a write only in a transaction that holds other trees.
---
--- Run the way back with every daemon sharing the database stopped, in reverse recorded application
--- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It drops both tables with what they hold,
--- and deletes this version from schema_version so a roll forward applies it again.
---
--- begin;
--- drop table if exists taskway_turn_ends;
--- drop table if exists taskway_runs;
--- delete from schema_version where version = 20261230032324;
--- commit;
-create table taskway_runs (
-  claim_token text primary key references claims (token) on delete cascade,
-  generation bigint not null,
-  recorded_at timestamptz not null
-);
-create trigger taskway_runs_tree_fence after insert or update or delete on taskway_runs
-  for each row execute function legion_tree_fence('claim', 'claim_token');
-create trigger taskway_runs_truncate_fence before truncate on taskway_runs
-  for each statement execute function legion_tree_fence();
-
-create table taskway_turn_ends (
-  session text not null,
-  turn text not null,
-  claim_token text not null references claims (token) on delete cascade,
-  generation bigint not null,
-  number bigint not null,
-  record jsonb not null,
-  recorded_at timestamptz not null,
-  primary key (session, turn)
-);
-
-create index taskway_turn_ends_claim_token on taskway_turn_ends (claim_token);
-create trigger taskway_turn_ends_tree_fence after insert or update or delete on taskway_turn_ends
-  for each row execute function legion_tree_fence('claim', 'claim_token');
-create trigger taskway_turn_ends_truncate_fence before truncate on taskway_turn_ends
-  for each statement execute function legion_tree_fence();
-`
-
-// taskwayMigrations is what the fixture's tests read in place of migrations.All: taskwaySQL under
-// its version and name.
-var taskwayMigrations = []migrations.Migration{{
-	Version: 20261230032324,
-	Name:    "20261230032324_taskway_runs_and_turn_ends.up.sql",
-	SQL:     taskwaySQL,
-}}
-
-// thisCommit and taskwayCopy name the migrations that a record is compared with: those this commit
-// embeds, and taskwayMigrations.
+// thisCommit and probeOnly name the migrations that a record is compared with: those this commit
+// embeds, and probeMigrations.
 const (
-	thisCommit  = "the migrations this commit embeds"
-	taskwayCopy = "taskwaySQL, the frozen copy of blob 70cf357e of legion-v42.0.24"
+	thisCommit = "the migrations this commit embeds"
+	probeOnly  = "the probe's migration"
 )
 
 // recordMismatches lists each way record differs from the migration of its version in all, which from
@@ -2899,8 +2821,8 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 
 // TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
 // names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
-// hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
-// and that record with another version, path or SHA-256, which the comparison must each refuse.
+// hold no record, so the test also compares the probe's record with the probe's migration, which it
+// matches, and that record with another version, path or SHA-256, which the comparison must each refuse.
 func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -2912,8 +2834,9 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 			t.Error(problem)
 		}
 	}
-	t.Run("the taskway record", func(t *testing.T) {
-		if problems := recordMismatches(taskwayCopy, taskwayMigrations, taskwayRecord); len(problems) > 0 {
+	const copied = daemon + "/internal/store/migrations/20990101000002_probe_copy.up.sql"
+	t.Run("the probe record", func(t *testing.T) {
+		if problems := recordMismatches(probeOnly, probeMigrations, probeRecord(probeSQL)); len(problems) > 0 {
 			t.Errorf("mismatches = %q, want none", problems)
 		}
 	})
@@ -2922,14 +2845,14 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 		change func(*acceptedMigration)
 		want   string
 	}{
-		{"another version", func(r *acceptedMigration) { r.version = 20990101000000 }, "record 20990101000000 names a version not in " + taskwayCopy},
-		{"another path", func(r *acceptedMigration) { r.path = recordedProbe }, "record 20261230032324 names " + recordedProbe + ", want "},
-		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL) }, "record 20261230032324 holds SHA-256 " + fileSum(probeSQL) + ", want "},
+		{"another version", func(r *acceptedMigration) { r.version = 20990101000001 }, "record 20990101000001 names a version not in " + probeOnly},
+		{"another path", func(r *acceptedMigration) { r.path = copied }, "record 20990101000000 names " + copied + ", want " + recordedProbe},
+		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL + "\n") }, "record 20990101000000 holds SHA-256 " + fileSum(probeSQL+"\n") + ", want " + fileSum(probeSQL)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := taskwayRecord
+			record := probeRecord(probeSQL)
 			tc.change(&record)
-			problems := recordMismatches(taskwayCopy, taskwayMigrations, record)
+			problems := recordMismatches(probeOnly, probeMigrations, record)
 			if len(problems) != 1 || !strings.HasPrefix(problems[0], tc.want) {
 				t.Errorf("mismatches = %q, want %q", problems, tc.want)
 			}
@@ -2971,11 +2894,10 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
 // a record's migration, with that record alone and a previous commit whose daemon reads claims. For a
-// compiled-in record the migration is the one this commit embeds; for taskwayRecord it is taskwaySQL.
+// compiled-in record the migration is the one this commit embeds; for the probe's record it is probeSQL.
 // The record accepts each finding it lists, each on a line of its own, and the check goes on to the
-// replay. The test runs for each compiled-in record and for taskwayRecord, whose six findings are the
-// taskway migration's four triggers and two foreign keys, so it still runs a record while accepted.go
-// holds none.
+// replay. The test runs for each compiled-in record and for the probe's record, whose two findings are
+// the probe's trigger and foreign key, so it still runs a record while accepted.go holds none.
 func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -3003,7 +2925,7 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	for _, record := range acceptedMigrations {
 		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, thisCommit, all, record) })
 	}
-	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayCopy, taskwayMigrations, taskwayRecord) })
+	t.Run("the probe record", func(t *testing.T) { run(t, probeOnly, probeMigrations, probeRecord(probeSQL)) })
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
