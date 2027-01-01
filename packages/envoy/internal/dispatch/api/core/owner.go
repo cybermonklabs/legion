@@ -29,10 +29,6 @@ func DocumentOwner(artifactID string) Owner {
 	return Owner{ArtifactID: new(artifactID)}
 }
 
-func ProjectOwner(key string) Owner {
-	return Owner{ProjectKey: new(key)}
-}
-
 func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }

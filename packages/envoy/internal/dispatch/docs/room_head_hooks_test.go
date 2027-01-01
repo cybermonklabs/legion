@@ -25,6 +25,7 @@ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, gene
 	if !ok {
 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
 	}
+	t.Logf("%s: the kept room head reads %+v", what, kept)
 	requireRoomHead(t, kept, RoomHead{Generation: generation, Head: head}, what)
 }
 
@@ -50,6 +51,7 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 
 func requireKeptNotAheadOfRow(t *testing.T, kept, row RoomHead, what string) {
 	t.Helper()
+	t.Logf("%s: the kept room head reads %+v and the stored one %+v", what, kept, row)
 	if kept.Generation > row.Generation || (kept.Generation == row.Generation && kept.Head > row.Head) {
 		t.Fatalf("%s: the kept room head (%d, %d) stands ahead of the row (%d, %d)",
 			what, kept.Generation, kept.Head, row.Generation, row.Head)
@@ -121,6 +123,9 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
 	t.Run("a load, a held batch, the other process's write and its prune", func(t *testing.T) {
 		pair, decided := resident(t)
 		loaded := roomHeadThrough(t, ctx, pair.database.Pool, pair.artifactID, "after the load")
+		if !loaded.Recorded || loaded.Removed {
+			t.Fatalf("the load found the room head at %+v, want a recorded, present row", loaded)
+		}
 		requireKeptRoomHead(t, pair.taskA, pair.artifactID, loaded.Generation, loaded.Head, "after the load")
 
 		held := armCommitFailure(t, pair.database, pair.artifactID)
