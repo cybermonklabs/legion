@@ -646,33 +646,18 @@ func TestPodUpdateRoundsPerMinute(t *testing.T) {
 	rig := newLimitRig(t, keys...)
 	rig.s.cfg.PodUpdateRoundsPerMinute = new(1)
 
-	asked := map[string]int64{}
 	for i := range keys {
 		if i > 0 {
 			rig.clock.advance(time.Minute)
 		}
 		rig.tick()
 		rig.awaitRounds(fmt.Sprintf("sweep %d at one round a minute", i+1), keys[:i+1]...)
-		for _, prev := range keys[:i] {
-			rows := rig.askRowsOf(prev, claim.RoleArchitect)
-			if len(rows) != 1 {
-				t.Fatalf("%s holds the round with %d asks queued a sweep after it opened, want one", prev, len(rows))
-			}
-			if id, ok := asked[prev]; ok && rows[0] != id {
-				t.Errorf("%s was asked in row %d, want the first ask's row %d: the limit asks no open round again", prev, rows[0], id)
-			}
-			asked[prev] = rows[0]
-		}
 	}
 	rig.clock.advance(time.Minute)
 	rig.tick()
 	for _, key := range keys {
-		rows := rig.askRowsOf(key, claim.RoleArchitect)
-		if len(rows) != 1 {
-			t.Fatalf("%s holds the round with %d asks queued a sweep after the last opening, want one", key, len(rows))
-		}
-		if id, ok := asked[key]; ok && rows[0] != id {
-			t.Errorf("%s was asked in row %d, want the first ask's row %d: the limit asks no open round again", key, rows[0], id)
+		if rows := rig.askRowsOf(key, claim.RoleArchitect); len(rows) != 0 {
+			t.Fatalf("%s holds the round with %d asks queued, want none: the round asks no role anything", key, len(rows))
 		}
 	}
 

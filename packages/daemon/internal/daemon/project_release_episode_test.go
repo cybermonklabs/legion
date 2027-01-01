@@ -119,7 +119,7 @@ func startProjectRelease(t *testing.T, st *store.Store, project string) store.Pr
 func markedFor(t *testing.T, id int64) *projectRelease {
 	t.Helper()
 	mark := releasedMark(t)
-	mark.recorded(releaseAskHook{id: id})
+	mark.recorded(id)
 	return mark
 }
 
@@ -173,7 +173,7 @@ func TestAnEarlierReleasesFinishLeavesTheNewerReleasesPause(t *testing.T) {
 		t.Fatalf("start the turn: %v", err)
 	}
 	mark.mark()
-	mark.recorded(releaseAskHook{id: 2})
+	mark.recorded(2)
 	if err := m.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "Carry on with the tree."}); err != nil {
 		t.Fatalf("deliver during the turn: %v", err)
 	}

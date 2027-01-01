@@ -662,7 +662,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		// Before the reservation: once launch 1 is saved, a later pass reads the attempt as launched and only
 		// repeats the old failure.
 		if exists && newAttempt {
-			if err := m.TakeNewTaskAttempt(ctx); err != nil {
+			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
+			if err != nil {
+				return err
+			}
+			if err := m.TakeNewTaskAttempt(ctx, position); err != nil {
 				return err
 			}
 		}
@@ -894,6 +898,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		binding.Session = heldSession
 	}
 	if heldSession != "" && binding.Session != heldSession {
+		return nil
+	}
+	// An open update round replaces the pod of this live session, so a task not yet bound to it starts
+	// in the new pod: the process that the replacement ends wakes this launch again.
+	if binding.Session != "" && heldSession == "" && launch.ProcessGeneration == 0 && c.InOpenPodRound() {
 		return nil
 	}
 	if (recoverNotice != nil || attachRecoverySession) && replaceSession != "" {

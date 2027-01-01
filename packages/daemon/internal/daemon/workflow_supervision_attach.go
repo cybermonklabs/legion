@@ -60,6 +60,15 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
+	// The workflow stamps a row's due time by the daemon's clock and the store by the database's, so a row is due once
+	// either clock has reached it.
+	runner.now = func() time.Time {
+		daemon, wall := w.clockNow(), time.Now()
+		if wall.After(daemon) {
+			return wall
+		}
+		return daemon
+	}
 	if w.taskIssues != nil {
 		runner.readAffectedIssue = w.readAffectedTaskIssue
 		runner.wakeFoldTasks = w.readAdmittedTask
@@ -105,6 +114,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
+	w.taskEnds = supervision.plan.taskEnds
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin

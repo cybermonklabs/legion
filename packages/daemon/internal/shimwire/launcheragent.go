@@ -89,11 +89,18 @@ type LauncherToolServer struct {
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
 // daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
 // before this field leaves it out, and that says the same as false: no question is open.
+//
+// EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
+// waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
+// launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
+// daemon that restarted knows of no such end until it reads this. A launcher from before this field
+// leaves it out.
 type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
 	WantsTask    bool   `json:"wantsTask,omitempty"`
+	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }

@@ -148,6 +148,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "review-pass-ci-ok",
         "review-pass-ci-ok-after-merge",
         "nested-join",
+        "pod-plan-to-close",
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     for name, rows in [

@@ -51,6 +51,17 @@ func LaunchesFailing(notice Notice) bool {
 		notice.Failure.Detail == ArchitectLaunchesFailing
 }
 
+// ArchitectDiesWithWork is the failure detail of the notice the daemon queues each time an architect's deaths with
+// work outstanding, which a turn that ends sets back to none, reach a multiple of the launch failure limit.
+const ArchitectDiesWithWork = "the architect keeps dying with work outstanding"
+
+// DiesWithWork reports whether notice is that notice. A child's goes to its parent alone, and it is dropped
+// once a turn of the child ends, since only the repeated deaths needed the parent's action.
+func DiesWithWork(notice Notice) bool {
+	return notice.Kind == "worker-died" && notice.Role == claim.RoleArchitect && notice.Failure != nil &&
+		notice.Failure.Detail == ArchitectDiesWithWork
+}
+
 func OwningIssue(project string, tree map[string]Issue, issue Issue, fromParent bool, runs func(claim.Token) bool) string {
 	return owningIssue(project, tree, issue, fromParent, issue.Tree, runs)
 }
