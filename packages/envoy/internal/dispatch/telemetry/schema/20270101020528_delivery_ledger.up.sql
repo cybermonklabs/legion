@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS events.authoritative_reads (
     CONSTRAINT recorded_at_is_not_ahead CHECK recorded_at <= now64(3, 'UTC') + INTERVAL 1 MINUTE,
     CONSTRAINT repository_is_lower_case CHECK repository = lower(repository)
 ) ENGINE = ReplicatedReplacingMergeTree
-ORDER BY (repository, toDate(started_at), kind, login, read_id)
+ORDER BY (repository, toDate(started_at), kind, login, read_id, started_at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0, index_granularity = 256;
 
 -- The repositories and kinds each reader's records count for and its coverage view holds, from the
@@ -223,10 +223,9 @@ WHERE r.repository = lower({repository:String}) AND r.started_at >= {since:DateT
 -- Each object GitHub listed on a page answered 200 of each record of authoritative_read_checks that
 -- lists objects, complete or not, with the rank its listed status stands for and what the store
 -- holds for it where consumers read it. A run: stored where events.ci_runs holds that run attempt,
--- stored_rank the highest action's rank there (requested 1, in_progress 2, completed 3), run_stored
--- where it holds the run at any attempt. A job: stored where events.ci_jobs holds that job of that
--- attempt, stored_rank (queued 1, waiting 2, in_progress 3, completed 4), run_stored as stored. A
--- listed status ranks on the same scale, any other 1.
+-- stored_rank the highest action's rank there (requested 1, in_progress 2, completed 3). A job:
+-- stored where events.ci_jobs holds that job of that attempt, stored_rank (queued 1, waiting 2,
+-- in_progress 3, completed 4). A listed status ranks on the same scale, any other 1.
 CREATE OR REPLACE VIEW events.delivery_record_objects
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT l.repository AS repository, l.kind AS kind, l.login AS login, l.read_id AS read_id, l.complete AS complete,
@@ -234,8 +233,7 @@ SELECT l.repository AS repository, l.kind AS kind, l.login AS login, l.read_id A
     l.listed_status AS listed_status, l.listed_conclusion AS listed_conclusion, l.created_at AS created_at,
     l.window_start AS window_start, l.listed_rank AS listed_rank,
     toUInt8(if(l.kind = 'workflow_run', has(arrayMap(a -> a.1, s.attempts), l.run_attempt), ifNull(j.present, 0) = 1)) AS stored,
-    toUInt8(if(l.kind = 'workflow_run', arrayFirst(a -> a.1 = l.run_attempt, s.attempts).2, ifNull(j.stored_rank, 0))) AS stored_rank,
-    toUInt8(if(l.kind = 'workflow_run', notEmpty(s.attempts), ifNull(j.present, 0) = 1)) AS run_stored
+    toUInt8(if(l.kind = 'workflow_run', arrayFirst(a -> a.1 = l.run_attempt, s.attempts).2, ifNull(j.stored_rank, 0))) AS stored_rank
 FROM (
     SELECT repository, kind, login, read_id, complete, started_at,
         if(kind = 'workflow_run', o.id, run_id) AS run_id, o.run_attempt AS run_attempt,
@@ -279,21 +277,22 @@ SELECT repository, kind, run_id, run_attempt, job_id,
     if(max(o.stored) = 0, 'no delivery', 'behind the record') AS reason,
     max(o.listed_rank) AS highest_listed_rank, max(o.stored_rank) AS store_rank,
     argMax(o.listed_status, o.started_at) AS newest_listed_status, argMax(o.listed_conclusion, o.started_at) AS newest_listed_conclusion,
-    any(o.window_start) AS run_window_start, uniqExact(o.login, o.read_id) AS records,
+    any(o.window_start) AS run_window_start, uniqExact(o.login, o.read_id, o.started_at) AS records,
     argMax(o.login, o.started_at) AS newest_login, argMax(o.read_id, o.started_at) AS newest_read_id, max(o.started_at) AS newest_started_at
 FROM events.delivery_record_objects(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}) AS o
 WHERE o.stored_rank < o.listed_rank
 GROUP BY repository, kind, run_id, run_attempt, job_id;
 
--- Each 15-minute UTC window of the repository from the first window at or after since that an
--- in-scope runs record of authoritative_read_checks touches, up to the last closed window: matched
--- where a complete record covers the whole window and the store holds, at some attempt, each run
--- that a record of delivery_record_objects lists as created in it. Otherwise reason says why, the
--- first that applies: absent objects (a complete record covers it, and a run listed there is
--- absent), the reason of the newest incomplete record that overlaps it (short record, refused page,
--- ...), partly covered (a complete record covers a part of it alone), absent objects, or no record
--- yet. The windows are read in one pass: the windows a record or a listed run touches, then each
--- window between them by its slot in that sorted list.
+-- Each 15-minute UTC window of the repository from the first, from the one that holds since on,
+-- that an in-scope runs record of authoritative_read_checks or an absent listed run touches, up to
+-- the last closed window: matched where a complete record covers the whole window and the store
+-- holds, at any status, each run attempt that a record of delivery_record_objects lists as created
+-- in it. Otherwise reason says why, the first that applies: absent objects (a complete record
+-- covers it, and a run attempt listed there is absent), the reason of the newest incomplete record
+-- that overlaps it (short record, refused page, ...), partly covered (a complete record covers a
+-- part of it alone), absent objects, or no record yet. The windows are read in one pass: the
+-- windows a record or an absent listed run touches, then each window between them by its slot in
+-- that sorted list.
 CREATE OR REPLACE VIEW events.delivery_windows
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
@@ -324,7 +323,7 @@ FROM (
             UNION ALL
             SELECT toUInt32(intDiv(toUnixTimestamp(assumeNotNull(window_start)), 900)) AS slot, toUInt8(0), toUInt8(0), toUInt8(1), '', started_at
             FROM events.delivery_record_objects(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')})
-            WHERE kind = 'workflow_run' AND run_stored = 0 AND window_start IS NOT NULL)
+            WHERE kind = 'workflow_run' AND stored = 0 AND window_start IS NOT NULL)
         WHERE slot >= since_slot AND slot <= last_slot
         GROUP BY slot)
 )

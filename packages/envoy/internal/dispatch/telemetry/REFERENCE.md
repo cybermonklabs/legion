@@ -4360,7 +4360,7 @@ What this part holds, and what waits for later parts:
 - Nothing repairs a hole. An object a record lists and the store lacks is shown (`events.delivery_absent_objects`), not stored; reading a missed delivery from GitHub's delivery log waits for the listener's redelivery work, and so does `retained_from`, the oldest delivery that log still lists.
 - The readers' scopes (`events.delivery_reader_scopes`) are written in the migration from the store reads of each reader's plan row; a later migration replaces the view to change one.
 
-Each view but the scopes takes the repository (`repository`, in any case) and the time to read from (`since`, `DateTime64(3, 'UTC')`), and reads the records of that repository whose read started at or after `since`: read `events.delivery_coverage_spend_loader(repository = 'owner/name', since = '…')`.
+Each view but the scopes takes the repository (`repository`, in any case) and the time to read from (`since`, `DateTime64(3, 'UTC')`), and reads the records of that repository whose read started at or after `since`: read `events.delivery_coverage_spend_loader(repository = 'owner/name', since = '…')`. `events.delivery_reader_kinds` takes the repository alone, and `events.delivery_coverage_by_login` takes `login` too.
 A read costs what the records and the store's rows from `since` on cost, not the repository's whole history: the records sort by repository and the day the read started.
 Pass the earliest time whose windows or attempts you need.
 
@@ -4429,7 +4429,7 @@ A `total_count` of 0 from pages that all answered 200 is complete: the range or 
 
 ### events.delivery_record_objects
 
-Each object GitHub listed on a page answered 200 of each record that lists objects, complete or not: `repository`, `kind`, `login`, `read_id`, `complete`, `started_at`, `run_id`, `run_attempt`, `job_id` (0 for a run), `listed_status`, `listed_conclusion`, `created_at`, `window_start` (the run's 15-minute window), `listed_rank`, and what the store holds for it where consumers read it: `stored` (`events.ci_runs` holds that run attempt, or `events.ci_jobs` that job of that attempt), `stored_rank` (the highest action there, 0 where none) and `run_stored` (for a run, `events.ci_runs` holds it at any attempt; for a job, as `stored`).
+Each object GitHub listed on a page answered 200 of each record that lists objects, complete or not: `repository`, `kind`, `login`, `read_id`, `complete`, `started_at`, `run_id`, `run_attempt`, `job_id` (0 for a run), `listed_status`, `listed_conclusion`, `created_at`, `window_start` (the run's 15-minute window), `listed_rank`, and what the store holds for it where consumers read it: `stored` (`events.ci_runs` holds that run attempt, or `events.ci_jobs` that job of that attempt) and `stored_rank` (the highest action there, 0 where none).
 Both ranks are on the store's scale, runs `requested` 1, `in_progress` 2, `completed` 3, and jobs `queued` 1, `waiting` 2, `in_progress` 3, `completed` 4; a listed status that is none of these ranks 1.
 
 ### events.delivery_absent_objects
@@ -4438,9 +4438,9 @@ Each object of `events.delivery_record_objects` whose `stored_rank` is below its
 
 ### events.delivery_windows
 
-Each 15-minute UTC window of the repository from the first window at or after `since` that an in-scope `workflow_run` record touches, up to the last closed one: `repository`, `window_start`, `window_end`, `matched` and `reason`.
-A window is matched where a complete record's range holds the whole window, and the store holds, at some attempt, each run that any record of `events.delivery_record_objects` lists as created in it, whoever recorded it and whether it is complete or not; a window in which no record lists a run is matched too.
-Otherwise `reason` is the first that applies: `absent objects` (a complete record covers it and a run listed there is absent), the reason of the newest in-scope record whose range overlaps it (`short record`, `refused page`, and the others above), `partly covered` (a complete record holds a part of it alone), `absent objects`, or `no record yet`.
+Each 15-minute UTC window of the repository from the first, from the one that holds `since` on, that an in-scope `workflow_run` record or an absent listed run touches, up to the last closed one: `repository`, `window_start`, `window_end`, `matched` and `reason`.
+A window is matched where a complete record's range holds the whole window, and the store holds, at any status, each run attempt that any record of `events.delivery_record_objects` lists as created in it, whoever recorded it and whether it is complete or not; a window in which no record lists a run is matched too.
+Otherwise `reason` is the first that applies: `absent objects` (a complete record covers it and a run attempt listed there is absent), the reason of the newest in-scope record whose range overlaps it (`short record`, `refused page`, and the others above), `partly covered` (a complete record holds a part of it alone), `absent objects`, or `no record yet`.
 
 ### events.delivery_coverage
 
