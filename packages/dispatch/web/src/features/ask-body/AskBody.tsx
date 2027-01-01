@@ -1073,7 +1073,7 @@ export function AskBody({
     </form>
   );
   const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
+    <HeldFoot held={holdsFoot} key={`answer-${(threadQuery.data?.replies ?? []).length}`}>
       {answerForm}
     </HeldFoot>
   ) : (
