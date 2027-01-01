@@ -73,9 +73,13 @@ type taskIssueQueue struct {
 	soon              sync.Map
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
-	bootPass        int64
-	pass            *rosterPass
-	retryReplays    []listedReplay
+	bootPass            int64
+	pass                *rosterPass
+	retryReplays        []listedReplay
+	statusReplayRelists map[string]bool
+	// statusReplayed is the listed revision through which the worker has passed each issue's listed
+	// status history (applyListedStatusReplay).
+	statusReplayed  map[string]int64
 	retryAdmissions map[string]bool
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
@@ -96,6 +100,10 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 }
 
 func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, replayGuard func() error, complete func(error)) bool {
+	return q.offerWork(ctx, hint, replayGuard, nil, complete)
+}
+
+func (q *taskIssueQueue) offerWork(ctx context.Context, hint intake.IssueHint, replayGuard func() error, replay *listedReplay, complete func(error)) bool {
 	if q.life != nil && replayGuard == nil {
 		ctx = q.life
 	}
@@ -145,6 +153,15 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 					return ctx.Err()
 				case <-q.ready:
 				}
+			}
+			if replay != nil {
+				return q.applyListedStatusReplay(ctx, replay)
+			}
+			q.mu.Lock()
+			_, replaying := q.statusReplayRelists[current.Issue]
+			q.mu.Unlock()
+			if replaying {
+				return fmt.Errorf("the issue worker is replaying the listed status history of %s", current.Issue)
 			}
 			if replayGuard != nil {
 				if err := replayGuard(); err != nil {
@@ -253,7 +270,13 @@ func (e workflowBehindError) Error() string {
 // reconcile reads hint's issue and applies what Dispatch shows. A workflow read behind a numbered
 // notification for this project lets intake check the event once the notification is old.
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
-	err := q.reconcileWith(ctx, hint, q.reconcileEventReader())
+	return q.reconcileWithStopLimit(ctx, hint, 0)
+}
+
+// reconcileWithStopLimit is reconcile with the walk for missed stops limited to stopThrough when it is
+// not zero: the issue worker replays one listed status event at a time (applyListedStatusReplay).
+func (q *taskIssueQueue) reconcileWithStopLimit(ctx context.Context, hint intake.IssueHint, stopThrough int64) error {
+	err := q.reconcileWith(ctx, hint, q.reconcileEventReader(), stopThrough)
 	if _, behind := err.(workflowBehindError); behind && ctx.Err() == nil &&
 		hint.Event > 0 && hint.Revision > 0 && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
@@ -261,7 +284,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	return err
 }
 
-func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (err error) {
+func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents, stopThrough int64) (err error) {
 	defer func() {
 		if err == nil {
 			q.work.letWaitingRetrosGo(hint.Issue)
@@ -289,7 +312,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
-	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events, stopThrough))
 }
 
 func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -299,7 +322,11 @@ func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (di
 	return q.client.WorkflowSnapshot(ctx, issue)
 }
 
-func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents) (result error) {
+func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents, stopThrough int64) (result error) {
+	orderedReplay := stopThrough != 0
+	if !orderedReplay {
+		stopThrough = snapshot.Revision
+	}
 	var err error
 	var foldErr error
 	if snapshot.Project == q.work.dispatchProject && snapshot.Status == record.DoneStatus && q.work.records != nil {
@@ -346,7 +373,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				}
 			}
 		}
-		scan := missedStopScan{parentNotice: hint, readEvent: readEvent}
+		scan := missedStopScan{parentNotice: hint, readEvent: readEvent, orderedReplay: orderedReplay}
 		defer func() {
 			if result != nil {
 				q.oweWaitingNotices(hint, scan.waiting)
@@ -395,7 +422,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			forEvent := snapshot
 			forEvent.Lifecycle = lifecycle
 			resumed, err = q.applyLifecycle(ctx, forEvent, hint, readEvent)
-		case !hint.Lifecycle && taskSnapshotStops(snapshot):
+		case !orderedReplay && !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
 			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
@@ -416,12 +443,12 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 				return withReconcileErrors(err)
 			}
 		}
-		if snapshot.Open && before < snapshot.Revision {
+		if snapshot.Open && before < stopThrough {
 			var applied int64
 			if hint.Kind == intake.StopReachedEventType && !waits {
 				applied = hint.Event
 			}
-			if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, applied, &scan, fromScanEnd); err != nil {
+			if err := q.recoverMissedTaskStop(ctx, snapshot, stopThrough, applied, &scan, fromScanEnd); err != nil {
 				return withReconcileErrors(err)
 			}
 		}
@@ -1920,6 +1947,7 @@ type missedStopScan struct {
 	parentChanged bool
 	waiting       []intake.TaskStopNotice
 	readEvent     taskIssueEventRead
+	orderedReplay bool
 }
 
 func (q *taskIssueQueue) retryWaitingNotices(ctx context.Context, scan *missedStopScan) error {
@@ -1970,7 +1998,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	if snapshotRecoversTaskLifecycle(snapshot, *local) && local.ClosedOnChecksAt == nil {
+	if !scan.orderedReplay && snapshotRecoversTaskLifecycle(snapshot, *local) && local.ClosedOnChecksAt == nil {
 		return q.recoverSnapshotLifecycle(ctx, snapshot, through, applied, local, scan)
 	}
 	from := local.LastDispatchSeq
@@ -2213,7 +2241,7 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			return false, err
 		}
 	}
-	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+	sessionTodo := snapshot.Status == "todo" && fact.ChildSessionTodo(snapshot.Parent != nil)
 	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
 		var superseded bool
 		if superseded, err = intake.TaskAdmissionSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision); err != nil {
@@ -3114,6 +3142,10 @@ func (q *taskIssueQueue) retry(ctx context.Context) {
 		}
 	}
 	for _, replay := range replays {
+		if replay.ordered {
+			q.offerListedStatusReplay(ctx, replay)
+			continue
+		}
 		q.work.offerListedEvents(ctx, replay.events, replay.listed, func(rest []intake.IssueHint) { q.deferReplay(rest, replay.listed) })
 	}
 	for issue := range admissions {
@@ -3175,27 +3207,129 @@ func (q *taskIssueQueue) deferRead(hint intake.IssueHint) {
 }
 
 func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.IssueHint) {
-	if len(events) == 0 {
+	q.deferListedReplay(listedReplay{events: events, listed: listed})
+}
+
+func (q *taskIssueQueue) deferListedReplay(next listedReplay) {
+	if len(next.events) == 0 {
 		return
 	}
 	q.mu.Lock()
 	owed := slices.IndexFunc(q.retryReplays, func(replay listedReplay) bool {
-		return replay.listed.Issue == listed.Issue && replay.events[0].Event == events[0].Event
+		return replay.ordered == next.ordered && replay.listed.Issue == next.listed.Issue && replay.events[0].Event == next.events[0].Event
 	})
 	switch {
 	case owed < 0:
-		q.retryReplays = append(q.retryReplays, listedReplay{events: events, listed: listed})
+		q.retryReplays = append(q.retryReplays, next)
 	default:
 		replay := &q.retryReplays[owed]
-		if len(events) > len(replay.events) {
-			replay.events = events
+		if len(next.events) > len(replay.events) {
+			replay.events = next.events
 		}
-		if listed.Revision > replay.listed.Revision {
-			replay.listed = listed
+		if next.listed.Revision > replay.listed.Revision {
+			replay.listed = next.listed
 		}
 	}
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
+}
+
+func (q *taskIssueQueue) holdListingDuringStatusReplay(issue string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, replaying := q.statusReplayRelists[issue]
+	if replaying {
+		q.statusReplayRelists[issue] = true
+	}
+	return replaying
+}
+
+func (q *taskIssueQueue) startListedStatusReplay(ctx context.Context, replay listedReplay) {
+	q.mu.Lock()
+	if _, replaying := q.statusReplayRelists[replay.listed.Issue]; replaying {
+		q.statusReplayRelists[replay.listed.Issue] = true
+		q.mu.Unlock()
+		return
+	}
+	if q.statusReplayRelists == nil {
+		q.statusReplayRelists = make(map[string]bool)
+	}
+	q.statusReplayRelists[replay.listed.Issue] = false
+	q.mu.Unlock()
+	q.offerListedStatusReplay(ctx, replay)
+}
+
+func (q *taskIssueQueue) offerListedStatusReplay(ctx context.Context, replay listedReplay) {
+	if q.life != nil {
+		ctx = q.life
+	}
+	hint := replay.listed
+	hint.Reload = false
+	if !q.offerWork(ctx, hint, nil, &replay, func(err error) {
+		if err != nil && ctx.Err() == nil {
+			q.work.log.Warn("could not replay the listed status history", "issue", hint.Issue, "error", err)
+			q.deferListedReplay(replay)
+		}
+	}) && ctx.Err() == nil {
+		q.deferListedReplay(replay)
+	}
+}
+
+// applyListedStatusReplay applies the listed status history one event at a time. Each event but the
+// last takes only the stops stored up to it, so a later stop cannot pass an earlier move. The last
+// event applies as its own notification does and takes each stop stored after it, also after the
+// listed revision. The next listing decides what the worker did not take, including when a gap
+// prevented the worker from replaying the whole history.
+func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *listedReplay) error {
+	issue := replay.listed.Issue
+	relistNeeded := false
+	for len(replay.events) > 0 {
+		hint := replay.events[0]
+		stopThrough := hint.Revision
+		if len(replay.events) == 1 {
+			stopThrough = 0
+		}
+		if err := q.reconcileWithStopLimit(ctx, hint, stopThrough); err != nil {
+			if ctx.Err() == nil && errors.Is(err, intake.ErrTaskLogUnusable) {
+				q.work.log.Warn("the listed status history cannot be replayed, read the issue again",
+					"issue", issue, "event", hint.Event, "revision", hint.Revision, "error", err)
+				relistNeeded = true
+				break
+			}
+			return fmt.Errorf("replay status event %d at revision %d: %w", hint.Event, hint.Revision, err)
+		}
+		if len(replay.events) == 1 {
+			// Keep the last event queued if the cursor read fails. Reapplying that event is safe.
+			current, err := q.work.recordOf(ctx, issue)
+			if err != nil {
+				return fmt.Errorf("read %s after replaying its listed status history: %w", issue, err)
+			}
+			relistNeeded = current != nil && current.Behind(replay.listed.Revision)
+		}
+		replay.events = replay.events[1:]
+	}
+	q.mu.Lock()
+	relist := q.statusReplayRelists[issue]
+	delete(q.statusReplayRelists, issue)
+	if q.statusReplayed == nil {
+		q.statusReplayed = make(map[string]int64)
+	}
+	q.statusReplayed[issue] = max(q.statusReplayed[issue], replay.listed.Revision)
+	q.mu.Unlock()
+	if relist || relistNeeded {
+		q.work.wakeIssueReconcile(issue)
+	}
+	return nil
+}
+
+// statusReplayedThrough reports whether the worker has tried to replay the listed status history of
+// issue through revision. The listing at that revision decides the todo itself if the worker
+// finished or Dispatch could not supply a complete history.
+func (q *taskIssueQueue) statusReplayedThrough(issue string, revision int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	through, replayed := q.statusReplayed[issue]
+	return replayed && through >= revision
 }
 
 func (q *taskIssueQueue) deferAdmissionRead(issue string) {
@@ -3506,6 +3640,7 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	if !snapshot.Open || snapshot.Plan == nil {
 		return nil
 	}
+	var failures []error
 	for _, pull := range snapshot.PullRequests {
 		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
 			continue
@@ -3519,12 +3654,12 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 					continue
 				}
 				if err := w.tellTaskCheckFailure(ctx, snapshot, pull, check.ID); err != nil {
-					return err
+					failures = append(failures, err)
 				}
 			}
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 // taskMergerRuns reports whether a running merger of the pull request decides the response to a CI failure on it. A
@@ -3597,7 +3732,9 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 				continue
 			}
 		}
-		held[role] = append(held[role], slot)
+		if slot.ClosedAt == nil {
+			held[role] = append(held[role], slot)
+		}
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
 		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, check, live, definitions, implementers)
@@ -3617,7 +3754,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		}
 	}
 	if slots := delivering(slices.DeleteFunc(others, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Cancelled || !taskSlotOnPull(snapshot, slot, pull)
+		return slot.Cancelled || slot.ClosedAt != nil || !taskSlotOnPull(snapshot, slot, pull)
 	})); len(slots) > 0 {
 		return claim.RoleArchitect, slots
 	}
@@ -3761,9 +3898,7 @@ func taskNeedsTask(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTas
 	})
 }
 
-// taskSlotOnPull reports whether the slot's current work can be on the pull request. The pull request its attempt's
-// report names decides, else the one its latest launch is placed on, else the one its task is bound to in the plan.
-// Work that names none of them can be on any pull request.
+// taskSlotOnPull uses a fix's source report when the fix does not name a pull of its own.
 func taskSlotOnPull(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, pull dispatch.WorkflowPull) bool {
 	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
 	if slot.Attempt == "" || at < 0 {
@@ -3776,6 +3911,17 @@ func taskSlotOnPull(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTa
 	}
 	if n := len(attempt.Launches); n > 0 && attempt.Launches[n-1].Placement != nil && attempt.Launches[n-1].Placement.PullRequest != 0 {
 		return taskPlacementOnPull(attempt.Launches[n-1].Placement, pull)
+	}
+	if attempt.Definition.PullRequest == 0 {
+		for _, failure := range snapshot.CIFailures {
+			if failure.Fix != attempt.ID {
+				continue
+			}
+			source, found := taskAttemptOf(snapshot, failure.Source)
+			if reported := taskCloseReportedPull(source); found && reported != nil && reported.Number != 0 {
+				return taskNamesPull(reported.Repository, reported.Number, pull)
+			}
+		}
 	}
 	return taskNamesPull(attempt.Definition.Repository, attempt.Definition.PullRequest, pull)
 }
@@ -3802,37 +3948,50 @@ func taskWorkCanBeHead(snapshot dispatch.WorkflowSnapshot, slot dispatch.Workflo
 	return reported == nil || reported.Commit == "" || strings.EqualFold(reported.Commit, head)
 }
 
-func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (claim.Token, error) {
-	if w.bootStore == nil {
-		return "", nil
+func selectTaskCheckFailureRecipient(ctx context.Context, pool *store.Pool, notices notify.Roles, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (claim.Role, store.SavedTaskLaunch, error) {
+	live, err := taskLiveLaunches(ctx, pool, notices, snapshot, pull, check)
+	if err != nil {
+		return "", store.SavedTaskLaunch{}, err
 	}
+	role, slots := taskCheckFailureRecipient(snapshot, pull, check, live)
+	launch, err := taskCheckFailureLaunch(ctx, pool, snapshot, slots)
+	return role, launch, err
+}
+
+func taskCheckFailureLaunch(ctx context.Context, pool *store.Pool, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (store.SavedTaskLaunch, error) {
+	var pending store.SavedTaskLaunch
 	for _, slot := range slots {
-		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
-			attempt := snapshot.Attempts[i]
-			if attempt.TaskKey != slot.Key {
-				continue
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if !found || !attempt.Current || attempt.TaskKey != slot.Key || slot.ClosedAt != nil || slot.Cancelled {
+			continue
+		}
+		launch, found, err := store.LatestTaskLaunch(ctx, pool, snapshot.Issue, slot.Key, attempt.ID)
+		if err != nil {
+			return store.SavedTaskLaunch{}, err
+		}
+		if found && launch.Claim != "" {
+			if attempt.Report != nil {
+				if launch.EndedAt != nil || launch.ExecutionEndedAt != nil || launch.Session == "" {
+					continue
+				}
+				return store.SavedTaskLaunch{Claim: launch.Claim}, nil
 			}
-			launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
-			if err != nil {
-				return "", err
-			}
-			if found && launch.Claim != "" {
-				return launch.Claim, nil
-			}
+			return launch, nil
+		}
+		if attempt.Report == nil && pending.Attempt == "" {
+			pending.Task, pending.Attempt = slot.Key, attempt.ID
 		}
 	}
-	return "", nil
+	return pending, nil
 }
 
 // taskLiveLaunches names the attempts that are the fix or the source of the open repair of this check's failure on this
 // pull request, as taskCIFailureRepairs reads it, whose latest launch its own session holds live: the daemon has not
-// ended the launch, and Envoy names the session the daemon recorded for the launch as the live holder of its claim. The
-// outbox drops a role message whose claim has no live holder, as a reserved launch's claim or one a relaunch reuses can
-// have, and an agent's claim can be held by the session of another of its tasks. Other records are not read, so a
-// failed read of their holders does not hold this notice back.
-func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (map[string]bool, error) {
+// ended the launch, and Envoy names the session the daemon recorded for the launch as the live holder of its claim.
+// An agent's claim can be held by the session of another of its tasks.
+func taskLiveLaunches(ctx context.Context, pool *store.Pool, notices notify.Roles, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (map[string]bool, error) {
 	live := map[string]bool{}
-	if w.bootStore == nil || w.outbox == nil || w.outbox.notices == nil {
+	if notices == nil {
 		return live, nil
 	}
 	for _, slot := range snapshot.Tasks {
@@ -3842,14 +4001,14 @@ func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatc
 			continue
 		}
 		live[slot.Attempt] = false
-		launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+		launch, found, err := store.LatestTaskLaunch(ctx, pool, snapshot.Issue, slot.Key, slot.Attempt)
 		if err != nil {
 			return nil, err
 		}
 		if !found || launch.Claim == "" || launch.Session == "" || launch.EndedAt != nil || launch.ExecutionEndedAt != nil {
 			continue
 		}
-		holder, err := w.outbox.notices.RoleHolder(ctx, string(launch.Claim))
+		holder, err := notices.RoleHolder(ctx, string(launch.Claim))
 		if err != nil {
 			return nil, fmt.Errorf("read the holder of claim %s of task %s's launch: %w", launch.Claim, slot.Key, err)
 		}
@@ -3858,12 +4017,12 @@ func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatc
 	return live, nil
 }
 
-func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+func taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	runs, err := w.records.OpenRuns(ctx, tx, []string{issue.Key})
+	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return "", err
 	}
@@ -3877,12 +4036,11 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
 	if err != nil || told {
 		return err
 	}
-	live, err := w.taskLiveLaunches(ctx, snapshot, pull, check)
-	if err != nil {
-		return err
+	var notices notify.Roles
+	if w.outbox != nil {
+		notices = w.outbox.notices
 	}
-	role, slots := taskCheckFailureRecipient(snapshot, pull, check, live)
-	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
+	role, launched, err := selectTaskCheckFailureRecipient(ctx, w.pool, notices, snapshot, pull, check)
 	if err != nil {
 		return err
 	}
@@ -3892,14 +4050,18 @@ func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dis
 		return err
 	})
 	if err == nil && queued {
-		w.log.Info("workflow: told a CI failure", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
+		w.log.Info("workflow: queued a CI failure notice", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
 		w.wakeOutbox(snapshot.Issue, record.OutboxKindRoleMessage)
 	}
 	return err
 }
 
-func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
-	issue, err := w.records.Issue(ctx, tx, key)
+func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched store.SavedTaskLaunch) (bool, error) {
+	return queueTaskCheckFailure(ctx, tx, w.records, key, pull, check, role, launched, w.clockNow())
+}
+
+func queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, records record.Store, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched store.SavedTaskLaunch, now time.Time) (bool, error) {
+	issue, err := records.Issue(ctx, tx, key)
 	if err != nil || issue == nil || !record.InWorkflow(*issue) {
 		return false, err
 	}
@@ -3911,23 +4073,25 @@ func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, 
 	if err != nil || !took {
 		return false, err
 	}
-	worker := launched
+	worker := launched.Claim
 	if worker == "" {
-		if worker, err = w.taskCheckFailureRoleWorker(ctx, tx, *issue, role); err != nil {
+		if worker, err = taskCheckFailureRoleWorker(ctx, tx, records, *issue, role); err != nil {
 			return false, err
 		}
 	}
-	first, err := w.records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
+	first, err := records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
 		workflow.TaskCheckFailureKey(key, pull.Repository, pull.Head, check, worker))
 	if err != nil || !first {
 		return false, err
 	}
 	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
-		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
+		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, now)
 	if err != nil {
 		return false, err
 	}
-	return true, w.records.Enqueue(ctx, tx, row)
+	row.TaskCheckFailure = &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
+		Check: check, Task: launched.Task, Attempt: launched.Attempt}
+	return true, records.Enqueue(ctx, tx, row)
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {

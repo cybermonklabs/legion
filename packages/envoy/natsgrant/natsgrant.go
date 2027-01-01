@@ -703,18 +703,19 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
 // what this listener uses. It receives no webhook, takes no broker token and holds no session's
 // consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
-// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// copies and makes the last of them, and nothing of the refusal history. Of the last-seen bucket it
+// leaves out the create alone: it answers Dispatch from the records, and a role claim sent to it
+// refreshes the claimant's entry and its last-seen record. It
 // keeps listenerGrant's denies but that of Dispatch's whole lane, and denies the resume lane too, since
 // a listener writes that lane only where it deletes a session's consumer.
 //
 // Of Dispatch's lane it writes the copies that its send route stores for Dispatch, each for one
 // session, on the subject that native.DispatchAgentSubject makes: Dispatch names a project in the send,
 // or none (contracts.NoProject). Nothing else of that lane is its to write, since Dispatch's outbox
-// publishes the events there. A deny beats an allow in NATS, so in place of the lane's one deny it has
-// several: one for each number of tokens after bus.DispatchTopicPrefix but those copies' three, one for
-// each other family that contracts.SubjectProjectFamilies names, and one for DaemonEngineSubjects. They
-// leave open a subject with three tokens there whose family neither of the two names. The publish route
-// refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
+// publishes the events there. A deny beats an allow in NATS, so it denies each other family of the lane
+// by name, and each subject of the lane with fewer or more tokens than those copies have. That leaves
+// open one with as many, in a family that contracts.SubjectProjectFamilies does not name. The publish
+// route refuses every topic of the lanes of Dispatch, GitHub and CI itself, those copies' subjects too.
 //
 // It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
 // the stream's consumer names, which a start that owns the stream makes (migrationNames), the two
@@ -729,7 +730,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID), dispatchLane)
-	unused := slices.Concat(Refusals(machineID), LastSeen())
+	unused := append(Refusals(machineID), jsAPI+"STREAM.CREATE."+kvStream+bus.LastSeenBucket)
 	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		unused = append(unused, KVWrite(bucket)...)
@@ -1192,6 +1193,7 @@ const TopologyInbox = ReplyRoot + "._topology"
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
 // It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
+// It deletes topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
@@ -1207,6 +1209,9 @@ func Topology() Permissions {
 	for _, reader := range topology.FanoutLogReaders() {
 		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
 	}
+	publish = append(publish,
+		jsAPI+"STREAM.INFO."+topology.LeftoverStream, jsAPI+"STREAM.DELETE."+topology.LeftoverStream,
+		jsAPI+"CONSUMER.INFO."+topology.LeftoverStream+"."+topology.LeftoverStreamReader)
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
 }
 
@@ -1282,11 +1287,12 @@ var streamConfigurationCalls = []string{
 // stream: a create or an update carries a configuration of the caller's choosing, and a source or a
 // republish in it reads every stream of the account, since nats-server checks a republish
 // destination only against the stream's own subjects. The topology service keeps Topology whole,
-// the create and update of each stream of topology.Declared by name, the update of the log and no delete, since the
-// topology Job makes those streams from that table and adds lanes to the log; so its account can read every stream that way,
-// and a deployment runs it only in that Job. The operator's grant holds stream calls only while the
-// writer hold is held (Operator), and every other start beside the auth service reads its streams
-// and makes none (bus.StreamsOperatorMadeEnvVar).
+// the create and update of each stream of topology.Declared by name, the update of the log and the
+// delete of topology.LeftoverStream, since the topology Job makes the first from that table and adds
+// lanes to the log, and no other login could remove the last outside a hold; so its account can read
+// every stream that way, and a deployment runs it only in that Job. The operator's grant holds stream
+// calls only while the writer hold is held (Operator), and every other start beside the auth service
+// reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
