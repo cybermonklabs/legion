@@ -1843,7 +1843,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
   No statement of the server calls one yet.
 
-- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
+- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that neither it nor `everyRouteOwnerRules` lists is refused at run time.
+  `everyRouteOwnerRules` holds the rules that any route can need, such as the one under which a text's references are written for a writer who does not see what it cites.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
   Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
