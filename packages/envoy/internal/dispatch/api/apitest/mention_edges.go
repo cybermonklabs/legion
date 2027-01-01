@@ -63,16 +63,11 @@ func BacklinkBaselines(t *testing.T, handler http.Handler, keys ...string) map[s
 	return base
 }
 
-// issueBacklinkCount is the referenced_by_count the issue read carries.
+// IssueBacklinkCount is the referenced_by_count the issue read carries.
 func IssueBacklinkCount(t *testing.T, handler http.Handler, key string) int {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=referenced_by_count", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read issue %s: status=%d body=%s", key, response.Code, response.Body.String())
-	}
-	return DecodeBody[struct {
-		ReferencedByCount int `json:"referenced_by_count"`
-	}](t, response).ReferencedByCount
+	_, count := ReadIssuePart[int](t, handler, key, "referenced_by_count", "alice")
+	return count
 }
 
 // requireBacklinkCount fails unless the issue read counts want mentions above the key's own
