@@ -52,7 +52,7 @@ type Settings struct {
 	Log         *slog.Logger
 }
 
-const firstTurnWait = 30 * time.Second
+var firstTurnWait = 30 * time.Second
 
 // Run joins the agent and carries its messages until the agent's session or ctx ends.
 func Run(ctx context.Context, s Settings) error {

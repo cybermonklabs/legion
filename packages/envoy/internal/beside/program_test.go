@@ -44,6 +44,7 @@ const (
 
 // TestMain runs the program instead of the tests in a process that a test started for it.
 func TestMain(m *testing.M) {
+	firstTurnWait = 10 * time.Second
 	if os.Getenv(socketVar) != "" {
 		err := Run(context.Background(), Settings{
 			Socket: os.Getenv(socketVar), ListenerURL: os.Getenv(listenerVar), NATSURLs: []string{os.Getenv(natsVar)},
