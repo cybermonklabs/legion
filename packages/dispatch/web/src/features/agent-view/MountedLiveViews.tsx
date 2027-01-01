@@ -96,19 +96,17 @@ function PaneControls({
       ) : (
         <Button
           aria-label={`Move to ${PANE_LABELS[other].toLowerCase()}`}
+          icon={other === "right" ? "arrow-right" : "arrow-left"}
           onClick={() => workspace.openAt(sessionId, other, true)}
           variant="secondary-compact"
-        >
-          {other === "right" ? "→" : "←"}
-        </Button>
+        />
       )}
       <Button
         aria-label={`Close ${PANE_LABELS[pane].toLowerCase()}`}
+        icon="close"
         onClick={() => onClose(sessionId)}
         variant="secondary-compact"
-      >
-        ×
-      </Button>
+      />
     </div>
   );
 }
