@@ -32,7 +32,7 @@ import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } fr
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
-import { openView, viewButton, viewPanel, viewRow } from "./issue-views";
+import { openView, viewPanel, viewTab } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -777,24 +777,18 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(viewButton(page, "Plan")).toBeVisible();
+    await expect(viewTab(page, "Plan")).toBeVisible();
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-    await expect(viewRow(page).getByRole("button", { exact: true, name: "Steps" })).toHaveCount(0);
     const tabNames = await tabs.allTextContents();
     const wholeInTablist = (tab: Locator) =>
       expect
         .poll(async () => {
-          const [listBox, box, scrolls] = await Promise.all([
-            tablist.boundingBox(),
-            tab.boundingBox(),
-            tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
-          ]);
+          const [listBox, box] = await Promise.all([tablist.boundingBox(), tab.boundingBox()]);
           const listLeft = listBox?.x ?? 0;
           const listRight = listLeft + (listBox?.width ?? 0);
           const left = box?.x ?? Number.NEGATIVE_INFINITY;
           const right = left + (box?.width ?? 0);
           return (
-            !scrolls &&
             left >= listLeft - 0.5 &&
             right <= listRight + 0.5 &&
             (box?.height ?? Number.POSITIVE_INFINITY) <= 48
@@ -807,7 +801,7 @@ test.describe("with touch on, as on a phone", () => {
     const tops = await tabs.evaluateAll((nodes) =>
       nodes.map((node) => Math.round(node.getBoundingClientRect().top))
     );
-    expect(new Set(tops).size).toBeGreaterThan(1);
+    expect(new Set(tops).size, "the tabs stand on one line at 390 px").toBe(1);
     const conversationTab = page.getByRole("tab", { exact: true, name: "Conversation" });
     await expect(conversationTab).toHaveAttribute("aria-selected", "true");
     await wholeInTablist(conversationTab);
@@ -833,6 +827,7 @@ test.describe("with touch on, as on a phone", () => {
     await expect(activityTab).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "Show margin" }).click();
     for (const tab of await tabs.all()) {
+      await tab.scrollIntoViewIfNeeded();
       await wholeInTablist(tab);
     }
 
@@ -1317,7 +1312,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   });
   const traffic = watchApiRequests(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const picker = viewRow(page).getByLabel("Version", { exact: true });
+  const picker = viewPanel(page, "Spec").getByLabel("Version", { exact: true });
   await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
   expect(pages).toEqual([]);
   const firstRead = page.waitForResponse(
@@ -1349,7 +1344,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   await expect(page).toHaveURL(/\?v=3$/u);
   await expect(viewPanel(page, "Spec")).toContainText("Revised draft text.");
   await expect(
-    viewRow(page).getByRole("button", {
+    viewPanel(page, "Spec").getByRole("button", {
       name: "Version Version 3 — Draft 3",
     })
   ).toBeVisible();
