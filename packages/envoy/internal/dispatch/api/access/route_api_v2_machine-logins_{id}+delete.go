@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"login is that person's. A caller " +
 			"Dispatch calls a restricted member revokes their own logins alone: a service's login is answered them " +
 			"as an id no login has, and so it is to any caller while the broker cannot ask Dispatch what kind of " +
-			"member the caller is, unless the broker kept the caller as a full member within the hour, and the caller " +
+			"member the caller is, unless the broker kept the caller as a full member, and the caller " +
 			"still revokes their own. 204. Needs the person and approve scopes; a " +
 			"credential scoped to one project is refused. 404 MACHINE_LOGIN_NOT_FOUND for a uuid the broker holds " +
 			"no machine login of (an id that is not a uuid is the broker's 400 CREDENTIAL_ID_INPUT), and " +

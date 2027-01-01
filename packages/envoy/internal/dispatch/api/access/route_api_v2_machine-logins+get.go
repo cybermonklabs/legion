@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"person's list holds it, and its person names that person; person is null on every other login. A " +
 			"caller Dispatch calls a restricted member is listed their own machines' and pods' logins alone, and so " +
 			"is any caller while the broker cannot ask Dispatch what kind of member the caller is, unless the broker " +
-			"kept the caller as a full member within the hour. Needs the person " +
+			"kept the caller as a full member. Needs the person " +
 			"scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listMachineLoginsV2,
 		Resource: "machine-logins", Kind: core.KindCollectionForAPI, Key: "{id}",

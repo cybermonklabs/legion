@@ -29,8 +29,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each project the grant's session names or whose issue its reason names. Dispatch names the caller from its own session, so nobody " +
 			"lists another person's. A caller Dispatch calls a restricted member is listed the grants of the " +
 			"sessions that act for them alone; while the broker cannot ask Dispatch what kind of member the caller " +
-			"is, the list holds no other grant either, unless the broker kept the caller as a full member within the " +
-			"hour. The list is not the set of grants the caller may revoke: the revoke route decides that by its " +
+			"is, the list holds no other grant either, unless the broker kept the caller as a full member. " +
+			"The list is not the set of grants the caller may revoke: the revoke route decides that by its " +
 			"own rule. Needs the person scope. " + BrokerPageText + ". " +
 			BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listCredentialGrantsV2,
