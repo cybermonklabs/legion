@@ -19,8 +19,10 @@ var errSessionHeld = errors.New("this listener has no known-session record that 
 
 var errSessionEntryUnread = errors.New("session registry unavailable")
 
+var errMoveUnjudged = errors.New("the registration states a move, which this listener cannot judge without the known-session store, and the session's entry does not name this caller's key, so nothing was changed. Try again once the store answers")
+
 func refusesCaller(err error) bool {
-	return errors.Is(err, errRegistrationContinuity) || errors.Is(err, errSessionHeld)
+	return errors.Is(err, errRegistrationContinuity) || errors.Is(err, errSessionHeld) || errors.Is(err, errMoveUnjudged)
 }
 
 type entryRule struct {
@@ -227,10 +229,12 @@ func registrationAuthorityInOutage(ctx context.Context, r *http.Request, d *list
 	}
 	entryCtx, cancelEntry := d.outageRead(ctx, budgetEnds)
 	defer cancelEntry()
-	_, refusal := rule.checkRegistered(entryCtx, d.sessions, sessionID, unavailable)
+	standing, refusal := rule.checkRegistered(entryCtx, d.sessions, sessionID, unavailable)
 	switch {
 	case refusesCaller(refusal):
 		return rule, refusal
+	case unavailable && len(moves) > 0 && refusal == nil && rule != nil && !standing.NamesKey(rule.key):
+		return rule, fmt.Errorf("%w: %w", err, errMoveUnjudged)
 	case err != nil || refusal != nil:
 		return rule, errors.Join(err, refusal)
 	}
