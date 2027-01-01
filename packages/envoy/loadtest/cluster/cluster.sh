@@ -5550,6 +5550,39 @@ copy_fill_counts_check() {
   note "copy: the explicit search_items fill counts match for all five kinds: $(jq -c .actual <<<"$record")"
 }
 
+COPY_SETS_LATE_HOURS=30 COPY_SETS_POLL_SECONDS=300
+COPY_SETS_BEGAN="" COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0 COPY_SETS_OLD=0
+COPY_SETS_SED='s/^.*\(replica [0-9]* took .*\)$/\1/p; s/^.*\(step .* ended in [0-9.]* s\)$/\1/p'
+
+# copy_sets_say: the multiply's log stays in the runner until the multiply ends, a day on a large copy, and whoever
+# reads the Job's log alone must see each set and each step of a minute or more as it ends, and that the sets are late.
+copy_sets_say() {
+  local lines line seconds i late="" last="" left=""
+  (($(now) >= COPY_SETS_NEXT)) || return 0
+  COPY_SETS_NEXT=$(($(now) + COPY_SETS_POLL_SECONDS))
+  mapfile -t lines < <(kube_read exec "$RUNNER_POD" -c runner -- sed -n "$COPY_SETS_SED" /work/logs/copy-multiply.log 2>/dev/null)
+  for i in "${!lines[@]}"; do
+    line=${lines[i]}
+    if [[ $line == step\ * ]]; then
+      last=$line seconds=${line% s}
+      seconds=${seconds##* }
+      ((${seconds%.*} >= 60)) || continue
+    else
+      late+="${late:+; }${line%%;*}" left=${line#*; }
+    fi
+    ((i < COPY_SETS_SAID)) || note "copy: $line"
+  done
+  COPY_SETS_SAID=${#lines[@]}
+  if [ -n "$late" ] && [ -z "$last" ] && ((COPY_SETS_OLD == 0)); then
+    COPY_SETS_OLD=1
+    note "copy: the multiply's log holds no line 'step ... ended in ... s', so its program is older than that form: only whole sets are said here"
+  fi
+  ((COPY_SETS_DUE > 0 && $(now) >= COPY_SETS_DUE)) || return 0
+  COPY_SETS_DUE=0
+  [[ $left != '0 replicas left'* ]] || return 0
+  note "copy: $COPY_SETS_LATE_HOURS hours after the restore began at $COPY_SETS_BEGAN the sets of the copy are not all written, for which nothing stops: ${late:-none is}${last:+; the last step to end: $last}"
+}
+
 copy_detached() {
   local name=$1 timeout=$2 desc=$3 script=$4 then=${5:-} rc
   runner_start "$name" sh -c "$script" sh
@@ -5640,7 +5673,7 @@ copy_step() {
 }
 
 copy_run() {
-  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script tail write_targets="" source_flags="" started delete_words
+  local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 bound script tail write_targets="" source_flags="" started delete_words sets
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   [ -z "${7:-}" ] || write_targets=" -write-targets-from $7 -write-targets-to $8"
   [ -z "$snapshot" ] || source_flags+=" -recovery-point $snapshot"
@@ -5688,7 +5721,16 @@ copy_run() {
   [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail="${tail% } -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
   started=$(utc_ms)
   bound=$(copy_step_bound) || exit 1
-  copy_detached copy-multiply "$bound" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
+  COPY_SETS_DUE=0 COPY_SETS_NEXT=0 COPY_SETS_SAID=0
+  if [ "$CMD" = prepare ]; then
+    COPY_SETS_BEGAN=$(state .restore.build_started_at)
+    COPY_SETS_DUE=$(($(date -u -d "$COPY_SETS_BEGAN" +%s) + COPY_SETS_LATE_HOURS * 3600))
+  fi
+  RUNNER_POLL=copy_sets_say copy_detached copy-multiply "$bound" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "${tail% }")" "$delete_words"
+  sets=$(sed -n "$COPY_SETS_SED" "$RUN_DIR/logs/copy-multiply.log" | awk '
+    /^step / { print $(NF - 1) "\t" $0 >"/dev/stderr"; next }
+    { sub(/;.*/, ""); printf "%s%s", sep, $0; sep = "; " }' 2>"$RUN_DIR/logs/copy-steps.tsv") || sets=""
+  [ -z "$sets" ] || note "copy: every set of the copy is written: $sets$(sort -rn -- "$RUN_DIR/logs/copy-steps.tsv" | awk -F '\t' 'NR <= 20 { printf "%s%s", NR == 1 ? "; the longest steps: " : "; ", $2 }')"
   copy_step multiply "$started"
   if copy_image_migrated dispatch; then
     started=$(utc_ms)
@@ -5965,6 +6007,7 @@ runner_wait() {
   deadline=$((NOW + $2))
   local signal=TERM due=$deadline sent=0 ended
   while :; do
+    [ -z "${RUNNER_POLL:-}" ] || "$RUNNER_POLL"
     if [ -n "$pid" ] && step_gone "$pid" "$start"; then
       note "job $name: the step that started this wait is gone; the wait ends, stopping no job"
       return 1
