@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
+import { beforeAll, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import type { IssueCollaboratorAgent, Message } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
@@ -7,12 +7,18 @@ import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 
 import { newQueryClient, REFUSAL, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { lateEndings, lostThenRefused } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { leftOpenBy, stoppedWriteNote } from "../writes/keyed-write";
+import { SEND_KIND_WORDS } from "../writes/write-words";
 import messageCreatedBody from "./fixtures/message-created.json";
 import { MESSAGE_WORDS } from "./message-words";
 import { NewMessageThread } from "./NewMessageThread";
@@ -101,7 +107,61 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+const doubtOf = (stopped: Error) =>
+  `${stoppedWriteNote(SEND_KIND_WORDS.message.what, SEND_KIND_WORDS.message.made, { method: "POST", stopped })}${MESSAGE_WORDS.retry}`;
+
 describe("New thread to an agent", () => {
+  test.each(lateEndings)(
+    "a message %s says that it may be delivered and what its Retry does",
+    async (_ending, { stopped }) => {
+      const at = drawWithParties();
+      const create = spyOn(api, "createMessage").mockRejectedValue(stopped);
+      const user = userEvent.setup();
+      try {
+        await partiesDrawn();
+        await user.click(option(PLANNER_SESSION) as HTMLElement);
+        await user.type(messageField(), WORDS);
+        await user.click(sendButton());
+        expect((await inPanel().findByRole("alert")).textContent).toBe(doubtOf(stopped));
+      } finally {
+        create.mockRestore();
+        at.done();
+      }
+    }
+  );
+
+  test("Send of the same words keeps the doubt of a message that may be delivered, and other words start without it", async () => {
+    const at = drawWithParties();
+    const create = spyOn(api, "createMessage").mockImplementation(
+      lostThenRefused(`/api/v1/issues/${KEY}/messages`)
+    );
+    try {
+      await partiesDrawn();
+      await userEvent.setup().click(option(PLANNER_SESSION) as HTMLElement);
+      const field = messageField();
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      const pressSend = async () => {
+        await user.click(inPanel().getByRole("button", { name: MESSAGE_WORDS.send }));
+        await tick(2_000);
+        return inPanel().getByRole("alert").textContent;
+      };
+      const doubt = doubtOf(leftOpenBy(refusedBeforeKey(), "under-key"));
+      await user.type(field, WORDS);
+      expect(await pressSend()).toBe(doubt);
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(await pressSend()).toBe(doubt);
+      expect(create).toHaveBeenCalledTimes(3);
+      await user.type(field, " And more.");
+      expect(await pressSend()).toBe(`${refusedBeforeKey().message}${MESSAGE_WORDS.retry}`);
+      expect(create).toHaveBeenCalledTimes(4);
+    } finally {
+      realClock();
+      create.mockRestore();
+      at.done();
+    }
+  });
+
   test("the caret starts in the message box, and only what the @ picker reads is read", async () => {
     const at = drawWithParties();
     try {

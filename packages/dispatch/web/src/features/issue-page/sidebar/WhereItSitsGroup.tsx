@@ -7,7 +7,6 @@ import { pageFailedText } from "../../../theme/classes";
 import { pressClearance } from "../../../theme/shell-classes";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
-import { SendStoppedError } from "../../writes/keyed-write";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { detailsEditor, detailsOpener } from "../details-rows";
@@ -94,7 +93,7 @@ export function WhereItSitsGroup({
         message={
           failure.words === undefined
             ? (closedStoppedNote(
-                { isClosed, stopped: failure.stopped },
+                { error: failure.stopped, isClosed },
                 `the due date of ${issue.key}`,
                 "due date"
               ) ?? failure.message)
@@ -152,7 +151,7 @@ export function WhereItSitsGroup({
           {writes.parentSaveFailed ? (
             <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
-                { isClosed, stopped: writes.fieldWrites.parent.error instanceof SendStoppedError },
+                { error: writes.fieldWrites.parent.error, isClosed },
                 "the new parent",
                 "parent"
               ) ?? writes.parentError}

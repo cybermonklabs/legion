@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/core/requestkit/route_callers.go
 +++ b/packages/envoy/internal/dispatch/api/core/requestkit/route_callers.go
-@@ -56,7 +56,7 @@
+@@ -57,7 +57,7 @@
  		timed.Start()
  		refusal := callerScopesRefusal(actor, facts)
  		timed.Stop()
@@ -11,7 +11,7 @@
  		}
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
-@@ -1372,7 +1372,7 @@
+@@ -1410,7 +1410,7 @@
  	if !ok {
  		return model.Actor{}, ErrNoAdmittedCaller
  	}

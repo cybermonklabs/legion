@@ -441,7 +441,8 @@ func TestVerdictTimeDispatchFirstPlant(t *testing.T) {
 			defer server.Close()
 			c := &apiClient{http: server.Client(), clock: requestClock, github: server.URL, dispatch: server.URL}
 			var r verdictTimeRecord
-			o := options{repo: repo, day: day, sourceManifest: writeTestVerdictManifest(t, manifest)}
+			o := options{repo: repo, day: day, sourceManifest: writeTestVerdictManifest(t, manifest),
+				verdictTime: verdictTimeTarget{Branch: verdictFixtureTarget(fixture).Branch, MergeBotAppID: verdictSimAppID}}
 			if err := collectVerdictTime(t.Context(), c, o, &r); err != nil || len(r.ReadErrors) != 0 || dayReads.Load() != 1 || !readGitHub.Load() {
 				t.Fatalf("collector witness failed: %v, read errors %v, %d decision reads, GitHub read %t", err, r.ReadErrors, dayReads.Load(), readGitHub.Load())
 			}

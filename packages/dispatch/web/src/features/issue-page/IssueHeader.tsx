@@ -17,7 +17,7 @@ import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { isEditableTarget } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { standingDetailsControl } from "./DetailsControl";
 import { useSaidFailure } from "./details-error";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -299,11 +299,12 @@ export function IssueHeader({
         <RefusalLine
           failed={fieldRefused !== null && writes.titleRefusal === null}
           message={
-            fieldRefused?.error instanceof SendStoppedError
-              ? stoppedWriteNote("this change to the issue", "saved", {
-                  anew: "Retry sends what the field holds now as a new write.",
-                })
-              : "Could not update this issue."
+            doubtedNote(
+              fieldRefused?.error,
+              "this change to the issue",
+              "saved",
+              "Retry sends what the field holds now as a new write."
+            ) ?? "Could not update this issue."
           }
           onRetry={retryRefused}
           pending={updateIssue.isPending}

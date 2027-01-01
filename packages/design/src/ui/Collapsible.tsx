@@ -1,6 +1,6 @@
 import { type ComponentPropsWithRef, type ReactNode, useId, useState } from "react";
 import { buttonLook, HEADING_LOOK, PROPERTY_HEADING_LOOK } from "./button-look";
-import { CONTROL_GAP } from "./control-size";
+import { NAVIGATION_GAP } from "./control-size";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
@@ -11,7 +11,6 @@ export type CollapsibleProps = Omit<
   readonly label: string;
   readonly open?: boolean;
   readonly defaultOpen?: boolean;
-  readonly disabled?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly variant?: "default" | "navigation";
   readonly triggerLabel?: string;
@@ -21,7 +20,6 @@ export type CollapsibleProps = Omit<
 
 export interface CollapsibleTriggerProps {
   readonly controls: string;
-  readonly disabled?: boolean;
   readonly label: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
@@ -41,7 +39,6 @@ const QUIET_MARK =
 
 export function CollapsibleTrigger({
   controls,
-  disabled = false,
   label,
   onOpenChange,
   open,
@@ -56,9 +53,7 @@ export function CollapsibleTrigger({
       aria-label={triggerLabel}
       className={`group self-start ${TRIGGER_LOOK[variant]}`}
       data-design-focus=""
-      data-disabled={disabled ? "" : undefined}
       data-panel-open={open ? "" : undefined}
-      disabled={disabled}
       onClick={() => onOpenChange(!open)}
       tabIndex={0}
       type="button"
@@ -90,7 +85,6 @@ export function Collapsible({
   children,
   open,
   defaultOpen = false,
-  disabled = false,
   onOpenChange,
   ...props
 }: CollapsibleProps) {
@@ -99,15 +93,13 @@ export function Collapsible({
   const shown = open ?? ownOpen;
   const state = {
     "data-closed": shown ? undefined : "",
-    "data-disabled": disabled ? "" : undefined,
     "data-open": shown ? "" : undefined,
   };
   const navigation = variant === "navigation";
   return (
-    <div {...props} {...state} className={`flex flex-col ${navigation ? CONTROL_GAP : "gap-2"}`}>
+    <div {...props} {...state} className={`flex flex-col ${navigation ? NAVIGATION_GAP : "gap-2"}`}>
       <CollapsibleTrigger
         controls={controls ?? panel}
-        disabled={disabled}
         label={label}
         onOpenChange={(next) => {
           onOpenChange?.(next);
@@ -118,7 +110,7 @@ export function Collapsible({
         variant={variant}
       />
       {shown ? (
-        <div {...state} className={navigation ? "pl-3" : "pl-indent"} id={panel}>
+        <div {...state} className={navigation ? undefined : "pl-indent"} id={panel}>
           {children}
         </div>
       ) : null}

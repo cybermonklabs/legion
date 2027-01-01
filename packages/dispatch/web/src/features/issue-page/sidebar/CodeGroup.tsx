@@ -64,7 +64,7 @@ export function CodeGroup({
       <DetailsErrorLine
         message={
           closedStoppedNote(
-            { isClosed, stopped: failure.stopped },
+            { error: failure.stopped, isClosed },
             `the repository of ${issue.key}`,
             "repository"
           ) ?? failure.message

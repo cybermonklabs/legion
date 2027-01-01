@@ -9,7 +9,9 @@ import {
   useState,
 } from "react";
 import { useUserPreference } from "../../hooks/userPreference";
+import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
 import { useMediaQuery } from "../shell/useDialog";
+import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { useFollowing } from "./slots/following";
 
 export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
@@ -102,7 +104,9 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
-export { DETAILS_ATTRIBUTE } from "./details-attribute";
+export { DETAILS_ATTRIBUTE };
+
+export const DETAILS_OR_PHONE_THREAD = `[${DETAILS_ATTRIBUTE}], [${PHONE_THREAD_ATTRIBUTE}]`;
 
 export function MarginSlotProvider({
   children,

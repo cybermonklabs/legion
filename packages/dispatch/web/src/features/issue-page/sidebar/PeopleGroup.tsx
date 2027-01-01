@@ -4,7 +4,7 @@ import { type ReactNode, type RefObject, useRef } from "react";
 import { apiErrorMessage } from "../../../api/client";
 import { pressClearance } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
-import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
+import { doubtedNote } from "../../writes/keyed-write";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../details-error";
 import { detailsEditor } from "../details-rows";
 import { IssueClaimControl } from "../IssueClaimControl";
@@ -39,7 +39,6 @@ export function PeopleGroup({
 }): ReactNode {
   const routeValue = useRef<HTMLDivElement>(null);
   const fieldFailure = useSaidFailure(writes.fieldWrites.route);
-  const routeStopped = fieldFailure?.error instanceof SendStoppedError;
   const routeFailureShown =
     fieldFailure !== null &&
     fieldFailure.variables?.input.route !== undefined &&
@@ -99,15 +98,17 @@ export function PeopleGroup({
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(
-                  { isClosed, stopped: routeStopped },
+                  { error: fieldFailure.error, isClosed },
                   "this change to the issue",
                   "route"
                 ) ??
-                (routeStopped
-                  ? stoppedWriteNote("this change to the issue", "saved", {
-                      anew: "Retry sends what the field holds now as a new write.",
-                    })
-                  : apiErrorMessage(fieldFailure.error, "Could not update this issue."))
+                doubtedNote(
+                  fieldFailure.error,
+                  "this change to the issue",
+                  "saved",
+                  "Retry sends what the field holds now as a new write."
+                ) ??
+                apiErrorMessage(fieldFailure.error, "Could not update this issue.")
               }
               onRetry={isClosed ? undefined : writes.drafts.requestRouteSubmit}
               refused={writes.updateIssue.isPending ? ANSWER_LINES.saving_field : undefined}
