@@ -158,9 +158,11 @@ function recordedPicture(raw: unknown): Picture | undefined {
     : undefined;
 }
 
-function pictureOf(raw: unknown): Picture | null | undefined {
+function pictureOf(raw: unknown, listed: number): Picture | null | undefined {
   const recorded = recordedPicture(raw);
-  if (recorded !== undefined || !isImagePart(raw)) return recorded;
+  if (recorded === undefined && !isImagePart(raw)) return undefined;
+  if (listed === AGENT_STREAM_LIMITS.images) return null;
+  if (recorded !== undefined) return recorded;
   const inline = inlineImage(raw);
   return inline === null
     ? null
@@ -222,9 +224,9 @@ function summarised(parts: readonly unknown[]): MadePictures {
   const pictures: MadePicture[] = [];
   let omitted = 0;
   parts.forEach((raw, index) => {
-    const picture = pictureOf(raw);
+    const picture = pictureOf(raw, pictures.length);
     if (picture === undefined) return;
-    if (picture === null || pictures.length === AGENT_STREAM_LIMITS.images) {
+    if (picture === null) {
       omitted += 1;
       return;
     }
@@ -381,12 +383,9 @@ export function listImages(
   const images: AgentStreamImage[] = [];
   let omitted = 0;
   content.forEach((raw: unknown, part) => {
-    const picture = pictureOf(raw);
+    const picture = pictureOf(raw, images.length);
     if (picture === undefined) return;
-    const cursor =
-      picture === null || images.length === AGENT_STREAM_LIMITS.images
-        ? undefined
-        : mint?.(tie, part, picture.digest);
+    const cursor = picture === null ? undefined : mint?.(tie, part, picture.digest);
     if (picture === null || cursor === undefined) {
       omitted += 1;
       return;
