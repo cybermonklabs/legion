@@ -131,7 +131,7 @@ func TestTaskThroughVerifiedCloseWritesNoArchitectDisplayStage(t *testing.T) {
 	}
 	issue := rig.issue(waitRoot)
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.CloseDelivered(ctx, tx, waitRoot, issue.DispatchStatus, issue.LastDispatchSeq)
+		return rig.engine.CloseDelivered(ctx, tx, waitRoot, issue.DispatchStatus)
 	})
 	check(phase.Verifying)
 	event := queuedCloseEvent(t, rig.pool, waitRoot)

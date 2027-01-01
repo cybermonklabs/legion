@@ -22,7 +22,6 @@ type StatusWrite struct {
 	HandOverTree    string        `json:"handOverTree,omitempty"`
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
 	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
-	CloseRevision   int64         `json:"closeRevision,omitempty"`
 	ApprovalSeq     int64         `json:"approvalSeq,omitempty"`
 }
 

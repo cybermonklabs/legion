@@ -15,7 +15,22 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 	switch at {
 	case phase.Done:
 		if issue.DispatchStatus != record.DoneStatus {
-			return e.queueVerifiedClose(ctx, tx, issue, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
+			if reason == "" {
+				newest, err := e.store.NewestCloseRequest(ctx, tx, issue.Key, issue.Generation)
+				if err != nil {
+					return err
+				}
+				if newest != nil {
+					if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow); err != nil || !newest.Held {
+						return err
+					}
+					return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, newest.Reason, issue.Generation))
+				}
+			}
+			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
+				return err
+			}
+			return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
 		}
 	case phase.AwaitingChildren, phase.Planning, phase.Implementing, phase.Step:
 		if issue.DispatchStatus == "todo" {
@@ -29,29 +44,6 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at p
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
 	}
 	return nil
-}
-
-func (e *Engine) queueVerifiedClose(ctx context.Context, tx pgx.Tx, issue record.Issue, request record.StatusWrite) error {
-	if request.Reason == "" {
-		newest, err := e.store.NewestCloseRequest(ctx, tx, issue.Key, issue.Generation)
-		if err != nil {
-			return err
-		}
-		if newest != nil {
-			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow); err != nil || !newest.Held {
-				return err
-			}
-			if newest.Reason != "" {
-				request.Reason = newest.Reason
-				request.CloseRevision = 0
-			}
-			return e.enqueue(ctx, tx, issue.Key, request)
-		}
-	}
-	if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
-		return err
-	}
-	return e.enqueue(ctx, tx, issue.Key, request)
 }
 
 func (e *Engine) queueOrdinaryStatus(ctx context.Context, tx pgx.Tx, issue, status, observed, reason string) error {

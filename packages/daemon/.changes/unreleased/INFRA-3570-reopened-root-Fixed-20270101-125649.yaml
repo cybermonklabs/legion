@@ -5,4 +5,4 @@ body: >-
   to close the issue again. This also applies when the person reopens the issue to Backlog first.
 time: 2027-01-01T12:56:49Z
 custom:
-  Issue: root-reopen-architect-turn
+  Issue: INFRA-3570

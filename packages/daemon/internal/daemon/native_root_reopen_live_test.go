@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,8 +12,11 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
@@ -22,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -56,6 +61,8 @@ func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 	t.Helper()
 	var listener *idleRigListener
+	var workflowReads atomic.Uint64
+	checkQuiet := endRetro && !viaBacklog && exit == ""
 	nextChange := func(prompt shimwire.Prompt) bool {
 		return strings.Contains(prompt.Message, "is open again. Record the next change")
 	}
@@ -66,6 +73,15 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
 		r.holdArchitectPrompt = nextChange
 		if exit == "architect-died" {
 			r.cfg.LaunchFailureLimit = 2
+		}
+		if checkQuiet {
+			r.tune = func(o *overrides) {
+				o.beforeTaskSnapshot = func(_ context.Context, issue string) {
+					if issue == r.key {
+						workflowReads.Add(1)
+					}
+				}
+			}
 		}
 	})
 	issue := r.key
@@ -231,6 +247,10 @@ Review the change.
 		return false
 	})
 	assertNoClose()
+	if checkQuiet {
+		wantCloseReadStaysQuiet(r, &workflowReads)
+		assertNoClose()
+	}
 	if exit == "architect-died" {
 		wantReopenedArchitectRetry(r, reopened, assertNoClose)
 		return
@@ -251,6 +271,7 @@ Review the change.
 		return
 	}
 	if endRetro {
+		beforeTurnEnd := workflowReads.Load()
 		reopened.endTurn()
 		var after dispatch.CloseState
 		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "Dispatch to verify the close after the reopened architect ends its turn", func() bool {
@@ -265,6 +286,12 @@ Review the change.
 		requireReopenPreservedDelivery(t, readTypedPlan(t, client, issue), work.saved.Task, workReceipt)
 		t.Logf("after the reopened architect ended its turn, Dispatch verified the close at revision %d",
 			after.Request.ExpectedRevision)
+		if checkQuiet {
+			if workflowReads.Load() <= beforeTurnEnd {
+				t.Fatal("ending the architect's turn did not trigger a new workflow read")
+			}
+			t.Logf("the end of the architect's turn brought the workflow reads to %d", workflowReads.Load())
+		}
 		return
 	}
 	updateTypedPlan(r, artifact, 2, form+`
@@ -276,6 +303,37 @@ Make the requested next change.
 	requireReopenPreservedDelivery(t, readTypedPlan(t, client, issue), work.saved.Task, workReceipt)
 	reopened.endTurn()
 	t.Logf("the reopened architect selected the next work; attempt %s started at the delivered merge %s", next.start.Run, merged)
+}
+
+func wantCloseReadStaysQuiet(r *tasksRig, reads *atomic.Uint64) {
+	t := r.t
+	t.Helper()
+	lastRead, quietSince := reads.Load(), time.Now()
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the active architect's existing issue work to settle", func() bool {
+		if count := reads.Load(); count != lastRead {
+			lastRead, quietSince = count, time.Now()
+		}
+		return time.Since(quietSince) >= time.Second
+	})
+	pool, issue := r.st.Pool(), r.key
+	local := recordOf(t, pool, r.records, issue)
+	row := mustOutboxRow(t, issue, record.CloseRequest(local.DispatchStatus, "", local.Generation), time.Now())
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("queue an automatic close while the root architect works: %v", err)
+	}
+	testwait.WithinPolling(t, 6*time.Second, testwait.Poll, "the queued close to read the active architect and finish", func() bool {
+		return reads.Load() > lastRead && statusRowsOf(t, pool, issue) == 0
+	})
+	quietSince = time.Now()
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the close to leave the issue worker quiet through another outbox sweep", func() bool {
+		if got := reads.Load(); got != lastRead+1 {
+			t.Fatalf("the held close made %d workflow reads, want one and no recheck", got-lastRead)
+		}
+		return time.Since(quietSince) >= 1200*time.Millisecond
+	})
+	t.Logf("the queued close made one workflow read (%d to %d), then stayed quiet while the architect worked", lastRead, reads.Load())
 }
 
 func requireReopenPreservedDelivery(t *testing.T, view dispatch.WorkflowSnapshot, key string, receipt report.Receipt) {

@@ -78,7 +78,7 @@ type outbox struct {
 	readRunReport         func(context.Context, string, record.RunReportRead) error
 	readAffectedIssue     func(context.Context, string) error
 	wakeFoldTasks         func(string)
-	readUnpinnedCloseWait func(context.Context, dispatch.Issue) (bool, error)
+	checkAutomaticClose   func(context.Context, dispatch.Issue) (held, recheck bool, err error)
 	requestRoster         func()
 	releaseOutsideForTeam func(context.Context, record.OutboxRow, bool) error
 	prepareReport         func(supervise.Claim)
@@ -495,7 +495,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 }
 
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *finishedWith) error {
-	recheckClose := finished != nil && finished.recheckClose
+	keepsOtherCloses := finished != nil && (finished.closeHeld || finished.recheckClose)
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -513,7 +513,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 			}
 			return err
 		}
-		if row.Kind == record.OutboxKindDispatchStatus && !recheckClose {
+		if row.Kind == record.OutboxKindDispatchStatus && !keepsOtherCloses {
 			if err := r.records.DropCloseRequestsBeside(ctx, tx, row); err != nil {
 				return err
 			}
@@ -524,7 +524,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := r.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken); err != nil {
 			return err
 		}
-		if finished != nil && !recheckClose {
+		if finished != nil && !keepsOtherCloses {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
 			}
@@ -533,7 +533,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}); err != nil {
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
-	if recheckClose && r.wakeFoldTasks != nil {
+	if finished != nil && finished.recheckClose && r.wakeFoldTasks != nil {
 		r.wakeFoldTasks(row.Issue)
 	}
 	return nil
@@ -1330,12 +1330,16 @@ const closedOutcome = "closed"
 
 type finishedWith struct {
 	successor    record.OutboxRow
+	closeHeld    bool
 	recheckClose bool
 }
 
 func (f *finishedWith) Error() string {
 	if f.recheckClose {
 		return "the close row's run is done, and its issue needs a new read"
+	}
+	if f.closeHeld {
+		return "the automatic close waits for the reopened root's architect"
 	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
 }
@@ -1365,15 +1369,14 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
 		}
-		readAgain := payload.CloseRevision > 0 && issue.LastSeq != payload.CloseRevision
-		if payload.CloseRevision == 0 && payload.Reason == "" && issue.HandedOver && issue.Parent == nil && r.readUnpinnedCloseWait != nil {
-			readAgain, err = r.readUnpinnedCloseWait(ctx, issue)
+		if payload.Reason == "" && issue.HandedOver && issue.Parent == nil && r.checkAutomaticClose != nil {
+			held, recheck, err := r.checkAutomaticClose(ctx, issue)
 			if err != nil {
 				return err
 			}
-		}
-		if readAgain {
-			return &finishedWith{recheckClose: true}
+			if held || recheck {
+				return &finishedWith{closeHeld: held, recheckClose: recheck}
+			}
 		}
 		request := dispatch.CloseRequest{RequestID: closeRequestID(r.dispatchProject, row, issue.LastSeq), ExpectedRevision: issue.LastSeq}
 		answer, err := r.requestClose(ctx, row.Issue, request)

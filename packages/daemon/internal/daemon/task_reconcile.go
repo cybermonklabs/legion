@@ -289,10 +289,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			return err
 		}
 	}
-	if q.beforeSnapshot != nil {
-		q.beforeSnapshot(ctx, hint.Issue)
-	}
-	snapshot, err := q.client.WorkflowSnapshot(ctx, hint.Issue)
+	snapshot, err := q.workflowSnapshot(ctx, hint.Issue)
 	if err != nil {
 		if dispatch.Missing(err) {
 			return nil
@@ -310,6 +307,13 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 		snapshot.Admission.BlockedBy = nil
 	}
 	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+}
+
+func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if q.beforeSnapshot != nil {
+		q.beforeSnapshot(ctx, issue)
+	}
+	return q.client.WorkflowSnapshot(ctx, issue)
 }
 
 func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.IssueHint, snapshot dispatch.WorkflowSnapshot, events *reconcileEvents) (result error) {
@@ -4376,15 +4380,16 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 	return true, nil
 }
 
-func (w *workflowRuntime) readUnpinnedCloseWait(ctx context.Context, issue dispatch.Issue) (bool, error) {
-	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
+func (w *workflowRuntime) readAutomaticCloseWait(ctx context.Context, issue dispatch.Issue) (held, recheck bool, err error) {
+	snapshot, err := w.taskIssues.workflowSnapshot(ctx, issue.Key)
 	if err != nil {
-		return false, fmt.Errorf("read the workflow of %s before its queued close: %w", issue.Key, err)
+		return false, false, fmt.Errorf("read the workflow of %s before its queued close: %w", issue.Key, err)
 	}
 	if snapshot.Revision != issue.LastSeq {
-		return true, nil
+		return false, true, nil
 	}
-	return w.reopenedRootCloseWaits(ctx, snapshot)
+	held, err = w.reopenedRootCloseWaits(ctx, snapshot)
+	return held, false, err
 }
 
 func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -4400,16 +4405,12 @@ func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.
 			pulls = append(pulls, record.PullRequest{Repo: pull.Repository, Number: pull.Number})
 		}
 	}
-	var revision int64
-	if snapshot.Parent == nil {
-		revision = snapshot.Revision
-	}
 	return store.TransactScoped(ctx, w.pool, "ask the close of a delivered issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if len(pulls) != 0 {
 			if err := w.engine.DeliverRunAtMerge(ctx, tx, snapshot.Issue, pulls); err != nil {
 				return err
 			}
 		}
-		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status, revision)
+		return w.engine.CloseDelivered(ctx, tx, snapshot.Issue, snapshot.Status)
 	})
 }

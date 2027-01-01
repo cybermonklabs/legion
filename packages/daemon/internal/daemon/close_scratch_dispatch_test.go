@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -346,12 +347,6 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 
 func TestAnAutomaticRootCloseCannotFollowAReopenBeforeReadmission(t *testing.T) {
 	t.Parallel()
-	t.Run("queued with the revision", func(t *testing.T) { exerciseStaleAutomaticRootClose(t, true) })
-	t.Run("queued before the revision was stored", func(t *testing.T) { exerciseStaleAutomaticRootClose(t, false) })
-}
-
-func exerciseStaleAutomaticRootClose(t *testing.T, pinned bool) {
-	t.Helper()
 	ctx := t.Context()
 	const project = "LEGION"
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -370,18 +365,27 @@ func exerciseStaleAutomaticRootClose(t *testing.T, pinned bool) {
 		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
 		Phase: phase.Verifying, Generation: 1, LastDispatchSeq: before.Revision, Rank: "U",
 	})
-	var revision int64
-	if pinned {
-		revision = before.Revision
-	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CloseDelivered(ctx, tx, issue, before.Status, revision)
+		return engine.CloseDelivered(ctx, tx, issue, before.Status)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if rows := statusRowsOf(t, pool, issue); rows != 1 {
 		t.Fatalf("the review of revision %d queued %d status rows, want one automatic close", before.Revision, rows)
 	}
+	var payload []byte
+	if err := pool.QueryRow(ctx, `select payload from outbox where issue = $1 and kind = $2`, issue, record.OutboxKindDispatchStatus).Scan(&payload); err != nil {
+		t.Fatalf("read the waiting automatic close: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		t.Fatal(err)
+	}
+	keys := slices.Sorted(maps.Keys(fields))
+	if want := []string{"closeGeneration", "kind", "observedStatus", "status"}; !slices.Equal(keys, want) {
+		t.Fatalf("the waiting close wrote keys %q, want the close keys read by 51.0.0: %q", keys, want)
+	}
+	t.Logf("the waiting close wrote only keys read by 51.0.0: %q", keys)
 	closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
 	if err != nil || closed.Outcome != closedOutcome {
 		t.Fatalf("Dispatch did not verify the competing close: %+v, %v", closed, err)
@@ -398,19 +402,14 @@ func exerciseStaleAutomaticRootClose(t *testing.T, pinned bool) {
 	}
 	closes := scratchCloses(t, board.base)
 	runner := &outbox{dispatchProject: project, pool: pool, records: records, dispatch: client,
-		requestClose: closes.request, closeState: client.ReadCloseState, readUnpinnedCloseWait: work.readUnpinnedCloseWait, now: time.Now, log: quietLogger(),
+		requestClose: closes.request, closeState: client.ReadCloseState, checkAutomaticClose: work.readAutomaticCloseWait, now: time.Now, log: quietLogger(),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	reread := false
-	runner.wakeFoldTasks = func(key string) {
-		reread = key == issue
-		if rows := statusRowsOf(t, pool, key); rows != 0 {
-			t.Errorf("the issue worker was woken before the stale close finished: %d status rows", rows)
-		}
-	}
+	runner.wakeFoldTasks = func(string) { reread = true }
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the automatic close queued before the reopen: %v", err)
 	}
-	if !reread || len(closes.answers) != 0 || statusRowsOf(t, pool, issue) != 0 ||
+	if reread || len(closes.answers) != 0 || statusRowsOf(t, pool, issue) != 0 ||
 		dispatchStatusOf(t, board.base, board.token, issue) != "todo" {
 		t.Fatalf("the automatic close over the obsolete revision did not finish quietly: reread %t, Dispatch answers %q", reread, closes.answers)
 	}

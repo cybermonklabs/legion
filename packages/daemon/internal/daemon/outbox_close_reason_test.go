@@ -753,7 +753,7 @@ func (l lapsedClose) lastCheckPasses(t *testing.T) {
 	engine := workflow.New(l.second.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return l.at }},
 		quietLogger(), workflowtest.Core)
 	if err := store.Transact(t.Context(), l.second.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.CloseDelivered(ctx, tx, closeRequestIssue, "in_progress", 0)
+		return engine.CloseDelivered(ctx, tx, closeRequestIssue, "in_progress")
 	}); err != nil {
 		t.Fatalf("ask for the close once the last check passed: %v", err)
 	}

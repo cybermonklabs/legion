@@ -242,7 +242,7 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 					t.Fatalf("a permanent refusal was retried without new delivery: %+v", board.closeRequestsOf(key))
 				}
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.CloseDelivered(ctx, tx, key, "in_progress", 0)
+					return engine.CloseDelivered(ctx, tx, key, "in_progress")
 				}); err != nil {
 					t.Fatalf("ask again once Dispatch reports delivery and passed checks: %v", err)
 				}
@@ -362,7 +362,7 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 		w.passes(t, claim.RoleTester, phase.Done)
 		w.shows(t, "backlog", "operator")
 		if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return w.engine.CloseDelivered(ctx, tx, key, "backlog", 0)
+			return w.engine.CloseDelivered(ctx, tx, key, "backlog")
 		}); err != nil {
 			t.Fatalf("ask for the delivery close: %v", err)
 		}
