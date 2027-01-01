@@ -13,6 +13,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
+  A build failure stops that job's remaining tests.
+  A test failure does not: the job's other selected tests still run within its time limit.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   For a change to a file of `//packages/contracts:api_documents`, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   It also selects the write-fence model, `formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
