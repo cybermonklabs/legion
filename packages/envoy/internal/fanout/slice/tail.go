@@ -100,7 +100,7 @@ func (c *core) mailAt(ctx context.Context, raw *nats.RawStreamMsg) (mailEntry, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	entry, err := c.withSource(ctx, raw, r)
+	entry, err := c.withSource(ctx, raw, r, walk{read: []copywrite.Result{r}})
 	return mailEntry{session: name, entry: entry}, err
 }
 
@@ -112,6 +112,9 @@ func (c *core) found(seq uint64, mail mailEntry) {
 	}
 	s := c.session(mail.session)
 	if seq == s.row.Copy || seq <= s.rowCopy {
+		if mail.damaged == nil && highestNamed(mail.entry.Result) > c.stretch.start.Seq {
+			c.front.found(mail.entry.Result).row = true
+		}
 		return
 	}
 	if mail.damaged != nil {
@@ -148,6 +151,7 @@ func mailboxSession(subject string) (string, bool) {
 }
 
 func (c *core) see(s *session, entry storedEntry) {
+	c.prove(s, entry)
 	if entry.below != nil {
 		s.seen = append(s.seen, seenCopy{r: *entry.below})
 	}
@@ -156,9 +160,6 @@ func (c *core) see(s *session, entry storedEntry) {
 
 func (c *core) landed(s *session, entry storedEntry) {
 	c.see(s, entry)
-	if s.heldBack {
-		return
-	}
 	c.takeSeen(s)
 	c.writeRow(s)
 }

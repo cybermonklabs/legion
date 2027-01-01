@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ type rig struct {
 	conn             *nats.Conn
 	js               jetstream.JetStream
 	raw              nats.JetStreamContext
-	states           *state.State
+	states           *placeTimes
 	slice            int
 	logID, mailboxID string
 	stores           Stores
@@ -67,7 +68,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.states = state.New(kv)
+	r.states = &placeTimes{State: state.New(kv), own: r.slice}
 	r.stores = Stores{Log: r.drawn(native.FanoutLossStoreLog, bus.Stream), Mailboxes: r.drawn(native.FanoutLossStoreMailboxes, native.MailboxStream)}
 	r.logID, r.mailboxID = r.stores.Log.ID(), r.stores.Mailboxes.ID()
 	r.reader(bus.Stream, topology.FanoutLogReaderName(r.slice))
@@ -133,8 +134,42 @@ func (r *rig) drawn(store, stream string) Store {
 	return Store{Ancestry: look.Ancestry{Now: look.Identity{Stream: loss.StreamID, Loss: loss.Value}}, At: time.UnixMilli(int64(loss.At))}
 }
 
+// placeTimes gives the places of the other slices, which no test runs, as written just now, unless a test sets
+// when a slice's place was last written.
+type placeTimes struct {
+	*state.State
+	own int
+	set sync.Map
+	// ahead is how far the clock of the other slices' last writes has gone ahead.
+	ahead atomic.Int64
+	// ownAsked counts how often the slice asked when its own place was last written.
+	ownAsked atomic.Int64
+}
+
+func (p *placeTimes) PlaceWritten(ctx context.Context, slice int) (time.Time, error) {
+	if at, ok := p.set.Load(slice); ok {
+		return at.(time.Time), nil
+	}
+	if slice != p.own {
+		return time.Now().Add(time.Duration(p.ahead.Load())), nil
+	}
+	p.ownAsked.Add(1)
+	return p.State.PlaceWritten(ctx, slice)
+}
+
+const settled = 2 * look.LeadSettles
+
+// settledLeader gives the lead of the log as older than it is, since a test's servers have only just chosen it.
+type settledLeader struct{ *look.StreamLeader }
+
+func (l settledLeader) Leader(ctx context.Context) (look.Leadership, error) {
+	lead, err := l.StreamLeader.Leader(ctx)
+	lead.Since -= int64(settled)
+	return lead, err
+}
+
 func (r *rig) look(stores Stores) Look {
-	leader := look.NewStreamLeader(r.js, bus.Stream)
+	leader := settledLeader{look.NewStreamLeader(r.js, bus.Stream)}
 	return look.NewLog(leader, leader, look.Config{Loss: stores.Log.Now.Loss, SignPause: 50 * time.Millisecond})
 }
 
@@ -298,7 +333,8 @@ func (r *rig) start(process string) Start {
 	if err != nil || answer.Outcome != state.Stored {
 		r.t.Fatalf("claim: %+v %v", answer, err)
 	}
-	return Start{Owner: owner, Stores: r.stores, bucket: r.identity("KV_" + native.FanoutBucket), Place: native.FanoutPlace{LogID: r.logID, MailboxID: r.mailboxID, Began: &native.FanoutBegan{LogID: r.logID}}}
+	written := agesRead{began: clockNow(), written: slices.Repeat([]time.Time{time.Now()}, native.FanoutSlices)}
+	return Start{Owner: owner, Stores: r.stores, ages: written, bucket: r.identity("KV_" + native.FanoutBucket), Place: native.FanoutPlace{LogID: r.logID, MailboxID: r.mailboxID, Began: &native.FanoutBegan{LogID: r.logID}}}
 }
 
 func (r *rig) owner() state.Owner {
@@ -387,6 +423,11 @@ func (r *rig) placeKey() string {
 func (r *rig) putPlace(place native.FanoutPlace) {
 	r.t.Helper()
 	r.putPlaceOf(r.slice, place)
+}
+
+func (r *rig) begun() {
+	r.t.Helper()
+	r.putPlace(native.FanoutPlace{LogID: r.logID, MailboxID: r.mailboxID, EmptyAt: time.Now().UnixNano(), Began: &native.FanoutBegan{LogID: r.logID}})
 }
 
 func (r *rig) putPlaceOf(slice int, place native.FanoutPlace) {
@@ -617,6 +658,30 @@ func (r *rig) copiesEndAtOnce(_ *Config, d *Dependencies) {
 	d.OwnCopies = r.ownCopies(look.Judge{Ended: time.Nanosecond, Kept: 72 * time.Hour})
 }
 
+func (r *rig) endLog() {
+	r.t.Helper()
+	info, err := r.raw.StreamInfo(bus.Stream, nats.Context(r.ctx))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	age, duplicates := info.Config.MaxAge, info.Config.Duplicates
+	info.Config.MaxAge, info.Config.Duplicates = 100*time.Millisecond, 100*time.Millisecond
+	if _, err := r.raw.UpdateStream(&info.Config, nats.Context(r.ctx)); err != nil {
+		r.t.Fatal(err)
+	}
+	testwait.Until(r.t, "the log to be empty", func() (uint64, bool) {
+		info, err := r.raw.StreamInfo(bus.Stream, nats.MaxWait(time.Second))
+		if err != nil {
+			return 0, false
+		}
+		return info.State.Msgs, info.State.Msgs == 0
+	})
+	info.Config.MaxAge, info.Config.Duplicates = age, duplicates
+	if _, err := r.raw.UpdateStream(&info.Config, nats.Context(r.ctx)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *rig) endMailboxes() {
 	r.t.Helper()
 	if err := r.raw.PurgeStream(native.MailboxStream, nats.Context(r.ctx)); err != nil {
@@ -739,6 +804,18 @@ func gapsOf(t testing.TB, r *rig, session string) []native.FanoutGap {
 	return gaps
 }
 
+func (r *rig) newestGap(session string) uint64 {
+	r.t.Helper()
+	copies := r.copies(session)
+	for _, c := range slices.Backward(copies) {
+		if c.header.Kind == native.SessionLiveGap {
+			return c.seq
+		}
+	}
+	r.t.Fatalf("%s has no gap", session)
+	return 0
+}
+
 func (r *rig) gapAt(seq uint64) native.FanoutGap {
 	r.t.Helper()
 	raw, err := r.raw.GetMsg(native.MailboxStream, seq, nats.Context(r.ctx))
@@ -764,6 +841,13 @@ func tellMarks(d *Dependencies) <-chan marked {
 		marks <- marked{session, mark, turn}
 	}
 	return marks
+}
+
+func (r *rig) standsBehind(session string, mark native.FanoutBehind) {
+	r.t.Helper()
+	if answer, err := r.states.WriteBehind(r.ctx, r.slice, session, mark, r.owner()); err != nil || answer.Outcome != state.Stored {
+		r.t.Fatalf("the mark of %s: %+v %v", session, answer, err)
+	}
 }
 
 func (r *rig) hasMark(session string) bool {
@@ -811,7 +895,7 @@ func (r *rig) giveOwed(run *running, m marked) {
 			if err != nil {
 				r.t.Fatal(err)
 			}
-			if len(verdict.Copies) > 0 {
+			if len(verdict.Copies) > 0 || slices.ContainsFunc(verdict.Dropped, func(drop route.Drop) bool { return drop.Reason == route.DropUnreadable }) {
 				run.Owed(m.session, m.turn, message, verdict.Copies, func(error) {})
 			}
 		}

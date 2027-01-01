@@ -1,19 +1,13 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-<<<<<<< 9b25c30badbb76337b27523af0a05cc2ed9d6d41
-@@ -393,7 +393,11 @@
- 	r.endBatch()
- 	r.handle = nil
-=======
-@@ -447,7 +447,11 @@
- 		return
- 	}
->>>>>>> 45d2bd94e79e20859ef19bebe454c61b3b16738d
+@@ -451,7 +451,11 @@
+ 
+ func (r *Reader) leave(consumer string) {
  	conn := r.js.Conn()
--	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), conn.NewInbox(), nil)
+-	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+consumer), conn.NewInbox(), nil)
 +	for !conn.IsClosed() {
-+		if _, err := conn.Request(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), nil, time.Second); err == nil {
++		if _, err := conn.Request(r.api("CONSUMER.DELETE."+r.stream+"."+consumer), nil, time.Second); err == nil {
 +			break
 +		}
 +	}

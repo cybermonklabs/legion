@@ -10,135 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
 	"github.com/sjawhar/envoy/internal/fanout/look"
-	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-func TestRowUsesStoredIdentityAndPreservesAllCopySteps(t *testing.T) {
-	r := native.FanoutRow{LogID: "log", FromChange: 7, RemovalSeq: 12, ReadyOwed: &native.FanoutListID{LogSeq: 9, WriteID: "owed"}}
-	for _, seq := range []uint64{1, 3, 6} {
-		applyCopy(&r, copywrite.Result{Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: seq}, Before: seq - 1, At: int64(seq * 10), Header: native.CopyHeader{MailboxID: "mailbox", LogID: "log", LogSeq: seq * 2, LogTime: int64(seq * 9), MessageID: "standing", Change: 2}})
-	}
-	if r.Copy != 6 || r.LogSeq != 12 || r.MessageID != "standing" || len(r.Steps) != 3 || r.Steps[0] != 3 || r.Steps[1] != 1 || r.Steps[2] != 0 || r.FromChange != 7 || r.RemovalSeq != 12 || r.ReadyOwed.WriteID != "owed" {
-		t.Fatalf("coalesced row lost confirmed state or copy steps: %+v", r)
-	}
-	applyCopy(&r, copywrite.Result{Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 3}})
-	if r.Copy != 6 || r.LogSeq != 12 {
-		t.Fatalf("covered result moved row backward: %+v", r)
-	}
-}
-
-func TestAnEntryWrittenBackKeepsTheOneBeforeIt(t *testing.T) {
-	row := native.FanoutRow{}
-	applyList(&row, native.FanoutListEntry{LogSeq: 1, WriteID: "a", LogID: "log"})
-	applyList(&row, native.FanoutListEntry{LogSeq: 4, WriteID: "b", LogID: "log"})
-	applyList(&row, native.FanoutListEntry{LogSeq: 9, WriteID: "b", LogID: "log"})
-	if row.List.LogSeq != 9 || row.PreviousList == nil || row.PreviousList.WriteID != "a" || row.LogID != "log" {
-		t.Fatalf("row names %+v after %+v, want entry 9 after a", row.List, row.PreviousList)
-	}
-}
-
-func TestCovered(t *testing.T) {
-	row := native.FanoutRow{Copy: 5, LogID: "log", LogSeq: 20, Change: 2, MessageID: "second"}
-	gap := native.FanoutRow{Copy: 6, LogID: "log", Change: 2, MessageID: "gap", Gap: true}
-	marked := gap
-	marked.LogSeq, marked.GapAt, marked.StoredAt = 20, 50, 70
-	message := func(seq uint64) route.Message { return route.Message{LogID: "log", Seq: seq} }
-	stored := func(seq uint64, at int64) route.Message { return route.Message{LogID: "log", Seq: seq, StoredAt: at} }
-	for name, c := range map[string]struct {
-		row     native.FanoutRow
-		source  string
-		copy    route.Copy
-		m       route.Message
-		earlier []string
-		want    bool
-	}{
-		"message below":               {row, "second", route.Copy{Change: 2, MessageID: "x"}, message(19), nil, true},
-		"message above":               {row, "second", route.Copy{Change: 2, MessageID: "x"}, message(21), nil, false},
-		"same copy":                   {row, "second", route.Copy{Change: 2, MessageID: "second"}, message(20), []string{"first"}, true},
-		"earlier copy of the message": {row, "second", route.Copy{Change: 2, MessageID: "first"}, message(20), nil, true},
-		"later copy of the message":   {row, "second", route.Copy{Change: 2, MessageID: "third"}, message(20), []string{"first", "second"}, false},
-		"a later stay":                {row, "second", route.Copy{Change: 3, MessageID: "x"}, message(19), nil, false},
-		"an earlier stay":             {row, "second", route.Copy{Change: 1, MessageID: "x"}, message(21), nil, true},
-		"another log":                 {row, "second", route.Copy{Change: 2, MessageID: "x"}, route.Message{LogID: "new", Seq: 19}, nil, false},
-		"no copy yet":                 {native.FanoutRow{LogID: "log"}, "", route.Copy{MessageID: "x"}, message(1), nil, false},
-		"first copy below a gap":      {marked, "", route.Copy{Change: 2, MessageID: "first"}, message(20), nil, true},
-		"unknown later copy of it":    {marked, "", route.Copy{Change: 2, MessageID: "second"}, message(20), []string{"first"}, false},
-		"known later copy of it":      {marked, "second", route.Copy{Change: 2, MessageID: "second"}, message(20), []string{"first"}, true},
-		"stored before the gap":       {marked, "", route.Copy{Change: 2, MessageID: "x"}, stored(19, 50), nil, true},
-		"stored after the gap":        {marked, "", route.Copy{Change: 2, MessageID: "x"}, stored(19, 51), nil, false},
-		"at its number after the gap": {marked, "", route.Copy{Change: 2, MessageID: "x"}, stored(20, 51), nil, false},
-		"the gap itself after it":     {marked, "", route.Copy{Change: 2, MessageID: "gap", Kind: native.SessionLiveGap}, stored(19, 51), nil, true},
-		"an earlier stay after it":    {marked, "", route.Copy{Change: 1, MessageID: "x"}, stored(19, 51), nil, true},
-		"gap without a number":        {gap, "", route.Copy{Change: 2, MessageID: "x"}, message(1), nil, false},
-		"gap written again":           {gap, "", route.Copy{Change: 2, MessageID: "gap", Kind: native.SessionLiveGap}, message(30), nil, true},
-	} {
-		if got := covered(&c.row, c.source, c.copy, c.m, c.earlier); got != c.want {
-			t.Errorf("%s: covered is %t, want %t", name, got, c.want)
-		}
-	}
-}
-
-func TestWhatEachEntryLeavesOfTheRowsNumber(t *testing.T) {
-	type number struct {
-		seq       uint64
-		time, gap int64
-	}
-	entry := func(change uint64, logID string) copywrite.Result {
-		return copywrite.Result{Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 6}, Before: 5, At: 60, Header: native.CopyHeader{
-			MailboxID: "mailbox", LogID: logID, MessageID: strings.Repeat("b", 64), Change: change,
-		}}
-	}
-	copied := func(seq uint64) copywrite.Result {
-		r := entry(2, "log")
-		r.Header.LogSeq, r.Header.LogTime = seq, int64(seq*10)
-		return r
-	}
-	gap := func(change uint64, logID, reason string, last uint64) copywrite.Result {
-		r := entry(change, logID)
-		r.Header.Kind, r.Gap = native.SessionLiveGap, native.FanoutGap{Reason: reason, LastLostLogSeq: last}
-		return r
-	}
-	missing := gap(2, "log", native.FanoutGapCopyMissing, 0)
-	missing.Gap.LogSeq, missing.Gap.LogTime = 24, 240
-	byCopy, byGap := number{20, 200, 0}, number{20, 0, 50}
-	var wrong []string
-	for _, c := range []struct {
-		name   string
-		before number
-		entry  copywrite.Result
-		after  number
-	}{
-		{"a copy", byCopy, copied(24), number{24, 240, 0}},
-		{"a copy behind a gap's number", byGap, copied(24), number{24, 240, 0}},
-		{"a copy of a number that is used again", byGap, copied(12), number{12, 120, 0}},
-		{"a gap with a higher number", byCopy, gap(2, "log", native.FanoutGapStoodStill, 24), number{24, 0, 60}},
-		{"a gap with a higher number than a gap's", byGap, gap(2, "log", native.FanoutGapStoodStill, 24), number{24, 0, 60}},
-		{"copy_missing", byCopy, missing, byCopy},
-		{"row_lost", byCopy, gap(2, "log", native.FanoutGapRowLost, 0), byCopy},
-		{"copy_missing behind a gap's number", byGap, missing, byGap},
-		{"a gap with the row's own number", byCopy, gap(2, "log", native.FanoutGapListMissing, 20), byCopy},
-		{"a gap with a lower number", byCopy, gap(2, "log", native.FanoutGapListMissing, 12), byCopy},
-		{"a gap of another stay", byCopy, gap(3, "log", native.FanoutGapListMissing, 24), number{}},
-		{"a gap of another log", byCopy, gap(2, "new", native.FanoutGapListMissing, 24), number{}},
-	} {
-		row := native.FanoutRow{
-			Copy: 5, StoredAt: 50, MailboxID: "mailbox", MessageID: strings.Repeat("a", 64), LogID: "log", Change: 2, Steps: []uint64{0},
-			LogSeq: c.before.seq, LogTime: c.before.time, GapAt: c.before.gap, Gap: c.before.gap != 0,
-		}
-		applyCopy(&row, c.entry)
-		got, isGap := number{row.LogSeq, row.LogTime, row.GapAt}, c.entry.Header.Kind == native.SessionLiveGap
-		if _, err := row.Encode(); err != nil || got != c.after || row.Gap != isGap || row.Copy != 6 || row.StoredAt != 60 {
-			wrong = append(wrong, fmt.Sprintf("%s: %v", c.name, got))
-		}
-	}
-	if len(wrong) != 0 {
-		t.Fatalf("a row's number, its log time and its gap's time are wrong after %s", strings.Join(wrong, ", "))
-	}
-}
 
 func TestACopyStoredAfterAGapKeepsTheRowWhenTheGapIsFoundLater(t *testing.T) {
 	entry := func(seq, logSeq uint64, logTime, at int64) copywrite.Result {
@@ -179,19 +55,18 @@ func TestALateWordLeavesTheRowAtTheHigherNumber(t *testing.T) {
 	for name, c := range map[string]struct {
 		taken          []copywrite.Result
 		logTime, gapAt int64
-		source         string
 	}{
-		"the word last":                    {[]copywrite.Result{message, word}, 120, 0, message.Header.MessageID},
-		"the message below it found later": {[]copywrite.Result{word, message}, 120, 0, message.Header.MessageID},
-		"a gap with a number below it":     {[]copywrite.Result{gap, word}, 0, gap.At, gap.Header.MessageID},
-		"that gap found later":             {[]copywrite.Result{word, gap}, 0, gap.At, gap.Header.MessageID},
+		"the word last":                    {[]copywrite.Result{message, word}, 120, 0},
+		"the message below it found later": {[]copywrite.Result{word, message}, 120, 0},
+		"a gap with a number below it":     {[]copywrite.Result{gap, word}, 0, gap.At},
+		"that gap found later":             {[]copywrite.Result{word, gap}, 0, gap.At},
 	} {
 		s := &session{row: native.FanoutRow{LogID: "log"}}
 		for _, r := range c.taken {
 			s.take(r)
 		}
-		if _, err := s.row.Encode(); err != nil || s.row.Copy != 5 || s.row.MessageID != word.Header.MessageID || s.row.LogSeq != 12 || s.row.LogTime != c.logTime || s.row.GapAt != c.gapAt || s.source != c.source {
-			t.Errorf("%s: the row is %+v (%v) with source %s, want the word's entry 5 with number 12 of %s", name, s.row, err, s.source, c.source)
+		if _, err := s.row.Encode(); err != nil || s.row.Copy != 5 || s.row.MessageID != word.Header.MessageID || s.row.LogSeq != 12 || s.row.LogTime != c.logTime || s.row.GapAt != c.gapAt {
+			t.Errorf("%s: the row is %+v (%v), want the word's entry 5 with number 12", name, s.row, err)
 		}
 	}
 }
@@ -202,10 +77,10 @@ func TestACopyFromAboveTheProvenNumberNamesNoMessage(t *testing.T) {
 	c.stores.Log.Ancestry = look.Ancestry{Now: now, StreamBefore: old.Stream, StreamThrough: 9, LossBefore: old.Loss, LossThrough: 9}
 	for source, want := range map[uint64]native.FanoutRow{9: {LogSeq: 9, LogTime: 7}, 10: {LogSeq: 9, Gap: true, GapAt: 8}} {
 		row := native.FanoutRow{LogID: c.logID}
-		applyCopy(&row, c.sourceUnderPresent(copywrite.Result{
+		state.ApplyEntry(&row, entryOf(c.sourceUnderPresent(copywrite.Result{
 			Answer: copywrite.Answer{Outcome: copywrite.Stored, Seq: 3}, At: 8,
 			Header: native.CopyHeader{MailboxID: old.String(), LogID: old.String(), LogSeq: source, LogTime: 7, MessageID: strings.Repeat("7c", 32), Change: 1, Kind: native.SessionMailCopyKindMessage},
-		}))
+		})))
 		if _, err := row.Encode(); err != nil || row.LogSeq != want.LogSeq || row.LogTime != want.LogTime || row.GapAt != want.GapAt || row.Gap != want.Gap {
 			t.Fatalf("a copy of the earlier log's message %d gives the row %+v (%v), want source %d at %d, a gap: %t", source, row, err, want.LogSeq, want.LogTime, want.Gap)
 		}

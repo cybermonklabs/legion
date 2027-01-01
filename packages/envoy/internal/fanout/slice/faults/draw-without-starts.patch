@@ -3,7 +3,7 @@ diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/inter
 +++ b/packages/envoy/internal/fanout/slice/loss.go
 @@ -261,7 +261,7 @@
  	} else if noted != 0 {
- 		first = time.Unix(0, noted)
+ 		first = time.UnixMilli(int64(noted))
  	}
 -	if s != l.log {
 +	if s != nil {

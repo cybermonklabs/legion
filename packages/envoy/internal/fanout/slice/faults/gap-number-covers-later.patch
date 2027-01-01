@@ -1,13 +1,12 @@
-diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
---- a/packages/envoy/internal/fanout/slice/row.go
-+++ b/packages/envoy/internal/fanout/slice/row.go
-@@ -87,9 +87,6 @@
- 	if row.Change > c.Change || row.MessageID == c.MessageID {
- 		return true
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -144,7 +144,7 @@
+ 		}
  	}
--	if row.GapAt != 0 && m.StoredAt > row.GapAt {
--		return false
--	}
- 	if row.LogSeq != m.Seq || source == "" {
- 		return row.LogSeq > m.Seq || row.LogSeq == m.Seq && len(earlier) == 0
+ 	switch {
+-	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq && g.at >= m.StoredAt }),
++	case slices.ContainsFunc(p.covers, func(g coveringGap) bool { return g.through >= m.Seq }),
+ 		p.before >= at && p.before != 0:
+ 		return given
  	}

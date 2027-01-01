@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -356,7 +356,7 @@
- 			s.entry, s.judged = &list, false
+@@ -407,7 +407,7 @@
+ 		if c.isNewer(s.row.List, list) {
+ 			state.ApplyList(&s.row, c.accepted(list))
  		}
- 		applyList(&s.row, c.accepted(list))
 -		if missing := s.missing; missing != nil && missing.at == m.Seq {
 +		if missing := s.missing; missing != nil && missing.at == m.Seq && c.began.LogSeq != 0 {
  			s.missing = nil

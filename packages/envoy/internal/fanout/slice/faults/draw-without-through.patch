@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -293,7 +293,7 @@
+@@ -294,7 +294,7 @@
  	if err != nil || last.Seq == 0 {
  		return 0, 0, err
  	}

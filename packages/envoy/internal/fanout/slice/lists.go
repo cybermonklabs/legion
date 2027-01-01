@@ -16,7 +16,7 @@ import (
 func (s *Start) readLists(ctx context.Context, cfg Config, d Takeover) error {
 	s.NotReadable = nil
 	var err error
-	s.Lists, err = d.Entries.Entries(ctx, cfg.Slice, s.Place.LogID, s.Place.LogSeq)
+	s.Lists, err = d.Entries.Entries(ctx, cfg.Slice, s.Place.LogID, lookStart(s.Place).Seq)
 	if err = s.withoutUnread(ctx, cfg, err); err != nil {
 		return fmt.Errorf("slice: the list entries of slice %d: %w", cfg.Slice, err)
 	}
@@ -66,7 +66,7 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judg
 		case verdict == look.Sign:
 			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
 				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
-			return signAt(known, named.WriteID, nil), nil
+			return signOfList(known, named.WriteID), nil
 		case verdict == look.NoLoss:
 			m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, named.LogSeq)
 			if err != nil {
@@ -101,6 +101,7 @@ func (c *core) tellNotReadable(sessions []string) {
 		}
 		gap := native.FanoutGap{Reason: native.FanoutGapChainNotReadable, Since: c.sincePlace()}
 		if o := c.ownGap(s, list, gap, route.Message{LogID: c.logID, Seq: c.applied + 1}, nil); o != nil {
+			o.byID = true
 			s.open = append(s.open, o)
 			c.send(s)
 		}

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
 --- a/packages/envoy/internal/fanout/slice/reads.go
 +++ b/packages/envoy/internal/fanout/slice/reads.go
-@@ -109,7 +109,7 @@
+@@ -108,7 +108,7 @@
  	}
  	named := readMessage{Known: look.Known{LogID: logID, Seq: r.Header.LogSeq, StoredAt: r.Header.LogTime}}
  	if r.Header.Kind == native.SessionLiveGap {

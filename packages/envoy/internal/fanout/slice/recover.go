@@ -43,6 +43,23 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 	if place.Began == nil {
 		place.Began = &native.FanoutBegan{LogID: place.LogID}
 	}
+	start := lookStart(s.Place)
+	from := min(start.Seq, seq)
+	switch {
+	case from == through:
+		start.StoredAt = s.Stores.Log.At.UnixNano()
+	case from != start.Seq:
+		stands, err := messageAt(ctx, d, from)
+		if err != nil {
+			return err
+		}
+		start.StoredAt = stands.StoredAt
+	}
+	read, _, err := readStretch(ctx, leader, from, seq)
+	if err != nil {
+		return err
+	}
+	place.LookSum, place.LookSeq, place.LookAt = read.sum, from, start.StoredAt
 	if seq > 0 {
 		at, err := leader.Get(ctx, seq)
 		switch {
@@ -57,6 +74,21 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 	}
 	slog.WarnContext(ctx, "fanout: the stores were recovered, so the slice goes on from an earlier place", "slice", cfg.Slice,
 		"from_log_id", s.Place.LogID, "from", s.Place.LogSeq, "log_id", place.LogID, "to", seq, "mailbox_seq", place.MailboxSeq)
+	return s.writeAtOnce(ctx, cfg, d, place)
+}
+
+func messageAt(ctx context.Context, d Takeover, seq uint64) (route.Message, error) {
+	if seq == 0 {
+		return route.Message{}, nil
+	}
+	m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, seq)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return route.Message{}, nil
+	}
+	return m, err
+}
+
+func (s *Start) writeAtOnce(ctx context.Context, cfg Config, d Takeover, place native.FanoutPlace) error {
 	for {
 		answer, err := d.Kept.WritePlace(ctx, cfg.Slice, place, s.Owner)
 		switch {
@@ -65,10 +97,10 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 		case answer.Outcome == state.Refused:
 			return ErrClaimLost
 		case err == nil && answer.Outcome == state.Stored:
-			s.Place = place
+			s.Place, s.written = place, time.Now()
 			return nil
 		}
-		slog.WarnContext(ctx, "fanout: a recovered slice's place has no answer yet", "slice", cfg.Slice, "error", err)
+		slog.WarnContext(ctx, "fanout: a slice's first place has no answer yet", "slice", cfg.Slice, "error", err)
 		if err := pause(ctx, cfg.RetryEvery); err != nil {
 			return err
 		}
@@ -79,14 +111,15 @@ func (s *Start) readEarlierLists(ctx context.Context, cfg Config, d Takeover) er
 	if d.History == nil {
 		return nil
 	}
-	passed := newestPassed(s.Lists, s.Place.LogSeq)
+	place := lookStart(s.Place).Seq
+	passed := newestPassed(s.Lists, place)
 	for session, row := range s.Rows {
-		if _, ok := passed[session]; ok || row.Row.List == nil || row.Row.List.LogID == s.Place.LogID && row.Row.List.LogSeq <= s.Place.LogSeq {
+		if _, ok := passed[session]; ok || row.Row.List == nil || row.Row.List.LogID == s.Place.LogID && row.Row.List.LogSeq <= place {
 			continue
 		}
-		entries, err := d.History.At(ctx, session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: s.Place.LogSeq + 1})
+		entries, err := d.History.At(ctx, session, native.FanoutBehind{LogID: s.Place.LogID, LogSeq: place + 1})
 		if err = s.withoutUnread(ctx, cfg, err); err != nil {
-			return fmt.Errorf("slice: the list of %s at message %d: %w", session, s.Place.LogSeq, err)
+			return fmt.Errorf("slice: the list of %s at message %d: %w", session, place, err)
 		}
 		for _, entry := range entries {
 			if _, ok := passed[entry.Session]; !ok {
