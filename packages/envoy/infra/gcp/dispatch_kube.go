@@ -750,6 +750,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if len(s.signInWorkspaceDomains) > 0 {
 			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_WORKSPACE_DOMAINS", strings.Join(s.signInWorkspaceDomains, ",")))
 		}
+		if s.signInInvited {
+			appEnv = append(appEnv, valueEnv("DISPATCH_SIGNIN_INVITED", "on"))
+		}
 	}
 	if s.iap {
 		appEnv = append(appEnv, valueEnv("DISPATCH_IDENTITY", "iap"),

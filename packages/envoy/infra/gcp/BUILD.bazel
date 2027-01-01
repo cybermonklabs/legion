@@ -200,6 +200,7 @@ go_test(
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
+        "dispatch_signin_invited_test.go",
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",

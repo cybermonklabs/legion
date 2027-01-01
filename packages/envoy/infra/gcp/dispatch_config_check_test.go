@@ -95,6 +95,9 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/example-shared-subnet",
 			}
 		}), nil},
+		{"invited sign-in", dispatchArgsWith(func(a *gcp.DispatchArgs) {
+			a.SignInInvited = true
+		}), []string{"DISPATCH_SIGNIN_INVITED"}},
 		{"issue-create scope", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.IssueCreateScope = true
 			a.IssueCreateOutageProjects = []string{"LEGION", "ACME"}

@@ -154,8 +154,8 @@ start, naming what is wrong.
   verified, no email, or not invited (below). No AWS account is involved.
 
   With `DISPATCH_SIGNIN_INVITED=on`, an invited person outside the Workspace signs in with a Google
-  account of their own. The setting is off by default, and while it is off sign-in admits the
-  Workspace alone, whatever an access list or a registration names; the next hourly confirmation
+  account of their own. The setting is off by default (envoy-infra's `gcp:Dispatch` input
+  `signInInvited` turns it on), and while it is off sign-in admits the Workspace alone, whatever an access list or a registration names; the next hourly confirmation
   ends a sign-in an invitation admitted while it was on. An email is invited while a project's
   access list names it, directly or through a group the list names, or while an administrator's
   registration of it stands (`PUT /api/v2/members/{email}`, removed with
