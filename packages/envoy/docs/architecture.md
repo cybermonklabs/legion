@@ -5337,6 +5337,7 @@ An expiry notice ends each attempt without a reply that holds the envelope of th
 There the role's holder was sent the post and gave the role up before it read it, and the listener moved the post to the role's kept lane.
 That session can have the post, and no read was recorded, so the comment says just that, also where the notice carries `forward_unconfirmed` (`rolesend.KeptEnd`).
 The relay does the same where it records the send only after the notice was read (`keptDeliveryExpired`).
+At `DISPATCH_ROLE_DELIVERY=listener` the listener gives no such notice for a post that was sent to a holder, because that send names the role and not the post: the attempt stays `sent`.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
 So the intent of a role's post
