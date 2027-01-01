@@ -298,6 +298,13 @@ test("Details opens on the properties and holds no conversation @phone", async (
         marginShell(page).getByText(QUESTION, { exact: false }),
         "Details draws a question of the issue"
       ).toHaveCount(0);
+      console.log(
+        `PROBE-TITLES ${(await marginShell(page)
+          .locator("[title]")
+          .evaluateAll((nodes) =>
+            nodes.map((node) => `${node.outerHTML.slice(0, 300)} IN ${node.parentElement?.outerHTML.slice(0, 200)}`)
+          )).join("\n")}`
+      );
       await expect(
         marginShell(page).locator("[title]"),
         "an element of Details carries a title"
