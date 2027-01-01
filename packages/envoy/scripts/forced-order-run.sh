@@ -9,6 +9,7 @@ test2json=$root/$4
 shift 4
 matrix=
 subtests=
+may_skip=${FORCED_ORDER_MAY_SKIP:-}
 if [[ -n ${FORCED_ORDER_CASE+set} ]]; then
   [[ $FORCED_ORDER_CASE =~ ^Test[A-Za-z0-9_]*(/[A-Za-z0-9_-]+)*$ ]] || {
     echo "forced-order-run.sh: FORCED_ORDER_CASE '$FORCED_ORDER_CASE' is no <test> or <test>/<subtest path>: give Test followed by letters, digits or underscores, then any /<subtest> of letters, digits, underscores or hyphens" >&2
@@ -16,9 +17,11 @@ if [[ -n ${FORCED_ORDER_CASE+set} ]]; then
   }
   matrix=${FORCED_ORDER_CASE%%/*}
   [[ $FORCED_ORDER_CASE != */* ]] || subtests=${FORCED_ORDER_CASE#*/}
+  may_skip=
 fi
 count=${FORCED_ORDER_COUNT-1}
-[[ $count =~ ^[1-9][0-9]*$ ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT '$count' is no whole number of 1 or more" >&2; exit 2; }
+[[ $count =~ ^[1-9][0-9]{0,6}$ ]] && (( count <= 1000000 )) ||
+  { echo "forced-order-run.sh: FORCED_ORDER_COUNT '$count' is no whole number from 1 to 1000000" >&2; exit 2; }
 [[ $count == 1 || -n $matrix ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT $count repeats only the case FORCED_ORDER_CASE names, and it names none" >&2; exit 2; }
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
@@ -59,7 +62,7 @@ run_case() {
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
-  if ! jq -es --arg name "$name" --arg subtests "$subtests" --argjson count "$count" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
+  if ! jq -es --arg name "$name" --arg subtests "$subtests" --argjson count "$count" --arg may_skip " $may_skip " '
     ([.[] | select(.Test == $name and
       (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))] | length >= $count) and
     ($subtests == "" or ([.[] | select(.Action == "pass" and .Test == $name + "/" + $subtests)] | length >= $count))
