@@ -23,6 +23,7 @@ import {
   seedAskThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 
@@ -576,7 +577,7 @@ function scrollReplies(card: Locator, place: number): Promise<void> {
     }, place);
 }
 
-type Conversed = "approval" | "thread";
+type Conversed = "approval" | "question" | "thread";
 
 async function seedTallReplies(
   kind: Conversed
@@ -586,7 +587,7 @@ async function seedTallReplies(
   const say = (body: string) =>
     createComment(
       seeded.key ?? "",
-      kind === "approval" ? { ask_id: root, body } : { body, reply_to: root },
+      kind === "thread" ? { body, reply_to: root } : { ask_id: root, body },
       asSession()
     );
   for (let place = 1; place <= 6; place++) await say(`${replyText(place)}\n\n${WORDS}`);
@@ -704,6 +705,93 @@ for (const config of [
       "the words under the reader do not move"
     ).toBeLessThanOrEqual(1);
   });
+}
+
+interface Typed {
+  readonly caret: readonly [number, number];
+  readonly focused: boolean;
+  readonly top: number;
+  readonly value: string;
+}
+
+function typedBox(box: Locator): Promise<Typed> {
+  return box.evaluate((field) => {
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error("the box is no textarea");
+    return {
+      caret: [field.selectionStart, field.selectionEnd] as const,
+      focused: document.activeElement === field,
+      top: field.getBoundingClientRect().top,
+      value: field.value,
+    };
+  });
+}
+
+function topOf(locator: Locator): Promise<number> {
+  return locator.evaluate((node) => node.getBoundingClientRect().top);
+}
+
+for (const config of [
+  { height: 900, width: 1440 },
+  { height: 844, width: 390 },
+] as const) {
+  const phone = config.width < 1024;
+  for (const placed of ["as they opened", "scrolled by the reader to the newest"] as const) {
+    // SLOW(>=2s): one question with six tall replies seeded, then two more posted while the reader types in its box.
+    test(`at ${config.width} px under Oldest first, with the replies ${placed}, a reader who types in the box while two replies arrive keeps the caret, the words, the question and the first reply in view in place${phone ? " with the keyboard open @phone" : ""}`, async ({
+      page,
+    }) => {
+      const { say, seeded } = await seedTallReplies("question");
+      const card = await openItem(page, config, seeded);
+      await openFootConversation(foot(card));
+      await twoFrames(page);
+      if (placed === "scrolled by the reader to the newest") {
+        await scrollReplies(card, (await drawnReplies(card)).spare);
+        await twoFrames(page);
+        expect((await drawnReplies(card)).inView, "the newest reply in view").toContain("Reply 6");
+      }
+      if (phone) await keyboardFollowsFocus(page, config.height - PHONE_KEYBOARD);
+      const box = foot(card).getByRole("textbox").first();
+      await box.click();
+      await page.keyboard.type("The lease goes back at once");
+      for (let step = 0; step < 8; step++) await page.keyboard.press("ArrowLeft");
+      await twoFrames(page);
+      const question = card.getByText(QUESTION).first();
+      const typed = await typedBox(box);
+      const questionTop = await topOf(question);
+      const replies = await drawnReplies(card);
+      expect(typed.caret, "the caret inside the words").toEqual([19, 19]);
+
+      await say(`${replyText(7)}\n\n${WORDS}`);
+      await say(`${replyText(8)}\n\n${WORDS}`);
+      await expect(
+        conversation(card).getByText(/^Reply 8:/),
+        "both replies arrived"
+      ).toBeAttached();
+      await twoFrames(page);
+      await twoFrames(page);
+      const after = await typedBox(box);
+      expect(after.focused, "the box keeps the focus").toBe(true);
+      expect(after.value, "the words").toBe(typed.value);
+      expect(after.caret, "the caret").toEqual(typed.caret);
+      expect(Math.abs(after.top - typed.top), "the box stays in place").toBeLessThanOrEqual(1);
+      expect(
+        Math.abs((await topOf(question)) - questionTop),
+        "the question stays in place"
+      ).toBeLessThanOrEqual(1);
+      const arrived = await drawnReplies(card);
+      expect(arrived.atTop, "the first reply in view").toBe(replies.atTop);
+      expect(
+        Math.abs(
+          (arrived.topOf[replies.atTop] ?? Number.NaN) - (replies.topOf[replies.atTop] ?? 0)
+        ),
+        "the first reply in view stays in place"
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.type(" now");
+      await expect(box, "the next keys go in at the caret").toHaveValue(
+        "The lease goes back now at once"
+      );
+    });
+  }
 }
 
 for (const kind of ["approval", "thread"] as const) {
