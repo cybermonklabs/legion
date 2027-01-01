@@ -10,6 +10,7 @@ go_library(
         "lease.go",
         "plan_transition.go",
         "run.go",
+        "sources.go",
         "terminal.go",
         "turns.go",
     ],

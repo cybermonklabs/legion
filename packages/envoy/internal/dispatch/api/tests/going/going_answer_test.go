@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -285,7 +285,7 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 		!strings.Contains(asked, frame) || strings.Contains(asked, href) {
 		t.Fatalf("the model was asked %q, want the question and the issue named as reference 1 (%q), with no href", asked, frame)
 	}
-	stored, _, err := apiMoveGoing.GoingItemTextForTest(context.Background(),
+	stored, _, err := apigoing.GoingItemTextForTest(context.Background(),
 		rig.Database.Pool, goingTestViewer, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)
@@ -528,7 +528,7 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 		t.Fatalf("begin the run's ending: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = ending.Rollback(context.Background()) })
-	if _, err := apiMoveGoing.EndGoingRunForTest(t.Context(), ending, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+	if _, err := apigoing.EndGoingRunForTest(t.Context(), ending, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 		t.Fatalf("end the run under its answer: %v", err)
 	}
 	close(hold)
@@ -563,7 +563,7 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 		{"an open draw block that holds two JSON values", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\"}\n> {\"kind\":\"metric\"}\n\nAsk Ana first.", ""},
 		{"an open draw block whose JSON is cut off", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\",\n\nAsk Ana first.", ""},
 	} {
-		got, err := apiMoveGoing.GoingStoredAnswerForTest(c.answer, apiMoveGoing.GoingRunResultsFieldsForTest{Drawn: true, Blocks: []any{block}})
+		got, err := apigoing.GoingStoredAnswerForTest(c.answer, apigoing.GoingRunResultsFieldsForTest{Drawn: true, Blocks: []any{block}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -603,7 +603,7 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 			if c.notDrawn {
 				blocks = nil
 			}
-			got, err := apiMoveGoing.GoingStoredAnswerForTest(c.answer, apiMoveGoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: blocks})
+			got, err := apigoing.GoingStoredAnswerForTest(c.answer, apigoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: blocks})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -639,7 +639,7 @@ func TestAStoredAnswerReadsEachLineEndingAsALineFeedBeforeItLeavesOutABlock(t *t
 	block := map[string]any{"kind": "chart", "title": "By status"}
 	stored := func(t *testing.T, answer string) string {
 		t.Helper()
-		got, err := apiMoveGoing.GoingStoredAnswerForTest(answer, apiMoveGoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: []any{block}})
+		got, err := apigoing.GoingStoredAnswerForTest(answer, apigoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: []any{block}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -698,7 +698,7 @@ func TestAStoredAnswerWithNoDrawnBlockKeepsItsTextWithLineFeeds(t *testing.T) {
 		{"a command", "Run it:\r\r```sh\r\nmake test\r```\n", "Run it:\n\n```sh\nmake test\n```\n"},
 		{"line feeds alone", "Open work:\n\n- Ask Ana first.\nThen wait.\n", "Open work:\n\n- Ask Ana first.\nThen wait.\n"},
 	} {
-		got, err := apiMoveGoing.GoingStoredAnswerForTest(c.answer, apiMoveGoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true})
+		got, err := apigoing.GoingStoredAnswerForTest(c.answer, apigoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true})
 		if err != nil || got != c.want {
 			t.Errorf("%s: goingStoredAnswer(%q) = %q, %v, want %q", c.name, c.answer, got, err, c.want)
 		}
