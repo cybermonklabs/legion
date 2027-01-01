@@ -308,7 +308,7 @@ Use them only if the new result is the same as one from nothing.
   On a busy machine that can happen now and then to any unit that writes its own input, and then costs one start.
   A plug-in that says a unit changed a file that it read, and gives no moment for it, gets that start in each run: what nobody can tell runs.
   Somebody else who puts back what the unit read within one tick (`clock::TICK`, 10 ms) after that moment is not seen: the time of a file comes from a coarse clock, so its time is then within those 10 ms, and the run counts as complete.
-  Only runs under `--watch` meet this, `run --watch` and `check --beside --watch`: without the recorder no answer that a unit got counts as seen by it.
+  Only runs under `--watch` meet this: without the recorder no answer that a unit got counts as seen by it.
   A unit that rewrites a file that it read comes to rest where it writes the new text to a file of its own and renames that over the old one, as `sed -i` does.
   Where nobody says whose a change was, a file that the unit declared and that holds at the end of its run what it held at the start, though its time moved, counts as the unit's own write the second time in a row.
   The first run that ends so leaves its record incomplete, and the next run starts the unit; where that one ends so too, with the same files and text, nothing else missing and no run between, its record is complete, and the run says `in was written while own ran and holds the same again`.
@@ -628,9 +628,7 @@ The engine knows a place by its real path, with no link in it.
 So your program starts in the root by that path, and `PWD` names it, if your program gets `PWD`, also where the engine was started by a link.
 
 The engine cannot see a path that an output holds in another form, such as compressed.
-`incremental-engine check --elsewhere ../copy --store new-store -- my-plugin` finds that.
-It runs all units in the project and in the copy, and compares each output that it would keep there with the one that a run gave.
-Give the copy the same content, and other directories for its outputs if a setting can change them.
+To find such an output, run all units in a copy of the project with a store of its own, and compare what they made with what is kept there.
 
 ## Let the engine see what your units use
 
@@ -658,11 +656,6 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   Then what is used outside the marks counts only for the units of the same family: a program that was started, with the processes that it forked and all that these started.
   What one family hands to another, as an argument, a variable or over a pipe, is on you: ask a question for what matters of it.
   The arguments of your program do not count then either.
-  `incremental-engine check --beside 20 --watch --accept plug-in …` finds where you did not.
-  It changes 20 files that only your program itself read, one at a time.
-  With each change it asks again all that the records rest on, and prints each answer that changed and does not say that it rests on that file.
-  Then it runs each unit again that was kept, and prints each that gives something else.
-  At its end it puts the old text back into each file that it changed.
   What somebody saves into one of them meanwhile stays, and the command says where the old text is.
   A file that somebody saves right as it is to be changed is left alone and not checked, and the command says that too.
   Still edit nothing in the project while it runs: nobody can say then what it checked.

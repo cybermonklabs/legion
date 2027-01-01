@@ -216,10 +216,6 @@ impl Started for Record {
         Some(Seen { own: mine, lists, names, missing, moved, stamps, knows_root, changed_at })
     }
 
-    fn beside(&mut self) -> Vec<(Question, Answer)> {
-        self.process.beside()
-    }
-
     fn kill(&mut self) {
         self.process.kill();
     }

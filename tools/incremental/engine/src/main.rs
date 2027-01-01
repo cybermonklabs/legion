@@ -3,11 +3,10 @@
 use incremental::ability::ABILITIES;
 use incremental::accept;
 use incremental::apart::{self, Opens};
-use incremental::drive::{End, Now, drive, rerun, status};
+use incremental::drive::{End, Now, drive, rerun, status, unwaited};
 use incremental::engine::Engine;
 use incremental::facts::Notes;
 use incremental::hidden::Key;
-use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
 use incremental::say::{self, because, line, seen};
@@ -26,7 +25,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
-       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
@@ -37,12 +36,7 @@ run       settles the units, or all where none is given, and what they need
 status    says of each unit whether it holds now, and why not, and runs nothing. Of a unit that rests on the load of the
           project it says that only a run can know
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
-          then runs so many units again that hold, and prints each that gives something else.
-          With --beside it changes so many files that only the plug-in itself read, one at a time. It prints each answer
-          that changed and does not say that it rests on that file, and each unit that is kept then and gives something else.
-          Use a copy of the project, and a store of its own.
-          With --elsewhere it settles all units, and then all again in another copy of the project, which can also have
-          its outputs in other directories. It prints each unit that is kept there and that a new run gives otherwise
+          then runs so many units again that hold, and prints each that gives something else
 show      prints the records of these units, the newest first, one line of JSON for each
 host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
@@ -80,10 +74,8 @@ struct Options {
     rerun: usize,
     drop_refused: bool,
     units: Vec<String>,
-    elsewhere: Option<PathBuf>,
     plugin: Vec<OsString>,
     is_watched: bool,
-    beside: usize,
     watch: Watch,
     is_forced: bool,
     key: Option<PathBuf>,
@@ -112,10 +104,6 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             Some("--drop-refused") => options.drop_refused = true,
             Some("--force") => options.is_forced = true,
             Some("--watch") => options.is_watched = true,
-            Some("--beside") => {
-                options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
-            }
-            Some("--elsewhere") => options.elsewhere = Some(value()?.into()),
             Some("--key") => options.key = Some(value()?.into()),
             Some("--plain") => options.plain.push(text(value()?)?),
             Some("--give") => options.watch.given.push(text(value()?)?),
@@ -166,27 +154,13 @@ fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, St
     Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
-/// The same, with the project for this engine alone, and as it was before a check that was killed.
+/// The same, with the project for this engine alone, and without what a killed engine left in it.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let _span = profile::Span::new(profile::Class::Open);
     let (world, store) = open(options, Store::open_to_run)?;
     let lock = world.lock()?;
-    put_back(&world, &store)?;
+    store.clean(world.root())?;
     Ok((world, store, lock))
-}
-
-/// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
-fn put_back(world: &World, store: &Store) -> Result<()> {
-    for (path, was) in store.put_back(world.root())? {
-        let (path, was) = (path.display(), was.display());
-        eprintln!(
-            "{path}: a check that was killed had changed this file, and somebody edited it since. It is left as it is."
-        );
-        eprintln!(
-            "    What it was before the check is in {was}. Remove the directory of that file when you are done with it"
-        );
-    }
-    Ok(())
 }
 
 impl Options {
@@ -331,88 +305,7 @@ fn say_status(options: &Options) -> Result<()> {
     ended
 }
 
-/// Changes what only the plug-in itself read.
-fn check_beside(options: &Options) -> Result<bool> {
-    if !options.is_watched || !options.watch.accepted.iter().any(|one| one == PLUG_IN) {
-        return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
-    }
-    let (_, _, _lock) = enter(options)?;
-    let (mut open, mut start) =
-        (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
-    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
-    for one in &report.unsaid {
-        let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
-        let one = json!({
-            "file": file, "changed": changed, "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now,
-            "rests_on": one.rests_on,
-        });
-        println!("{one}");
-    }
-    for one in &report.missed {
-        let one = json!({
-            "file": one.file, "changed": one.change.text(), "unit": one.unit.unit, "kept": one.unit.kept, "now": one.unit.now,
-            "failed": one.unit.failed,
-        });
-        println!("{one}");
-    }
-    for (file, change, why) in &report.stopped {
-        eprintln!("with {file} changed ({}) the plug-in stopped: {why}", change.text());
-    }
-    if report.files.is_empty() {
-        return Err(Error::new("nothing was checked: the plug-in read no file of the project outside the units"));
-    }
-    let (files, units, missed) = (report.files.len(), report.units, report.missed.len());
-    eprintln!("{files} files were changed, {units} kept units ran again, and {missed} gave something else");
-    let (answers, unsaid) = (report.answers, report.unsaid.len());
-    eprintln!("{answers} answers were compared, and {unsaid} changed without saying that they rest on that file");
-    let is_good = report.missed.is_empty() && report.unsaid.is_empty();
-    let open: Vec<&str> = report.files.difference(&report.judged).map(String::as_str).collect();
-    if is_good && !open.is_empty() {
-        let what = "with each change of them the plug-in stopped, so nobody knows what would be kept";
-        return Err(Error::new(format!("{} files were not checked: {what}: {}", open.len(), open.join(", "))));
-    }
-    Ok(is_good)
-}
-
-/// Looks if what is kept in another place is what a new run gives there.
-fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
-    run(options)?;
-    let store = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?.join("elsewhere");
-    if store.exists() {
-        return Err(Error::new(format!("{} is of another check: remove it", store.display())));
-    }
-    let there = Options { root: root.to_owned(), ..options.clone() };
-    let anew = Options { store: Some(store.clone()), ..there.clone() };
-    let (world, mut moved_store, _lock) = enter(&there)?;
-    let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
-    let mut plugin = start(&there, &world, &mut moved_store)?;
-    let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
-    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
-    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker.clone())?;
-    let done = in_another_place(&mut moved, &mut fresh, options.jobs);
-    drop((moved, fresh));
-    let removed = std::fs::remove_dir_all(&store).map_err(|error| Error::new(format!("{}: {error}", store.display())));
-    let (units, differ) = done?;
-    removed?;
-    plugin.end()?;
-    new_plugin.end()?;
-    for one in &differ {
-        println!("{}", json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed}));
-    }
-    if units == 0 {
-        return Err(Error::new("nothing was checked: no unit is kept in the other place"));
-    }
-    eprintln!("{units} units are kept in the other place, and {} of them would give something else", differ.len());
-    Ok(differ.is_empty())
-}
-
 fn check(options: &Options) -> Result<bool> {
-    if options.beside > 0 {
-        return check_beside(options);
-    }
-    if let Some(root) = &options.elsewhere {
-        return check_elsewhere(options, root);
-    }
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;

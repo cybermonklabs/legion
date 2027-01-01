@@ -15,11 +15,8 @@ use incremental::away::{self, Expect};
 use incremental::clock;
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::kit::change_what_the_plug_in_read;
 use incremental::message::{Asked, Output, PutAnswer, Question, Ran, Unit};
 use incremental::place::Below;
-use incremental::plugin::Program;
-use incremental::start::{PLUG_IN, Watch, recorder};
 use incremental::store::{Maker, Store, tell_beside};
 use incremental::world::{self, World};
 use std::cell::Cell;
@@ -32,7 +29,6 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
 
 /// What each unit makes. All texts have the same length, so that no size tells them apart.
 const MADE: &str = "the same";
@@ -65,8 +61,6 @@ enum Moment {
     Takes,
     /// As the engine begins to make a directory beside the place, which it will put there.
     Builds,
-    /// Right after the first such call.
-    Took,
 }
 
 /// What becomes of the engine right after that call.
@@ -88,8 +82,6 @@ struct Plan {
     save: Save,
     text: &'static str,
     moment: Moment,
-    /// What the file holds that comes to the place in the call that is waited for, where another call does the same before.
-    comes: Option<&'static str>,
     then: Then,
     /// How the person saves once more at the place, right before the first text comes back there.
     again: Option<Save>,
@@ -218,13 +210,10 @@ impl Plan {
             || matches!(call, Call::Moves | Call::MovesToFree | Call::Removes | Call::Swaps)
                 && from.starts_with(&self.area)
                 && saved.starts_with(from);
-        let other = if is_at(to) { Some(from) } else { to };
-        let comes = |text: &str| other.and_then(|at| fs::read_to_string(at).ok()).is_some_and(|now| now == text);
-        let is_it = takes && self.comes.is_none_or(comes);
         let is_own = |path: &Path| path.file_name().is_some_and(|name| name.to_string_lossy().contains(OWN));
         let builds = call == Call::Makes && from.parent() == self.area.parent() && is_own(from);
         let mut did = Vec::new();
-        let is_the_moment = self.moment == Moment::Takes && is_it || self.moment == Moment::Builds && builds;
+        let is_the_moment = self.moment == Moment::Takes && takes || self.moment == Moment::Builds && builds;
         if !self.is_saved && is_the_moment {
             self.is_saved = save(self.save, &self.area, &self.file, self.text);
             did.push(if self.is_saved { "SAVED before" } else { "NOT SAVED before" });
@@ -248,15 +237,11 @@ impl Plan {
         let error = unsafe { *libc::__errno_location() };
         // The system refuses to remove a directory in which something is, and that ends it too.
         let is_done = found == 0 || error == libc::ENOTEMPTY;
-        if is_it && is_done && !self.is_taken && (self.is_saved || self.moment == Moment::Took) {
+        if takes && is_done && !self.is_taken && self.is_saved {
             self.is_taken = true;
             if self.then == Then::IsKilled {
                 // SAFETY: it ends this process.
                 unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-            }
-            if self.moment == Moment::Took {
-                self.is_saved = save(self.save, &self.area, &self.file, self.text);
-                did.push(if self.is_saved { "SAVED after" } else { "NOT SAVED after" });
             }
         }
         if is_here {
@@ -446,47 +431,6 @@ fn made(scratch: &Scratch, says: &[(&str, &str)]) {
     assert!(ends.split(", ").all(|end| end.ends_with(" ran")), "UNKNOWN: {ends}");
 }
 
-/// The check that changes files which only the plug-in itself read. The plug-in reads `plan.txt` for itself.
-fn check_beside(scratch: &Scratch) -> Result<String, String> {
-    hears();
-    assert!(std::env::var_os("HAND_OUT").is_some(), "UNKNOWN: the plug-in reads no file for itself");
-    let mut open = || Ok((World::new(scratch.path("")), Store::open_to_run(&scratch.store_dir())?));
-    let mut start = |world: &World, store: &mut Store| {
-        let watch = Watch {
-            given: vec!["HAND_OUT".to_owned()],
-            accepted: vec![PLUG_IN.to_owned()],
-            stamps: store.stamps()?,
-            ..Watch::default()
-        };
-        let command = [env!("CARGO_BIN_EXE_marked-plugin"), "one=read:a.txt", "told=told:"].map(Into::into);
-        Program::start_with(recorder(watch)?, command.to_vec(), world.place(""))
-    };
-    let report = change_what_the_plug_in_read(&mut open, &mut start, &Maker::default(), 10, 2);
-    let report = report.map_err(|error| error.to_string())?;
-    Ok(format!("changed {:?}", report.files))
-}
-
-/// Puts back what a check changed that was killed, and says what the program says of each file that somebody edited since.
-fn put_back(scratch: &Scratch) -> Result<String, String> {
-    hears();
-    let edited = scratch.store().put_back(&scratch.path("")).map_err(|error| error.to_string())?;
-    let said = |(path, was): &(PathBuf, PathBuf)| format!("{} is left, {}", path.display(), was.display());
-    lock(&TOLD).extend(edited.iter().map(said));
-    Ok(format!("{} edited", edited.len()))
-}
-
-/// Long enough ago that no test writes a file with this time.
-fn long_ago() -> SystemTime {
-    SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)
-}
-
-fn plan_txt(scratch: &Scratch, text: &str) {
-    scratch.write("a.txt", "one");
-    scratch.write("plan.txt", text);
-    let plan = fs::File::options().write(true).open(scratch.path("plan.txt")).unwrap();
-    plan.set_times(FileTimes::new().set_modified(long_ago())).unwrap();
-}
-
 /// A place in the engine where something in the project is taken away or replaced.
 struct Place {
     name: &'static str,
@@ -495,7 +439,6 @@ struct Place {
     saves: &'static [Save],
     /// Whether an output comes there. What was there as the engine decided may go, and what is saved later lies beside it.
     is_output: bool,
-    comes: Option<&'static str>,
     prepare: fn(&Scratch),
     run: fn(&Scratch) -> Result<String, String>,
     /// The run after it.
@@ -512,7 +455,6 @@ const LEFT_FILE: Place = Place {
     file: "left/q",
     saves: FILE,
     is_output: false,
-    comes: None,
     prepare: |scratch| {
         made(scratch, &[("u", "out/p")]);
         made(scratch, &[("u", "left/q")]);
@@ -636,38 +578,11 @@ const WHOLE_OVER_LINK: Place = Place {
     ..WHOLE_OVER_WHOLE
 };
 
-const CHECK_CHANGES: Place = Place {
-    name: "a file that a check changes",
-    area: "plan.txt",
-    file: "plan.txt",
-    saves: FILE,
-    is_output: false,
-    comes: Some("level 2"),
-    prepare: |scratch| plan_txt(scratch, "level 1"),
-    run: check_beside,
-    next: put_back,
-};
-
-const CHECK_PUTS_BACK: Place =
-    Place { name: "a file that a check puts back at its end", comes: Some("level 1"), ..CHECK_CHANGES };
-
-const KILLED_CHECK: Place = Place {
-    name: "a file that a killed check had changed",
-    prepare: |scratch| {
-        plan_txt(scratch, "level 2");
-        scratch.store().keep_original(&scratch.path("plan.txt"), b"level 1", b"level 2").unwrap();
-    },
-    run: put_back,
-    ..CHECK_PUTS_BACK
-};
-
 const LEFT: [&Place; 4] = [&LEFT_FILE, &LEFT_WHOLE, &GONE_FILE, &GONE_WHOLE];
 const OUTPUTS: [&Place; 6] =
     [&FILE_OVER_FILE, &LINK_OVER_FILE, &FILE_OVER_WHOLE, &WHOLE_OVER_WHOLE, &WHOLE_OVER_FILE, &WHOLE_OVER_LINK];
-const CHECKS: [&Place; 3] = [&CHECK_CHANGES, &CHECK_PUTS_BACK, &KILLED_CHECK];
-
 fn all() -> impl Iterator<Item = &'static Place> {
-    LEFT.into_iter().chain(OUTPUTS).chain(CHECKS)
+    LEFT.into_iter().chain(OUTPUTS)
 }
 
 /// Each file and link below a directory, with what it holds or where it leads. A link is not followed.
@@ -729,13 +644,6 @@ fn faults(scratch: &Scratch, place: &Place, texts: &[&str]) -> Vec<String> {
     if !halves.is_empty() && !told.iter().any(|line| line.contains(OWN)) {
         faults.push(format!("A HALF STAYS: {halves:?}"));
     }
-    if CHECKS.iter().any(|check| check.area == place.area) {
-        let at = scratch.path(place.file);
-        let is_theirs = fs::read_to_string(&at).is_ok_and(|now| texts.contains(&now.as_str()));
-        if is_theirs && fs::metadata(&at).unwrap().modified().unwrap() == long_ago() {
-            faults.push("AN OLD TIME: what the person saved has the time of the file before it".to_owned());
-        }
-    }
     faults
 }
 
@@ -765,7 +673,6 @@ fn waits_for(scratch: &Scratch, place: &Place, save: Save, how: How) {
         save,
         text: how.text,
         moment: how.moment,
-        comes: place.comes,
         then: how.then,
         again: how.again,
         is_saved: false,
@@ -831,19 +738,6 @@ fn none(found: impl IntoIterator<Item = String>) {
 fn stays(place: &Place) {
     let _alone = lock(&ONE_AT_A_TIME);
     none(place.saves.iter().flat_map(|save| one_scene(place, *save, PLAIN)));
-}
-
-/// Runs this test once more in a process where the plug-in reads a file for itself. Gives whether this is that process.
-fn hands_out(this: &str) -> bool {
-    if std::env::var_os("HAND_OUT").is_some() {
-        return true;
-    }
-    let mut again = program(std::env::current_exe().unwrap());
-    let done = again.args(["--exact", this, "--nocapture"]).env("HAND_OUT", "1").output().unwrap();
-    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let (out, errors) = (said(&done.stdout), said(&done.stderr));
-    assert!(done.status.success() && out.contains("1 passed"), "{out}{errors}");
-    false
 }
 
 #[test]
@@ -914,75 +808,12 @@ fn what_is_saved_over_a_link_in_whose_place_a_directory_is_put_back_lies_beside_
     stays(&WHOLE_OVER_LINK);
 }
 
-#[test]
-fn what_is_saved_into_a_file_right_before_a_check_changes_it_stays() {
-    if hands_out("what_is_saved_into_a_file_right_before_a_check_changes_it_stays") {
-        stays(&CHECK_CHANGES);
-    }
-}
-
-#[test]
-fn what_is_saved_into_a_file_right_before_a_check_puts_it_back_stays() {
-    if hands_out("what_is_saved_into_a_file_right_before_a_check_puts_it_back_stays") {
-        stays(&CHECK_PUTS_BACK);
-    }
-}
-
-/// The check gives the file its old time too. What a person saves after the old text is back and before that keeps its own.
-#[test]
-fn what_is_saved_into_a_file_right_after_a_check_put_it_back_keeps_its_time() {
-    if hands_out("what_is_saved_into_a_file_right_after_a_check_put_it_back_keeps_its_time") {
-        let _alone = lock(&ONE_AT_A_TIME);
-        let how = How { moment: Moment::Took, ..PLAIN };
-        none(FILE.iter().flat_map(|save| one_scene(&CHECK_PUTS_BACK, *save, how)));
-    }
-}
-
-#[test]
-fn what_is_saved_into_a_file_right_before_the_next_run_puts_it_back_after_a_killed_check_stays() {
-    stays(&KILLED_CHECK);
-}
-
-/// The file at the end of a link is changed, and only one of the project. The link stays one.
-#[test]
-fn a_check_changes_the_file_at_the_end_of_a_link_and_not_the_link() {
-    if !hands_out("a_check_changes_the_file_at_the_end_of_a_link_and_not_the_link") {
-        return;
-    }
-    let _alone = lock(&ONE_AT_A_TIME);
-    let cases = [("kept/plan.txt", true, false), ("../elsewhere.txt", false, false), ("kept/plan.txt", true, true)];
-    for (end, is_ours, is_linked) in cases {
-        let scratch = Scratch::new();
-        plan_txt(&scratch, "a plan");
-        fs::create_dir(scratch.path("kept")).unwrap();
-        fs::rename(scratch.path("plan.txt"), scratch.path(end)).unwrap();
-        symlink(end, scratch.path("plan.txt")).unwrap();
-        if is_linked {
-            // The project itself is reached by a link.
-            let project = scratch.store_dir().with_file_name("project");
-            fs::rename(&project, project.with_file_name("real")).unwrap();
-            symlink("real", &project).unwrap();
-        }
-        lock(&TOLD).clear();
-        let ended = check_beside(&scratch).unwrap();
-        assert_eq!(ended.contains("plan.txt"), is_ours, "{end}, {is_linked}: {ended}");
-        assert_eq!(fs::read_link(scratch.path("plan.txt")).unwrap(), Path::new(end), "the link is no link any more");
-        assert_eq!(fs::read_to_string(scratch.path(end)).unwrap(), "a plan", "{end}");
-        let told = lock(&TOLD).clone();
-        assert_eq!(told.iter().any(|line| line.starts_with("plan.txt: this link leads out")), !is_ours, "{told:?}");
-    }
-}
-
 /// The first text can not come back to its place, as the person saved something else there meanwhile. Both stay.
 #[test]
 fn what_comes_to_the_place_before_the_first_text_is_back_stays_beside_it() {
-    if !hands_out("what_comes_to_the_place_before_the_first_text_is_back_stays_beside_it") {
-        return;
-    }
     let _alone = lock(&ONE_AT_A_TIME);
     // An output is never taken out again, so nothing comes back to its place.
-    let places = LEFT.into_iter().chain(CHECKS);
-    none(places.flat_map(|place| {
+    none(LEFT.into_iter().flat_map(|place| {
         FILE.iter().flat_map(|again| one_scene(place, Save::InPlace, How { again: Some(*again), ..PLAIN }))
     }));
 }
@@ -990,9 +821,6 @@ fn what_comes_to_the_place_before_the_first_text_is_back_stays_beside_it() {
 /// The system refuses all that comes after the first call. The text is there after that run and after the next one.
 #[test]
 fn what_is_saved_stays_where_the_engine_can_do_nothing_more() {
-    if !hands_out("what_is_saved_stays_where_the_engine_can_do_nothing_more") {
-        return;
-    }
     let _alone = lock(&ONE_AT_A_TIME);
     none(all().flat_map(|place| {
         let (save, how) = (place.saves[0], How { then: Then::IsRefused, ..PLAIN });
@@ -1003,14 +831,7 @@ fn what_is_saved_stays_where_the_engine_can_do_nothing_more() {
         found.retain(|fault| !fault.contains("NO LASTING NAME") && !fault.contains("A HALF STAYS"));
         lock(&TOLD).clear();
         let ended = (place.next)(&scratch);
-        let mut after = faults(&scratch, place, &[MINE]);
-        let is_check = CHECKS.iter().any(|check| check.area == place.area);
-        let at_place = fs::read_to_string(scratch.path(place.file)).unwrap_or_default();
-        if is_check && ![MINE, "level 1"].contains(&at_place.as_str()) {
-            after.push(format!(
-                "STAYS CHANGED: the check's own {at_place:?} is at the place, and nothing puts the old text back"
-            ));
-        }
+        let after = faults(&scratch, place, &[MINE]);
         let after = after.into_iter().map(|fault| format!("in the next run: {fault}")).collect();
         found.extend(tells(place, save, how, after, &format!("{ended:?}"), &[]));
         found
@@ -1041,7 +862,7 @@ fn what_is_saved_is_found_in_the_next_run_where_the_engine_was_killed() {
             let dir = Scratch::new();
             let mut child = program(std::env::current_exe().unwrap());
             child.args(["--exact", "a_scene_that_ends_with_its_process", "--nocapture"]).env("TMPDIR", dir.path(""));
-            let done = child.env("SCENE", format!("{number} {at}")).env("HAND_OUT", "1").output().unwrap();
+            let done = child.env("SCENE", format!("{number} {at}")).output().unwrap();
             if done.status.signal() != Some(libc::SIGKILL) {
                 let said = String::from_utf8_lossy(&done.stderr).into_owned();
                 return tells(place, *save, how, vec![format!("UNKNOWN: it was not killed: {said}")], "", &[]);

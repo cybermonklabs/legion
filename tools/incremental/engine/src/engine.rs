@@ -26,8 +26,7 @@ use crate::store::{
     Fill, Filled, LOOKED_AT, Listed, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output, tell_beside,
 };
 use crate::today::{
-    Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
-    highest,
+    AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found, highest,
 };
 use crate::views::ViewNo;
 use crate::world::{self, At, Kind, Moment, REFUSED, Since, Stamps, WRITTEN_TO, Ways, World, Write, path_of};
@@ -2581,41 +2580,6 @@ impl<'a> Engine<'a> {
     /// The paths of all outputs of units that are settled.
     pub fn made(&self) -> impl Iterator<Item = PathBuf> {
         self.made.paths()
-    }
-
-    /// The questions of the plug-in in the records that [`Engine::hold`] found to hold, each with who asks it there.
-    pub fn asked(&self) -> BTreeSet<AskedBy> {
-        let facts = &self.store.facts;
-        let mut all = BTreeSet::new();
-        for held in self.held.values() {
-            let asker = held.asker.map(|asker| self.today.name(asker).to_owned());
-            let notes = held.record.iter().flat_map(|record| &record.notes).flat_map(|list| list.iter());
-            let own = notes.map(|note| facts.question(*note)).filter(|question| matches!(question, Question::Own(..)));
-            all.extend(own.map(|question| (asker.clone(), question.clone())));
-            all.extend(held.standpoint.map(|note| (None, facts.question(note).clone())));
-        }
-        all
-    }
-
-    /// Asks the plug-in all these questions, and what their answers rest on, whatever a layer holds.
-    pub fn anew(&mut self, asked: &BTreeSet<AskedBy>) -> Result<Answers> {
-        self.units(None)?;
-        let mut of_asker: BTreeMap<Option<AskerNo>, Vec<QuestionNo>> = BTreeMap::new();
-        for (asker, question) in asked {
-            let asker = asker.as_deref().map(|asker| self.today.asker(asker));
-            let question = self.number(question.clone());
-            of_asker.entry(asker).or_default().push(question);
-        }
-        let (now, ended) = (self.now()?, self.ended());
-        let (today, mut from) = self.sources();
-        today.anew(&mut from, now, ended, &of_asker)
-    }
-
-    /// The answers of [`Engine::anew`], if it was just called, that are others than these from before a moment, although by
-    /// all that they rest on nothing changed since then.
-    pub fn unsaid(&mut self, before: &Answers, moment: Moment) -> Vec<Difference> {
-        let (today, from) = self.sources();
-        today.unsaid(&from, before, moment)
     }
 
     /// Whether the plug-in can be asked something now.

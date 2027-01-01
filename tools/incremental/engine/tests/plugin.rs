@@ -11,7 +11,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program};
 use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Since, Store, Used, Withdrawal};
-use incremental::world::{Moment, NO_DIRECTORY, World};
+use incremental::world::{NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -2485,49 +2485,6 @@ fn an_answer_that_says_wrongly_that_only_units_change_it() {
         scratch.drive(&mut plugin);
         let ended = &scratch.drive(&mut plugin)["u"];
         assert_eq!(if *ended == KEPT { "kept" } else { "ran" }, end, "left out it only costs a question: {ended:?}");
-    }
-}
-
-#[test]
-fn an_answer_is_asked_anew_and_compared_where_it_says_that_nothing_changed() {
-    let rests: [(&str, Option<Vec<Question>>, bool); 5] = [
-        ("only units change it", Some(vec![Question::Made(())]), true),
-        ("another file", Some(vec![file("other")]), true),
-        ("nothing at all", Some(Vec::new()), true),
-        ("the file that it reads", Some(vec![file("read")]), false),
-        ("it does not say", None, false),
-    ];
-    for (says, rests_on, is_found) in rests {
-        let scratch = Scratch::new();
-        for name in ["read", "other"] {
-            scratch.write(name, "1");
-        }
-        std::thread::sleep(Duration::from_millis(60));
-        let question = own("text", "read");
-        let answer = |asker: Option<&str>, asked: &Question| match (asked, &rests_on) {
-            (asked, _) if *asked != question => yes(asked),
-            _ if asker.is_none() => by_asker(),
-            (_, None) => found(&scratch.read("read")),
-            (_, Some(rests_on)) => layer(&scratch.read("read"), rests_on),
-        };
-        let run = |name: &str| done(name, vec![got(question.clone(), &scratch.read("read"))]);
-        let mut plugin = Closures::new(vec![asker("u", "A")], answer, run);
-        scratch.drive(&mut plugin);
-        let mut engine = scratch.engine(&mut plugin);
-        status(&mut engine, &[]).unwrap();
-        let asked = engine.asked();
-        assert_eq!(asked.iter().collect::<Vec<_>>(), [&(Some("A".to_owned()), question.clone())]);
-        let before = engine.anew(&asked).unwrap();
-        let moment = Moment::now(engine.store().tick().unwrap());
-        engine.anew(&asked).unwrap();
-        assert_eq!(engine.unsaid(&before, moment), [], "{says}: nothing changed yet");
-        scratch.write("read", "2");
-        engine.anew(&asked).unwrap();
-        let found = engine.unsaid(&before, moment);
-        let texts = |one: &incremental::today::Difference| (one.kept.clone(), one.now.clone());
-        let (one, two) = (Answer::Found("1".to_owned()), Answer::Found("2".to_owned()));
-        let expected = if is_found { vec![(one, two)] } else { Vec::new() };
-        assert_eq!(found.iter().map(texts).collect::<Vec<_>>(), expected, "{says}");
     }
 }
 

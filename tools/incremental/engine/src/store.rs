@@ -2165,76 +2165,11 @@ impl Store {
         Ok(true)
     }
 
-    /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
-    /// file is as it was. `None` where that of an earlier check is still there: the file was not put back since, and that is the
-    /// only copy of what it was.
-    pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<Option<PathBuf>> {
-        let name = path.as_os_str().as_bytes();
-        let (scratch, place) = (self.scratch(), self.dir.join("originals").join(world::digest(name)));
-        fs::create_dir(&scratch).on(scratch.display())?;
-        for (part, bytes) in [("path", name), ("was", was), ("made", made)] {
-            fs::write(scratch.join(part), bytes).on(scratch.display())?;
-        }
-        match fs::rename(&scratch, &place) {
-            Err(error) if matches!(error.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists) => {
-                remove(&scratch).map(|()| None)
-            }
-            kept => kept.on(place.display()).map(|()| Some(place)),
-        }
-    }
-
     /// Lets one engine at a time begin that shares a project with others. The lock ends with the file that this gives.
     pub fn begins_alone(&self) -> Result<fs::File> {
         let dir = self.dir.join("originals");
         let lock = || fs::File::open(&dir).and_then(|file| file.lock().map(|()| file));
         lock().on(dir.display())
-    }
-
-    /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
-    /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
-    pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
-        // What the killed check had moved from its place is there again then, or beside it.
-        self.clean(root)?;
-        let dir = self.dir.join("originals");
-        let mut edited = Vec::new();
-        for entry in fs::read_dir(&dir).on(dir.display())? {
-            let place = entry.on(dir.display())?.path();
-            // It came here whole. So one that lacks a part is one whose removal was cut off, after the file was as it had been.
-            let lacks = |part: &&str| {
-                fs::symlink_metadata(place.join(part)).is_err_and(|error| error.kind() == ErrorKind::NotFound)
-            };
-            if ["path", "was", "made"].iter().any(lacks) {
-                remove(&place)?;
-                continue;
-            }
-            let read = |part: &str| fs::read(place.join(part)).on(place.display());
-            let path = PathBuf::from(OsString::from_vec(read("path")?));
-            if !path.starts_with(root) {
-                continue;
-            }
-            let (was, made) = (read("was")?, read("made")?);
-            // The check writes each content whole, so anything else is somebody's.
-            let is_back = match fs::read(&path) {
-                Ok(now) if now == was => true,
-                Ok(now) if now == made => {
-                    let outcome = replace_whole(&self.halves(), &path, &made, &was, None)?;
-                    outcome.beside.iter().for_each(|beside| tell_beside(root, &path, beside));
-                    if outcome.done {
-                        crate::aside::tell(&format!(
-                            "{}: put back as it was before a check that was stopped",
-                            path.strip_prefix(root).unwrap_or(&path).display()
-                        ));
-                    }
-                    outcome.done
-                }
-                _ => false,
-            };
-            match is_back {
-                true => remove(&place)?,
-                false => edited.push((path, place.join("was"))),
-            }
-        }
-        Ok(edited)
     }
 
     /// The directory of the notes of what the engine moves from its place or builds beside it ([`Note`]).

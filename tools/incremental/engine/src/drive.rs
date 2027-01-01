@@ -1,8 +1,9 @@
 //! The engine drives: it asks for the units, decides about each after what it needs, and runs those that it must.
 
+use crate::clock::UNWAITED;
 use crate::engine::{Engine, Foresight, Heard};
 use crate::foreseen::StartPut;
-use crate::message::{Claim, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
+use crate::message::{Claim, Complete, Ended, Kept, Observer, Question, Unit, Unplaced, Use, Verdict, Why};
 use crate::plan::{Listed, Plan};
 use crate::plugin::WithoutRun;
 use crate::reason::NotUsed;
@@ -381,6 +382,20 @@ pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) 
         }
     }
     Ok((count, differ))
+}
+
+/// The units of these, or of all where none is given, whose newest record says that an output had the time of the unit's line
+/// ([`UNWAITED`]), with what it says, and how many of them have a record. Such a plug-in does not wait for the clock before it
+/// says that a unit ended, unless somebody changed the output right then.
+pub fn unwaited(engine: &mut Engine, wanted: &[String]) -> Result<(usize, Vec<(String, String)>)> {
+    let units = status(engine, wanted)?.into_keys();
+    let newest: Vec<_> =
+        units.filter_map(|unit| Some((engine.store().records(&unit).first()?.complete.clone(), unit))).collect();
+    let unwaited = newest.iter().filter_map(|(complete, unit)| match complete {
+        Complete::No(missing) if missing.why.contains(UNWAITED) => Some((unit.clone(), missing.why.clone())),
+        _ => None,
+    });
+    Ok((newest.len(), unwaited.collect()))
 }
 
 /// Asks for the units of the project, or for those that a unit made. A wanted unit that is not among those of the project can

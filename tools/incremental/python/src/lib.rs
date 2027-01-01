@@ -797,29 +797,23 @@ fn whole(
         Python::attach(|py| host.bind(py).hasattr("before_put")).map_err(python)?;
     let begins = store.begins_alone()?;
     // Only who is alone here can tell what a killed engine left from what a living one is at.
-    let put_back = || store.put_back(world.root());
-    let (_lock, left) = if !asked.does_run {
+    let clean = || store.clean(world.root());
+    let _lock = if !asked.does_run {
         let alone = world.lock_if_alone()?;
-        let left = alone.as_ref().map(|_| put_back()).transpose()?;
+        alone.as_ref().map(|_| clean()).transpose()?;
         // Not by closing it alone: a program that is being started can have it too.
         if let Some(alone) = alone {
             alone.unlock().map_err(python)?;
         }
-        (None, left)
+        None
     } else if claims {
-        let (lock, left) = world.lock_beside(put_back)?;
-        (Some(lock), left)
+        Some(world.lock_beside(clean)?.0)
     } else {
-        (Some(world.lock()?), Some(put_back()?))
+        let lock = world.lock()?;
+        clean()?;
+        Some(lock)
     };
     drop(begins);
-    for (path, was) in left.unwrap_or_default() {
-        aside::tell(&format!(
-            "{} was changed by a check that was killed, and since; it was {}",
-            path.display(),
-            was.display()
-        ));
-    }
     let starter = if asked.command.is_empty() {
         None // the host starts the units itself
     } else if asked.watch {

@@ -157,9 +157,6 @@ pub trait Started {
     fn missed(&mut self, _unit: &str, _files: &[PathBuf], _but: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
-    /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
-    /// if the same family of processes did that unit.
-    fn beside(&mut self) -> Vec<(Question, Answer)>;
     /// What it and all that it started used, for a program that marks no unit, or `None` where nobody watched. The arguments
     /// with which it started are not in it: whoever starts it knows them. Nothing is missing about the paths in `parts` or
     /// below them, as for a unit ([`Started::seen`]).
@@ -244,10 +241,6 @@ impl Started for Child {
 
     fn seen(&mut self, _: &str, _: &[PathBuf], _: &[PathBuf]) -> Option<Seen> {
         None
-    }
-
-    fn beside(&mut self) -> Vec<(Question, Answer)> {
-        Vec::new()
     }
 
     fn kill(&mut self) {
@@ -558,10 +551,6 @@ mod watched {
                 knows_root,
                 changed_at: Vec::new(),
             })
-        }
-
-        fn beside(&mut self) -> Vec<(Question, Answer)> {
-            facts(self.process.beside(), &self.hears)
         }
 
         fn kill(&mut self) {

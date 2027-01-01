@@ -5,14 +5,13 @@
 mod common;
 
 use common::*;
-use incremental::drive::{End, Rerun, drive};
+use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::kit::in_another_place;
 use incremental::message::{Answer, Asked, Asks, Complete, Full, Given, Output, Part, Question, Ran, Unit, Why};
 use incremental::place::Below;
-use incremental::store::{Maker, Store};
+use incremental::store::Maker;
 use incremental::world::World;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -440,95 +439,6 @@ fn a_plug_in_gets_the_real_path_of_the_project_as_its_working_directory() {
         let (said, shown, ..) = run("a", "seen", &watched);
         assert_eq!(said, "kept", "{shown}");
     }
-}
-
-/// What the kit finds where the outputs of a unit moved: how many units were kept, and which would give something else.
-fn kit_finds(text: &dyn Fn(&str) -> String) -> (usize, Vec<Rerun>) {
-    let project = Project::new();
-    let run = |name: &str| project.makes(name, &text(&project.out()), Vec::new());
-    let mut plugin = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
-    project.drive(&mut plugin);
-    project.move_to("second");
-    let mut again = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
-    for plugin in [&mut plugin, &mut again] {
-        plugin.places = BTreeMap::from([("out".to_owned(), "second".to_owned())]);
-    }
-    let empty = Store::open(&project.scratch.path("../fresh")).unwrap();
-    let world = World::new(project.scratch.path(""));
-    let mut fresh = Engine::new(world, empty, Some(&mut again), Maker::default()).unwrap();
-    in_another_place(&mut project.scratch.engine(&mut plugin), &mut fresh, 1).unwrap()
-}
-
-#[test]
-fn the_kit_finds_a_place_that_an_output_holds_in_another_form() {
-    assert_eq!(kit_finds(&|_| "made".to_owned()), (2, Vec::new()));
-    assert_eq!(kit_finds(&|at| format!("at {at}")), (0, Vec::new()), "the engine saw that both know it");
-    let (kept, differ) = kit_finds(&|at| at.to_uppercase());
-    assert_eq!((kept, differ.len()), (2, 2), "{differ:?}");
-}
-
-#[test]
-fn the_kit_takes_only_a_new_run_as_the_measure() {
-    let project = Project::new();
-    let run = |name: &str| project.makes(name, "made", Vec::new());
-    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
-    project.drive(&mut plugin);
-    let mut again = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
-    again.places.clone_from(&plugin.places);
-    // Both have the store with the first run, so the second would compare a kept output with itself.
-    let done = in_another_place(&mut project.scratch.engine(&mut plugin), &mut project.scratch.engine(&mut again), 1);
-    assert!(done.is_err_and(|error| error.to_string().contains("the store has to be empty")));
-}
-
-/// Runs `check --elsewhere` with the marked plug-in and these options, and gives its status, its lines and its last word.
-fn check_with(options: &[&str], units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
-    let scratch = Scratch::new();
-    for checkout in ["a", "b"] {
-        scratch.write(&format!("{checkout}/in.txt"), "the same");
-    }
-    let engine = |dir: &str| -> PathBuf { scratch.path(dir) };
-    let done = engine_program()
-        .arg("check")
-        .arg("--store")
-        .arg(scratch.store_dir())
-        .arg("--root")
-        .arg(engine("a"))
-        .arg("--elsewhere")
-        .arg(engine("b"))
-        .args(options)
-        .args(["--", env!("CARGO_BIN_EXE_marked-plugin")])
-        .args(units)
-        .output()
-        .unwrap();
-    let lines = String::from_utf8(done.stdout).unwrap();
-    let lines = lines.lines().filter(|line| line.starts_with('{')).map(|line| serde_json::from_str(line).unwrap());
-    (done.status.code(), lines.collect(), String::from_utf8(done.stderr).unwrap())
-}
-
-/// The same under the recorder.
-fn check_elsewhere(units: &[&str]) -> (Option<i32>, Vec<Value>, String) {
-    check_with(&["--watch"], units)
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[test]
-fn the_command_compares_two_checkouts() {
-    let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "two=copy:in.txt"]);
-    assert_eq!((status, differ.len()), (Some(0), 0), "{differ:?} {said}");
-    assert!(said.contains("2 units are kept in the other place, and 0 of them would give something else"), "{said}");
-    let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "at=shell:pwd"]);
-    assert_eq!((status, differ.len()), (Some(0), 0), "{differ:?} {said}");
-    assert!(said.contains("1 units are kept"), "the one that asked the shell where it is ran: {said}");
-    // The engine sees itself that the unit asked where it is, so nothing of it is kept and the kit compares nothing.
-    let (status, differ, said) = check_elsewhere(&["one=read:in.txt", "at=where:at.txt"]);
-    assert_eq!((status, differ.len()), (Some(0), 0), "{differ:?} {said}");
-    assert!(said.contains("1 units are kept"), "the one that asked where it is ran: {said}");
-    // Where nobody watches, this plug-in says nothing of what a unit used, so nothing of it is kept at all and the kit
-    // has nothing to compare.
-    let (status, differ, said) = check_with(&[], &["one=read:in.txt", "at=where:at.txt"]);
-    assert_eq!((status, differ.len()), (Some(2), 0), "nothing was compared: {differ:?} {said}");
-    let (status, _, said) = check_elsewhere(&["at=shell:pwd"]);
-    assert_eq!(status, Some(2), "nothing was compared: {said}");
 }
 
 #[test]
