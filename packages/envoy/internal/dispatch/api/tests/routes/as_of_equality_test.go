@@ -66,6 +66,9 @@ const equalityGroups = 4
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
+//
+// Two of the four tests have no search row, and testserver.WithMeaningVectorArms refuses a fixture
+// that never searched: each test makes one search before its reads at the cut.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, group int) {
 	var equal []testserver.AsOfRow
 	for index := group; index < len(testserver.AsOfEqualityRows); index += equalityGroups {
@@ -89,6 +92,10 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	}
 	rows := testserver.GetRowsOf(table)
 	rig.Settle(t)
+	search := "/api/v1/search?keywords_only=true&q=" + apitest.AsOfSearchWord
+	if answer := rig.Read(t, callers[author], search, false); answer.Status != http.StatusOK {
+		t.Fatalf("%s: status %d, want 200: %s", search, answer.Status, apitest.AbbreviateAnswer(answer.Body))
+	}
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
