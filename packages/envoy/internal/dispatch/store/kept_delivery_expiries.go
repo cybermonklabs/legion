@@ -87,17 +87,19 @@ func keptDeliveryRoleColumns(role string) []string {
 	return []string{role, keptDeliveryRoleDigest(role)}
 }
 
-// KeptDeliveryEnd is the end of a copy the listener kept of a delivery for a role, as a
-// kept_delivery_expiries row holds it. Its writer, the outbox, puts each text field in one form
-// before the write (keptDeliveryEndOf in internal/dispatch/outbox), so every value is text
-// PostgreSQL stores, and the outbox and the API word one copy's end the same.
+// KeptDeliveryEnd is the end of a copy that the listener or Envoy's role service kept of a
+// delivery for a role, as a kept_delivery_expiries row holds it. Its writer, the outbox, puts each
+// text field in one form before the write (keptDeliveryEndOf in internal/dispatch/outbox), so every
+// value is text PostgreSQL stores, and the outbox and the API word one copy's end the same.
 type KeptDeliveryEnd struct {
 	ForwardUnconfirmed bool
 	// Cause is the cause the expiry notice named (bus.KeptCopyExpiry.Cause): one of listenerwire's
-	// KeptExpiryCause values, "" where the notice named none, or KeptDeliveryUnknown where it named
-	// one this release does not know. RecordKeptDeliveryExpiry records "" as expired, the end of the
-	// copy's keep time, which such a notice means. ReadKeptDeliveryExpiry reads "" only for a row
-	// that an earlier release recorded, which holds no cause.
+	// KeptExpiryCause values, listenerwire.ReasonRecipientRefused where the role service's notice
+	// named that final reason (bus.KeptCopyExpiry.FinalReason), "" where the notice named none, or
+	// KeptDeliveryUnknown where it named one this release does not know. RecordKeptDeliveryExpiry
+	// records "" as expired, the end of the copy's keep time, which such a notice means.
+	// ReadKeptDeliveryExpiry reads "" only for a row that an earlier release recorded, which holds
+	// no cause.
 	Cause string
 	// Mode is the delivery mode a delivery_mode notice named, or "" where it named none, or a mode
 	// PostgreSQL does not store.

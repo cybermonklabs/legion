@@ -63,6 +63,9 @@ func keptDeliveryFailure(component, role string, keptFor time.Duration, forwardU
 	case listenerwire.KeptExpiryCauseTooLarge:
 		return component + " deferred the message, and did not forward it to the holder of " + address +
 			": with the header that names where it was first published, the message is too large for the message bus."
+	case listenerwire.ReasonRecipientRefused:
+		return component + " deferred the message, and the session that was the holder of " + address +
+			" could not take it (`" + listenerwire.ReasonRecipientRefused + "`)."
 	}
 	words, known := keptForWords(keptFor)
 	if !known {
