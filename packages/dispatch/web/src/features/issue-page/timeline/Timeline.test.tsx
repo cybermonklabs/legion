@@ -3559,7 +3559,7 @@ test("when the children's runs were not read too, the page cannot tell a failed 
   ]);
 });
 
-test("the agents strip says not known when the children's runs were not read, and at least when it lacks older spans or a child's runs may be cut", () => {
+test("the agents strip says not known when the children's runs were not read, and at least when it lacks older spans or the read left out some of a child's runs", () => {
   const own = [
     timelineTask("a", { runs: [timelineRun("implement", -3, null)] }),
     timelineTask("b", { runs: [timelineRun("test", -2, null, { session_id: "other" })] }),
@@ -3605,7 +3605,13 @@ test("the agents strip says not known when the children's runs were not read, an
   const cut = Array.from({ length: 200 }, (_, index) =>
     timelineRun("implement", -400 + index, -399.5 + index, { session_id: `cut-${index}` })
   );
-  expect(strip({ child_issues: [{ ...child, runs: cut }] })).toMatchObject(atLeast);
+  expect(strip({ child_issues: [{ ...child, omitted_runs: 0, runs: cut }] })).toMatchObject({
+    facts: TIMELINE_WORDS.agents_now(2, 2),
+    name: "Legion's agents: up to 2 at once",
+  });
+  expect(
+    strip({ child_issues: [{ ...child, omitted_runs: 1, runs: cut.slice(0, 150) }] })
+  ).toMatchObject(atLeast);
   expect(TIMELINE_WORDS.agents_now(2, 2, true)).toBe("at least 2 now, at least 2 at once");
 });
 

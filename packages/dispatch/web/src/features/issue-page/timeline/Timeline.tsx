@@ -21,9 +21,9 @@ import { flushSync } from "react-dom";
 import { issueTimelineQuery } from "../../../api/queries";
 import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
-import { useReadAgainFocus } from "../../doc/read-again-focus";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttPlanned } from "../../../theme/classes";
+import { useReadAgainFocus } from "../../doc/read-again-focus";
 import { ENTRY_CONTROLS } from "../../shell/roving";
 import { useMediaQuery } from "../../shell/useDialog";
 import { pageChrome } from "../page-marks";
@@ -386,7 +386,6 @@ function foldedTasks(read: IssueTimeline): readonly TimelineTask[] {
 
 const NARROW_CONTROLS_QUERY = "(width < 40rem)";
 const NARROWEST_CONTROLS_QUERY = "(width < 24rem)";
-const CHILD_RUN_LIMIT = 200;
 const MOST_TICKS = 12;
 
 function TimelineChart({
@@ -919,7 +918,7 @@ function TimelineChart({
       : read.omitted_folded_agent_spans > 0 ||
           read.omitted_child_issues > 0 ||
           read.omitted_tasks > 0 ||
-          children.some((child) => (child.runs?.length ?? 0) >= CHILD_RUN_LIMIT)
+          children.some((child) => (child.omitted_runs ?? 0) > 0)
         ? "at_least"
         : "all";
   const strips =
