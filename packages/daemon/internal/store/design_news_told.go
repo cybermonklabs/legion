@@ -35,7 +35,7 @@ func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.T
 // a stop (supervise.Claim.StopHolds) the look waits for the lift.
 func (s *Store) lookOnceTaken(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
 	queue := s.newsLooks.Load()
-	if queue == nil || d.ConfirmedAt.IsZero() {
+	if queue == nil || d.ID != "" {
 		return nil
 	}
 	var tree string
