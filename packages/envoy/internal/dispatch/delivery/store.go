@@ -856,32 +856,3 @@ func listRunsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string
 	}
 	return RunsWithJobs{Runs: runs, Jobs: byRun}, nil
 }
-
-func IssueAncestors(ctx context.Context, q store.Queryer, keys []string, maxDepth int) (map[string]struct{}, error) {
-	ancestors := map[string]struct{}{}
-	if len(keys) == 0 {
-		return ancestors, nil
-	}
-	rows, err := q.Query(ctx, `
-		with recursive chain(key, parent_key, project_key, depth) as (
-			select key, parent_key, project_key, 0 from issues where key = any($1)
-			union
-			select p.key, p.parent_key, c.project_key, c.depth + 1
-			from chain c join issues p on p.key = c.parent_key and p.project_key = c.project_key
-			where c.depth < $2
-		)
-		select distinct key from chain where depth > 0
-	`, keys, maxDepth)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		ancestors[key] = struct{}{}
-	}
-	return ancestors, rows.Err()
-}

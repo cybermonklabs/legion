@@ -350,7 +350,6 @@ go_test(
         "settings_cache_test.go",
         "sha256_commits_test.go",
         "shared_pull_request_head_repo_test.go",
-        "store_issues_test.go",
         "store_jobs_test.go",
         "store_order_test.go",
         "store_runs_test.go",
