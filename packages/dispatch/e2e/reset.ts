@@ -85,6 +85,7 @@ const tables = [
   "issue_facts_computed",
   "issue_filings",
   "refs",
+  "text_links",
   "messages",
   "message_send_request_keys",
   "broadcasts",
@@ -149,6 +150,7 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  "table_copy_open",
   // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
   // kept for one release: decisions-ref-repair
@@ -357,7 +359,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed";
+  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -544,6 +546,11 @@ const kept: Readonly<Record<string, Kept>> = {
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
+  table_copies: {
+    class: "server",
+    reason:
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101054000): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+  },
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:
@@ -747,6 +754,10 @@ const rebuiltByTriggers: Readonly<Record<string, string>> = {
     "each issue's key and title folded as q= reads them (migration 20261224090108_issue_folds), written by the ALWAYS triggers issue_folds_insert, _update, _delete and _truncate on issues",
   issues_never_appended:
     "the keys of the issues whose last_seq is 0 (migration 20261224163837_issues_never_appended), written by the ALWAYS triggers issues_never_appended_insert, _update, _delete and _truncate on issues",
+  table_copy_open:
+    "the texts that text_links does not have right yet (migration 20270101081500_text_links): the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs mark a text whose copy fails and take the mark away when it succeeds",
+  text_links:
+    "each link of a document, a comment, a question or a message (migration 20270101081500_text_links), written by the ALWAYS triggers text_links_follow on refs, block_refs, comment_block_refs, ask_block_refs and message_block_refs, which read the whole text again at the commit",
   workflow_task_attempt_keys:
     "each workflow task attempt's keys, which issue lists count and pick before they fetch the bodies (migration 20261229120045_workflow_task_attempt_keys), written by the ALWAYS triggers workflow_task_attempt_keys_insert, _update and _delete on workflow_task_attempts",
 };

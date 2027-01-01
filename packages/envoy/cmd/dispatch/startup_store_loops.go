@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -108,7 +109,7 @@ func (startup *startupState) startStoreLoops() {
 			platform.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, platform.OwedIndexBuildRetry), startup.serving)
 		})
 	}
-	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database) })
+	runner.startJob(jobSearchIndexCompaction, func() { search.RunSearchIndexCompaction(ctx, database, boot.SearchOneKeywordList) })
 	runner.startJob(jobMergeWindowJournalPrune, func() { mergewindow.RunJournalPrune(ctx, database.Pool, slog.Default()) })
 	runner.startJob(jobSettlementResumption, func() {
 		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
@@ -140,7 +141,7 @@ func (startup *startupState) startStoreLoops() {
 	startup.startVersionPass()
 	runner.startJob(jobHNSWFreeze, func() {
 		(&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
-			Every: boot.HNSWFreezeInterval}).Run(ctx, leases.jobs[jobHNSWFreeze])
+			Every: boot.HNSWFreezeInterval, LockWait: boot.HNSWFreezeLockTimeout}).Run(ctx, leases.jobs[jobHNSWFreeze])
 	})
 	runner.startJob(jobEditNotices, func() {
 		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
@@ -153,10 +154,16 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobRefsFormsReconciliation, func() {
 		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
 	})
+	startup.startTableCopy(jobTextLinksCopy, func() {
+		database.NewTableCopyJob(refs.TextLinksCopy, &refs.TextLinks{}, slog.Default(), clock.Real(), boot.LeaseInterval).Run(ctx)
+	})
 	// kept for one release: decisions-step
 	if !boot.MigrateStep && !boot.DecisionsStepHeld() {
 		runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 	}
+	runner.startJob(jobRecipientsCatchUp, func() {
+		runRecipientsCatchUp(poolguard.WithTransactionTracking(ctx), database)
+	})
 }
 
 func (startup *startupState) startTextTreeFill() {

@@ -149,6 +149,9 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
+			alter table block_refs disable trigger text_links_follow;
+			alter table refs disable trigger text_links_follow;
+			alter table comment_block_refs disable trigger text_links_follow;
 			create temporary table source on commit drop as
 				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[5]d) d, unnest(array[%[6]s]) n
 				union all

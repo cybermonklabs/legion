@@ -64,7 +64,7 @@ function stateSeed(at: number): BlockSeed<{
       );
       await createComment(
         issue.key,
-        { ask_id: asked.ask.id, body: "Bob writes in the thread." },
+        { ask_id: asked.ask.id, body: `Bob writes in the thread about dispatch://${other.key}.` },
         { login: "bob" }
       );
       await createComment(
@@ -94,11 +94,25 @@ function stateSeed(at: number): BlockSeed<{
 }
 
 async function coverage(): Promise<string> {
-  const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
-    headers: await userHeaders("alice"),
-  });
-  const body = await response.text();
-  expect(response.status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
+  let status = 0;
+  let body = "";
+  await expect
+    .poll(
+      async () => {
+        const response = await fetch(new URL("/api/v1/search/coverage", baseUrl), {
+          headers: await userHeaders("alice"),
+        });
+        status = response.status;
+        body = await response.text();
+        return body;
+      },
+      {
+        message: "the server did not activate search upkeep again after the reset or the restore",
+        timeout: 15_000,
+      }
+    )
+    .not.toContain("SEARCH_COVERAGE_NOT_FILLED");
+  expect(status, `GET /api/v1/search/coverage answered ${body}`).toBe(200);
   const { kinds, total } = JSON.parse(body) as { total: unknown; kinds: { issue: unknown } };
   return JSON.stringify({ issue: kinds.issue, total }, (key, value: unknown) =>
     key.endsWith("_seconds") ? undefined : value
@@ -114,6 +128,7 @@ const first: {
   coverage?: string;
   created?: string;
   eventId?: number;
+  links?: string;
   replies?: string;
   ask?: string;
 } = {};
@@ -136,6 +151,12 @@ async function rebuiltRows(): Promise<{ folds: string; neverAppended: string }> 
          FROM (SELECT key FROM issues WHERE last_seq = 0) i FULL JOIN issues_never_appended n USING (key)`
     ),
   };
+}
+
+async function textLinks(): Promise<string> {
+  return await sql(
+    `SELECT coalesce(string_agg(l::text, E'\\n' ORDER BY l::text), '') FROM text_links l`
+  );
 }
 
 test("the first row seeds the block, and the kept tables' classes are the catalog's", async ({
@@ -171,6 +192,9 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
     folds: "0",
     neverAppended: `${unappended}/${unappended}`,
   });
+
+  first.links = await textLinks();
+  expect(first.links, "text_links holds no link of the seed").toContain(other);
 
   first.ask = JSON.stringify(await getAsk(ask));
   first.replies = await bobReplies();
@@ -214,6 +238,7 @@ test("the next row reads the seed as the snapshot holds it, with the server's ke
     await rebuiltRows(),
     "the restore left issue_folds or issues_never_appended other than its issues"
   ).toEqual({ folds: "0", neverAppended: `${unappended}/${unappended}` });
+  expect(await textLinks(), "the restore left other links in text_links").toBe(first.links);
   await expect(getIssue(first.created ?? "")).rejects.toThrow(/404|not found/iu);
 
   expect(await coverage(), "the coverage counts still hold the first row's issue").toEqual(

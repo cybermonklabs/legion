@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // RowSecurityClass says whose rows a relation of schema public holds, and so which row security it
@@ -301,6 +303,7 @@ type RowSecurityTable struct {
 	GenericPlanStamp                bool
 	PlainStamp                      bool
 	onePlan                         bool
+	primaryKeyRead                  bool
 	OneArtifactSearch               bool
 	PlainWhen                       string
 	GenericPlanPropagation          bool
@@ -683,7 +686,7 @@ var roleProjects, namedRoleProjects = func() (from, RowSecurityParent) {
 
 var nodeItemOf = slices.Concat(itemRowsOf("kind", "id", lateItems{tables: []string{"issues", "artifacts", "comments", "asks", "messages"}}),
 	from{lateRowOf("projects", "p.key = t.project_key")}, roleProjects,
-	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^([A-Z][A-Z0-9]{1,9})(?:-[0-9]+)?/')")},
+	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^("+keyshape.ProjectKeyShape+")(?:-[0-9]+)?/')")},
 )
 
 const carriedPass = `t.carried_from is not null and p.check_artifact_id = t.check_artifact_id and p.check_block_id = t.check_block_id` +
@@ -716,6 +719,13 @@ var (
 		noneOf(from{rowOf("graph_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	priorityTupleLostSource = noneOf(from{rowOf("issues", "t.from_kind = 'issue' and p.key = t.from_id"), rowOf("priority_nodes", "p.kind = t.from_kind and p.id = t.from_id")})
 	referenceLostSource     = noneOf(itemNamed("from_kind", "from_id"))
+	textOfLink              = from{
+		rowOf("artifacts", "t.from_kind = 'artifact' and p.id = t.from_id"),
+		rowOf("asks", "t.from_kind = 'ask' and p.id = t.from_id"),
+		rowOf("comments", "t.from_kind = 'comment' and p.id = t.from_id"),
+		rowOf("messages", "t.from_kind = 'message' and p.id = t.from_id"),
+	}
+	textLinkLostText = noneOf(textOfLink)
 )
 
 const projectsOwn = "its writer: the row is the project's own and copies no item"
@@ -968,6 +978,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
+	"text_links":                       {Class: RowSecurityLink, EveryProjectWhen: referenceIsLink + " and " + textLinkLostText, NobodyWhen: "not (" + referenceIsLink + ") and " + textLinkLostText, Parents: textOfLink, Owner: deploymentOwned, Targets: append(itemLinked("to_kind", "to_id"), secondProjectsOf(textOfLink)...), EachTarget: true, Unkeyed: true, GenericPlanStamp: true, PlainStamp: true},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 
@@ -1001,10 +1012,11 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
+	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
-	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
-	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. Before a request reads or writes it under row security, it needs the keys of the event and of the addressee here, a trigger and a policy", Requests: true},
+	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read", Requests: true},
+	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. Before a request reads or writes it under row security, it needs the keys of the event here, a trigger and a policy", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
@@ -1107,6 +1119,8 @@ var RowSecurityClasses = RowSecurityList{
 	"session_projects":                     {Class: RowSecurityServer, Holds: "a session and a project it wrote in, until the table is dropped", Requests: true},
 	"session_reached_projects":             {Class: RowSecurityServer, Holds: "a session and a project it read, until the table is dropped", Requests: true},
 	"session_tuple_marks":                  {Class: RowSecurityServer, Holds: "the session whose tuple keys need a walk, and the committed index cursor", Requests: false, Owes: true, KeyOrder: []string{"session_id"}, LockOrder: 150},
+	"table_copies":                         {Class: RowSecurityServer, Holds: "the item that the copy of an old table into a new one reached"},
+	"table_copy_open":                      {Class: RowSecurityServer, Holds: "an item that such a copy does not have right, with the names of its columns or the code of an error"},
 	"task_progress_owed":                   {Class: RowSecurityServer, Holds: "an issue whose progress a worker owes a count", Requests: true},
 	"task_run_starts_fill_unreadable":      {Class: RowSecurityServer, Holds: "a document version whose text or tasks the fill of task run starts could not read, with the class of the error", Surface: "content"},
 	"text_tree_rebuild":                    {Class: RowSecurityServer, Holds: "the text that a rebuild reached", Requests: true},

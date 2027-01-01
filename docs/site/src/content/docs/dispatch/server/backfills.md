@@ -216,6 +216,19 @@ If the connection ends while the last commit is answered, they can be one batch 
 Where it cannot read what an earlier start had deleted, it prints no counts.
 Only the backup brings deleted rows back; no read needs them.
 
+### The recipients' catch-up pass
+
+A build before this one records no recipients, so this pass (`store.CatchUpRecipients`) writes a row for each session that such a build sent a person's event to: without it, an agent's answers read would not list those items.
+It is no release pass, because the build before keeps publishing until the roll ends, and publishes again after a rollback: each process with the role `api` runs it before it serves, and then every 5 seconds for its whole life.
+The first boot reads every published event of the types that the answers read lists, and a later one only those after the pass's cursor.
+A publish records its transaction's start as `published_at`, not its commit, so the cursor stops short of the oldest open transaction that can update `events`.
+That delays no other event's rows: the next passes read the same events again.
+An item of such a build is listed within about six seconds of its publish, and until then a read at a past cut can miss it too.
+While the start of such a transaction is hidden from Dispatch's database role, the cursor stays where it is and the log says so; the boot still serves.
+While no cursor exists, an item whose own publish has such a hidden start waits until a pass can read every start.
+A failure of the pass at boot ends the boot, so the build before keeps serving.
+A session id longer than 1,905 bytes gets no row, and the pass logs its event.
+
 ### Backfilling the file text of uploaded files
 
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
@@ -304,3 +317,43 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
+
+### Copying old tables into a new one
+
+Where a new table takes the place of old ones, a release first makes both stand side by side.
+Triggers on the old tables copy each new write at its commit, and one job for each copy brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
+No answer reads the new table in that release.
+
+| Copy | Old tables | Job |
+| --- | --- | --- |
+| `text_links` | `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, `message_block_refs` | `text links copy` |
+
+Each process with the `worker` role runs the jobs.
+A job takes no lease: each of its steps is one short transaction that holds the copy's row of `table_copies`, where the copy goes on from.
+`DISPATCH_TABLE_COPIES=off` starts none of them, and the triggers go on.
+
+The job fills the new table under the lock that a save of the same text takes, so a save waits for at most one batch.
+Then it compares every row in both directions, and once a day again.
+At the end of each comparison it reads every text that stands as `differs` once more, under that same lock, and takes the mark away if both places are equal by now.
+To read where a copy stands:
+
+- `select copied_at, compared_at, counts from table_copies where copy = 'text_links'`: when the fill ended, when the last comparison ended that found both places equal, and what it counted.
+  `compared_at` is empty from the moment at which a comparison finds a difference or leaves a text out.
+
+- `select why, detail, count(*) from table_copy_open where copy = 'text_links' group by why, detail`: the texts that the new table does not have right yet.
+
+`why` says what happens next:
+
+- `failed`: a trigger met an error, whose code is in `detail`, and the save went on.
+  The job copies the text again each 30 seconds.
+
+- `to_build`: the job still has to copy the text, and `detail` says why: another transaction held it during the fill (`locked`), it moved to another issue during the fill (`moved`), it has more than 2,000 links (`large`), or its copy took longer than a save may wait (`slow`).
+  The job copies it again in the same way, a large text in parts of 5,000 rows.
+
+- `differs`: the comparison found a difference, and `detail` names the columns, or `missing` for a row that only the old tables have and `left over` for one that only the new table has.
+  The job repairs none of these, because a repair would hide the cause.
+  Find the cause first, and correct it in a migration that sets the rows to `to_build`.
+
+The counts of `text_links` also name what the old tables hold and no reader sees: `block_gone` for links whose block is gone, `node_gone` for those whose node is gone, `fact_taken_back` and `fact_missing` for those whose fact in `graph_tuples` is taken back or missing, and `unknown_text` for rows of `refs` that start at no text.
+
+The log lines `dispatch: a table copy is filled` and `dispatch: a table copy is compared` report each end, and `dispatch: a step of a table copy failed` and `dispatch: a table copy could not do texts again` each failure, with the code of a database error and never its message.

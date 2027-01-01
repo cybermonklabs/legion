@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "tablecopytest",
+    srcs = ["tablecopytest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/tablecopytest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

@@ -151,6 +151,7 @@ document_block_versions owned content
 document_blocks owned content
 document_edit_notices owned content
 document_indexed_versions owned content
+document_scope_questions server content
 document_search owned content
 dpop_proofs server content
 duty_holds server repositories
@@ -425,8 +426,11 @@ spec_check_results project content
 spec_check_run_reads project content
 spec_sources project content
 suggestion_outcome_cursor none content
+table_copies server repositories
+table_copy_open server repositories
 task_progress_owed server issues
 task_run_starts_fill_unreadable server content
+text_links link repositories
 text_tree_builds none content
 text_tree_rebuild server content
 text_trees server content
