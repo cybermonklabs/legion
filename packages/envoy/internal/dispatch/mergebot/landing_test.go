@@ -52,6 +52,7 @@ type landingGitHub struct {
 	loseCreate    bool
 	refuseStack   string
 	onAddToStack  func()
+	onCreateStack func()
 	stackTouched  bool
 	stackReads    int
 	stackMessage  func(int, string) string
@@ -466,6 +467,9 @@ func (g *landingGitHub) CreateStack(_ context.Context, _ string, numbers []int, 
 		return 0, &mergebot.MergeRefusal{Reason: reason}
 	}
 	g.stacks[numbers[len(numbers)-1]] = slices.Clone(numbers)
+	if g.onCreateStack != nil {
+		g.onCreateStack()
+	}
 	if g.loseCreate {
 		g.loseCreate = false
 		return 0, errors.New("stack creation outcome unknown: the answer was lost")

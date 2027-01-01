@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -423,4 +424,44 @@ func TestMergeBotStackMakesTheGitHubStackOfAChainOnce(t *testing.T) {
 			t.Fatalf("stack writes = %v, want %v", calls, want)
 		}
 	})
+}
+
+// TestMergeBotLandingStopsWhereAPersonUnstacksTheGitHubStackItMade: where a person unstacks the
+// GitHub stack that a landing made of a chain made by hand while that landing runs, the landing
+// makes no stack of the chain again: it merges none of the chain and stops. A stack the landing did
+// not make, gone before the unit starts, the landing makes again
+// (TestMergeBotStackLandsOnlyAGitHubStackThatStillHoldsTheUnit).
+func TestMergeBotLandingStopsWhereAPersonUnstacksTheGitHubStackItMade(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		unstack func(*stagingRig, *landingGitHub)
+	}{
+		{"before the window reads the stack", func(_ *stagingRig, g *landingGitHub) {
+			g.onCreateStack = func() { dropStackOf(g, 2) }
+		}},
+		{"after the successes, before the merge call", func(_ *stagingRig, g *landingGitHub) {
+			g.onPost = func(post githubapp.CheckRunPost) {
+				if post.HeadSHA == "head-3" && post.Conclusion == "success" {
+					dropStackOf(g, 2)
+				}
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newHandLandingRig(t)
+			g.mu.Lock()
+			row.unstack(r, g)
+			g.mu.Unlock()
+			g.pending = 1
+			r.landSteps(t, g, 10)
+			made := slices.DeleteFunc(g.stackCalls(), func(c string) bool { return !strings.HasPrefix(c, "create stack ") })
+			if failure := landingFailure(t, r); landed(t, r) || !strings.Contains(failure, "a person unstacked [2 3]") ||
+				!slices.Equal(made, []string{"create stack [2 3]"}) || !slices.Equal(g.merges(), []string{"merge #1 head-1"}) {
+				t.Fatalf("after a person unstacked the stack the landing made: landed=%t failure=%q stacks made %v merges %v; want the landing stopped for that, one stack made and none of the chain merged; calls=%v",
+					landed(t, r), failure, made, g.merges(), g.calls)
+			}
+		})
+	}
 }
