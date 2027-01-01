@@ -807,7 +807,9 @@ func TestACancelledCallNamesTheCancelAndKeepsItsOutcome(t *testing.T) {
 			t.Cleanup(held.Close)
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			r.Env["ENVOY_URL"] = held.URL
-			server, err := envoytools.NewServer(envoytools.Options{Config: r.Config()})
+			config := r.Config()
+			config.Transport = sessionPages{}
+			server, err := envoytools.NewServer(envoytools.Options{Config: config})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -862,6 +864,7 @@ func TestACallCancelledWhileTheBearerCommandRunsLeavesTheNextCallItsBearer(t *te
 	started := filepath.Join(filepath.Dir(path), "started")
 	config := r.Config()
 	config.SettingsPath = path
+	config.Transport = sessionPages{}
 	session := connect(t, envoytools.Options{Config: config})
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
