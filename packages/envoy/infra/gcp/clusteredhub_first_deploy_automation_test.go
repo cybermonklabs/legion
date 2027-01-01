@@ -96,9 +96,6 @@ func (a *jobsAPI) pods(w http.ResponseWriter, dir, selector string) {
 func (a *jobsAPI) runJobs(r *http.Request, dir string) {
 	for _, at := range a.under(dir) {
 		job := a.held(at)
-		if job["status"] != nil {
-			continue
-		}
 		var typed k8sbatchv1.Job
 		encoded, err := json.Marshal(job)
 		if err == nil {
@@ -106,6 +103,9 @@ func (a *jobsAPI) runJobs(r *http.Request, dir string) {
 		}
 		if err != nil {
 			panic(err)
+		}
+		if len(typed.Status.Conditions) > 0 {
+			continue
 		}
 		ended := k8sbatchv1.JobComplete
 		if command := typed.Spec.Template.Spec.Containers[0].Command; typed.Name == accountgate.JobName {
