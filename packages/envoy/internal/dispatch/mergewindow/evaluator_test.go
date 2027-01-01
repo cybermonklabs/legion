@@ -390,7 +390,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 		h.Approve(n, heads[n])
 		h.Settle(n, heads[n])
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-4); err != nil {
 		t.Fatalf("spend all but four of the hour's posts: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestEvaluatorPostOrderWithinTheHourlyCap(t *testing.T) {
 				s.PullRequests = append(s.PullRequests, pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2"}, atHead(failure), failedChecks))
 			}
 			h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
-			h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+			h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 				select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-row.slots)
 			h.Pass()
 			label := map[string]string{front: "front", back: "back", ordinary: "ordinary", failure: "failure"}
@@ -496,7 +496,7 @@ func TestEvaluatorDoesNotPostAGroupDestroyedDuringBudgetWait(t *testing.T) {
 	group := strings.Repeat("f", 40)
 	h.MergeGroup(group)
 	start := h.Clock.Now()
-	h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+	h.Exec(`insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, start, mergewindow.PostsPerMinute)
 	due := h.Pass()
 	if want := start.Add(time.Minute); !due.Equal(want) {
@@ -555,7 +555,7 @@ func TestEvaluatorPostOrderAcrossRepositoriesOfOneInstallation(t *testing.T) {
 	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
 		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+	if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts (installation, attempted_at)
 		select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-3); err != nil {
 		t.Fatalf("spend all but three of the hour's posts: %v", err)
 	}
@@ -641,7 +641,7 @@ func TestEvaluatorPostOrderOfTwoInstallations(t *testing.T) {
 	if want := []string{"POST success o/r #1", "POST success x/r #2 (place 10)", "POST success x/r #1 (place 20)"}; !slices.Equal(got, want) {
 		t.Fatalf("the pass posted\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
-	rows, err := h.Store.Pool.Query(t.Context(), `select repo || ' ' || installation from merge_window_post_attempts order by id`)
+	rows, err := h.Store.Pool.Query(t.Context(), `select repo || ' ' || installation from check_run_post_attempts order by id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,7 +754,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 				}
 			}
 			if row.placesLeft > 0 {
-				if _, err := h.Store.Pool.Exec(t.Context(), `insert into merge_window_post_attempts (installation, attempted_at)
+				if _, err := h.Store.Pool.Exec(t.Context(), `insert into check_run_post_attempts (installation, attempted_at)
 					select 'installation:1', $1 from generate_series(1, $2)`, h.Clock.Now().Add(-30*time.Minute), mergewindow.PostsPerHour-row.placesLeft); err != nil {
 					t.Fatalf("spend all but %d of the hour's posts: %v", row.placesLeft, err)
 				}
@@ -797,7 +797,7 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 			release()
 			if row.fault == "verdicts" {
 				var confirmed bool
-				if err := h.Store.Pool.QueryRow(t.Context(), `select confirmed from merge_window_verdicts where repo = 'o/q' and head_sha = $1`, unjudged).Scan(&confirmed); err != nil || !confirmed {
+				if err := h.Store.Pool.QueryRow(t.Context(), `select confirmed from check_run_verdicts where repo = 'o/q' and head_sha = $1`, unjudged).Scan(&confirmed); err != nil || !confirmed {
 					t.Fatalf("o/q's failure posted while o/r's verdicts could not be read is journaled confirmed %t (%v), want confirmed", confirmed, err)
 				}
 			}
@@ -809,13 +809,13 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 }
 
 // refuseVerdictReads makes each read of repo's posted verdicts fail in h's database until the
-// release it answers is called, which puts the table back as it was: merge_window_verdicts becomes
+// release it answers is called, which puts the table back as it was: check_run_verdicts becomes
 // a view of its rows whose filter raises at a row of repo, through which every other statement
 // reads and writes the table's rows as before, and repo is given a row at a head no pull request
 // has, so each read of repo's posted verdicts meets one.
 func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (release func()) {
 	t.Helper()
-	publicationSQL(t, h, `alter table merge_window_verdicts rename to merge_window_verdict_rows;
+	publicationSQL(t, h, `alter table check_run_verdicts rename to check_run_verdict_rows;
 		create table merge_window_unreadable (repo text primary key);
 		create function merge_window_readable(subject text) returns boolean language plpgsql volatile as $$
 		begin
@@ -824,11 +824,11 @@ func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (
 			end if;
 			return true;
 		end $$;
-		create view merge_window_verdicts as select * from merge_window_verdict_rows where merge_window_readable(repo)`)
+		create view check_run_verdicts as select * from check_run_verdict_rows where merge_window_readable(repo)`)
 	const closedHead = `repeat('0', 40)`
 	for _, statement := range []string{
-		`insert into merge_window_verdict_rows (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-			values ($1, ` + closedHead + `, 1, 'failure', 'a run of a closed head', '', now())`,
+		`insert into check_run_verdict_rows (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
+			values ($1, ` + closedHead + `, 'merge-window', 1, 'failure', 'a run of a closed head', '', now())`,
 		`insert into merge_window_unreadable (repo) values ($1)`,
 	} {
 		if _, err := h.Store.Pool.Exec(t.Context(), statement, repo); err != nil {
@@ -837,11 +837,11 @@ func refuseVerdictReads(t *testing.T, h *mergewindowtest.Harness, repo string) (
 	}
 	return func() {
 		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `delete from merge_window_verdict_rows where repo = $1 and head_sha = `+closedHead, repo); err != nil {
+		if _, err := h.Store.Pool.Exec(t.Context(), `delete from check_run_verdict_rows where repo = $1 and head_sha = `+closedHead, repo); err != nil {
 			t.Fatalf("delete %s's row of a closed head: %v", repo, err)
 		}
-		publicationSQL(t, h, `drop view merge_window_verdicts; drop function merge_window_readable(text);
-			drop table merge_window_unreadable; alter table merge_window_verdict_rows rename to merge_window_verdicts`)
+		publicationSQL(t, h, `drop view check_run_verdicts; drop function merge_window_readable(text);
+			drop table merge_window_unreadable; alter table check_run_verdict_rows rename to check_run_verdicts`)
 	}
 }
 
@@ -1128,7 +1128,7 @@ func TestEvaluatorPostsEveryChangeBesideAnUnavailableSibling(t *testing.T) {
 					h.Clock.Advance(time.Second)
 					addHeads(20)
 					if operation == "patch" {
-						h.Exec(`update merge_window_verdicts set summary_sha256 = '' where repo = 'o/q'`)
+						h.Exec(`update check_run_verdicts set summary_sha256 = '' where repo = 'o/q'`)
 					}
 					attempts, mints := h.GitHub.Attempts(), h.GitHub.CheckMints("o/r")
 					second.Pass(t.Context())
@@ -1336,7 +1336,7 @@ func (g *gapWindow) recordEarlierSuccess(t *testing.T) {
 	run.Method, run.Conclusion, run.Title = http.MethodPatch, "success", freeTitle(1)
 	run.Summary = "Dispatch cleared this head during the previous read."
 	g.h.GitHub.LandLatePatch(run)
-	if tag := g.h.Exec(`update merge_window_verdicts set conclusion = 'success', title = $3, summary_sha256 = ''
+	if tag := g.h.Exec(`update check_run_verdicts set conclusion = 'success', title = $3, summary_sha256 = ''
 		where repo = $1 and head_sha = $2`, mergewindowtest.Repo, g.held, run.Title); tag.RowsAffected() != 1 {
 		t.Fatalf("recorded %d earlier successes, want one on the subject", tag.RowsAffected())
 	}
@@ -1683,7 +1683,7 @@ func TestARefusedPatchForgetsOnlyAProvenForeignAppRun(t *testing.T) {
 				t.Fatalf("App identity reads = %d, want %d", got, wantAppReads)
 			}
 			var count int
-			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_verdicts where repo=$1 and head_sha=$2 and check_run_id=$3`, mergewindowtest.Repo, x.p, first.ID).Scan(&count); err != nil {
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_verdicts where repo=$1 and head_sha=$2 and check_run_id=$3`, mergewindowtest.Repo, x.p, first.ID).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
 			if want := 1; row.forget && count != 0 {
@@ -1898,7 +1898,7 @@ func (x *twoRepositories) firstToken(t *testing.T) string {
 func (x *twoRepositories) attempts(t *testing.T) int {
 	t.Helper()
 	var n int
-	if err := x.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where repo = $1`, mergewindowtest.Repo).Scan(&n); err != nil {
+	if err := x.h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where repo = $1`, mergewindowtest.Repo).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -2206,7 +2206,7 @@ func TestAPassReadsBackAnUnclearWriteWithATokenThatStillHolds(t *testing.T) {
 			h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
 			h.Pass()
 			var unresolved int
-			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where repo = $1 and head_sha = $2 and unresolved`,
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where repo = $1 and head_sha = $2 and unresolved`,
 				mergewindowtest.Repo, head).Scan(&unresolved); err != nil || unresolved != 1 {
 				t.Fatalf("the create at #1's new head left %d unresolved attempts (%v), want one", unresolved, err)
 			}
@@ -2271,7 +2271,7 @@ func TestAPassRenewsItsTokenBeforeEachHeadItReadsBack(t *testing.T) {
 	h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 2)
 	h.Pass()
 	var unclear int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(distinct head_sha) from merge_window_post_attempts where repo = $1 and head_sha = any($2::text[]) and unresolved`,
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(distinct head_sha) from check_run_post_attempts where repo = $1 and head_sha = any($2::text[]) and unresolved`,
 		mergewindowtest.Repo, heads).Scan(&unclear); err != nil || unclear != 2 {
 		t.Fatalf("the creates at the two new heads left unresolved attempts at %d of them (%v), want both", unclear, err)
 	}

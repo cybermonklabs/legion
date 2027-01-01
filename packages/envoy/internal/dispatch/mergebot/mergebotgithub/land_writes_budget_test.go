@@ -25,7 +25,7 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				if quota == "hour" {
 					count, age = mergewindow.PostsPerHour, "30 minutes"
 				}
-				if _, err := pool.Exec(t.Context(), `insert into merge_window_post_attempts(installation,attempted_at)
+				if _, err := pool.Exec(t.Context(), `insert into check_run_post_attempts(installation,attempted_at)
     select $1,clock_timestamp()-$3::interval from generate_series(1,$2::int)`, scope, count, age); err != nil {
 					t.Fatal(err)
 				}
@@ -51,7 +51,7 @@ func TestLandCheckWritesUseTheSharedWindowReservation(t *testing.T) {
 				t.Fatalf("refused post %s quota sent %d requests with error %v", quota, writes, err)
 			}
 			var reservations int
-			if err := pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts where installation=$1`, scope).Scan(&reservations); err != nil {
+			if err := pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts where installation=$1`, scope).Scan(&reservations); err != nil {
 				t.Fatal(err)
 			}
 			want := 1

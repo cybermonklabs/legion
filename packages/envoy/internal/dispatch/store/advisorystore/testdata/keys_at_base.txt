@@ -171,3 +171,5 @@ workflow-task-attempt-keys-fill|tried|session||advisory|1096045643|1163478604|1|
 delivery-change-log|tried|transaction||advisory|6900|0|2|ExclusiveLock
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
+# captured at e6ba1a27 (source: internal/dispatch/store/migrations/20270101063133_check_run_journal_mirror.up.sql, function check_run_journal_lock; standalone SQL capture on an isolated database)
+check-run-journal|exclusive|transaction||advisory|1128811338|1380860236|1|ExclusiveLock

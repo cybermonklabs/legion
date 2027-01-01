@@ -651,7 +651,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, appID: e.GitHub.AppID(), all: asked && carryRead && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -674,14 +674,14 @@ func (e *Evaluator) readOnlyContentsToken(ctx context.Context, owner, repo strin
 
 func (e *Evaluator) end(p *publication) time.Time {
 	if !p.stopped {
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
-			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
+		if _, err := p.lease.Exec(p.ctx, `delete from check_run_verdicts where repo = $1 and check_name = $4 and not (head_sha = any($2::text[])) and posted_at < $3`,
+			p.repo, p.heads, p.now.Add(-verdictRowLife), p.journal.checkName); err != nil {
 			p.log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 		}
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+		if _, err := p.lease.Exec(p.ctx, `delete from check_run_post_attempts a where a.repo=$1 and a.check_name=$4 and a.unresolved
 			and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
-			and not exists (select 1 from merge_window_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha)`,
-			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
+			and not exists (select 1 from check_run_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha and v.check_name=a.check_name)`,
+			p.repo, p.heads, p.now.Add(-verdictRowLife), p.journal.checkName); err != nil {
 			p.log.Error("dispatch: merge window: prune closed-head publication intents", "error", err)
 		}
 	}
@@ -1046,13 +1046,13 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	// An older publisher could change a success to an unread title in an output patch.
 	// Wait for journal recovery before using a success whose patch went unanswered.
 	rows, err := lease.Query(ctx, `
-		select v.head_sha from merge_window_verdicts v
-		where v.repo = $1 and v.head_sha = any($2::text[]) and v.confirmed and v.conclusion = 'success'
+		select v.head_sha from check_run_verdicts v
+		where v.repo = $1 and v.check_name = $4 and v.head_sha = any($2::text[]) and v.confirmed and v.conclusion = 'success'
 			and not starts_with(v.title, $3)
 			and not exists (
-				select 1 from merge_window_post_attempts a
-				where a.repo = v.repo and a.head_sha = v.head_sha and a.unresolved)
-		order by v.head_sha`, repo, heads, legacyGiveWayPrefix)
+				select 1 from check_run_post_attempts a
+				where a.repo = v.repo and a.head_sha = v.head_sha and a.check_name = v.check_name and a.unresolved)
+		order by v.head_sha`, repo, heads, legacyGiveWayPrefix, windowJournal.checkName)
 	if err != nil {
 		return nil, err
 	}
@@ -1469,7 +1469,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	}
 	invalidate := c.update || (c.create && j.createsUnconfirm)
 	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
-		_, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+		_, _ = e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation)
 		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})
 		return
@@ -1479,7 +1479,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		if err != nil || !current {
 			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
 			if restoreErr == nil {
-				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+				_, restoreErr = e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation)
 			}
 			if err != nil || restoreErr != nil {
 				p.err = errors.Join(err, restoreErr)
@@ -1506,7 +1506,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	at := e.clock().Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
-		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {
+		if _, releaseErr := e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation); releaseErr != nil {
 			log.Error(j.logPrefix+" release an unsent attempt", "error", releaseErr)
 		}
 	}
@@ -1518,8 +1518,8 @@ func (e *Evaluator) post(p *publication, c change) {
 			log.Error(j.logPrefix+" record a refused check write", "error", restoreErr)
 		}
 	} else if err != nil && holdsHead {
-		if _, holdErr := j.exec(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
-			where id=$1 and unresolved and received_run_id=0/*check*/`, reservation, at.Add(createLands)); holdErr != nil {
+		if _, holdErr := lease.Exec(ctx, `update check_run_post_attempts set success_held_until=$2, observe_after=$2
+			where id=$1 and unresolved and received_run_id=0`, reservation, at.Add(createLands)); holdErr != nil {
 			log.Error(j.logPrefix+" hold the head of a lost create", "error", holdErr)
 		}
 	}
@@ -1545,7 +1545,7 @@ func (e *Evaluator) post(p *publication, c change) {
 				appID, _, appErr = e.GitHub.AppIdentity(ctx)
 			}
 			if readErr == nil && appErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
-				tag, deleteErr := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.verdict.Head, id)
+				tag, deleteErr := lease.Exec(ctx, `delete from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3 and check_run_id = $4`, repo, c.verdict.Head, j.checkName, id)
 				if deleteErr != nil {
 					log.Error(j.logPrefix+" forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
 				} else if tag.RowsAffected() > 0 {
@@ -1555,7 +1555,7 @@ func (e *Evaluator) post(p *publication, c change) {
 				log.Info(j.logPrefix+" retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", errors.Join(readErr, appErr))
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
-			if _, err := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
+			if _, err := lease.Exec(ctx, `delete from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3`, repo, c.verdict.Head, j.checkName); err != nil {
 				log.Error(j.logPrefix+" forget a run GitHub refused to patch", "error", err)
 			}
 		}
@@ -1585,26 +1585,4 @@ func (e *Evaluator) post(p *publication, c change) {
 func summarySHA(summary string) string {
 	sum := sha256.Sum256([]byte(summary))
 	return hex.EncodeToString(sum[:])
-}
-
-func (j publicationJournal) readVerdicts(ctx context.Context, lease *pgxpool.Conn, repo string, appID int64, heads []string) (map[string]verdictRow, error) {
-	if j.named() {
-		return j.readNamedVerdicts(ctx, lease, repo, appID, heads)
-	}
-	rows, err := lease.Query(ctx, `select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sha256,
-		v.confirmed and not exists (select 1 from merge_window_post_attempts a
-			where a.repo=v.repo and a.head_sha=v.head_sha and a.unresolved and a.creates_run
-				and a.received_run_id>v.check_run_id), v.posted_at
-		from merge_window_verdicts v where v.repo=$1`, repo)
-	if err != nil {
-		return nil, err
-	}
-	byHead := map[string]verdictRow{}
-	var head string
-	var row verdictRow
-	_, err = pgx.ForEachRow(rows, []any{&head, &row.id, &row.conclusion, &row.title, &row.summary, &row.confirmed, &row.postedAt}, func() error {
-		byHead[head] = row
-		return nil
-	})
-	return byHead, err
 }

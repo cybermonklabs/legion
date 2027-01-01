@@ -38,7 +38,7 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 				publicationSQL(t, h, `create function refuse_success_journal() returns trigger language plpgsql as $$
 					begin if new.head_sha = '`+x.p+`' and new.conclusion = 'success' then
 						raise exception 'injected lost publication save'; end if; return new; end $$;
-					create trigger refuse_success_journal before insert or update on merge_window_verdicts
+					create trigger refuse_success_journal before insert or update on check_run_verdicts
 					for each row execute function refuse_success_journal()`)
 			}
 			h.Settle(2, x.q, "ci-ok")
@@ -48,7 +48,7 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 				t.Fatal("the replacement was not accepted by GitHub")
 			}
 			if lost == "journal" {
-				publicationSQL(t, h, `drop trigger refuse_success_journal on merge_window_verdicts; drop function refuse_success_journal()`)
+				publicationSQL(t, h, `drop trigger refuse_success_journal on check_run_verdicts; drop function refuse_success_journal()`)
 			}
 			h.Evaluator = replica(h.Evaluator)
 			h.Settle(2, x.q)
@@ -82,7 +82,7 @@ func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 		publicationSQL(t, h, `create function refuse_success_journal() returns trigger language plpgsql as $$
 			begin if new.head_sha = '`+x.p+`' and new.conclusion = 'success' then
 				raise exception 'injected lost publication save'; end if; return new; end $$;
-			create trigger refuse_success_journal before insert or update on merge_window_verdicts
+			create trigger refuse_success_journal before insert or update on check_run_verdicts
 			for each row execute function refuse_success_journal()`)
 		logged := logJSON(h.Evaluator)
 		h.Settle(2, x.q, "ci-ok")
@@ -295,7 +295,7 @@ func requireLatestPublication(t *testing.T, h *mergewindowtest.Harness, head, co
 func requirePublicationAttempts(t *testing.T, h *mergewindowtest.Harness, want int) {
 	t.Helper()
 	var count int
-	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts`).Scan(&count); err != nil || count != want {
+	if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from check_run_post_attempts`).Scan(&count); err != nil || count != want {
 		t.Fatalf("charged publication attempts=%d, want %d: %v", count, want, err)
 	}
 }

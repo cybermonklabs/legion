@@ -165,6 +165,7 @@ const (
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	MigrationRunKey                int64 = 0x4d49475241544553
 	DeferredIndexKey               int64 = 0x494e424f58494458
+	CheckRunJournalKey             int64 = 0x43484b4a524e414c
 	SessionOwnerName                     = "dispatch-session-owner"
 	SessionTieName                       = "dispatch-session-tie"
 	DashboardAssetsName                  = "dispatch-dashboard-assets"
@@ -661,6 +662,13 @@ var (
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, mergeWindowPostBudgetSQL}},
 	}
+	CheckRunJournal = Row{
+		Name: "check-run-journal", Key: single(literal(CheckRunJournalKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The merge window's posted check runs and its attempts to post them, which this release writes in check_run_verdicts and check_run_post_attempts and the release before it in merge_window_verdicts and merge_window_post_attempts, while triggers copy each write into the other pair.",
+		Why:           "The two releases write the two pairs in different orders, and a copy locks a row of the other pair, so two writes of any two repositories' rows could wait for each other. No transaction that holds it waits for GitHub.",
+		ReachedBy:     "A write of one of the four tables fires check_run_journal_lock before the statement locks a row.",
+		KeyCapturedAt: "e6ba1a27",
+	}
 	GitHubGraphQLSlot = Row{
 		Name: "github-graphql-slot", Key: single(extendedHash("dispatch/github/graphql:")), Modes: Exclusive, Scopes: Session, Extent: PerEntity,
 		Guards:        "One GitHub installation's GraphQL lane across processes: a query of the targeted or the bulk lane (store.Pool.TakeGraphQLSlot) holds its installation's key on a session of that lane's pool from before it sends until it has recorded GitHub's answer, so each installation runs one query of a lane at a time.",
@@ -874,7 +882,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &CheckRunJournal, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
@@ -884,6 +892,7 @@ var Rows = []*Row{
 var SQLFunctions = map[string][]*Row{
 	"begin_qualified_need_activation":       {&DeploymentIssueDependencies},
 	"cancel_qualified_need_activation":      {&DeploymentIssueDependencies},
+	"check_run_journal_lock":                {&CheckRunJournal},
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
 	"finish_qualified_need_activation":      {&DeploymentIssueDependencies},

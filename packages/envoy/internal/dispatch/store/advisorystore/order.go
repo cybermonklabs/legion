@@ -463,7 +463,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // counts, with no other lock; an HNSW freeze pass tries its work guard under its duty lease, on a
 // connection of its own; a move between equal neighbours tries its issue rank keys after its owner
 // locks (boardrank.TryRankKeys),
-// which a try may do, since it waits for nothing; and the priority members' lock comes after every
+// which a try may do, since it waits for nothing; the check-run journal's lock, which the triggers of
+// a write of the journal take, comes after the post budget's, which a reservation takes first
+// (mergewindow's reserveCheckWrite); and the priority members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
 // it at the commit and each boot fill's batch takes no other. A duty lease comes first: a pass
 // holds its duty lease on its lease connection across every lock it takes there and only ever
@@ -550,6 +552,7 @@ var Order = []string{
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,
+	CheckRunJournal.Name,
 	MergeBotStagingStart.Name,
 	CIMergedHead.Name,
 	SessionMoves.Name,

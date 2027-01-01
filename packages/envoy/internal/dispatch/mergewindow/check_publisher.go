@@ -27,6 +27,10 @@ type HeadPost struct {
 	Current                          func(ctx context.Context, q store.Queryer) (bool, error)
 }
 
+type PublicationTables struct{ Verdicts, Attempts string }
+
+var CheckRunTables = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
+
 type CheckPublisher struct {
 	Pool      *store.Pool
 	GitHub    *githubapp.Client
@@ -77,7 +81,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	if prefix == "" {
 		prefix = "dispatch: check publisher:"
 	}
-	j := publicationJournal{tables: p.Tables, checkName: p.CheckName, logPrefix: prefix, createsTakeHalf: true, everyWriteHolds: true}
+	j := publicationJournal{checkName: p.CheckName, logPrefix: prefix, createsTakeHalf: true, everyWriteHolds: true}
 	p.once.Do(func() { p.evaluator = &Evaluator{Pool: p.Pool, GitHub: p.GitHub, Log: p.Log, Clock: p.Clock} })
 	e := p.evaluator
 	m := &member{ctx: ctx, repo: repo, owner: owner, name: name, now: e.clock().Now(), log: e.log().With("repo", repo, "check_name", p.CheckName)}

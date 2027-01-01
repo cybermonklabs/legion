@@ -450,6 +450,17 @@ func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
 	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
 }
 
+func checkRunJournalStatement(t *testing.T) string {
+	t.Helper()
+	migration, err := fs.ReadFile(Migrations, "migrations/20270101063133_check_run_journal_mirror.up.sql")
+	must(t, err)
+	found := regexp.MustCompile(`(?s)create function public\.check_run_journal_lock\(\).*?perform (pg_catalog\.pg_advisory_xact_lock\(\d+\));`).FindSubmatch(migration)
+	if found == nil {
+		t.Fatal("migration 20270101063133's check_run_journal_lock takes no key")
+	}
+	return "select " + string(found[1])
+}
+
 func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Statement, function string, want fixture) {
 	t.Helper()
 	ctx := t.Context()
@@ -477,6 +488,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
+		must(t, err)
+	case row == &CheckRunJournal:
+		_, err = q.Exec(ctx, checkRunJournalStatement(t))
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
