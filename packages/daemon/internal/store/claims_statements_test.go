@@ -1286,7 +1286,9 @@ func writeRows() []planRow {
 			return unlessCustodyChanged(err)
 		}),
 		one("internal/store Store.EndLostTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			return unlessCustodyChanged(f.st.EndLostTaskSession(ctx, noLaunch, at))
+			lost := noLaunch
+			lost.Claim, lost.Session = planToken, "ses-abandoned"
+			return unlessCustodyChanged(f.st.EndLostTaskSession(ctx, lost, at))
 		}),
 		one("internal/store Store.PutClaimStep 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PutClaimStep(ctx, planToken, supervise.StepRecord{At: at, Tool: "bash", CallID: "call-1", StartedAt: at})

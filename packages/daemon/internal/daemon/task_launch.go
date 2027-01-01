@@ -892,11 +892,24 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			// (spec R36).
 			return nil
 		}
-		if found && launch.EndedAt == nil && taskSessionLost(c, launch) {
-			if err := w.bootStore.EndLostTaskSession(ctx, launch, c.Abandoned.At); err != nil {
-				return err
+		if found && launch.EndedAt == nil {
+			abandoned := launch
+			if !outsideTask && launch.TeamRun == attempt.TeamRun && launch.Session == "" &&
+				launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && c.Abandoned.Session != "" &&
+				c.State == supervise.StateQueued && (c.Locator == nil || !c.ProcessEndedAt().IsZero()) {
+				for _, prior := range attempt.Launches {
+					if prior.Session == c.Abandoned.Session && dispatchOpenTaskBinding(prior, launch) {
+						abandoned.Session = prior.Session
+						break
+					}
+				}
 			}
-			launch.EndedAt = &c.Abandoned.At
+			if taskSessionLost(c, abandoned) {
+				if err := w.bootStore.EndLostTaskSession(ctx, abandoned, c.Abandoned.At); err != nil {
+					return err
+				}
+				launch.Session, launch.EndedAt = abandoned.Session, &c.Abandoned.At
+			}
 		}
 		if p := c.Pending; found && p != nil && p.TaskLaunch == nil {
 			passed, err := w.passedImportedTaskDelivery(ctx, launch, p.ID)
@@ -1340,7 +1353,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				return nil
 			}
 			heldSession = prior.Session
-			dispatchHoldsSession = prior.BindingID == launch.BindingID && prior.EndedAt == nil && prior.ScopeEndedAt == nil
+			dispatchHoldsSession = dispatchOpenTaskBinding(prior, launch)
 		}
 		break
 	}
@@ -2294,6 +2307,11 @@ func taskSessionLost(c supervise.Claim, launch store.SavedTaskLaunch) bool {
 	return !isOutsideTaskLaunch(launch) && !claimLeftLaunchProcess(c, launch) &&
 		launch.Session != "" && launch.Session != c.Session && launch.Session == c.Abandoned.Session &&
 		(launch.EndedAt == nil || launch.EndedAt.UnixMicro() == c.Abandoned.At.UnixMicro())
+}
+
+func dispatchOpenTaskBinding(prior dispatch.WorkflowLaunch, launch store.SavedTaskLaunch) bool {
+	return prior.Number == launch.Launch && prior.BindingID == launch.BindingID &&
+		!prior.Retired && prior.EndedAt == nil && prior.ScopeEndedAt == nil
 }
 
 func taskSessionOwnsLaunch(c supervise.Claim, launch store.SavedTaskLaunch, team string) bool {
