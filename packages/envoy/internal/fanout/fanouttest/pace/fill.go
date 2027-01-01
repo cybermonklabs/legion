@@ -46,8 +46,8 @@ func planFilling(cfg Config, w *fanouttest.Window) (*fanouttest.Filling, error) 
 	return fanouttest.PlanFilling(w, day, *cfg.Fill)
 }
 
-func (r *Result) fill(ctx context.Context, rig *fanouttest.Rig, filling *fanouttest.Filling) (*fanouttest.Filled, error) {
-	filled, leads, err := filling.Write(ctx, rig, r.Servers.Leads.Server, r.Servers.Leads.Made, r.Filling)
+func (r *Result) fill(ctx context.Context, sets *fanouttest.Sets, filling *fanouttest.Filling) (*fanouttest.Filled, error) {
+	filled, leads, err := filling.Write(ctx, sets, r.Servers.Leads.Server, r.Servers.Leads.Made, r.Filling)
 	r.Servers.Leads.Filled = &leads
 	if err != nil {
 		return nil, err
@@ -57,7 +57,7 @@ func (r *Result) fill(ctx context.Context, rig *fanouttest.Rig, filling *fanoutt
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	return filled, r.drop(ctx, rig, filled)
+	return filled, r.drop(ctx, sets.Mailboxes, filled)
 }
 
 func (r *Result) drop(ctx context.Context, rig *fanouttest.Rig, filled *fanouttest.Filled) error {
