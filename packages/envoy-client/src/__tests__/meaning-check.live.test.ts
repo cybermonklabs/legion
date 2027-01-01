@@ -225,13 +225,13 @@ describe.skipIf(!dispatchStackEnabled)(
         ]);
         expect({ code, stderr }, stdout).toEqual({ code: 0, stderr: "" });
         const printed = stdout.trimEnd().split("\n");
-        return printed.includes("Answered questions in other projects:") && printed;
+        return printed.includes("Answered asks in other projects:") && printed;
       });
 
       expect(lines.map((line) => line.replace(/ → .*/, ""))).toEqual([
         MEANING_HEADER,
         `- DRAFTS-1 [in_progress] ${EARLIER}`,
-        "Answered questions in other projects:",
+        "Answered asks in other projects:",
         `- ANSWERS: ANSWERS-1 [in_progress] ${EARLIER}`,
         "  Answered. Open the link to read the answer.",
       ]);

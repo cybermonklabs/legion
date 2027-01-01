@@ -100,7 +100,7 @@ describe.skipIf(!dispatchStackEnabled)(
       return runAs(SESSION, "issue", ["blocker", verb, "--issue", issue, ...flags]);
     }
 
-    describe("dispatch issue blocker add on issue X blocked by A and B", () => {
+    describe("dispatch issue blocker add on issue X that needs A and B", () => {
       test(
         "add --blocked-by C exits 0, prints the list A, B, C and names C as added, and GET /api/v1/issues/X then gives the list A, B, C",
         async () => {
@@ -108,14 +108,14 @@ describe.skipIf(!dispatchStackEnabled)(
 
           const run = await blocker("add", x, [c]);
 
-          expectPrinted(run, `${x}: blocked by ${printed([a, b, c])}; added ${c}`);
+          expectPrinted(run, `${x}: needs ${printed([a, b, c])}; added ${c}`);
           expect(linksOf(`GET ${x}`, await read(x))).toEqual([a, b, c].sort());
         },
         ROW_GUARD_MS
       );
     });
 
-    describe("dispatch issue blocker remove on issue Y blocked by A, B and C", () => {
+    describe("dispatch issue blocker remove on issue Y that needs A, B and C", () => {
       test(
         "remove --blocked-by B exits 0, prints the list A, C and names B as removed, and GET /api/v1/issues/Y then gives the list A, C",
         async () => {
@@ -123,7 +123,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
           const run = await blocker("remove", y, [b]);
 
-          expectPrinted(run, `${y}: blocked by ${printed([a, c])}; removed ${b}`);
+          expectPrinted(run, `${y}: needs ${printed([a, c])}; removed ${b}`);
           expect(linksOf(`GET ${y}`, await read(y))).toEqual([a, c].sort());
         },
         ROW_GUARD_MS

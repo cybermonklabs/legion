@@ -121,7 +121,7 @@ test("a holder confirmed gone by the issue read has a takeable claim", async () 
   const view = header({ ...base, claim }, { holder_state: "gone" });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
-    expect(screen.getByTitle(/no longer running, so anyone may claim it/)).toBeDefined();
+    expect(screen.getByTitle(/no longer running, so anyone may claim the issue/)).toBeDefined();
     const chip = screen.getByTestId("issue-claim");
     expect(
       chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")

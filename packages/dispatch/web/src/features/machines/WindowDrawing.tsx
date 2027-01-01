@@ -11,7 +11,7 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { AGENT_GROUP_LABELS, type AgentGroup, agentGroup } from "../agents/agent-groups";
+import { AGENT_GROUP_LABELS, agentGroup } from "../agents/agent-groups";
 import type { NeedsYouBySession } from "../agents/ask-tally";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import type { MachinePane, MachineWindow } from "./machine-model";
