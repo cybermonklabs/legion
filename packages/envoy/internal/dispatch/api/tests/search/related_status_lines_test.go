@@ -106,9 +106,9 @@ func (w statusLinesWorld) countsOn(t *testing.T, ctx context.Context, database *
 
 func (w statusLinesWorld) countsOnRequests(t *testing.T, requests *store.Store, roles *storetest.RequestRoles, name string, viewer model.Viewer, lexemes []string) map[string]int {
 	t.Helper()
-	ctx := roles.Watch(store.WithViewer(t.Context(), store.Viewer{
+	ctx, _ := storetest.WithOwnRequestStatements(roles.Watch(store.WithViewer(t.Context(), store.Viewer{
 		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
-	}), "the count of "+name)
+	}), "the count of "+name))
 	onPool := w.countsOn(t, ctx, requests, viewer, lexemes)
 	snapshot, err := requests.Pool.Snapshot(ctx)
 	if err != nil {
@@ -148,7 +148,8 @@ func (w statusLinesWorld) picks(t *testing.T, viewer model.Viewer, title, text s
 // where the private project's key makes a word (PRIV) and where it makes none (THE, an English stop
 // word). The owner and the other reader get the same counts from a request store, where the row
 // policies hide the private project, on its pool and in a snapshot transaction as the routes read, and
-// its transactions run as the request role.
+// its transactions run as the request role. The check of indexes at the end of the binary does not
+// judge those statements: as the request role, the count reads comments and asks whole.
 func TestAStatusLineOfAHiddenIssueCountsAsAMissingLine(t *testing.T) {
 	t.Parallel()
 	lexemes := []string{"lantern", "gristmoor", "tallowmer", "issu"}
