@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -70,6 +72,12 @@ func (r projectionRig) putHolder(holder string) error {
 
 func (r projectionRig) startWorker(t *testing.T, workerID string, hold bool) *startupState {
 	t.Helper()
+	startup, _ := r.bootWorker(t, workerID, hold)
+	return startup
+}
+
+func (r projectionRig) bootWorker(t *testing.T, workerID string, hold bool) (*startupState, func()) {
+	t.Helper()
 	serving := make(chan struct{})
 	close(serving)
 	startup := &startupState{
@@ -77,10 +85,44 @@ func (r projectionRig) startWorker(t *testing.T, workerID string, hold bool) *st
 		boot: bootConfig{Roles: dispatchroles.All, ControllerDeliveryGate: true, WorkerOutboxHold: hold},
 	}
 	stop, err := startup.startControllerDeliveryService(workerID, []string{r.url})
-	require.NoError(t, err)
+	require.NoError(t, err, "start the worker %s with the outbox hold setting %t", workerID, hold)
 	t.Cleanup(stop)
 	require.NoError(t, r.server.Connection().FlushWithContext(r.ctx))
-	return startup
+	return startup, stop
+}
+
+func (r projectionRig) handOver(t *testing.T, operationID, from, to string) {
+	t.Helper()
+	revision, err := r.claims.Put(projectionRole, []byte(`{"holder_session_id":"`+from+`"}`))
+	require.NoError(t, err)
+	value := []byte(`{"holder_session_id":"` + to + `"}`)
+	change := listenerwire.ControllerClaimChange{
+		ID: operationID, Role: projectionRole, Key: projectionRole, OldHolder: from, NewHolder: to, Revision: revision, Value: value,
+	}
+	_, err = bus.ControllerDeliveryRequest[[]listenerwire.ControllerDeliveryReservation](r.ctx, r.client, bus.ControllerDeliveryBeginClaimOperation, change)
+	require.NoError(t, err)
+	_, err = r.claims.Put(projectionRole, value)
+	require.NoError(t, err)
+	_, err = bus.ControllerDeliveryRequest[struct{}](r.ctx, r.client, bus.ControllerDeliveryCompleteOperation, bus.ControllerDeliveryCompleteRequest{
+		Role: projectionRole, OperationID: operationID, ObservedHolder: to,
+	})
+	require.NoError(t, err)
+}
+
+func (r projectionRig) watchReleases(t *testing.T, workerID string) func() int {
+	t.Helper()
+	conn := envoybustest.ConnectFixture(t, r.url)
+	t.Cleanup(conn.Close)
+	requests, err := conn.SubscribeSync(bus.ControllerProjectionOperatorPrefix + bus.WorkerOutboxReleaseOperationPrefix + workerID)
+	require.NoError(t, err)
+	require.NoError(t, conn.Flush())
+	return func() int {
+		t.Helper()
+		require.NoError(t, conn.Flush())
+		count, _, err := requests.Pending()
+		require.NoError(t, err)
+		return count
+	}
 }
 
 func (r projectionRig) request(t *testing.T, subject, replyPrefix string, input any) bus.ControllerDeliveryAnswer {
@@ -296,4 +338,92 @@ func TestVerifyProjectionReportsAMismatch(t *testing.T) {
 	answer := rig.operate(t, installProjection(worker), projectionProject)
 	require.Empty(t, answer.Error)
 	require.Equal(t, bus.ControllerProjectionVerification{CensusDigest: census, MembershipDigest: census}, verify())
+}
+
+func TestAWorkerThatStartsHeldAfterARecordedReleaseStaysHeldUntilTheOperatorReleasesIt(t *testing.T) {
+	t.Parallel()
+	const holder, first, replacement = "ses_restart_holder", "restart-first", "restart-replacement"
+	rig := startProjectionRig(t, holder)
+	released, stopFirst := rig.bootWorker(t, first, true)
+	witness := rig.state(t, holder)
+	rig.release(t, first, holder)
+	requireOutboxReleased(t, released)
+	stopFirst()
+	heldWorker := func() bus.ControllerProjectionHeldWorker {
+		t.Helper()
+		answer := rig.operate(t, bus.ControllerProjectionHeldWorkersOperation, struct{}{})
+		require.Empty(t, answer.Error)
+		var held bus.ControllerProjectionHeldWorker
+		require.NoError(t, json.Unmarshal(answer.Value, &held))
+		require.Equal(t, replacement, held.WorkerID)
+		return held
+	}
+
+	restarted := rig.startWorker(t, replacement, true)
+	requireOutboxHeld(t, restarted)
+	require.False(t, heldWorker().Released, "a worker that starts with the hold on after a recorded release answers the find as held")
+	answer := rig.operate(t, installProjection(replacement), projectionProject)
+	require.Equal(t, store.ErrControllerProjectionReleased.Error(), answer.Error)
+	requireOutboxHeld(t, restarted)
+
+	receipt := rig.release(t, replacement, holder)
+	require.Equal(t, bus.WorkerOutboxReleaseReceipt{WorkerID: replacement, State: witness}, receipt)
+	requireOutboxReleased(t, restarted)
+	require.True(t, heldWorker().Released)
+	recorded, by, session := readRecordedOutboxRelease(t, rig)
+	require.True(t, recorded)
+	require.Equal(t, first, by, "the durable release record keeps the first release")
+	require.Equal(t, holder, session)
+}
+
+func TestAnUnheldWorkerServesTheReleasedProjectionWithoutAnInstall(t *testing.T) {
+	t.Parallel()
+	const holder, ordinary, held, unheld = "ses_unheld_holder", "ses_unheld_ordinary", "unheld-before", "unheld-after"
+	rig := startProjectionRig(t, holder)
+	conn := envoybustest.ConnectFixture(t, rig.url)
+	t.Cleanup(conn.Close)
+	allowAtomicPublish(t, conn)
+	streams, err := jetstream.New(conn)
+	require.NoError(t, err)
+	stream, err := streams.Stream(rig.ctx, bus.Stream)
+	require.NoError(t, err)
+	stored := func(session string) uint64 {
+		t.Helper()
+		info, err := stream.Info(rig.ctx, jetstream.WithSubjectFilter(">"))
+		require.NoError(t, err)
+		var count uint64
+		for subject, messages := range info.State.Subjects {
+			if strings.Contains(subject, session) {
+				count += messages
+			}
+		}
+		return count
+	}
+	routine := func(session string) error {
+		subject := contracts.LegacyAgentSubject(session)
+		item := contracts.Envelope{
+			Source: "dispatch", SourceEventID: "unheld-" + session, EventID: "dispatch-unheld-" + session,
+			Topic: subject, ControllerDelivery: bus.ControllerDeliveryRoutine,
+		}
+		_, err := rig.client.PublishAutomaticEnvelope(rig.ctx, session, subject, item, bus.StoredMsgID(item), bus.Keep{})
+		return err
+	}
+
+	released, stopHeld := rig.bootWorker(t, held, true)
+	rig.release(t, held, holder)
+	requireOutboxReleased(t, released)
+	digest := rig.membershipDigest(t)
+	stopHeld()
+
+	startup := rig.startWorker(t, unheld, false)
+	require.Nil(t, startup.outboxRelease, "a worker without the hold setting starts its outbox unheld")
+	require.NoError(t, routine(ordinary), "the unheld worker admits a routine copy to an ordinary session through the installed projection")
+	require.Equal(t, uint64(1), stored(ordinary))
+	require.ErrorIs(t, routine(holder), bus.ErrAutomaticDeliveryIneligible, "the unheld worker reads the controller from the installed projection")
+	require.Zero(t, stored(holder))
+	require.Equal(t, digest, rig.membershipDigest(t), "the unheld worker installed nothing")
+	recorded, by, session := readRecordedOutboxRelease(t, rig)
+	require.True(t, recorded)
+	require.Equal(t, held, by)
+	require.Equal(t, holder, session)
 }

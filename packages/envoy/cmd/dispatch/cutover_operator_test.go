@@ -346,3 +346,133 @@ func TestTheCutoverOperatorNeedsNoRightBeyondTheCutoverOperatorGrant(t *testing.
 		require.Zero(t, code, "%s as the ControllerCutoverOperator grant:\n%s", step, output)
 	}
 }
+
+func cutoverAlreadyReleased(workerID, session string, epoch uint64) string {
+	return fmt.Sprintf("already released %s: witness session %s, epoch %d\n", workerID, session, epoch)
+}
+
+func cutoverReleasedWith(session string, epoch uint64) string {
+	return fmt.Sprintf("controller project %s, witness session %s, epoch %d (already released: false)", projectionProject.Project, session, epoch)
+}
+
+func TestAReleaseRerunAfterTheWitnessEpochChangesReleasesOnlyTheHeldWorker(t *testing.T) {
+	t.Parallel()
+	const holder, away = "ses_recovery_epoch_holder", "ses_recovery_epoch_away"
+	const first, second = "recovery-epoch-first", "recovery-epoch-second"
+	rig := startProjectionRig(t, holder)
+	sentFirst, sentSecond := rig.watchReleases(t, first), rig.watchReleases(t, second)
+	released := rig.startWorker(t, first, true)
+	held := rig.startWorker(t, second, true)
+	before := rig.state(t, holder)
+	rig.release(t, first, holder)
+	requireOutboxReleased(t, released)
+	requireOutboxHeld(t, held)
+
+	rig.handOver(t, "recovery-epoch-away", holder, away)
+	rig.handOver(t, "recovery-epoch-back", away, holder)
+	fresh := rig.state(t, holder)
+	require.True(t, fresh.Controller)
+	require.Greater(t, fresh.Epoch, before.Epoch, "the witness epoch changed after the partial release")
+
+	code, output := runCutover(t, rig.url, cutoverProjectionArgs("release", projectionProject.Project)...)
+	require.Zero(t, code, "a rerun after a partial release and a witness epoch change:\n%s", output)
+	require.Equal(t, cutoverAlreadyReleased(first, holder, before.Epoch), cutoverLine(output, "already released "+first), output)
+	require.Empty(t, cutoverLine(output, "released "+first), "the rerun sent a release to the released worker:\n%s", output)
+	require.Contains(t, cutoverLine(output, "released "+second), cutoverReleasedWith(holder, fresh.Epoch), "the held worker is released with the fresh witness:\n%s", output)
+	requireOutboxReleased(t, held)
+	require.Equal(t, 1, sentFirst(), "release requests to the worker released before the epoch change")
+	require.Equal(t, 1, sentSecond(), "release requests to the held worker")
+	recorded, by, session := readRecordedOutboxRelease(t, rig)
+	require.True(t, recorded)
+	require.Equal(t, first, by, "the durable release record keeps the first release")
+	require.Equal(t, holder, session)
+}
+
+func TestAReleaseRerunAfterTheOperatorStoppedMidReleaseIsSafe(t *testing.T) {
+	t.Parallel()
+	const holder, first, second = "ses_recovery_stopped", "recovery-stopped-first", "recovery-stopped-second"
+	rig := startProjectionRig(t, holder)
+	sentFirst, sentSecond := rig.watchReleases(t, first), rig.watchReleases(t, second)
+	released := rig.startWorker(t, first, true)
+	held := rig.startWorker(t, second, true)
+	witness := rig.state(t, holder)
+	rig.release(t, first, holder)
+	args := cutoverProjectionArgs("release", projectionProject.Project)
+
+	code, output := runCutover(t, rig.url, args...)
+	require.Zero(t, code, "a rerun after the operator stopped with one of two workers released:\n%s", output)
+	require.Equal(t, cutoverAlreadyReleased(first, holder, witness.Epoch), cutoverLine(output, "already released "+first), output)
+	require.Empty(t, cutoverLine(output, "released "+first), "the rerun sent a release to the released worker:\n%s", output)
+	require.Contains(t, cutoverLine(output, "released "+second), cutoverReleasedWith(holder, witness.Epoch), output)
+	requireOutboxReleased(t, released)
+	requireOutboxReleased(t, held)
+
+	code, output = runCutover(t, rig.url, args...)
+	require.Zero(t, code, "a rerun with every worker released:\n%s", output)
+	for _, worker := range []string{first, second} {
+		require.Equal(t, cutoverAlreadyReleased(worker, holder, witness.Epoch), cutoverLine(output, "already released "+worker), output)
+		require.Empty(t, cutoverLine(output, "released "+worker), "the rerun sent a release to the released worker %s:\n%s", worker, output)
+	}
+	require.Equal(t, 1, sentFirst(), "release requests to the worker released before the operator stopped")
+	require.Equal(t, 1, sentSecond(), "release requests to the worker released by the first rerun")
+}
+
+func TestAReleaseRerunAfterOneWorkerRestartsReleasesOnlyThatWorker(t *testing.T) {
+	t.Parallel()
+	const holder = "ses_recovery_restart"
+	const first, second, replacement = "recovery-restart-first", "recovery-restart-second", "recovery-restart-replacement"
+	rig := startProjectionRig(t, holder)
+	sentFirst, sentReplacement := rig.watchReleases(t, first), rig.watchReleases(t, replacement)
+	released := rig.startWorker(t, first, true)
+	_, stopSecond := rig.bootWorker(t, second, true)
+	args := cutoverProjectionArgs("release", projectionProject.Project)
+	code, output := runCutover(t, rig.url, args...)
+	require.Zero(t, code, "the first release:\n%s", output)
+	witness := rig.state(t, holder)
+	stopSecond()
+	restarted := rig.startWorker(t, replacement, true)
+	requireOutboxHeld(t, restarted)
+
+	code, output = runCutover(t, rig.url, args...)
+	require.Zero(t, code, "a rerun after one worker restarted:\n%s", output)
+	require.Equal(t, cutoverAlreadyReleased(first, holder, witness.Epoch), cutoverLine(output, "already released "+first), output)
+	require.Empty(t, cutoverLine(output, "released "+first), "the rerun sent a release to the released worker:\n%s", output)
+	require.Contains(t, cutoverLine(output, "released "+replacement), cutoverReleasedWith(holder, witness.Epoch), output)
+	requireOutboxReleased(t, released)
+	requireOutboxReleased(t, restarted)
+	require.Equal(t, 1, sentFirst(), "release requests to the worker that did not restart")
+	require.Equal(t, 1, sentReplacement(), "release requests to the restarted worker")
+}
+
+func TestAReleaseRerunAfterAWorkerRestartsAcrossAnEpochChangeReleasesItWithTheFreshWitness(t *testing.T) {
+	t.Parallel()
+	const holder, away = "ses_recovery_reepoch_holder", "ses_recovery_reepoch_away"
+	const first, second, replacement = "recovery-reepoch-first", "recovery-reepoch-second", "recovery-reepoch-replacement"
+	rig := startProjectionRig(t, holder)
+	sentFirst, sentReplacement := rig.watchReleases(t, first), rig.watchReleases(t, replacement)
+	released := rig.startWorker(t, first, true)
+	_, stopSecond := rig.bootWorker(t, second, true)
+	args := cutoverProjectionArgs("release", projectionProject.Project)
+	code, output := runCutover(t, rig.url, args...)
+	require.Zero(t, code, "the first release:\n%s", output)
+	before := rig.state(t, holder)
+
+	rig.handOver(t, "recovery-reepoch-away", holder, away)
+	rig.handOver(t, "recovery-reepoch-back", away, holder)
+	fresh := rig.state(t, holder)
+	require.True(t, fresh.Controller)
+	require.Greater(t, fresh.Epoch, before.Epoch, "the witness epoch changed after the first release")
+	stopSecond()
+	restarted := rig.startWorker(t, replacement, true)
+	requireOutboxHeld(t, restarted)
+
+	code, output = runCutover(t, rig.url, args...)
+	require.Zero(t, code, "a rerun after a worker restarted across a witness epoch change:\n%s", output)
+	require.Equal(t, cutoverAlreadyReleased(first, holder, before.Epoch), cutoverLine(output, "already released "+first), output)
+	require.Empty(t, cutoverLine(output, "released "+first), "the rerun sent a release to the released worker:\n%s", output)
+	require.Contains(t, cutoverLine(output, "released "+replacement), cutoverReleasedWith(holder, fresh.Epoch), "the restarted worker is released with the fresh witness:\n%s", output)
+	requireOutboxReleased(t, released)
+	requireOutboxReleased(t, restarted)
+	require.Equal(t, 1, sentFirst(), "release requests to the worker that did not restart")
+	require.Equal(t, 1, sentReplacement(), "release requests to the restarted worker")
+}
