@@ -100,6 +100,7 @@ export const notKnownReasons = {
   noMirror: "the mirror holds no copy of the repository",
   mirrorLacksMerge: "the mirror does not hold the merge commit",
   mirrorLacksBuild: "the mirror does not hold the running build of a program",
+  historyUnread: "git could not walk the repository's history in the mirror",
   noFolder: "a program of the repository is in no folder of it",
   foldersUnread: "the program folders could not be read at the deploy commit",
   outside: "a changed path lies outside every program folder",
@@ -239,60 +240,68 @@ async function collect<T>(rows: AsyncIterable<T>) {
   return all;
 }
 
-/** Runs one git command in the mirror of `repository` and returns its output, or null on failure. */
-async function gitIn(
-  git: Git,
-  directory: string,
-  args: readonly string[],
-  signal: AbortSignal,
-  input?: string
-) {
-  signal.throwIfAborted();
-  const result = await git(["-C", directory, ...args], signal, input);
-  return result.code === 0 ? result.stdout : null;
+const commitId = /^[0-9a-f]{40}$/;
+
+/** What the mirror of one repository says about its running builds and the merges to place. */
+export type Ancestry = {
+  /** The commits each running build contains, itself included; a build the mirror holds no
+   * commit for has no entry. */
+  reach: Map<string, Set<string>>;
+  /** The merges the mirror holds as commits. */
+  held: Set<string>;
+};
+
+/** The commits `build` contains in the walked history `parents`, itself included. */
+function history(parents: ReadonlyMap<string, readonly string[]>, build: string) {
+  const reached = new Set([build]);
+  const next = [build];
+  for (let commit = next.pop(); commit !== undefined; commit = next.pop())
+    for (const parent of parents.get(commit) ?? [])
+      if (!reached.has(parent)) {
+        reached.add(parent);
+        next.push(parent);
+      }
+  return reached;
 }
 
 /**
- * The merge commits of `commits` that the running build `build` contains. One `git rev-list` of the
- * build walks its whole ancestry once, which answers every merge at once and is the ancestry
- * `git merge-base --is-ancestor` tests, without one process for each pair and without a date limit
- * on the walk, which can prune a merge reachable only through older commits.
+ * Which commits each running build contains, and which merges the mirror holds, or null when git
+ * cannot walk the history. One `git rev-list --parents` walks the builds and the merges together,
+ * so a refresh starts one process for each repository, not one for each build and one more for
+ * the merges. Each build's history is the ancestry `git merge-base --is-ancestor` tests, with no
+ * date limit on the walk, which can prune a merge reachable only through older commits.
+ *
+ * `--ignore-missing` leaves out an ID the mirror does not hold, and the walk lists no ID of a
+ * tree, blob or tag, so neither is a build or a held merge. Only commit IDs go to the command: a
+ * ref name or a line such as `--not` on its `--stdin` would change what it walks. The walk fails
+ * when a commit it reaches lacks a parent in the mirror or cannot be read, which only a damaged
+ * mirror can hold, since a fetch stores connected history; the repository is then not known.
  */
-export async function containedIn(
+export async function readAncestry(
   git: Git,
   directory: string,
-  build: string,
+  builds: readonly string[],
+  merges: readonly string[],
   signal: AbortSignal
-): Promise<Set<string> | null> {
-  const output = await gitIn(git, directory, ["rev-list", build], signal);
-  if (output === null) return null;
-  const reachable = new Set<string>();
-  for (const line of output.split("\n")) if (line.length === 40) reachable.add(line);
-  return reachable;
-}
-
-/** The commits of `commits` that the mirror holds. */
-async function heldCommits(
-  git: Git,
-  directory: string,
-  commits: readonly string[],
-  signal: AbortSignal
-) {
-  if (commits.length === 0) return new Set<string>();
-  const output = await gitIn(
-    git,
-    directory,
-    ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+): Promise<Ancestry | null> {
+  signal.throwIfAborted();
+  const walked = await git(
+    ["-C", directory, "rev-list", "--parents", "--ignore-missing", "--stdin"],
     signal,
-    commits.map((commit) => `${commit}\n`).join("")
+    [...new Set([...builds, ...merges])]
+      .filter((commit) => commitId.test(commit))
+      .map((commit) => `${commit}\n`)
+      .join("")
   );
-  if (output === null) return null;
-  return new Set(
-    output
-      .split("\n")
-      .filter((line) => line.endsWith(" commit"))
-      .map((line) => line.slice(0, 40))
-  );
+  if (walked.code !== 0) return null;
+  const parents = new Map<string, string[]>();
+  for (const line of walked.stdout.split("\n")) {
+    const [commit = "", ...rest] = line.split(" ");
+    if (commitId.test(commit)) parents.set(commit, rest);
+  }
+  const reach = new Map<string, Set<string>>();
+  for (const build of builds) if (parents.has(build)) reach.set(build, history(parents, build));
+  return { reach, held: new Set(merges.filter((merge) => parents.has(merge))) };
 }
 
 export type DeploysOptions = {
@@ -455,28 +464,23 @@ export function deploysStep({
         }
         await placePrograms(state, repository, kept, freshFolders, signal);
         const builds = [...new Set(state.programs.map(({ commit }) => commit))];
-        const reach = new Map<string, Set<string>>();
-        for (const build of builds) {
-          const reachable = await containedIn(git, directory, build, signal);
-          if (reachable === null) {
-            state.reason ??= notKnownReasons.mirrorLacksBuild;
-            continue;
-          }
-          reach.set(build, reachable);
-        }
-        const held = await heldCommits(
+        const ancestry = await readAncestry(
           git,
           directory,
+          builds,
           mine.map(({ commit }) => commit),
           signal
         );
-        if (held === null) state.reason ??= notKnownReasons.noMirror;
+        if (ancestry === null) state.reason ??= notKnownReasons.historyUnread;
+        else if (!builds.every((build) => ancestry.reach.has(build)))
+          state.reason ??= notKnownReasons.mirrorLacksBuild;
+        const reach = ancestry?.reach ?? new Map<string, Set<string>>();
         for (const merge of mine) {
           if (state.reason !== null) {
             results.push(notKnown(merge, state.reason));
             continue;
           }
-          if (!held?.has(merge.commit)) {
+          if (!ancestry?.held.has(merge.commit)) {
             results.push(notKnown(merge, notKnownReasons.mirrorLacksMerge));
             continue;
           }
