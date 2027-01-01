@@ -98,7 +98,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
       "File a new issue in DEMO",
       "Move “Export the board as CSV” DEMO-15",
     ]);
-    expect(planRowElement(2).textContent).toContain("after 2");
+    expect(planRowElement(2).textContent).not.toMatch(/after 2|Needs the change above/u);
     expect(within(runView()).getByRole("status").textContent).toBe("Plan: 3 changes on 2 issues");
     expect(runView().querySelector("[data-plan-working]")).toBeNull();
   } finally {

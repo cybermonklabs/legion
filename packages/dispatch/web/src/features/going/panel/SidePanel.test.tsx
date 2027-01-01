@@ -116,6 +116,27 @@ test("a second question given to the panel while it shows the first opens the se
   }
 });
 
+test("words typed in the panel while its run works wait in a bubble and go when the run ends", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await followUp(shell, "and who owns it?");
+    const waiting = panel().querySelector<HTMLElement>("[data-queued-words]");
+    expect(waiting?.textContent).toContain("and who owns it?");
+    expect(waiting?.textContent).toContain("Sends when this run ends");
+    expect(runsStarted(shell)).toHaveLength(1);
+    await answered(shell, "run-1", "Two are open.");
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      expect.objectContaining({ words: ASKED }),
+      expect.objectContaining({ continues: "run-1", words: "and who owns it?" }),
+    ]);
+    expect(panel().querySelector("[data-queued-words]")).toBeNull();
+  } finally {
+    shell.restore();
+  }
+});
+
 test("the panel shows the answer with a link to the item it used", async () => {
   const shell = openShell();
   try {

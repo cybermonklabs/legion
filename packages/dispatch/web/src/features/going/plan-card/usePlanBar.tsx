@@ -30,6 +30,7 @@ import {
 } from "./plan-review";
 import { partsText, planCount, rowView } from "./plan-rows";
 import { type Asked, heardOf, NO_FACTS, runOf, type TurnFacts } from "./plan-turns";
+import type { QueuedFollowUp } from "./QueuedWords";
 import {
   APPROVAL_KEPT,
   hiddenUndoneWords,
@@ -161,6 +162,7 @@ export interface PlanBar {
   readonly foot: StepRow | undefined;
   readonly fresh: (() => void) | undefined;
   readonly newReply: (() => void) | undefined;
+  readonly queued: QueuedFollowUp | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
@@ -200,6 +202,11 @@ interface Ticket {
   readonly waits: Ticket | undefined;
   readonly words: string;
   waiting?: string;
+}
+
+interface Queued {
+  readonly ticket: Ticket;
+  readonly words: string;
 }
 
 interface Shown {
@@ -776,6 +783,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const draftNow = useRef(draft);
   draftNow.current = draft;
   const [waitShown, setWaitShown] = useState(false);
+  const [queued, setQueued] = useState<Queued | undefined>(undefined);
   const firstShown = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
   const [level, setLevel] = useState<RunLevel>("standard");
@@ -1250,7 +1258,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     });
   };
 
-  const followUp = (words: string) => {
+  const followUp = (words: string, atWork = false) => {
     if (shown === undefined || shown.ticket.moved) return;
     if (phase === "landing" || local.busy !== undefined) {
       setWaitShown(true);
@@ -1277,11 +1285,20 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       return;
     }
     setDraft("");
+    if (phase === "working" && !gone && !stopOwed(shown.id) && !runIsGone(shown.id)) {
+      const { ticket } = shown;
+      setQueued((now) => ({
+        ticket,
+        words: now?.ticket === ticket ? `${now.words}\n${words}` : words,
+      }));
+      return;
+    }
     const place = input.followsPage === true ? input.place : shown.place;
     // Words on a waiting plan, words that correct a change still at work, and the answer to the
     // planner's own question go on with the change. The run settles the line of other words.
     const wentAsDo = (run?.line ?? shown.ticket.line) === "do";
-    const plans = phase === "review" || (wentAsDo && (phase === "working" || phase === "question"));
+    const plans =
+      phase === "review" || (wentAsDo && (atWork || phase === "working" || phase === "question"));
     next(
       {
         back: words,
@@ -1293,6 +1310,24 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       },
       () => setDraft((current) => (current.trim() === "" ? words : `${words}\n${current}`))
     );
+  };
+
+  const queuedHere = queued !== undefined && queued.ticket === shown?.ticket ? queued : undefined;
+  const sendQueued = useRef(followUp);
+  sendQueued.current = followUp;
+  useEffect(() => {
+    if (queuedHere === undefined || phase === "working" || phase === "landing") return;
+    if (local.busy !== undefined) return;
+    setQueued(undefined);
+    sendQueued.current(queuedHere.words, true);
+  }, [queuedHere, phase, local.busy]);
+  const cancelQueued = () => {
+    if (queuedHere === undefined) return;
+    setQueued(undefined);
+    setDraft((current) =>
+      current.trim() === "" ? queuedHere.words : `${queuedHere.words}\n${current}`
+    );
+    input.inputRef.current?.focus();
   };
 
   const leave = (keep = false) => {
@@ -1416,6 +1451,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       else if (phase === "review" && !event.altKey && !event.ctrlKey && !event.metaKey) {
         enterOnPlan();
       }
+    } else if (event.key === "Escape" && draft === "" && queuedHere !== undefined) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelQueued();
+      stopWorking();
     } else if (
       event.key === "Escape" &&
       (phase === "working" || phase === "landing") &&
@@ -1464,6 +1504,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       lead: onTop,
       marked: doLeads || (ask !== undefined && chosen === "ask"),
       newReply: undefined,
+      queued: undefined,
       onKeyDown,
       place: undefined,
       stop: undefined,
@@ -1752,6 +1793,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     lead: undefined,
     marked: false,
     newReply: behind ? catchUp : undefined,
+    queued:
+      queuedHere === undefined ? undefined : { cancel: cancelQueued, words: queuedHere.words },
     onKeyDown,
     place: shown.place,
     stop: working && startFailed === undefined ? stopWorking : undefined,

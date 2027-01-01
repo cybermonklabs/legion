@@ -77,11 +77,12 @@ test("words on a waiting plan stop it as replaced, and the plan stays above the 
   }
 });
 
-test("a correction that the next correction stops reads Replaced, with no words of a stop and no Try again", async () => {
+test("a correction whose waiting plan the next correction replaces reads Replaced, with no words of a stop and no Try again", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
     await sendWords(bar, "and tell nobody");
+    await showPlan(bar, changePlan(threeRows, { run: "run-2" }), "run-2");
     await sendWords(bar, "and DEMO-16 too");
     expect(stopsOf(bar, "run-2")).toEqual([REPLACING_STOP]);
     await showPlan(bar, changePlan(threeRows, { run: "run-3" }), "run-3");

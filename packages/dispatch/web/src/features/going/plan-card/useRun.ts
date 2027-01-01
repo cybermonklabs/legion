@@ -110,6 +110,7 @@ export const BOUND_CODES: Readonly<Record<string, true>> = {
   MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
+  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
