@@ -1368,7 +1368,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				if allowed, err := mayLaunch(ctx); !allowed || err != nil {
 					return err
 				}
-				return w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, m.StartTaskProcess(ctx, "", start, nil))
+				err := m.StartTaskProcess(ctx, "", start, nil)
+				if w.waitsForFailedPod(snapshot, err) {
+					return nil
+				}
+				return w.deferBehindPreviousTree(ctx, m, launch, snapshot.Revision, err)
 			}
 			if noDelivery {
 				m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
@@ -1835,10 +1839,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
-	if errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errPodTriesStopped) {
-		if w.taskIssues != nil {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-		}
+	if w.waitsForFailedPod(snapshot, err) {
 		return nil
 	}
 	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {
