@@ -56,7 +56,8 @@ type Listed struct {
 	From   look.Known
 }
 
-// Stores are what a Walker reads, each at its leader. An error of any of them is a missing answer.
+// Stores are what a Walker reads, each at its leader. An error of any of them is a missing answer, except
+// ErrListUnreadable, which says that a value stands and cannot be read.
 type Stores interface {
 	// Row is a session's stored row, the zero one where none stands.
 	Row(ctx context.Context, session string) (native.FanoutRow, error)
@@ -87,15 +88,27 @@ func NewWalker(stores Stores) *Walker { return &Walker{stores: stores} }
 // entry cannot be found come as an *UnreadError beside the others' entries.
 func (w *Walker) At(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
 	leads, err := w.stores.Leads(ctx, session)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrListUnreadable) {
 		return nil, err
 	}
+	return w.entries(ctx, session, mark, leads, err)
+}
+
+// Ahead is At for the session and the names to which its own chain leads, without those that it replaced.
+func (w *Walker) Ahead(ctx context.Context, session string, mark native.FanoutBehind) ([]route.ListEntry, error) {
+	return w.entries(ctx, session, mark, nil, nil)
+}
+
+func (w *Walker) entries(ctx context.Context, session string, mark native.FanoutBehind, leads []string, unreadLeads error) ([]route.ListEntry, error) {
 	ancestry, err := w.stores.Ancestry(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var entries []route.ListEntry
 	unread := &UnreadError{Session: session, Names: make(map[string]error)}
+	if unreadLeads != nil {
+		unread.Names[session] = unreadLeads
+	}
 	ahead := []string{session}
 	for i := 0; i < len(ahead)+len(leads); i++ {
 		var name string

@@ -37,20 +37,25 @@ func TestMailThatThePassJudgedBeforeAMoveIsAskedAgain(t *testing.T) {
 	to := &handed{}
 	s := &copier{of: c, next: before}
 	pass := passMail{passSlice: to, Visibility: everything{}, of: s, judged: map[string]*Stores{}}
-	judge := func() { pass.Judge(route.Judgement{Session: "ses_a"}) }
+	judge := func(session string) { pass.Judge(route.Judgement{Session: session}) }
 	var gaveBack []error
-	give := func(seq uint64, kind string) {
-		pass.Owed("ses_a", 7, route.Message{Seq: seq}, []route.Copy{{Session: "ses_a", Kind: kind}}, func(err error) { gaveBack = append(gaveBack, err) })
+	give := func(session string, seq uint64, kind string) {
+		pass.Owed(session, 7, route.Message{Seq: seq}, []route.Copy{{Session: session, Kind: kind}}, func(err error) { gaveBack = append(gaveBack, err) })
 	}
-	judge()
-	give(1, route.KindMessage)
+	judge("ses_a")
+	give("ses_a", 1, route.KindMessage)
+	judge("ses_a")
+	judge("ses_b")
 	c.goOnWith(after)
-	give(2, route.KindMessage)
+	give("ses_a", 2, route.KindMessage)
 	s.next = after
-	give(3, route.KindMessage)
-	give(4, route.KindProjectRemoved)
-	judge()
-	give(5, route.KindMessage)
+	give("ses_b", 3, route.KindMessage)
+	give("ses_b", 4, route.KindProjectRemoved)
+	judge("ses_b")
+	give("ses_b", 5, route.KindMessage)
+	if len(pass.judged) != 0 {
+		t.Errorf("the pass still holds the connections of %d judgements whose copies it has handed over", len(pass.judged))
+	}
 	if want := []uint64{1, 2, 4, 5}; !slices.Equal(to.took, want) {
 		t.Errorf("the slice got the messages %v, want %v: 3 was judged on connections that it had left", to.took, want)
 	}

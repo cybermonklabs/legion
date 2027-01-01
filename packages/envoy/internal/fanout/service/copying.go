@@ -215,7 +215,9 @@ func (p passMail) Owed(session string, turn uint64, m route.Message, copies []ro
 	p.of.mu.Lock()
 	defer p.of.mu.Unlock()
 	isMessage := slices.ContainsFunc(copies, func(c route.Copy) bool { return c.Kind == route.KindMessage || c.Kind == route.KindTooLarge })
-	if on := p.judged[session]; isMessage && on != p.of.next && on != p.of.of.on.Load() {
+	on := p.judged[session]
+	delete(p.judged, session)
+	if isMessage && on != p.of.next && on != p.of.of.on.Load() {
 		done(slice.ErrOwedAgain)
 		p.OwedAnew(session, turn)
 		return
