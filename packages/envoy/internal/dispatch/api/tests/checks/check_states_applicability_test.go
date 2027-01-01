@@ -694,7 +694,7 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	}
 	listed := func() bool {
 		t.Helper()
-		issues, err := apiMoveDelivery.CheckStatesSettlerOwedIssuesForTest(poolguard.WithTransactionTracking(t.Context()), other)
+		issues, err := apiMoveDelivery.CheckStatesSettlerOwedIssuesForTest(other, poolguard.WithTransactionTracking(t.Context()))
 		if err != nil {
 			t.Fatalf("list the issues that are due: %v", err)
 		}

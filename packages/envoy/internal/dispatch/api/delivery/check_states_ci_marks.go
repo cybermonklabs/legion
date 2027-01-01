@@ -2,8 +2,10 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -15,22 +17,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type owedIssue struct {
-	key     string
-	ciMarks []int64
-}
-
 type checksVersion struct {
 	artifact string
 	version  int
+	edit     string
 }
 
 func namesCICheck(check displaymodel.CheckBlock) bool {
 	return docs.CarriesCICheck(docs.CheckAttributesOfBlock(check))
 }
 
+const verificationInputEdit = `case when approved.version is null then coalesce((
+	select u.version::text || ':' || u.xmin::text from doc_updates u
+	where u.artifact_id = a.id order by u.version desc limit 1), '') else '' end`
+
 var checksVersionsQuery = `
-	select i.key, coalesce(a.id::text, ''), ` + inboxsql.VerificationInputVersion + `
+	select i.key, coalesce(a.id::text, ''), ` + inboxsql.VerificationInputVersion + `, ` + verificationInputEdit + `
 	from unnest($1::text[]) owed(key) join issues i on i.key = owed.key join projects p on p.key = i.project_key
 	left join lateral (select artifacts.id` +
 	core.RoleDocumentFrom("artifacts", docs.ArtifactDeletionJoin, "i.key", model.ArtifactRoleVerification) + core.RoleHolderFirst + `) a on true
@@ -45,7 +47,7 @@ func (c *checkStatesSettler) checksVersions(ctx context.Context, issues []string
 	versions := make(map[string]checksVersion, len(issues))
 	var issue string
 	var at checksVersion
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &at.artifact, &at.version}, func() error {
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &at.artifact, &at.version, &at.edit}, func() error {
 		versions[issue] = at
 		return nil
 	}); err != nil {
@@ -65,39 +67,68 @@ func (c *checkStatesSettler) checksOffCI(ctx context.Context, issue string, read
 	if again, held := versions[issue]; !held || again != read {
 		return nil, nil
 	}
+	if off, err := c.versionOffCI(ctx, read); err != nil || !off {
+		return nil, err
+	}
 	return &read, nil
 }
 
-func (c *checkStatesSettler) dropCIMarks(ctx context.Context, owed []owedIssue) ([]owedIssue, error) {
-	var candidates []string
-	for _, issue := range owed {
-		if _, held := c.offCI[issue.key]; held && issue.ciMarks != nil {
-			candidates = append(candidates, issue.key)
-		}
+func (c *checkStatesSettler) versionOffCI(ctx context.Context, at checksVersion) (bool, error) {
+	if at.version == 0 {
+		return at.artifact == "", nil
 	}
-	if len(candidates) == 0 {
-		return owed, nil
+	checks, err := core.ApprovedCheckBlocks(ctx, c.pool, at.artifact, at.version, "", nil)
+	if unreadable := (*core.UnreadableCheckVersion)(nil); errors.As(err, &unreadable) {
+		return false, nil
 	}
-	versions, err := c.checksVersions(ctx, candidates)
+	return err == nil && !slices.ContainsFunc(checks, func(check displaymodel.CheckBlock) bool {
+		return check.When == docs.CheckWhenBeforeMerge && namesCICheck(check)
+	}), err
+}
+
+func (c *checkStatesSettler) dropCIMarks(ctx context.Context) error {
+	if len(c.offCI) == 0 {
+		return nil
+	}
+	rows, err := c.pool.Query(ctx, `
+		select issue_key, array_agg(id) from check_states_owed
+		where due_at <= now() group by issue_key having bool_and(ci)`)
 	if err != nil {
-		return owed, err
+		return fmt.Errorf("read the issues that CI facts alone owe: %w", err)
 	}
+	owed := map[string][]int64{}
+	var issue string
 	var marks []int64
-	left := make([]owedIssue, 0, len(owed))
-	for _, issue := range owed {
-		at, read := versions[issue.key]
-		if !read || at != c.offCI[issue.key] {
-			left = append(left, issue)
-			continue
+	if _, err := pgx.ForEachRow(rows, []any{&issue, &marks}, func() error {
+		if _, held := c.offCI[issue]; held {
+			owed[issue] = marks
 		}
-		marks = append(marks, issue.ciMarks...)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the issues that CI facts alone owe: %w", err)
 	}
-	if len(marks) == 0 {
-		return owed, nil
+	if len(owed) == 0 {
+		return nil
 	}
-	if _, err := c.pool.Exec(ctx, `delete from check_states_owed where id = any($1)`, marks); err != nil {
-		return owed, fmt.Errorf("delete %d marks of CI facts that no check rests on: %w", len(marks), err)
+	versions, err := c.checksVersions(ctx, slices.Collect(maps.Keys(owed)))
+	if err != nil {
+		return err
 	}
-	slog.Info("dispatch: check states rest on no CI, marks dropped", "issues", len(owed)-len(left), "marks", len(marks))
-	return left, nil
+	var drop []int64
+	for issue, at := range versions {
+		if at == c.offCI[issue] {
+			drop = append(drop, owed[issue]...)
+		}
+	}
+	if len(drop) == 0 {
+		return nil
+	}
+	var issues, dropped int
+	if err := c.pool.QueryRow(ctx, `
+		with gone as (delete from check_states_owed where id = any($1) returning issue_key)
+		select count(distinct issue_key), count(*) from gone`, drop).Scan(&issues, &dropped); err != nil {
+		return fmt.Errorf("delete %d marks of CI facts that no check rests on: %w", len(drop), err)
+	}
+	slog.Info("dispatch: check states rest on no CI, marks dropped", "issues", issues, "marks", dropped)
+	return nil
 }

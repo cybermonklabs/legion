@@ -184,7 +184,7 @@ func TestARefusedIssueHoldingUnpublishedStatesIsTriedOnce(t *testing.T) {
 	if got := refusals(); got != 1 {
 		t.Fatalf("three passes over an issue whose unpublished states Postgres refuses made %d refused writes, want 1", got)
 	}
-	owed, err := delivery.CheckStatesSettlerOwedIssuesForTest(ctx, rig.Settler)
+	owed, err := delivery.CheckStatesSettlerOwedIssuesForTest(rig.Settler, ctx)
 	if err != nil {
 		t.Fatalf("read the owed issues: %v", err)
 	}

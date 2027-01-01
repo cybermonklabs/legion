@@ -257,6 +257,12 @@ func (b *checkStatesBacklog) holds(issue string) bool {
 }
 
 func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
+	if err := c.dropCIMarks(ctx); err != nil {
+		if ctx.Err() != nil {
+			return time.Time{}
+		}
+		slog.Warn("dispatch: drop the marks of CI facts that no check rests on; each issue is settled", "error", err)
+	}
 	issues, err := c.owedIssues(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -278,19 +284,12 @@ func (c *checkStatesSettler) pass(ctx context.Context) (next time.Time) {
 		}
 		holdBacklog = !uniform
 	}
-	issues, err = c.dropCIMarks(ctx, issues)
-	if err != nil {
-		if ctx.Err() != nil {
-			return time.Time{}
-		}
-		slog.Warn("dispatch: drop the marks of CI facts that no check rests on; each issue is settled", "error", err)
-	}
 	for _, issue := range issues {
-		if holdBacklog && c.backlog.holds(issue.key) {
+		if holdBacklog && c.backlog.holds(issue) {
 			soon = true
 			continue
 		}
-		ran, settleFailed, owed := c.settle(ctx, issue.key)
+		ran, settleFailed, owed := c.settle(ctx, issue)
 		if ctx.Err() != nil {
 			return time.Time{}
 		}
@@ -324,29 +323,28 @@ const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
 
 const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
 
-func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]owedIssue, error) {
+func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
-		select issue_key, case when bool_and(ci) then min(marks) end from (
-			select issue_key, min(id) as first, bool_and(ci) as ci, array_agg(id) as marks
-			from check_states_owed where due_at <= now() group by issue_key
+		select issue_key from (
+			select issue_key, min(id) as first from check_states_owed where due_at <= now() group by issue_key
 			union all
-			select issue_key, null, false, null from check_states where event_seq = 0 and not issue_key = any($2)
+			select issue_key, null from check_states where event_seq = 0 and not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
+			select issue_key, null from check_state_sets where event_seq = 0 and not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from check_state_sets where verification_serial is null and not issue_key = any($2)
+			select issue_key, null from check_state_sets where verification_serial is null and not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from check_state_sets where (`+checkStatePullScopeOwed+`) and not issue_key = any($2)
+			select issue_key, null from check_state_sets where (`+checkStatePullScopeOwed+`) and not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from check_state_pull_scope_owed where not issue_key = any($2)
+			select issue_key, null from check_state_pull_scope_owed where not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
+			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
+			select issue_key, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from workflow_review_checks_owed where not issue_key = any($2)
+			select issue_key, null from workflow_review_checks_owed where not issue_key = any($2)
 			union all
-			select issue_key, null, false, null from workflow_task_github_readiness_owed where pending and not issue_key = any($2)
+			select issue_key, null from workflow_task_github_readiness_owed where pending and not issue_key = any($2)
 		) owed
 		group by issue_key
 		having min(first) is not null or not exists (select 1 from check_states_owed retry
@@ -355,10 +353,7 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]owedIssue, error
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
-	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedIssue, error) {
-		var issue owedIssue
-		return issue, row.Scan(&issue.key, &issue.ciMarks)
-	})
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the issues whose check states are owed: %w", err)
 	}
@@ -622,24 +617,24 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	var checks []displaymodel.CheckBlock
 	var doc checkapply.Doc
-	var version int
+	var read checksVersion
 	if held {
 		computed.artifact = &artifact.ID
 		// An edit during computation cannot make this projection current
 		// for the newly stored version.
 		if err := c.pool.QueryRow(ctx, `
-			select `+inboxsql.VerificationInputVersion+`
+			select a.id::text, `+inboxsql.VerificationInputVersion+`, `+verificationInputEdit+`
 			from artifacts a join issues i on i.key = a.issue_key join projects p on p.key = i.project_key
 			left join lateral (`+inboxsql.VerificationApprovalSQL+`) approved on true
 			where a.id = $1::uuid`,
-			artifact.ID).Scan(&version); err != nil {
+			artifact.ID).Scan(&read.artifact, &read.version, &read.edit); err != nil {
 			return computed, fmt.Errorf("read the Verification version of %s: %w", issue, err)
 		}
 		if checks, doc, err = c.beforeMergeChecks(ctx, artifact); err != nil {
 			return computed, err
 		}
 	}
-	if computed.offCI, err = c.checksOffCI(ctx, issue, checksVersion{artifact.ID, version}, checks); err != nil {
+	if computed.offCI, err = c.checksOffCI(ctx, issue, read, checks); err != nil {
 		return computed, err
 	}
 	heads, err := c.heads.HeadsAttributedTo(ctx, c.pool, issue, delivery.HeadAnswers{}, nil, nil)
@@ -774,7 +769,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			placed = placement.place(checks, &subject)
 		}
 		head := headStates{repo: subject.Repo, head: subject.Head, checks: make([]string, 0, len(reads[index].checks)),
-			pullChecks: reads[index].pullChecks, verificationVersion: version}
+			pullChecks: reads[index].pullChecks, verificationVersion: read.version}
 		for i, pr := range subject.PullRequests {
 			if i == 0 || pr.Number != subject.PullRequests[i-1].Number {
 				head.pullRequests = append(head.pullRequests, pr.Number)

@@ -4,42 +4,47 @@ package checks_test
 
 import (
 	"fmt"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 func TestOnePassDropsTheCIMarksOfEveryIssueWhoseChecksDoNotRestOnCI(t *testing.T) {
 	t.Parallel()
-	const issues = 12
+	issues := testserver.CheckStatesTestSchedule.Batch + 2
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-	keys := []string{rig.Issue}
-	for len(keys) < issues-1 {
-		issue := rig.FileIssue(t, fmt.Sprintf("Change %d", len(keys)))
-		rig.Upload(t, issue, apitest.CheckStatesTwoChecks)
-		keys = append(keys, issue)
+	second := rig.FileIssue(t, "A second change")
+	rig.Upload(t, second, apitest.CheckStatesTwoChecks)
+	keys := []string{rig.Issue, second}
+	for len(keys) < issues {
+		keys = append(keys, rig.FileIssue(t, fmt.Sprintf("Change %d, with no Verification document", len(keys))))
 	}
-	keys = append(keys, rig.FileIssue(t, "A change with no Verification document"))
+	resting := rig.FileIssue(t, "A change whose check rests on CI")
+	rig.Upload(t, resting, apitest.CheckStatesWithCI)
 	head := func(index int) string { return fmt.Sprintf("%040x", 0xa0+index) }
-	for index, issue := range keys {
+	for index, issue := range append(slices.Clone(keys), resting) {
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 100+index, head(index), "open", issue)
 	}
 	settler, statements := rig.CountedSettler(t, "a counted settler")
 	testserver.SettleOwedBy(t, rig.Database, settler)
-
-	for index := range keys {
-		rig.Ci.Webhook(apitest.CiJobRepository, head(index), "some-job", int64(700+index), "completed", "failure", apitest.CiRunCompletedAt)
-	}
-	for _, issue := range keys {
-		if marks := apitest.MarksOf(t, rig.Database, issue); marks == 0 {
-			t.Fatalf("the CI fact at the head of %s left no mark", issue)
+	facts := func(run int64) {
+		for index, issue := range keys {
+			rig.Ci.Webhook(apitest.CiJobRepository, head(index), "some-job", run+int64(index), "completed", "failure", apitest.CiRunCompletedAt)
+			if marks := apitest.MarksOf(t, rig.Database, issue); marks == 0 {
+				t.Fatalf("the CI fact at the head of %s left no mark", issue)
+			}
 		}
 	}
+
+	facts(700)
 	after, since := apitest.LastEventID(t, rig.Database), statements.Mark()
 	apiMoveDelivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
 	if left := apitest.DueCheckStateMarks(t, rig.Database); left != 0 {
@@ -48,9 +53,16 @@ func TestOnePassDropsTheCIMarksOfEveryIssueWhoseChecksDoNotRestOnCI(t *testing.T
 	if events := apitest.CheckStateEventsAfter(t, rig.Database, after); len(events) != 0 {
 		t.Errorf("the pass published %v, want nothing", apitest.EventLines(events))
 	}
-	if sent := statements.Mark() - since; sent != 4 {
-		t.Errorf("one pass over %d issues sent %d statements, want 4: the issues owed, the versions of their checks, the delete and the next due mark", issues, sent)
+	if sent := statements.Mark() - since; sent != 5 {
+		t.Errorf("one pass over %d issues sent %d statements, want 5: the issues that CI facts alone owe, the versions of their checks, the delete, the issues owed and the next due mark", issues, sent)
 	}
+
+	facts(800)
+	rig.Ci.Webhook(apitest.CiJobRepository, head(issues), apitest.CheckStatesJob, 900, "completed", "success", apitest.CiRunCompletedAt)
+	after = apitest.LastEventID(t, rig.Database)
+	apiMoveDelivery.CheckStatesSettlerPassForTest(settler, poolguard.WithTransactionTracking(t.Context()))
+	apitest.WantEvents(t, "the pass behind more dropped issues than one pass settles", apitest.CheckStateEventsAfter(t, rig.Database, after),
+		apitest.StateWant{Check: "k3", Head: head(issues), State: "yes"})
 }
 
 func TestACIFactStillSettlesAnIssue(t *testing.T) {
@@ -104,6 +116,83 @@ func TestACIFactStillSettlesAnIssue(t *testing.T) {
 		if reads := statements.Count(since, "linked_pulls", rig.Issue); reads == 0 {
 			t.Fatal("the settle read no pull request head, want the settle that its joined merges and reviews wait for")
 		}
+	})
+}
+
+func TestACIFactSettlesAnIssueWhoseLiveChecksAreNotTheStoredOnes(t *testing.T) {
+	t.Parallel()
+	const head = apitest.EachHeadH1
+	passed := apitest.StateWant{Check: "k3", Head: head, State: "yes"}
+	type liveRig struct {
+		*testserver.CheckStatesRig
+		write func(t *testing.T, markdown string)
+		fact  func(job string, id int64)
+	}
+	live := func(t *testing.T, verification string) liveRig {
+		t.Helper()
+		rig := testserver.NewCheckStatesRig(t, verification)
+		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, head, "open", rig.Issue)
+		testserver.SettleOwed(t, rig)
+		_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, BrowserPeers: true, Settle: time.Hour})
+		documents := deps.Docs.(*docs.Service)
+		*apiMoveDelivery.CheckStatesSettlerDocsForTest(rig.Settler) = documents
+		stored := func() (versions int) {
+			t.Helper()
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, rig.Verification).Scan(&versions); err != nil {
+				t.Fatal(err)
+			}
+			return versions
+		}
+		before := stored()
+		return liveRig{
+			CheckStatesRig: rig,
+			write: func(t *testing.T, markdown string) {
+				t.Helper()
+				apitest.WriteBrowserDocument(t, documents, rig.Verification, markdown)
+				if after := stored(); after != before {
+					t.Fatalf("the browser's edit stored version %d, want it live alone", after)
+				}
+			},
+			fact: func(job string, id int64) {
+				rig.Ci.Webhook(apitest.CiJobRepository, head, job, id, "completed", "success", apitest.CiRunCompletedAt)
+			},
+		}
+	}
+
+	t.Run("a cut of the CI check, undone", func(t *testing.T) {
+		t.Parallel()
+		rig := live(t, apitest.CheckStatesWithCI)
+		rig.write(t, apitest.CheckStatesTwoChecks)
+		rig.fact("some-job", 700)
+		testserver.SettleOwed(t, rig.CheckStatesRig)
+		rig.write(t, apitest.CheckStatesWithCI)
+		rig.fact(apitest.CheckStatesJob, 701)
+		apitest.WantEvents(t, "the check that stands again", testserver.SettleOwed(t, rig.CheckStatesRig), passed)
+	})
+	t.Run("a cut of the CI check that the stored version still names", func(t *testing.T) {
+		t.Parallel()
+		rig := live(t, apitest.CheckStatesWithCI)
+		rig.write(t, apitest.CheckStatesTwoChecks)
+		settler, statements := rig.CountedSettler(t, "a counted settler")
+		*apiMoveDelivery.CheckStatesSettlerDocsForTest(settler) = *apiMoveDelivery.CheckStatesSettlerDocsForTest(rig.Settler)
+		rig.Owe(t, rig.Issue)
+		testserver.SettleOwedBy(t, rig.Database, settler)
+		rig.fact(apitest.CheckStatesJob, 701)
+		since := statements.Mark()
+		testserver.SettleOwedBy(t, rig.Database, settler)
+		if reads := statements.Count(since, "linked_pulls", rig.Issue); reads == 0 {
+			t.Fatal("the CI fact was dropped, want a settle: an undo that is not stored yet leaves no other mark")
+		}
+	})
+	t.Run("a CI check added and not stored as a version", func(t *testing.T) {
+		t.Parallel()
+		rig := live(t, apitest.CheckStatesTwoChecks)
+		rig.write(t, apitest.CheckStatesTwoChecks)
+		rig.Owe(t, rig.Issue)
+		testserver.SettleOwed(t, rig.CheckStatesRig)
+		rig.write(t, apitest.CheckStatesWithCI)
+		rig.fact(apitest.CheckStatesJob, 701)
+		apitest.WantEvents(t, "the added check", testserver.SettleOwed(t, rig.CheckStatesRig), passed)
 	})
 }
 

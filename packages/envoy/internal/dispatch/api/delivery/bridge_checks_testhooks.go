@@ -3,7 +3,6 @@
 package delivery
 
 import (
-	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -61,14 +60,7 @@ func CheckStatesSettlerHeadsForTest(v *checkStatesSettler) *delivery.Attributor 
 
 func CheckStatesSettlerLeasesForTest(v *checkStatesSettler) duty.Leases { return v.leases }
 
-func CheckStatesSettlerOwedIssuesForTest(ctx context.Context, v *checkStatesSettler) ([]string, error) {
-	owed, err := v.owedIssues(ctx)
-	keys := make([]string, len(owed))
-	for i, issue := range owed {
-		keys[i] = issue.key
-	}
-	return keys, err
-}
+var CheckStatesSettlerOwedIssuesForTest = (*checkStatesSettler).owedIssues
 
 func CheckStatesSettlerPoolForTest(v *checkStatesSettler) *store.Pool { return v.pool }
 
