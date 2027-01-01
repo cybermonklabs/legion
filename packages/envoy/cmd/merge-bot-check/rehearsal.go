@@ -37,8 +37,9 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
               request that tells the departure with a reason reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split,
               and no later attempt of the run started before the split; GitHub gives whole seconds, so a
-              time in the second of the split reads UNKNOWN; each attempt read is judged where others
-              are unread; the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
+              time in the second of the split reads UNKNOWN; where Dispatch lists no half of the group,
+              the failed staging's end bounds the split for attempt 2; each attempt read is judged where
+              others are unread; the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
   merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
               the bot made no third call; a call is in the window where its status post is
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
@@ -51,17 +52,24 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
   restart     the bot restarted during a landing: each process that ran the merge window when the
               landing began stopped, and a process that started after it logged the merge window on for
               the repository by the journal's first merge intent of a member that remained; a process
-              that logs only its start and its shutdown (an API pod's) is not the bot's; an intent
-              written before one of those processes could last write the journal (its last line, and 30
-              seconds after its shutdown line, as a merge unit it began before then runs on), or a process
-              whose start the log does not hold and whose first line is after the landing began, reads
-              UNKNOWN, as does a process that may have run the landing and whose stop the log does not
-              show; in each staging where a process stopped or may have, no member merged twice or had
-              a merge call after it merged (a call comes after its journal row's status post; a post before
-              the merge that GitHub refused after it reads UNKNOWN); and each member that remained then
-              merged once, at its tested head
+              whose lines carry a pod label app other than --log-app (an API pod's) is not the bot's, and
+              one whose lines carry no app is; a process that ran when the landing began and logged after
+              the staging ended, with no line that it stopped, shows no restart; an intent written before
+              one of those processes could last write the journal (its last line, and 30 seconds after its
+              shutdown line, as a merge unit it began before then runs on), or a process whose start the
+              log does not hold and whose first line is after the landing began, reads UNKNOWN, as does a
+              process that may have run the landing and whose stop the log does not show, where no other
+              staging shows the restart; in each staging where a process stopped or may have, also where
+              the stagings or the journal are partly unread, no member merged twice or had a merge call
+              after it merged (a call comes after its journal row's status post; GitHub gives merge times
+              in whole seconds, so a post or a refusal in the second of the merge, a post before the merge
+              that GitHub refused after it, and a row GitHub did not answer read UNKNOWN); and each member
+              that remained then merged once, at its tested head, where a found_done row, which found the
+              merge done and made no call, reads UNKNOWN
 A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
-staging in the window that Dispatch's staging routes do not list.
+staging in the window that Dispatch's staging routes do not list. A journal row that two days give
+differently, or a staging that the lists by start day and by end day give differently, is left out,
+and the steps read UNKNOWN for it.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
 t-second-run's record of the runs; GitHub's unknown answer before the 405, and how long GitHub left
 the silent member unanswered while it answered the others (the fault proxy's log); and whether a
@@ -98,6 +106,7 @@ type rehearsalLogSource struct {
 	Cluster   string `json:"cluster"`
 	Namespace string `json:"namespace"`
 	Container string `json:"container"`
+	App       string `json:"app,omitempty"`
 }
 
 type rehearsalRead struct {
@@ -123,6 +132,7 @@ func rehearsalCommand() subcommand {
 		fs.StringVar(&o.logCluster, "log-cluster", "dispatch", "the cluster of the bot's Dispatch container")
 		fs.StringVar(&o.logNamespace, "log-namespace", "dispatch", "the namespace of the bot's Dispatch container")
 		fs.StringVar(&o.logContainer, "log-container", "envoy-dispatch", "the bot's Dispatch container, whose lines the log read keeps")
+		fs.StringVar(&o.logApp, "log-app", "dispatch-worker", "the pod label app of the bot's worker pods; a process whose lines carry another app (an API pod) is not the bot's")
 	}
 	command.args = func(o *options) error {
 		if o.fromFile != "" {
@@ -176,7 +186,7 @@ func collectRehearsal(ctx context.Context, c *apiClient, o options, r *rehearsal
 		return err
 	}
 	*r = rehearsalRecord{Repo: o.repo, Since: since, Until: until, Reads: map[string]rehearsalRead{},
-		Log: rehearsalLogSource{Project: o.logProject, Cluster: o.logCluster, Namespace: o.logNamespace, Container: o.logContainer}}
+		Log: rehearsalLogSource{Project: o.logProject, Cluster: o.logCluster, Namespace: o.logNamespace, Container: o.logContainer, App: o.logApp}}
 	g := &googleClient{http: c.http, tokenCommand: o.googleTokenCommand, logging: strings.TrimRight(o.loggingAPI, "/"),
 		monitoring: strings.TrimRight(o.monitoringAPI, "/"), project: o.logProject}
 	for round := 0; ; round++ {

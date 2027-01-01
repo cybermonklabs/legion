@@ -240,6 +240,7 @@ type rehearsalLogEntry struct {
 	Resource    *rehearsalLogResource      `json:"resource,omitempty"`
 	JSONPayload map[string]json.RawMessage `json:"jsonPayload,omitempty"`
 	TextPayload string                     `json:"textPayload,omitempty"`
+	Labels      map[string]string          `json:"labels,omitempty"`
 }
 
 type rehearsalLogResource struct {
@@ -307,6 +308,7 @@ type rehearsalLine struct {
 	fields  map[string]string
 	labels  map[string]string
 	insert  string
+	app     string
 }
 
 var (
@@ -315,7 +317,7 @@ var (
 )
 
 func (e rehearsalLogEntry) line() (rehearsalLine, error) {
-	out := rehearsalLine{at: e.Timestamp, level: e.Severity, fields: map[string]string{}, labels: map[string]string{}, insert: e.InsertID}
+	out := rehearsalLine{at: e.Timestamp, level: e.Severity, fields: map[string]string{}, labels: map[string]string{}, insert: e.InsertID, app: e.Labels["k8s-pod/app"]}
 	if e.Resource != nil {
 		out.labels = e.Resource.Labels
 	}
@@ -440,6 +442,7 @@ func (v *rehearsalView) inWindow(t time.Time) bool {
 func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows func(T) []R, id func(R) string) ([]R, error) {
 	var out []R
 	byID := map[string]R{}
+	disputed := map[string]bool{}
 	var first error
 	for _, day := range days {
 		answer, err := readAs[T](v.reads, rehearsalDispatchKey(route, day))
@@ -451,6 +454,7 @@ func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows f
 			key := id(row)
 			if seen, ok := byID[key]; ok {
 				if !reflect.DeepEqual(seen, row) {
+					disputed[key] = true
 					first = cmp.Or(first, fmt.Errorf("dispatch %s: %s differs between two days", route, key))
 				}
 				continue
@@ -459,7 +463,7 @@ func dayRows[T any, R any](v *rehearsalView, route string, days []string, rows f
 			out = append(out, row)
 		}
 	}
-	return out, first
+	return slices.DeleteFunc(out, func(row R) bool { return disputed[id(row)] }), first
 }
 
 func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
@@ -468,11 +472,14 @@ func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 	started, startedErr := dayRows(v, "staging", rehearsalDays(v.since.AddDate(0, 0, -1), v.until), rows, id)
 	ended, endedErr := dayRows(v, rehearsalStagingEnded, v.days, rows, id)
 	byID := map[string]rehearsalStaging{}
+	disputed := map[string]bool{}
+	var differs error
 	var out []rehearsalStaging
 	for _, s := range slices.Concat(started, ended) {
 		if seen, ok := byID[s.ID]; ok {
 			if !reflect.DeepEqual(seen, s) {
-				return nil, fmt.Errorf("dispatch staging: %s differs between the list by start day and the list by end day", s.ID)
+				disputed[s.ID] = true
+				differs = cmp.Or(differs, fmt.Errorf("dispatch staging: %s differs between the list by start day and the list by end day", s.ID))
 			}
 			continue
 		}
@@ -481,8 +488,9 @@ func (v *rehearsalView) stagings() ([]rehearsalStaging, error) {
 			out = append(out, s)
 		}
 	}
+	out = slices.DeleteFunc(out, func(s rehearsalStaging) bool { return disputed[s.ID] })
 	slices.SortStableFunc(out, func(a, b rehearsalStaging) int { return a.StartedAt.Compare(b.StartedAt) })
-	return out, cmp.Or(startedErr, endedErr)
+	return out, cmp.Or(differs, startedErr, endedErr)
 }
 
 func (v *rehearsalView) journal() ([]rehearsalEntry, error) {

@@ -1096,6 +1096,16 @@ func beforeSecond(github, t time.Time) (before, known bool) {
 	return false, true
 }
 
+func afterSecond(t, github time.Time) (after, known bool) {
+	switch {
+	case t.Before(github):
+		return false, true
+	case t.Before(github.Add(time.Second)):
+		return false, false
+	}
+	return true, true
+}
+
 func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID int64, split time.Time) {
 	run, err := v.run(runID)
 	if err != nil {
@@ -1122,6 +1132,10 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 			}
 		}
 	}
+	by, byText := split, "the group split at "+utcText(split)
+	if split.IsZero() && first.EndedAt != nil {
+		by, byText = *first.EndedAt, fmt.Sprintf("staging %s ended at %s, and the group split no later than that", first.ID, utcText(*first.EndedAt))
+	}
 	one, oneErr := v.attempt(runID, 1)
 	two, twoErr := v.attempt(runID, 2)
 	oneJobs, oneJobsErr := v.jobs(runID, 1)
@@ -1147,16 +1161,18 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 		unsure = true
 		s.unread(twoErr)
 	} else {
-		earlier, known := beforeSecond(two.RunStartedAt, split)
+		earlier, known := beforeSecond(two.RunStartedAt, by)
 		switch {
 		case two.HeadSHA != first.SHA:
 			s.fail("attempt 2 of run %d ran at another staging commit, %s, not %s", runID, two.HeadSHA, first.SHA)
-		case split.IsZero():
+		case by.IsZero():
 		case !known:
 			unsure = true
-			s.unread(fmt.Errorf("attempt 2 of run %d started at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether it started before the split is unknown", runID, utcText(two.RunStartedAt), utcText(split)))
+			if !split.IsZero() {
+				s.unread(fmt.Errorf("attempt 2 of run %d started at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether it started before the split is unknown", runID, utcText(two.RunStartedAt), utcText(split)))
+			}
 		case !earlier:
-			s.fail("attempt 2 of run %d started at %s, after the group split at %s", runID, utcText(two.RunStartedAt), utcText(split))
+			s.fail("attempt 2 of run %d started at %s, after %s", runID, utcText(two.RunStartedAt), byText)
 		}
 	}
 	if err := cmp.Or(oneJobsErr, twoJobsErr); err != nil {
@@ -1216,14 +1232,16 @@ func (v *rehearsalView) retried(s rehearsalStep, first rehearsalStaging, runID i
 			unsure = true
 			s.unread(fmt.Errorf("attempt 2 of run %d lists job %s as completed with no completion time", runID, name))
 		default:
-			earlier, known := beforeSecond(*rerun.CompletedAt, split)
+			earlier, known := beforeSecond(*rerun.CompletedAt, by)
 			switch {
-			case split.IsZero():
+			case by.IsZero():
 			case !known:
 				unsure = true
-				s.unread(fmt.Errorf("attempt 2 of run %d ended job %s at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether it ended before the split is unknown", runID, name, utcText(*rerun.CompletedAt), utcText(split)))
+				if !split.IsZero() {
+					s.unread(fmt.Errorf("attempt 2 of run %d ended job %s at %s, in the same second as the group split at %s, and GitHub gives whole seconds, so whether it ended before the split is unknown", runID, name, utcText(*rerun.CompletedAt), utcText(split)))
+				}
 			case !earlier:
-				s.fail("attempt 2 of run %d ended job %s at %s, after the group split at %s", runID, name, utcText(*rerun.CompletedAt), utcText(split))
+				s.fail("attempt 2 of run %d ended job %s at %s, after %s", runID, name, utcText(*rerun.CompletedAt), byText)
 			}
 			if rerun.CompletedAt.After(ended) {
 				ended = *rerun.CompletedAt
@@ -1360,8 +1378,8 @@ func (v *rehearsalView) secondCall(s rehearsalStep, number int, refused time.Tim
 		s.unread(err)
 	case !ok:
 		s.fail("#%d's second merge call names merge commit %s, and %s", number, commit, why)
-	case mergedAt.Before(earliest):
-		s.fail("#%d's second merge call came %s after the 405 at the latest, less than 1 minute", number, mergedAt.Sub(refused))
+	case !mergedAt.Add(time.Second).After(earliest):
+		s.fail("#%d's second merge call came %s after the 405 at the latest, less than 1 minute", number, mergedAt.Add(time.Second).Sub(refused))
 	case lower.Before(earliest):
 		s.unread(fmt.Errorf("#%d's second merge call came between %s and %s after the 405, so whether it waited 1 minute is unknown", number, lower.Sub(refused), mergedAt.Sub(refused)))
 	default:
@@ -1507,7 +1525,7 @@ func (v *rehearsalView) silentNotMerged(s rehearsalStep, st rehearsalStaging, l 
 	}
 	from, by := v.departedAt(st, l)
 	switch {
-	case !from.IsZero() && pull.MergedAt.Before(from):
+	case !from.IsZero() && !pull.MergedAt.Add(time.Second).After(from):
 		s.fail("#%d merged at %s on GitHub, before it left staging %s at %s", n, utcText(*pull.MergedAt), st.ID, utcText(from))
 	case !by.IsZero() && pull.MergedAt.After(by):
 	default:
@@ -1596,9 +1614,9 @@ func (v *rehearsalView) othersMerged(s rehearsalStep, st rehearsalStaging, l reh
 				s.unread(err)
 			case !ok:
 				s.fail("#%d merged from staging %s, and %s", o.Number, st.ID, why)
-			case !from.IsZero() && mergedAt.Before(from):
+			case !from.IsZero() && !mergedAt.Add(time.Second).After(from):
 				s.fail("#%d merged at %s, before #%d left at %s, so the landing did not wait on #%d for it", o.Number, utcText(mergedAt), n, utcText(from), n)
-			case leave != nil && mergedAt.Before(leave.at):
+			case leave != nil && !mergedAt.Add(time.Second).After(leave.at):
 				s.fail("#%d merged at %s, before #%d left: before the WARN line at %s, which the bot logs before the member leaves, so the landing did not wait on #%d for it", o.Number, utcText(mergedAt), n, utcText(leave.at), n)
 			case !by.IsZero() && mergedAt.After(by):
 			default:
@@ -1714,23 +1732,20 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		s.unread(err)
 		return
 	}
-	stagings, err := v.stagings()
-	if err != nil {
-		s.unread(err)
-		return
+	stagings, stagingsErr := v.stagings()
+	if stagingsErr != nil {
+		s.unread(stagingsErr)
 	}
-	journal, err := v.journal()
-	if err != nil {
-		s.unread(err)
-		return
+	journal, journalErr := v.journal()
+	if journalErr != nil {
+		s.unread(journalErr)
 	}
+	partial := stagingsErr != nil || journalErr != nil
 	processes := slices.DeleteFunc(v.processes(lines), func(p rehearsalProcess) bool {
-		return !slices.ContainsFunc(p.lines, func(l rehearsalLine) bool {
-			return l.message != rehearsalStarting && l.message != rehearsalShuttingDown
-		})
+		return v.log.App != "" && slices.ContainsFunc(p.lines, func(l rehearsalLine) bool { return l.app != "" && l.app != v.log.App })
 	})
-	judged := false
-	var details []string
+	judged, shown := false, false
+	var details, unknownRestarts []string
 	for _, st := range stagings {
 		var began time.Time
 		for _, e := range journal {
@@ -1766,15 +1781,6 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 					p.pod, utcText(last), utcText(began), st.ID))
 			}
 		}
-		if !stopped {
-			if len(unsure) > 0 {
-				judged = true
-				s.unread(errors.New(unsure[0]))
-				v.mergedOnce(s, st, journal)
-			}
-			continue
-		}
-		v.mergedOnce(s, st, journal)
 		var ranOn []string
 		var last time.Time
 		for _, p := range old {
@@ -1791,13 +1797,21 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 					p.pod, st.ID, utcText(began), utcText(at)))
 			}
 		}
+		if stopped || (len(unsure) > 0 && len(ranOn) == 0) {
+			v.mergedOnce(s, st, journal)
+		}
 		switch {
+		case partial:
+			continue
 		case len(ranOn) > 0:
-			details = append(details, fmt.Sprintf("staging %s: %s", st.ID, strings.Join(ranOn, "; ")))
+			if stopped {
+				details = append(details, fmt.Sprintf("staging %s: %s", st.ID, strings.Join(ranOn, "; ")))
+			}
 			continue
 		case len(unsure) > 0:
-			judged = true
-			s.unread(errors.New(unsure[0]))
+			unknownRestarts = append(unknownRestarts, unsure[0])
+			continue
+		case !stopped:
 			continue
 		case st.EndedAt != nil && !st.EndedAt.After(last):
 			details = append(details, fmt.Sprintf("staging %s ended at %s, and the last process that ran when its landing began logged until %s", st.ID, utcText(*st.EndedAt), utcText(last)))
@@ -1818,6 +1832,9 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		first, row := 0, int64(0)
 		for _, m := range remaining {
 			for _, found := range merges[m.Number] {
+				if found.row.Action == "found_done" {
+					continue
+				}
 				if firstIntent.IsZero() || found.row.IntendedAt.Before(firstIntent) {
 					firstIntent, first, row = found.row.IntendedAt, m.Number, found.row.ID
 				}
@@ -1840,7 +1857,7 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 			details = append(details, fmt.Sprintf("staging %s: no process that started after its landing began at %s logged %q for %s%s", st.ID, utcText(began), rehearsalWindowOn, v.repo, by))
 			continue
 		}
-		judged = true
+		judged, shown = true, true
 		var stop time.Time
 		stopPod, stopWhy := "", ""
 		for _, p := range old {
@@ -1861,7 +1878,12 @@ func (v *rehearsalView) restart(s rehearsalStep) {
 		}
 		v.restartedLanding(s, st, last, journal, remaining)
 	}
-	if judged {
+	if !shown {
+		for _, u := range unknownRestarts {
+			s.unread(errors.New(u))
+		}
+	}
+	if judged || partial || len(unknownRestarts) > 0 {
 		return
 	}
 	if len(details) == 0 {
@@ -1944,7 +1966,10 @@ func (v *rehearsalView) remainingAt(st rehearsalStaging, restart time.Time) ([]r
 		if err != nil {
 			return nil, err
 		}
-		if p.Merged && p.MergedAt != nil && p.MergedAt.Before(restart) {
+		if p.Merged && p.MergedAt != nil && restart.After(*p.MergedAt) {
+			if restart.Before(p.MergedAt.Add(time.Second)) {
+				return nil, fmt.Errorf("GitHub merged #%d at %s, a time it gives in whole seconds, and the restart was at %s in that second, so whether #%d remained is unknown", m.Number, utcText(*p.MergedAt), utcText(restart), m.Number)
+			}
 			continue
 		}
 		out = append(out, m)
@@ -1972,22 +1997,25 @@ func (v *rehearsalView) mergedOnce(s rehearsalStep, st rehearsalStaging, journal
 				continue
 			}
 			refused := e.RefusedKind == "github_refused" || e.RefusedKind == "stack_merge_failed"
-			if !posted.After(landed) {
-				if refused && (e.RefusedAt == nil || e.RefusedAt.After(landed)) {
-					answered := "at no recorded time"
-					if e.RefusedAt != nil {
-						answered = "at " + utcText(*e.RefusedAt)
-					}
-					s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, and GitHub refused the row's call (%s) %s, and #%d merged at %s between them, so whether the call came after the merge is unknown", m.Number, e.ID, utcText(posted), e.RefusedKind, answered, m.Number, utcText(landed)))
-				}
-				continue
+			noCall := e.Action == "found_done" || e.PostedAt == nil || (e.Action == "success_posted" && e.ConfirmedAt != nil)
+			unanswered := e.RefusedKind == "merged_outside_landing" || e.Action == "failure_posted" || e.Action == "success_posted"
+			after, known := afterSecond(posted, landed)
+			answered := "at no recorded time"
+			refusedFirst := false
+			if e.RefusedAt != nil {
+				answered = "at " + utcText(*e.RefusedAt)
+				later, sure := afterSecond(*e.RefusedAt, landed)
+				refusedFirst = sure && !later
 			}
 			switch {
-			case refused:
+			case refused && known && after:
 				s.fail("#%d had a merge call after it merged at %s: journal row %d posted its status at %s, before its call, which GitHub refused (%s)", m.Number, utcText(landed), e.ID, utcText(posted), e.RefusedKind)
-			case e.Action == "found_done" || e.PostedAt == nil || (e.Action == "success_posted" && e.ConfirmedAt != nil):
-			case e.RefusedKind == "merged_outside_landing" || e.Action == "failure_posted" || e.Action == "success_posted":
-				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, after it merged at %s, and GitHub did not answer it as a call (%s %s): the journal cannot tell whether it sent a merge call", m.Number, e.ID, utcText(posted), utcText(landed), e.Action, e.RefusedKind))
+			case refused && refusedFirst:
+			case refused:
+				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, and GitHub refused the row's call (%s) %s, and #%d merged at %s, a time GitHub gives in whole seconds, so whether the call came after the merge is unknown", m.Number, e.ID, utcText(posted), e.RefusedKind, answered, m.Number, utcText(landed)))
+			case noCall || !unanswered:
+			default:
+				s.unread(fmt.Errorf("#%d's journal row %d posted its status at %s, and #%d merged at %s, a time GitHub gives in whole seconds, and GitHub did not answer the row as a call (%s %s): the journal cannot tell whether it sent a merge call after the merge", m.Number, e.ID, utcText(posted), m.Number, utcText(landed), e.Action, e.RefusedKind))
 			}
 		}
 	}
@@ -2033,6 +2061,10 @@ func (v *rehearsalView) restartedLanding(s rehearsalStep, st rehearsalStaging, r
 		}
 		if pull.Head.SHA != m.Head {
 			s.fail("#%d merged at another head after the restart: GitHub's pull request is at %s, and staging %s tested %s", m.Number, pull.Head.SHA, st.ID, m.Head)
+			continue
+		}
+		if found[0].row.Action == "found_done" {
+			s.unread(fmt.Errorf("#%d's merge, at %s, has only journal row %d as its receipt, which found the merge done at %s: the journal holds no call that made it, so whether the bot merged #%d after the restart is unknown", m.Number, utcText(mergedAt), found[0].row.ID, utcText(found[0].row.IntendedAt), m.Number))
 			continue
 		}
 		s.note("#%d merged once at %s, after the restart at %s, at its tested head", m.Number, utcText(mergedAt), utcText(restart))

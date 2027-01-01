@@ -42,7 +42,7 @@ REFUSAL = ('status 405: {"message":"Pull Request is not mergeable","documentatio
 REFUSAL_409 = ('status 409: {"message":"Head branch was modified. Review and try the merge again.","documentation_url":'
                '"https://docs.github.com/rest/pulls/pulls#merge-a-pull-request","status":"409"}')
 PROJECT = "theorem-agent-infra"
-LOG = {"project": PROJECT, "cluster": "dispatch", "namespace": "dispatch", "container": "envoy-dispatch"}
+LOG = {"project": PROJECT, "cluster": "dispatch", "namespace": "dispatch", "container": "envoy-dispatch", "app": "dispatch-worker"}
 CHANNEL = "projects/%s/notificationChannels/11" % PROJECT
 REASONS = {
     "failed_alone": "its staging held only it, or only its stack's layers, and failed on failed-target evidence that is not complete, which names no other cause",
