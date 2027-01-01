@@ -315,6 +315,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_projects_cover_all(text[])", "s"},
 		{"public.dispatch_search_sees_every_project()", "s"},
 		{"public.dispatch_project_hidden_private(text,text[])", "s"},
+		{"public.dispatch_projects_unseen(text[],text[])", "s"},
 		{"public.session_title_readable(text)", "s"},
 		{"public.dispatch_search_items_policy()", "s"},
 		{"public.dispatch_search_items_statement(text,text,boolean,boolean)", "s"},
