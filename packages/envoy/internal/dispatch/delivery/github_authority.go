@@ -23,7 +23,7 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		return fmt.Errorf("%w: %w", errMalformedPayload, err)
 	}
 	if !ok {
-		return nil
+		return in.applyDefaultBranchChange(ctx, envelope)
 	}
 	if deliveryIDOf(ctx) == "" {
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)

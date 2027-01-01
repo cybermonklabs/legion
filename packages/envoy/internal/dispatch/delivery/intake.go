@@ -56,6 +56,7 @@ type Intake struct {
 	codegraphPush     func(context.Context, CodegraphPush) error
 	codegraphGap      func(context.Context, CodegraphGap) (int64, error)
 	gaps              owedGaps
+	codegraphBranch   func(context.Context, CodegraphDefaultBranch) error
 	settings          *SettingsCache
 	attributor        *Attributor
 	ciResults         *CIResults

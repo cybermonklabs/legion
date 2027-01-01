@@ -382,3 +382,18 @@ func codegraphGap(database *store.Pool) func(context.Context, delivery.Codegraph
 		return admin.Gap(ctx, gap.RepositoryID)
 	}
 }
+
+// codegraphDefaultBranch is the intake's hook for GitHub's repository edited event that changes a
+// default branch (ruling 213 item 5): codegraphsched.Admin.DefaultBranchChanged moves the source to
+// the new branch, marks its chains due and wakes the role.
+func codegraphDefaultBranch(database *store.Pool) func(context.Context, delivery.CodegraphDefaultBranch) error {
+	admin := codegraphsched.NewAdmin(database, time.Now)
+	return func(ctx context.Context, change delivery.CodegraphDefaultBranch) error {
+		chains, err := admin.DefaultBranchChanged(ctx, change.RepositoryID, change.From, change.To)
+		if err == nil && chains > 0 {
+			slog.InfoContext(ctx, "dispatch codegraph bases: a default-branch change moved the source and marked chains due",
+				"repo", change.Repo, "repository_id", change.RepositoryID, "from", change.From, "to", change.To, "chains", chains)
+		}
+		return err
+	}
+}

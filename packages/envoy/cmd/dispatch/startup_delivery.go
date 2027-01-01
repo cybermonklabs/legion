@@ -81,6 +81,7 @@ func (state *startupState) startDelivery() {
 				Pushes:        appCtx.Architecture(),
 				CodegraphPush: codegraphPush(database.Pool),
 				CodegraphGap:  codegraphGap(database.Pool),
+				CodegraphRepo: codegraphDefaultBranch(database.Pool),
 				Attributor:    attributor,
 				WindowRepos:   state.mergeWindow,
 				WindowCI:      state.windowRecords,

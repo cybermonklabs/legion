@@ -1530,6 +1530,9 @@ func githubPayload(event string, body map[string]any) string {
 		}
 	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
 		if data = githubAuthorityPayload(event, repo, body); data == nil {
+			data = githubDefaultBranchPayload(event, repo, body)
+		}
+		if data == nil {
 			return ""
 		}
 	default:

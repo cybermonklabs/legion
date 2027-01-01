@@ -158,6 +158,10 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 	if event.Action == "" {
 		return GitHubAuthorityEvent{}, false, fmt.Errorf("a %s payload names no action", kind)
 	}
+	if kind == GitHubAuthorityKindRepository && event.Action == githubRepositoryEdited {
+		// A default-branch change (DecodeGitHubDefaultBranchChange) ends no authority.
+		return GitHubAuthorityEvent{}, false, nil
+	}
 	installationRequired := kind == GitHubAuthorityKindInstallation || kind == GitHubAuthorityKindInstallationRepositories
 	if event.InstallationID, err = id("installation_id", installationRequired); err != nil {
 		return GitHubAuthorityEvent{}, false, err
