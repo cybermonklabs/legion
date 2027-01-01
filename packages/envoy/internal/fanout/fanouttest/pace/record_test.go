@@ -64,6 +64,17 @@ func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {
 	if _, err := OpenRecord(filepath.Join(out, recordName), replay); err == nil || !strings.Contains(err.Error(), "this build's smoke is") {
 		t.Fatalf("a record of a load that this build makes otherwise: %v, want a refusal", err)
 	}
+
+	if rec.Result.Arrangement, err = fanouttest.ArrangementOf("busiest-15m-one-set"); err != nil {
+		t.Fatal(err)
+	}
+	rec.Result.Arrangement.JudgeQuiet = false
+	if err := rec.Write(out); err != nil {
+		t.Fatal(err)
+	}
+	if back, err := OpenRecord(filepath.Join(out, recordName), stagedMessage(t, 3*time.Hour+31*time.Minute)); err != nil || !back.Result.Arrangement.JudgeQuiet {
+		t.Fatalf("a record whose load is judged by its quiet copies: %+v, %v; want them judged again", back, err)
+	}
 }
 
 func TestTheSummaryAndTheResultNameTheMailOfASessionThatEndedBeforeTheLoad(t *testing.T) {

@@ -7,13 +7,14 @@ import (
 	"log/slog"
 	"maps"
 	"math"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 // BackgroundStepNames are the steps that run with Pool.InBackground, as the counts name them.
@@ -344,18 +345,10 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 
 func (w *turnWriter) pauseStep(ctx context.Context, elsewhere turnLock, left time.Duration) error {
 	if elsewhere != (turnLock{}) {
-		left = min(left, 10*time.Millisecond+rand.N(20*time.Millisecond))
+		return clock.Real().Sleep(ctx, min(left, elsewherePause()))
 	}
 	timer := time.NewTimer(left)
 	defer timer.Stop()
-	if elsewhere != (turnLock{}) {
-		select {
-		case <-timer.C:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
 	if err := w.queue.wait(ctx, w.turn, timer.C); err != nil && !errors.Is(err, errTurnExpired) {
 		return err
 	}

@@ -337,7 +337,7 @@ func (c *CIIntake) clearHolderGauges() {
 	if c.replayer == nil {
 		return
 	}
-	c.metrics.lag.Set(0)
+	c.metrics.lag.set(bus.CIConsumerState{})
 	c.metrics.oldestPending.Set(0)
 	c.metrics.bound.Set(0)
 }
@@ -610,7 +610,8 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	// Receipt readiness and the backfill's repair barrier need contiguous positions.
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
-		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
+		acknowledged, open := c.open.afterBatch(raws, results)
+		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest, acknowledged, open); err != nil {
 			return nil, err
 		}
 	}

@@ -41,10 +41,11 @@ The line must never hold a token, a cookie, the raw query string, a request body
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
 The line of `GET /api/v1/reference-reads` and of `GET /api/v2/reference-reads`, which each take other reads in one request, names the routes of those reads in `member_routes`.
-It names each route once, with the number of its reads: `GET /api/v1/comments/{id}=2,GET /api/v2/comments/{id}=1,unmatched=1`.
+It counts only the reads of the page that `limit` and `offset` choose, since the request does not run the others.
+It names each route once, in the form of `route`, with the number of its reads: `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`.
 `unmatched` counts the reads that the request took no route for, and the line never holds their text.
 A read inside such a request has a line of its own, with `member_of`, only when it answers `500` or more.
-To count the calls of a route, add its lines without `member_of` to its counts in `member_routes`.
+Each of these reads is a `GET`, so to count the `GET` calls of a route, add its lines with the method `GET` and without `member_of` to its counts in `member_routes`.
 
 Dashboard pages, the dashboard files of the process's own build, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or file request refused for its `X-Forwarded-For` does write one.
 A request under `/assets/` for a file that the process's own build does not have writes one, under the route `/assets/`, when Dispatch looks for the file among those of other builds, which the database keeps.

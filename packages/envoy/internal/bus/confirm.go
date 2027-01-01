@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -74,9 +75,13 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 
 func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (wentOut bool, err error) {
 	c.beforeConfirmedPublishForTest(requestCtx)
+	sent, watched := ctx.Value(requestSentKey{}).(*atomic.Bool)
 	err = c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
 		err := publishUnder(requestCtx, watch.conn, msg)
 		wentOut = err == nil || mayHaveGoneOut(err)
+		if watched && wentOut {
+			sent.Store(true)
+		}
 		return err
 	})
 	if errors.Is(err, errHeldStateUnread) {
@@ -168,9 +173,13 @@ func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
 	return err
 }
 
-func errWindowElapsed(subject string) error {
-	return fmt.Errorf("bus: window elapsed before the publish to %q was flushed", subject)
+type windowElapsed struct{ subject string }
+
+func (e windowElapsed) Error() string {
+	return fmt.Sprintf("bus: window elapsed before the publish to %q was flushed", e.subject)
 }
+
+func errWindowElapsed(subject string) error { return windowElapsed{subject} }
 
 type connState struct {
 	at         time.Time

@@ -2,6 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags testhooks
 
+# keep
+filegroup(
+    name = "v2_routes",
+    srcs = glob(["v2/**"]),
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/routes:__pkg__"],
+)
+
 go_library(
     name = "routes",
     srcs = [
