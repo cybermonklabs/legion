@@ -381,10 +381,6 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	if err != nil {
 		return nil, err
 	}
-	if latest := a.LatestLaunch(); latest != nil && workflowstore.ConvertedMerger(a) &&
-		(latest.Placement == nil || placement.Revision != latest.Placement.Revision) && !workflow.ConvertedMergerHeadApproved(placement) {
-		return nil, core.ErrReportStale
-	}
 	if workflowstore.GeneratedMerger(a.TaskKey) && mayTakeNewTaskPlace(a, number) {
 		identity, ok := workflow.MergerLaunchPullIdentity(a, placement)
 		if !ok {
@@ -555,9 +551,12 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	if latest != nil {
 		p := latest.Placement
-		if p != nil && latest.Retired && number == latest.Number+1 && workflowstore.ConvertedMerger(a) {
+		if p != nil && latest.Retired && number == latest.Number+1 && workflowstore.ConvertedMerger(a) && p.Revision != currentHead {
 			moved := *p
 			moved.Revision = currentHead
+			if !workflow.ConvertedMergerHeadApproved(&moved) {
+				return nil, core.ErrReportStale
+			}
 			p = &moved
 		}
 		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
