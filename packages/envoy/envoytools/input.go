@@ -158,7 +158,10 @@ func (f field) read(value json.RawMessage) (any, *issue) {
 		return list, nil
 	case integer:
 		var n float64
-		if json.Unmarshal(value, &n) != nil || (value[0] != '-' && (value[0] < '0' || value[0] > '9')) || n != math.Trunc(n) || math.Abs(n) > 1<<53-1 {
+		if json.Unmarshal(value, &n) != nil || (value[0] != '-' && (value[0] < '0' || value[0] > '9')) {
+			return wrong([]any{f.name}, "number", value)
+		}
+		if n != math.Trunc(n) || math.Abs(n) > 1<<53-1 {
 			return wrong([]any{f.name}, "int", value)
 		}
 		return int64(n), nil
@@ -230,7 +233,7 @@ func (i issue) line() string {
 		}
 		return fmt.Sprintf("%s must be one of %s; got %s", path, strings.Join(values, "|"), compact(i.input))
 	case tooSmall:
-		return fmt.Sprintf("%s must have at least %d character%s", path, i.limit, plural(i.limit))
+		return fmt.Sprintf("%s: Too small: expected string to have >=%d characters", path, i.limit)
 	case tooBig:
 		return fmt.Sprintf("%s %s", path, overLimit(i.units, i.limit))
 	}

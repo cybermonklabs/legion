@@ -237,35 +237,31 @@ func message(a arguments, key string) envoyops.Message {
 
 var sendKey = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+const keyRule = "idempotency_key must be the key an unconfirmed send named, a lower-case UUID"
+
 func repeatableKey(ctx context.Context, c *caller, key string) ([]string, error) {
 	if sendKey.MatchString(key) {
 		return nil, nil
 	}
+	grant := ""
 	if c.socket {
 		self, err := c.ops.ViewSelf(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if self.Socket != nil && self.Socket.ReplyGrant != nil && key == agentsocket.GrantIdempotencyKey(*self.Socket.ReplyGrant) {
+		if self.Socket != nil && self.Socket.ReplyGrant != nil {
+			grant = agentsocket.GrantIdempotencyKey(*self.Socket.ReplyGrant)
+		}
+		if grant != "" && key == grant {
 			return nil, nil
 		}
 	}
 	value, _ := json.Marshal(key)
-	return []string{"idempotency_key must be a lower-case UUID, or the key of this turn's reply grant; got " + string(value)}, nil
-}
-
-func checkTopics(a arguments) []string {
-	if a.has("topics") && len(a.texts("topics")) == 0 {
-		return []string{"topics must name at least one topic"}
+	if grant == "" {
+		return []string{keyRule + "; got " + string(value)}, nil
 	}
-	return nil
-}
-
-func checkUnsubscribe(a arguments) []string {
-	if a.has("topics") && len(a.texts("topics")) == 0 {
-		return []string{"topics must name at least one topic; omit topics to remove every topic you can remove"}
-	}
-	return nil
+	granted, _ := json.Marshal(grant)
+	return []string{keyRule + ", or this turn's reply grant key " + string(granted) + "; got " + string(value)}, nil
 }
 
 func checkBroadcast(a arguments) []string {
@@ -289,6 +285,13 @@ func checkBroadcast(a arguments) []string {
 }
 
 func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
+	if len(a.texts("topics")) == 0 {
+		self, err := c.ops.ViewSelf(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return subscribed{interestRow: rowOf(self.Socket)}, nil
+	}
 	result, err := c.ops.Follow(ctx, a.texts("topics"))
 	if err != nil {
 		return nil, err
@@ -306,6 +309,12 @@ func callSubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
 }
 
 func callUnsubscribe(ctx context.Context, c *caller, a arguments) (any, error) {
+	if a.has("topics") && len(a.texts("topics")) == 0 {
+		if _, err := c.ops.ViewSelf(ctx); err != nil {
+			return nil, err
+		}
+		return unsubscribed{Removed: []string{}, Kept: []string{}}, nil
+	}
 	result, err := c.ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: a.texts("topics"), All: !a.has("topics")})
 	if err != nil {
 		return nil, err

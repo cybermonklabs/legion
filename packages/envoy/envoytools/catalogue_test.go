@@ -246,8 +246,6 @@ func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 			"envoy_subscribe was not called: 1 problem\n- topics must be an array, not a string", nil},
 		{"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example", 7}},
 			"envoy_subscribe was not called: 1 problem\n- topics.1 must be a string, not 7", nil},
-		{"envoy_subscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
-		{"envoy_unsubscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
 		{"slack_post", map[string]any{"channel": "", "text": strings.Repeat("\U0001F600", 2001)}, "",
 			[][]string{{"channel"}, {"text", "is 2 characters over the 4000-character limit (4002/4000)"}}},
 		{"envoy_broadcast", map[string]any{"machine": "pod-3f", "all_machines": true, "invocation_id": "not-a-uuid"}, "",

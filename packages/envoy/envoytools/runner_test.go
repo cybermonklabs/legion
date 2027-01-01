@@ -145,8 +145,8 @@ func checkError(t *testing.T, tool, text string, want errorProperties) {
 			return
 		}
 		for i, path := range want.Problems {
-			if !strings.HasPrefix(lines[i+1], "- "+path+" ") {
-				t.Errorf("problem line %q, want one about %s", lines[i+1], path)
+			if line := lines[i+1]; !strings.HasPrefix(line, "- "+path+" ") && !strings.HasPrefix(line, "- "+path+": ") {
+				t.Errorf("problem line %q, want one about %s", line, path)
 			}
 		}
 	}

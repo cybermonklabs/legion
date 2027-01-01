@@ -110,7 +110,6 @@ var catalogue = []spec{
 			"A local follow is not proof of registration. " +
 			storedDelivery("Envoy stores messages on these notification topics", storedKinds) + " " + deliveryContract + noSocketRefusal + topicGuide,
 		fields: []field{{name: "topics", kind: texts, required: true, description: "Topic patterns. See the topic guide."}},
-		check:  checkTopics,
 		call:   callSubscribe,
 	},
 	{
@@ -118,7 +117,6 @@ var catalogue = []spec{
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
 			"Omit `topics` to remove all subscriptions you can remove. `kept` is the socket's list of what must stay: the session's own inbox and the topics of its role." + noSocketRefusal,
 		fields: []field{{name: "topics", kind: texts}},
-		check:  checkUnsubscribe,
 		call:   callUnsubscribe,
 	},
 	{
