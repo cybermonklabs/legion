@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,6 +23,14 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	b := twoBuildsOn(t, build, current, laneDatabaseAfter(t, build, current))
 	requireEarlierBuildFirst(t, b.database, build.commit)
 	return b
+}
+
+func (b *twoBuilds) beginTableCopy(t *testing.T, table string) {
+	t.Helper()
+	migrateSQL(t, b.database, `delete from `+pgx.Identifier{table}.Sanitize())
+	migrateSQL(t, b.database, `delete from table_copy_open where copy = $1`, table)
+	migrateSQL(t, b.database, `delete from table_copies where copy = $1`, table)
+	migrateSQL(t, b.database, `insert into table_copies (copy) values ($1)`, table)
 }
 
 func openReleaseBeforeBuild(t *testing.T) previousBuild {
