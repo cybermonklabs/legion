@@ -36,9 +36,11 @@ type OutsideRead struct {
 }
 
 // OutsideUnread is an outside read the server did not make, with its reason in the server's own
-// words, such as a search on a server with no search service.
+// words, such as a search on a server with no search service. Unset says that the server has
+// nothing set up to make the read, such as no web search or no GitHub App.
 type OutsideUnread struct {
 	Reason string
+	Unset  bool
 }
 
 func (u OutsideUnread) Error() string {
@@ -606,19 +608,24 @@ func (a *answer) outside(ctx context.Context, label string, read OutsideRead) (R
 	var unread OutsideUnread
 	switch {
 	case errors.As(err, &unread):
-		a.outsideUnread(label, unread.Reason)
+		a.outsideUnread(label, unread.Reason, unread.Unset)
 		return got, false, nil
 	case err != nil:
 		return got, false, err
 	case got.Status/100 != 2:
-		a.outsideUnread(label, fmt.Sprintf("it answered status %d", got.Status))
+		a.outsideUnread(label, fmt.Sprintf("it answered status %d", got.Status), false)
 		return got, false, nil
 	}
 	return got, true, nil
 }
 
-func (a *answer) outsideUnread(label, why string) {
-	a.facts = append(a.facts, fmt.Sprintf("This read outside Dispatch was not made: %q, because %s. Say so in a few words, and answer from what Dispatch holds.", label, why))
+func (a *answer) outsideUnread(label, why string, unset bool) {
+	then := "Asking again later may read it."
+	if unset {
+		then = "An administrator of Dispatch can set it up."
+	}
+	a.notes = append(a.notes, "Dispatch "+couldNot(label)+", because "+why+". "+then)
+	a.facts = append(a.facts, fmt.Sprintf("This read outside Dispatch was not made: %q. Dispatch says so below your answer: write nothing about it, and answer from what the other reads hold.", label))
 	a.missedReads = append(a.missedReads, label)
 	a.missed = true
 }
@@ -652,7 +659,7 @@ func (a *answer) readWebPage(ctx context.Context, address string) error {
 	}
 	text, readable := pageText(read.Body)
 	if !readable {
-		a.outsideUnread(label, "the page holds no text")
+		a.outsideUnread(label, "the page holds no text", false)
 		return nil
 	}
 	a.citeOutside(Item{Kind: OutsideWeb, ID: address, Title: name, Href: address},
@@ -676,7 +683,7 @@ func (a *answer) searchWeb(ctx context.Context, words string) error {
 		Results []searchResult `json:"results"`
 	}
 	if decode(read.Body, &answered) != nil {
-		a.outsideUnread(label, "its answer could not be read")
+		a.outsideUnread(label, "its answer could not be read", false)
 		return nil
 	}
 	kept := 0
@@ -700,10 +707,13 @@ func (a *answer) searchWeb(ctx context.Context, words string) error {
 }
 
 func (a *answer) writerRules() string {
-	if slices.ContainsFunc(a.cites, func(cited citation) bool { return cited.outside }) {
-		return a.rules() + outsideRules
+	switch {
+	case !slices.ContainsFunc(a.cites, func(cited citation) bool { return cited.outside }):
+		return a.rules()
+	case a.look.generalOnly():
+		return strings.Replace(generalAloneRules, generalNoLinks, "- Use no image and no HTML.", 1) + outsideRules
 	}
-	return a.rules()
+	return a.rules() + outsideRules
 }
 
 var pageBlocks = map[string]bool{
@@ -818,4 +828,12 @@ func githubNoise(key string) bool {
 		return true
 	}
 	return strings.HasSuffix(key, "_url")
+}
+
+func (a *answer) generalSearchWords() string {
+	offered := a.searchWordsOffered()
+	if at := slices.IndexFunc(offered, func(s searchWords) bool { return s.id == "earlier" }); at >= 0 {
+		return offered[at].words
+	}
+	return offered[0].words
 }

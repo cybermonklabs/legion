@@ -211,6 +211,13 @@ func RunningLabel(label string) (string, bool) {
 	return verb.running + " " + rest, true
 }
 
+func couldNot(label string) string {
+	if verb, rest, known := labelVerb(label); known && rest != "" {
+		return "could not " + verb.base + " " + rest
+	}
+	return "could not finish “" + label + "”"
+}
+
 // StartedStep is the frame of the start of a read labelled label, as step and call. It shows the
 // read in the present tense (RunningLabel) until the frame of its end (EndedStep) shows label.
 func StartedStep(label string, step, call int) StepData {
@@ -224,11 +231,8 @@ func StartedStep(label string, step, call int) StepData {
 func EndedStep(label string, step, call int, read Read) StepData {
 	data := StepData{Label: label, Step: step, Call: call, State: StepDone}
 	if why := unreadWhy(read); why != "" {
-		if verb, rest, known := labelVerb(label); known && rest != "" {
-			data.Failed = "Could not " + verb.base + " " + rest + ": " + why
-		} else {
-			data.Failed = "Could not finish “" + label + "”: " + why
-		}
+		failed := couldNot(label)
+		data.Failed = strings.ToUpper(failed[:1]) + failed[1:] + ": " + why
 		return data
 	}
 	var hits struct {

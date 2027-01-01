@@ -70,6 +70,5 @@ func (a *answer) sayUncalled() {
 	if a.request.Level != "" {
 		level += ", " + strings.ToUpper(a.request.Level[:1]) + a.request.Level[1:] + ","
 	}
-	a.facts = append(a.facts, fmt.Sprintf("Dispatch made no more model calls for this answer, as %s allows no more, so it did not %s. "+
-		"Say so in a few words, and that a deeper level reads more.", level, strings.Join(uncalled, ", nor ")))
+	a.notes = append(a.notes, fmt.Sprintf("Dispatch did not %s, as %s allows no more steps. Asking again at a deeper level reads more.", strings.Join(uncalled, ", nor "), level))
 }

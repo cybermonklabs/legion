@@ -172,6 +172,7 @@ type answer struct {
 	listed       bool
 	missed       bool
 	missedReads  []string
+	notes        []string
 	counted      string
 	none         bool
 	answering    []string
@@ -309,7 +310,10 @@ func (a *answer) gather(ctx context.Context) error {
 		look := a.look
 		*a = *newAnswer(a.run, a.request)
 		a.look = look
-		return a.run.Release(ctx, false)
+		if err := a.run.Release(ctx, false); err != nil || !look.web {
+			return err
+		}
+		return a.searchWeb(ctx, a.generalSearchWords())
 	}
 	if err := a.run.Release(ctx, true); err != nil {
 		return err
