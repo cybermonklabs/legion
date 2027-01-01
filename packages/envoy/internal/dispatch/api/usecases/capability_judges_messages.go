@@ -2,7 +2,6 @@ package usecases
 
 import (
 	"context"
-	apiMoveContext "context"
 	"errors"
 
 	"github.com/jackc/pgx/v5"
@@ -17,8 +16,8 @@ import (
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/messages/{id}/replies", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeMessageReply(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/messages/{id}/replies", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeMessageReply(arg0, arg1, arg2, arg3)
 	}, access.JudgeReadsTargets)
 )
 

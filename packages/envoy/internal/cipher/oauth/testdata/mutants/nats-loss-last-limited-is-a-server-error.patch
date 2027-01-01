@@ -1,0 +1,16 @@
+# nats-loss-last-limited-is-a-server-error: a machine login of a limited member, and a trade that asks for the word member, get a server error where Dispatch answers no kind or one that nobody knows, as if only the operator could help.
+# package: ./internal/cipher/oauth/
+# must fail: TestALimitedMemberStaysOutAfterARestart/the_answer_has_no_kind
+# must fail: TestALimitedMemberStaysOutAfterARestart/the_answer_has_a_kind_that_nobody_knows
+# must fail: TestAKindThatNobodyKnowsRefusesWhomItIsKeptFor/a_limited_members_sign-in_that_asks_the_word
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -989,7 +989,7 @@
+ 	switch {
+ 	case errors.Is(err, dispatchread.ErrBrokerRefused):
+ 		return refusedByDispatch(err)
+-	case errors.Is(err, projectaccess.ErrUnknownMemberKind) && !errors.Is(err, projectaccess.ErrKeptLimited):
++	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
+ 		return unknownMemberKind(err)
+ 	}
+ 	return unreadKind(unreachable, err)
