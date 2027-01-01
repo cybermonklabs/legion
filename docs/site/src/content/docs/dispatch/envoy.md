@@ -418,7 +418,9 @@ Nothing delivers a mention it stores to a session until the intake processor run
 A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
 So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
-The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
+The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on, and the gauge reads 0.
+Each waiting mention keeps one of the 1,024 places that a session has for messages it has not settled. A session with 1,024 mentions
+waiting gets no other mail until some of them expire.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs
@@ -1317,13 +1319,17 @@ a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400
 is `400` naming the key, and so is an empty `machine` (`machine=`). A query of more than 10,000
 parameters, Go's default bound for a query (`net/url`), is `400`. `machine`, `subagents`,
 `untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
-what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
-`title` apply before that hold.
+what they keep or leave out tells nothing of a session the caller may not see. `ids` applies before
+that hold, and `dir` and `title` once it has judged the session's own projects, before its roles and
+topics.
 `listenerwire.SessionsQuery` holds these keys for a Go client.
 
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
-session's id, cut from one read of the listener's session copy: each session comes once, however
-sessions register, leave or change meanwhile. `limit=<n>`, from 1 to 1000
+session's id, from one read of the listener's session copy: each session comes once, however
+sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
+no entry in the copy. The listener reads those from their records after it has read the copy, so a
+session that registers again during the request can be missing. They name no directory and no
+machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
 and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the
@@ -1958,8 +1964,11 @@ the session and to read the topic the copy names. If it may not see the session,
 session never registered, a repeat of the same message to the same topic or role gets the
 envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
 that names no session is whole only to its own request, since no caller can prove it owns it, with
-one exception: a Legion daemon, proven by its token, that repeats the same message under a
-daemon's key.
+three exceptions for callers that may read the topic the copy names. A Legion daemon, proven by its
+token, repeats the same message under a daemon's key, and the copy names no other daemon as its
+sender. A session whose send the role service hands
+over repeats the same message, names no session either and uses another key. Dispatch, whose send
+the role service hands over, repeats its own message.
 A copy that names the daemon's own session is whole to it only for the same message too, so other words under one key are never taken for a repeat.
 Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
 `Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its

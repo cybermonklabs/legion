@@ -53,8 +53,8 @@ type ExpiryAccessRule struct {
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
-// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
-// alone decides who may see it, so the list must keep its order.
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
+// the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
@@ -260,7 +260,7 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
-func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64) {
+func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
 	k.Expiry = held.Expiry
 	if registration && requested != nil {
@@ -276,7 +276,7 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedR
 				next.StreamID, next.RegisteredAfter, next.Follows = requested.StreamID, 0, nil
 			}
 		}
-		if damagedRevision == 0 {
+		if !unreadTopics {
 			for _, topic := range k.Topics {
 				if known && !slices.Contains(held.Topics, topic) {
 					next.Follows = slices.DeleteFunc(next.Follows, func(f ExpiryFollow) bool { return f.Topic == topic })
@@ -319,25 +319,6 @@ type knownExpiryWrite struct {
 	Previous uint64 `json:"previous"`
 }
 
-type knownPrior struct {
-	record          KnownSession
-	unknown         map[string]json.RawMessage
-	layout          kvchunk.Layout
-	revision        uint64
-	origin          uint64
-	damagedRevision uint64
-}
-
-func headRecord(sessionID string, stored bus.LeaderEntry) KnownSession {
-	var record KnownSession
-	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
-		return KnownSession{}
-	}
-	record.SessionID = sessionID
-	record.keepUnknownHolder(stored.Value)
-	return record
-}
-
 func sameKnownSource(before, after []byte) bool {
 	var read, written map[string]json.RawMessage
 	if json.Unmarshal(before, &read) != nil || json.Unmarshal(after, &written) != nil {
@@ -350,27 +331,27 @@ func sameKnownSource(before, after []byte) bool {
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownPrior, error) {
-	if stored.Kind != bus.LeaderPut {
-		return knownPrior{revision: stored.Revision, origin: stored.Revision}, nil
+func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) uint64 {
+	if revision != stored.Revision {
+		return 0
 	}
-	record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
-	if errors.Is(err, errKnownUndecodable) {
-		return knownPrior{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
-	}
-	if err != nil {
-		return knownPrior{}, err
-	}
-	record.SessionID = sessionID
-	prior := knownPrior{record: record, unknown: unknown, layout: layout, revision: revision, origin: revision}
 	var written knownExpiryWrite
-	if revision == stored.Revision && json.Unmarshal(prior.unknown[knownExpiryWriteKey], &written) == nil &&
+	if json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
 		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
 		if previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64); err == nil && previous == written.Previous {
-			prior.origin = written.Origin
+			return written.Origin
 		}
 	}
-	return prior, nil
+	return revision
+}
+
+func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
+	held, err := readStored(ctx, knownHeld{kv: kv}, sessionID, stored)
+	if errors.Is(err, errKnownUndecodable) {
+		return knownHeld{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
+	}
+	held.record.SessionID = sessionID
+	return held, err
 }
 
 // ReadExpiry is the expiry part of the record that the bucket's leader holds, read from all of its chunks, and nil

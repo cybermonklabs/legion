@@ -261,7 +261,7 @@ describe("a host", () => {
     rig.holds(1, 2);
     rig.onGive = () => {};
     expect(rig.logged).toEqual([
-      "error: role reviewer of ACME: give failed: Error: the queue is closed",
+      "error: role reviewer of ACME: give failed: Error (message withheld)",
     ]);
     await rig.wait(5 * SECOND);
     expect(rig.since()).toEqual(["give m1", "give m2"]);
@@ -306,7 +306,7 @@ describe("a host", () => {
     rig.onGive = () => {};
     await rig.wait(5 * SECOND);
     expect(rig.logged).toEqual([
-      "error: role reviewer of ACME: give failed: Error: the disk is full",
+      "error: role reviewer of ACME: give failed: Error (message withheld)",
     ]);
     expect(rig.since()).toEqual(["give m1"]);
   });

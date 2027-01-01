@@ -82,6 +82,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	probeRequest                 coreRequest
+	lookupLaneWarnings           *lookupLaneWarnings
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -154,21 +156,15 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 func sessionLastHeartbeat(sessions *session.SessionRegistry) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(sessions, id, entry)
+		return lastSeenOf(sessions, nil, id, entry)
 	}
 }
 
 func knownTouchSessions(sessions *session.SessionRegistry, machineID string) session.KnownSessionTouches {
 	return session.KnownSessionTouches{
-		Sessions: func() []session.ListedSession {
+		Sessions: func() []session.ListEntry {
 			entries, _ := sessions.List(session.IncludeUnresponsive())
-			var listed []session.ListedSession
-			for _, entry := range entries {
-				if entry.MachineID == machineID {
-					listed = append(listed, session.ListedSession{SessionID: entry.SessionID, UpdatedAt: entry.UpdatedAt})
-				}
-			}
-			return listed
+			return slices.DeleteFunc(entries, func(entry session.ListEntry) bool { return entry.MachineID != machineID })
 		},
 		Ready: sessions.WaitForCompleteRead,
 	}
@@ -1400,10 +1396,10 @@ func main() {
 		}()
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(met)
 		met.NewGaugeFunc("envoy_private_projects_unknown",
-			"1 while the listener holds no list of private projects it may act on - none read yet from a bucket that exists, a bucket Dispatch's writer has not finished, a refused read, a bucket missing after it existed or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
+			"1 while the listener holds no list of private projects it may act on - no read has answered yet, a refused read, a bucket missing or unfinished after this listener read a finished list or, with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on, at any read, or its last list older than 30 s - so it answers 503 private_projects_unknown to a broker token's act for a project the token does not name and holds frames that need the list; 0 while it holds one",
 			private.unknown)
 		met.NewGaugeFunc("envoy_private_projects_absent",
-			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
+			"1 while this listener has never read a finished list of private projects, because the bucket does not exist or Dispatch's writer has not finished it, so it reads no project as private, as before the private projects, and holds Slack messages for every session; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1 or ENVOY_DISPATCH_ENDPOINTS=on",
 			private.absent)
 	}
 	parts := listenerParts{
@@ -1482,6 +1478,7 @@ func main() {
 		privateProjects:      private,
 		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
+		lookupLaneWarnings:   &lookupLaneWarnings{},
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,

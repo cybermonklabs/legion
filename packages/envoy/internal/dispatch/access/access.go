@@ -127,6 +127,12 @@ func ResolveArgumentSQL(parameter string) string {
 			as resolved(sees, restricted, private, keep_list))`
 }
 
+// RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at a browser: RecordedViewer of
+// them, for a statement that has to say what a stored person finds.
+func RecordedPersonSQL(loginExpr string) string {
+	return ResolveArgumentSQL(`jsonb_build_object('person', ` + loginExpr + `, 'broker', false, 'agent', false)`)
+}
+
 type visibilityCredential struct {
 	Person  *string  `json:"person"`
 	Session *string  `json:"session"`

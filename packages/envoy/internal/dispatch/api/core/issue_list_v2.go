@@ -191,22 +191,6 @@ func (f v2IssueFilterSet) hasFilter() bool {
 	return f.Ancestor || f.Key || f.ChangedAfter
 }
 
-func (f v2IssueFilterSet) prefix() string {
-	var parts []string
-	if !f.hasFilter() {
-		parts = append(parts, "plain")
-	}
-	for _, part := range []struct {
-		set  bool
-		name string
-	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}} {
-		if part.set {
-			parts = append(parts, part.name)
-		}
-	}
-	return strings.Join(parts, "_")
-}
-
 type v2IssueFilterTerms struct {
 	Priority bool
 	Advances bool
@@ -249,10 +233,6 @@ func (o v2Order) terms() string {
 	return IssueListOrder
 }
 
-func (o v2Order) name() string {
-	return [...]string{"", "_status_desc", "_rank", "_rank_desc"}[o]
-}
-
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -270,61 +250,6 @@ type v2IssueListTextKey struct {
 	continued    bool
 	terms        v2IssueFilterTerms
 	keptKeys     bool
-}
-
-func (k v2IssueListTextKey) Name() string {
-	if k.keptKeys {
-		return "route_status_continued"
-	}
-	name := k.filters.prefix()
-	if k.examined {
-		return name + "_examined"
-	}
-	if k.everyProject {
-		name += "_every_project"
-	}
-	if k.pinned {
-		name += "_pinned"
-	}
-	if k.index {
-		name += "_index"
-	}
-	if k.board {
-		name += "_board"
-	}
-	if k.stored {
-		name += "_stored"
-	}
-	if k.drops {
-		name += "_drops"
-	}
-	if k.counted {
-		name += "_counted"
-	}
-	if k.routed {
-		name += "_routed"
-	}
-	switch {
-	case k.continued:
-		for _, part := range []struct {
-			set  bool
-			name string
-		}{{k.terms.Priority, "_priority"}, {k.terms.Advances, "_advances"}, {k.routes, "_routes"}} {
-			if part.set {
-				name += part.name
-			}
-		}
-		name += "_continued"
-	case k.routes:
-		name += "_routes"
-	case k.count:
-		name += "_count"
-	case !k.filters.hasFilter():
-		name += "_keys"
-	default:
-		name += "_paged"
-	}
-	return name + k.order.name()
 }
 
 var issueListAccessFilterV2 = access.ProjectClause("i.project_key", "$19")
@@ -1572,9 +1497,7 @@ func (s *Server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed
 	for index, candidate := range listed {
 		keys[index] = candidate.key
 	}
-	if s.RouteStatusBeforeSummaries != nil {
-		s.RouteStatusBeforeSummaries()
-	}
+	s.Hooks.beforeRouteStatusSummaries()
 	return readPageSummaries(ctx, tx, viewer, moved, keys, order)
 }
 

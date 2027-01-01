@@ -69,13 +69,6 @@ func (s *Store) LargeTableBytes() int64 {
 	return s.largeTable(LargeTableBytes)
 }
 
-// IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
-// at or below the store's bound: the one WithIndexBuildBudget gave Open, or none, 0, as in a store
-// opened without it and in a Store literal.
-func (s *Store) IndexBuildBudget() time.Duration {
-	return s.budget
-}
-
 func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes int64, kind string, err error) {
 	err = q.QueryRow(ctx, `select case when c.relkind = 'p' then 0 else pg_total_relation_size(c.oid) end::bigint, c.relkind::text
 		from pg_class c
@@ -140,7 +133,7 @@ func (o OwableIndex) elsewhereRefusal(elsewhere string) error {
 // version order: the marked builds of the set Migrate applies, less those whose index
 // RetiredIndexes retires. Nothing else takes an index out of the owed set,
 // and the store reads no later migration's SQL to find a drop. It reads once per store
-// and answers a copy of that reading. A run of MigrateSet over a set of its own declares that
+// and answers a copy of that reading. A run of MigrateLoaded over a set of its own declares that
 // set's builds by the same rule (applyMarkedBuild); the store's owed set stays this one.
 func (s *Store) OwableIndexes() ([]OwableIndex, error) {
 	s.owable.once.Do(func() {

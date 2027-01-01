@@ -1430,7 +1430,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
 	github, webhook := takeoverGitHub(t, architecture.server.URL)
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey, SettleDelay: time.Hour}
 	a := startTaggedRole(t, database, "takeover-a", "api,rooms", options)
 	a.waitHealthy(t)
 	roleProcessID(t, a)
@@ -1748,7 +1748,9 @@ func (r *workerTakeoverRig) wakeAfterPass(p *dispatchProcess, row workerTakeover
 		return countLease(p, leaseRan, row.name) > 0
 	})
 	before := countLease(p, leaseRan, row.name)
-	if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
+	if row.wake == events.EventsChannel {
+		commitUnownedEvent(testwait.Context(r.t), r.t, r.database)
+	} else if _, err := r.database.Pool.Exec(testwait.Context(r.t), `select pg_notify($1, '')`, row.wake); err != nil {
 		r.t.Fatalf("wake %s: %v", row.name, err)
 	}
 	testwait.Eventually(r.t, row.name+" pass after the wake", func() bool {
@@ -1991,29 +1993,43 @@ func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx
 		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
 	}
 	process := roleProcessID(r.t, p)
-	testwait.Until(r.t, "each backend of "+tag+" to be gone, to wait for its client or to stand behind another transaction than the staged one",
+	var before []string
+	testwait.Until(r.t, "each backend of "+tag+" to wait for its client or to stand behind another transaction than the staged one, and to have run nothing since the reading before",
 		func() ([]string, bool) {
-			if err := ctx.Err(); err != nil {
-				r.t.Fatalf("drain %s's statements before releasing the staged work: %v", tag, err)
-			}
-			var pending []string
-			if err := r.database.Pool.QueryRow(ctx, `
-				with activity as materialized (
-					select pid, application_name, query, wait_event,
-					       pg_blocking_pids(pid) as blockers
-					from pg_stat_activity
-					where datname = current_database() and right(application_name, 36) = $1
-				)
-				select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
-				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
-				                              else 'waits for ' || coalesce(wait_event, 'nothing') end, query))
-				from activity
-				where $2 = any(blockers) or (wait_event is distinct from 'ClientRead' and cardinality(blockers) = 0)
-			`, process, blocker).Scan(&pending); err != nil {
-				r.t.Fatalf("read %s's statements before releasing the staged work: %v", tag, err)
-			}
-			return pending, len(pending) == 0
+			pending, backends := r.cancelBehind(ctx, blocker, process, tag)
+			unchanged := slices.Equal(backends, before)
+			before = backends
+			return pending, len(pending) == 0 && unchanged
 		})
+}
+
+func (r *workerTakeoverRig) awaitKilledBackendsGone(ctx context.Context, blocker int32, process, tag string) {
+	r.t.Helper()
+	testwait.Until(r.t, "each backend of "+tag+", which was killed, to be gone", func() ([]string, bool) {
+		_, backends := r.cancelBehind(ctx, blocker, process, tag)
+		return backends, len(backends) == 0
+	})
+}
+
+func (r *workerTakeoverRig) cancelBehind(ctx context.Context, blocker int32, process, tag string) (pending, backends []string) {
+	r.t.Helper()
+	if err := r.database.Pool.QueryRow(ctx, `
+		with activity as materialized (
+			select pid, application_name, query, wait_event, state_change,
+			       pg_blocking_pids(pid) as blockers
+			from pg_stat_activity
+			where datname = current_database() and right(application_name, 36) = $1
+		)
+		select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
+		                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
+		                              else 'waits for ' || coalesce(wait_event, 'nothing') end, query))
+		         filter (where $2 = any(blockers) or (wait_event is distinct from 'ClientRead' and cardinality(blockers) = 0)),
+		       array_agg(format('pid %s since %s: %s', pid, state_change, query) order by pid)
+		from activity
+	`, process, blocker).Scan(&pending, &backends); err != nil {
+		r.t.Fatalf("read %s's statements and cancel those behind the staged work: %v", tag, err)
+	}
+	return pending, backends
 }
 
 func (r *workerTakeoverRig) begin() pgx.Tx {
@@ -5174,7 +5190,7 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
 		takeover, cancel := context.WithDeadline(testwait.Context(t), deadline)
 		defer cancel()
-		rig.cancelStagedWaiters(takeover, gate, c, "fill-take-c")
+		rig.awaitKilledBackendsGone(takeover, blocker, roleProcessID(t, c), "fill-take-c")
 		untilWithin(t, time.Until(deadline), testwait.Poll, fmt.Sprintf("D to resume the BM25 counts fill, which C left at (comment, bm25-take-01), within %v of C's SIGKILL", keywordFillTakeOverWithin), func() (workerFillProgress, bool) {
 			return readWorkerFillProgress(t, database), rig.fillHeld(lease, d, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
 				where datname = current_database() and split_part(application_name, ' ', 1) = 'fill-take-d'

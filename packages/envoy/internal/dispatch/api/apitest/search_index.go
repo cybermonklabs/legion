@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -244,6 +245,10 @@ func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
+// SeedNearCopyPlanCorpus leaves empty what the triggers it turns off fill: the embeddings, the search
+// coverage and the question revisions among them. A plan test that reads one of those tables has to
+// fill it itself. Five of the triggers go with store/kepttriggers/drop.sql; the migration that drops
+// them takes them out of the list here.
 func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, issues int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
@@ -300,13 +305,13 @@ type ReportedPlans struct {
 	faults []string
 }
 
-var statementParameter = regexp.MustCompile(`\$[0-9]+`)
+var StatementParameter = regexp.MustCompile(`\$[0-9]+`)
 
 // SentText is a statement's text between its parameters: the simple protocol sends each value in
 // its parameter's place.
 type SentText []string
 
-func SentAs(statement string) SentText { return statementParameter.Split(statement, -1) }
+func SentAs(statement string) SentText { return StatementParameter.Split(statement, -1) }
 
 // Is reports whether text is the statement, with each parameter's value in its place.
 func (s SentText) Is(text string) bool {
@@ -356,28 +361,31 @@ func (p *ReportedPlans) Take(t *testing.T) []json.RawMessage {
 
 func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
 	t.Helper()
-	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = notice
-	})
-	conn, err := explaining.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the connection the plans are read on: %v", err)
-	}
-	defer conn.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_timing = off",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := conn.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
+		afterConnect := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if afterConnect != nil {
+				if err := afterConnect(ctx, conn); err != nil {
+					return err
+				}
+			}
+			for _, statement := range append([]string{
+				"load 'auto_explain'",
+				"set auto_explain.log_min_duration = 0",
+				"set auto_explain.log_analyze = on",
+				"set auto_explain.log_timing = off",
+				"set auto_explain.log_format = json",
+				"set auto_explain.log_level = notice",
+			}, settings...) {
+				if _, err := conn.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
 		}
-	}
-	return explaining
+	})
 }
 
 func RequireSearchItemsReadByWordProbes(t testing.TB, what string, plan json.RawMessage) {

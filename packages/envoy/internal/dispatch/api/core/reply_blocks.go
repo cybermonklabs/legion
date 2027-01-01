@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -253,18 +252,10 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	}, nil
 }
 
-func replyReader(ctx context.Context) ([]byte, error) {
-	caller, _, admitted := AdmittedCallerIn(ctx)
-	if !admitted {
-		return nil, ErrNoAdmittedCaller
-	}
-	return access.CredentialArgument(caller)
-}
-
 // HydrateMessageReplyBlocks gives each message the block that it answers, where the admitted caller may read that block's
 // message.
 func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, messages ...*model.Message) error {
-	credential, err := replyReader(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return err
 	}

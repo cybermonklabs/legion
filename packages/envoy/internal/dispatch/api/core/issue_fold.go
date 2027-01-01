@@ -127,6 +127,9 @@ func (fold issueFold) verifyRetry(ctx context.Context, q Queryer, issue string, 
 	}
 	if !provenFoldActor(writer) || mark.Disposition != model.IssueCloseCancelled ||
 		mark.Actor.Kind != writer.Actor.Kind || mark.Actor.ID != writer.Actor.ID || mark.FoldedInto != fold.target || mark.Reason != fold.reason {
+		if err := fold.verifyTarget(ctx, q, writer); err != nil {
+			return err
+		}
 		return Errorf(apicode.IssueClosed, "issue is closed")
 	}
 	if mark.ExpectedSeq != fold.expectedSeq {

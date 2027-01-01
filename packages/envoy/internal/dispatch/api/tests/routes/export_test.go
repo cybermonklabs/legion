@@ -39,10 +39,10 @@ func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked [
 	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
-// ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is the walk of
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends1 (half 0) and 2 (half 1).
-func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route, half int) {
-	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil), half)
+// ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
+func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route) {
+	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is

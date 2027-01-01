@@ -133,7 +133,8 @@ func TestTheInboxReadNotesItsShape(t *testing.T) {
 // The issue backlinks reads name on their access line the form each parsed its query into, with
 // the values a replay sends to make the same read: /api/v1 names counts=only, or direction with
 // the page's limit and offset, each beside versions=latest, and nothing for a whole read of every
-// version; /api/v2 names its relation and its page's limit and offset, defaults included. A read
+// version; /api/v2 names its relation and its page's limit and offset, defaults included, and its summary
+// names itself. A read
 // of an issue that does not exist still names its form, and a query the route refuses names none.
 //
 // If this test fails because it is brittle, delete it.
@@ -147,6 +148,7 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 
 	const v1, v2 = "/api/v1/issues/{key}/references", "/api/v2/issues/{key}/references"
+	const summary = "/api/v2/issues/{key}/reference-summary"
 	for _, row := range []struct {
 		name, route, key, query string
 		status                  int
@@ -177,6 +179,12 @@ func TestTheIssueReferencesReadsNoteTheirShape(t *testing.T) {
 			status: http.StatusOK, shape: "limit=3;offset=0;relation=links"},
 		{name: "a v2 page of two lists", route: v2, key: issue.Key, query: "relation=linked_from,members&limit=3",
 			status: http.StatusOK, shape: "limit=3;offset=0;relation=members,linked_from"},
+		{name: "a v2 page of the newest mentions in", route: v2, key: issue.Key, query: "relation=mentions_in&limit=200&offset=50",
+			status: http.StatusOK, shape: "limit=200;offset=50;relation=mentions_in"},
+		{name: "a v2 page of the newest mentions out", route: v2, key: issue.Key, query: "relation=mentions_out",
+			status: http.StatusOK, shape: "limit=50;offset=0;relation=mentions_out"},
+		{name: "a summary", route: summary, key: issue.Key, status: http.StatusOK, shape: "relation=summary"},
+		{name: "a summary of an issue that does not exist", route: summary, key: missing, status: http.StatusNotFound, shape: "relation=summary"},
 		{name: "a v2 page of an issue that does not exist", route: v2, key: missing,
 			status: http.StatusNotFound, shape: "limit=50;offset=0;relation=members"},
 		{name: "a v2 limit the route refuses", route: v2, key: issue.Key, query: "limit=0", status: http.StatusBadRequest},

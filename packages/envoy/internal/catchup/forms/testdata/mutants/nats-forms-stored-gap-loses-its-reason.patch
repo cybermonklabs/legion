@@ -1,0 +1,14 @@
+# nats-forms-stored-gap-loses-its-reason: a gap that stays in the record loses fan-out's word for its cause.
+# package: ./internal/catchup/forms/
+# must fail: TestEachNumberOfARecordComesBack
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -65,7 +65,7 @@
+ 		return fail("gaps", err)
+ 	}
+ 	for _, gap := range gaps {
+-		numbers.Gaps = append(numbers.Gaps, mailrules.Gap{ID: gap.ID, Kind: gap.Kind, Session: gap.Session, MailboxID: gap.MailboxID, LastLost: gap.LastLost, Since: gap.Since, To: gap.To, OpenStart: gap.OpenStart, Reason: gap.Reason})
++		numbers.Gaps = append(numbers.Gaps, mailrules.Gap{ID: gap.ID, Kind: gap.Kind, Session: gap.Session, MailboxID: gap.MailboxID, LastLost: gap.LastLost, Since: gap.Since, To: gap.To, OpenStart: gap.OpenStart})
+ 	}
+ 	refused, err := stores.DecodeNumbered(record.Refused)
+ 	if err != nil {

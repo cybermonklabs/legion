@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestTheCheckRowsAgreeWithDeployProgram(t *testing.T) {
@@ -42,11 +43,11 @@ func TestTheCheckRowsAgreeWithDeployInput(t *testing.T) {
 		strings.Repeat("é", delivery.DeployFingerprintMaxForTest), strings.Repeat("é", delivery.DeployFingerprintMaxForTest+1))
 }
 
-func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
+func TestTheCheckRowsAgreeWithTheDeliveryModes(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	for _, check := range []string{"comment_mentions_delivery_check", "comment_deliveries_delivery_check", "message_deliveries_delivery_check"} {
-		holdStringCheckRows(t, db, check, "delivery", core.ValidDeliveryForTest, "btw", "aside", "steer", "", "Btw", "normal")
+		holdStringCheckRows(t, db, check, "delivery", listenerwire.IsDeliveryMode, "btw", "aside", "steer", "", "Btw", "normal")
 	}
 }
 
@@ -107,6 +108,26 @@ func TestTheCheckRowsAgreeWithCheckResultInput(t *testing.T) {
 		}
 	}
 	storetest.HoldCheckRows(t, db, "check_results_check", rows)
+	holdStringCheckRows(t, db, "check_results_request_id_check", "request_id", func(value string) bool {
+		input := valid
+		input.RequestID = value
+		return core.CheckResultInputRefusalForTest(input) == nil
+	}, "", "step/run-1", "delivery/outbox:42", "job/1", "step/", "step/run 1", "Step/run-1",
+		"step/"+strings.Repeat("a", 128), "step/"+strings.Repeat("a", 129))
+	yes, no := true, false
+	rows = nil
+	for _, verdict := range []string{"pass", "fail"} {
+		for _, ran := range []*bool{nil, &yes, &no} {
+			input := valid
+			input.Verdict, input.Ran = verdict, ran
+			name, stored := verdict+" ran=null", any(nil)
+			if ran != nil {
+				name, stored = fmt.Sprintf("%s ran=%t", verdict, *ran), *ran
+			}
+			rows = append(rows, storetest.CheckRow{Name: name, Values: map[string]any{"verdict": verdict, "ran": stored}, Go: core.CheckResultInputRefusalForTest(input) == nil})
+		}
+	}
+	storetest.HoldCheckRows(t, db, "check_results_ran_check", rows)
 }
 
 func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
