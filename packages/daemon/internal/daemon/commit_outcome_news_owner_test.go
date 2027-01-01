@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,8 +39,8 @@ func newNewsSettleRig(t *testing.T) *newsSettleRig {
 	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}, nil
 	}
 	faulted, fault := faultedPoolOf(t, r.pool)
 	logs, log := watchedLog()

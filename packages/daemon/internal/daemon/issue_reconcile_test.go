@@ -573,7 +573,7 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	t.Run("the give-up and gap", func(t *testing.T) {
 		rig := newBacklogStopRig(t, true)
 		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
-		rig.client.move(t, backlogStopWaiting, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
+		rig.client.moveWithEventID(t, 2002, backlogStopWaiting, "labels", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.HandedOver = false })
 
 		rig.giveUp(t, backlogStopRoot)
 		if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.DispatchStatus != "backlog" || got.Slot || got.StoppedBy != backlogStopRoot {
@@ -631,6 +631,68 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 			t.Fatalf("boot and gap read %d listings with another read owed=%t, want one listing each and no other read", listings, rig.w.owesIssueReconcile())
 		}
 	})
+}
+
+type todoAfterListingDispatch struct {
+	*backlogStopDispatch
+	listed  []dispatch.IssueSummary
+	onEvent func()
+}
+
+func (d todoAfterListingDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
+	return slices.Clone(d.listed), nil
+}
+
+func (d todoAfterListingDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	event, found, err := d.backlogStopDispatch.IssueEvent(ctx, key, id)
+	if found {
+		d.onEvent()
+	}
+	return event, found, err
+}
+
+func TestATodoReadSurvivesAConcurrentRelist(t *testing.T) {
+	t.Parallel()
+	rig := newBacklogStopRig(t, true)
+	const issue, listingOnly = "CAPTURE-962", "CAPTURE-965"
+	rig.client.listed = append(rig.client.listed,
+		dispatch.IssueSummary{Key: issue, Title: issue, ResolvedRepo: "acme/widgets", Status: "backlog", Rank: "C", HandedOver: true, LastSeq: 1},
+		dispatch.IssueSummary{Key: listingOnly, Title: listingOnly, ResolvedRepo: "acme/widgets", Status: "todo", Rank: "D", HandedOver: true, LastSeq: 1},
+	)
+	rig.w.dispatch = todoAfterListingDispatch{
+		backlogStopDispatch: rig.client,
+		listed:              slices.Clone(rig.client.listed),
+		onEvent:             rig.w.wakeIssueRelist,
+	}
+	rig.client.move(t, issue, "status", aPerson, func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
+
+	hint := intake.IssueHint{Issue: issue, Event: 1002, Revision: 2, Kind: "issue.updated", Lifecycle: true}
+	done := make(chan error, 1)
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the task queue refused the todo hint")
+	}
+	if err := testwait.ReceiveWithin(t, taskCutoverObservation, "the issue worker to finish the todo", "the todo can be acknowledged", done); err != nil {
+		t.Fatalf("the todo could not be acknowledged: %v", err)
+	}
+	if got := readIssue(t, rig.w.pool, issue); got != nil {
+		t.Fatalf("the issue worker recorded %+v before admission read the todo, want no record yet", got)
+	}
+	debt := rig.w.issueReconcileOwed
+	if !debt.all || !debt.issues[issue] {
+		t.Fatalf("after the todo, the reconcile owes %+v, want both the relist and the issue read", debt)
+	}
+
+	rig.w.reconcileOwed(t.Context())
+	rig.settleAdmission(t)
+	if got := readIssue(t, rig.w.pool, issue); got == nil || got.DispatchStatus != "todo" || got.LastDispatchSeq != 2 {
+		t.Fatalf("the reconcile left %+v for %s, want the acknowledged todo at revision 2", got, issue)
+	}
+	if got := readIssue(t, rig.w.pool, listingOnly); got == nil || got.DispatchStatus != "todo" {
+		t.Fatalf("the reconcile left %+v for %s, want the todo shown only by the listing", got, listingOnly)
+	}
+	if rig.w.owesIssueReconcile() {
+		t.Fatal("the reconcile owes another read after recording the todo")
+	}
 }
 
 func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {

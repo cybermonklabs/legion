@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // A route that judges the body before it looks for the row keeps a 400 for a missing row. A repeat to a hidden row has to
@@ -25,15 +27,15 @@ import (
 func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
-	const unlistedDaemon, listedDaemon = "the daemon of a person off the list", "the daemon of the owner"
+	const unlistedDaemon, listedDaemon = "the daemon's session with a token that lacks its scope", "the daemon of the owner"
 	rig.Broker.Says(listedDaemon, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject))
 	unlisted := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
-	unlisted.Person = apitest.UnlistedPerson
+	unlisted.Person, unlisted.Scope = apitest.UnlistedPerson, ""
 	rig.Broker.Says(unlistedDaemon, unlisted)
 
 	callers := rig.AskCallers(t)
 	person, token := callers[0], callers[1]
-	daemon := apitest.AskCaller{Name: "by the project's daemon", Hidden: rig.Presenting(t, unlistedDaemon), Control: rig.Presenting(t, listedDaemon)}
+	daemon := apitest.AskCaller{Name: "by the daemon's session without its scope", Hidden: rig.Presenting(t, unlistedDaemon), Control: rig.Presenting(t, listedDaemon)}
 
 	comments := func(version string) string { return "/api/" + version + "/issues/{key}/comments" }
 	const notices, mark = "/api/v2/issues/{key}/notice-comments", "/api/v2/me/marks/"
@@ -119,7 +121,7 @@ func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 func keyedAskWrites() []apitest.AskWrite {
 	keyed := map[string]bool{}
 	for _, route := range apptest.Table(false) {
-		keyed[route.Method+" "+route.Pattern] = core.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
+		keyed[route.Method+" "+route.Pattern] = usecases.KeyedMethodForTest(route) && strings.Contains(route.Pattern, "{")
 	}
 	return slices.DeleteFunc(askWrites(), func(write apitest.AskWrite) bool { return !keyed[write.Route] })
 }
@@ -248,10 +250,8 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 	ask := rig.OpenAsk(t, rig.Issue(t, apitest.PrivateTestProject, "An ask that a command run rewrites", nil))
 	rig.MakePrivate(t)
 	var run string
-	if err := rig.Database.Pool.QueryRow(t.Context(), `insert into going_requests (author, project, words, ends_at)
-		values (jsonb_build_object('kind', 'user', 'id', $1::text), '', 'Rewrite the question.', now() + interval '1 hour') returning id::text`, apitest.UnlistedPerson).Scan(&run); err != nil {
-		t.Fatalf("record the command run: %v", err)
-	}
+	facts.Row(t, rig.Database.Pool, &run, `insert into going_requests (author, project, words, ends_at)
+		values (jsonb_build_object('kind', 'user', 'id', $1::text), '', 'Rewrite the question.', now() + interval '1 hour') returning id::text`, apitest.UnlistedPerson)
 	unseen := rig.AskCallers(t)[0].Hidden
 	inTheRun := func(request *http.Request) {
 		unseen(request)
@@ -264,7 +264,7 @@ func TestARepeatForAnEndedRunAnswersAsForAMissingAsk(t *testing.T) {
 			t.Fatalf("%s: %d %s, want the body refused before the ask is read", key, first.Code, first.Body.String())
 		}
 	}
-	apitest.SeedExec(t, rig.Database, "the command run ends", `update going_requests set ends_at = now() where id = $1`, run)
+	facts.Exec(t, rig.Database.Pool, `update going_requests set ends_at = now() where id = $1`, run)
 	again, missing := rig.SendWrite(write, "", ask, 0, "", inTheRun, "in-a-run"), rig.SendWrite(write, "", apitest.MissingAsk, 0, "", inTheRun, "in-a-run-missing")
 	if missing.Code != http.StatusBadRequest || !apitest.Replayed(missing) {
 		t.Fatalf("the repeat for a missing ask answers %d %s, want its kept 400", missing.Code, missing.Body.String())

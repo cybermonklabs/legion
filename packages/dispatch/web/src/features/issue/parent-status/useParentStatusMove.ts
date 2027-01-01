@@ -51,7 +51,7 @@ export function cardHasOpenChild(issue: Pick<IssueSummary, "progress">): boolean
   return children !== null && children.done < children.total;
 }
 
-export function dryRunStatusChange(
+function dryRunStatusChange(
   client: QueryClient,
   key: string,
   input: StatusChangeInput

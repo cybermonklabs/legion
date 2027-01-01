@@ -6,6 +6,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,6 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Fields shown as Markdown, including summary and text entries in proof, obey the body limits and cannot contain an ask block. " +
 			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
+			"A failing report from a retired launch of a generated or converted merger meets the merger's return rule as a live one does, so Dispatch refuses it with 409 RUN_REPORT_CONFLICT when no required check failed and no merge conflict stands at the pull request's head. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
 			"Read the named receipt for its current disposition. A step correction names the latest returned receipt for the same launch in after_receipt.",
 		Handler: (&Server{Server: s}).putRunReport, Resource: "report", Kind: core.KindCollectionForAPI, Key: "{run}",
@@ -39,11 +43,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeRunReportKey,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
-			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, runReportNoSessionRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, runReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},
-			core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal},
+			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal},
 		RefusalForm: core.RefusalProblem,
 	}
 })

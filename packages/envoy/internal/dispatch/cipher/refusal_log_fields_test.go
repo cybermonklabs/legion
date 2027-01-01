@@ -45,12 +45,12 @@ func TestBrokerRefusalLogsOnlyCodesWithAValidShape(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAMetadataReadWhoseRedirectFailsLogsItsFieldsAndNotTheBrokersAddress(t *testing.T) {
 	const told = "told-by-the-broker-not-a-secret"
-	for name, address := range map[string]string{
-		"a refused address":     "http://" + testport.Refused(t) + "/?key=" + told,
-		"an unreadable address": "http://[" + told,
+	for name, redirect := range map[string]struct{ address, failure string }{
+		"a readable address":    {"http://" + testport.Refused(t) + "/?key=" + told, "*cipher.Error"},
+		"an unreadable address": {"http://[" + told, "*url.Error"},
 	} {
 		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Location", address)
+			w.Header().Set("Location", redirect.address)
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		}))
 		t.Cleanup(broker.Close)
@@ -60,7 +60,7 @@ func TestAMetadataReadWhoseRedirectFailsLogsItsFieldsAndNotTheBrokersAddress(t *
 			t.Errorf("%s: capabilities = %+v, want those of an unread broker", name, got)
 		}
 		out := logs.String()
-		if strings.Count(out, "authorization server metadata could not be read") != 1 || !strings.Contains(out, "*url.Error") {
+		if strings.Count(out, "authorization server metadata could not be read") != 1 || !strings.Contains(out, redirect.failure) {
 			t.Errorf("%s: logged, want one line that names the failed call's error types:\n%s", name, out)
 		}
 		if strings.Contains(out, told) {

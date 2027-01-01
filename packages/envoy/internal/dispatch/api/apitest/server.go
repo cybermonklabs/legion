@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -27,6 +28,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -36,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,14 +58,52 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 
 func PanicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
 
-func SendDefaultLoggerToFile() error {
+// ContentWriteVerdict writes what the run's content-write census judged and returns the exit code it
+// calls for.
+func ContentWriteVerdict(stderr io.Writer, census ContentWriteCensus) int {
+	switch {
+	case census.Requested == 0:
+		fmt.Fprintln(stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+	case census.Answered == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+			census.Requested)
+	case census.Seen == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.Answered, census.Requested)
+		return 1
+	case census.Routed == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
+			census.Seen)
+		return 1
+	default:
+		fmt.Fprintf(stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
+	}
+	return 0
+}
+
+const defaultLoggerDrainBound = 5 * time.Second
+
+// SendDefaultLoggerToFile sends the default logger's lines to a file through a queue, as a server
+// sends its own to stderr. A write logs at its commit, so without the queue one slow write to the
+// disk holds up each request of the process that logs. stop writes the lines that are still queued.
+func SendDefaultLoggerToFile() (stop func(), err error) {
 	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
 	if err != nil {
-		return fmt.Errorf("make the default logger's file: %w", err)
+		return nil, fmt.Errorf("make the default logger's file: %w", err)
 	}
-	log.SetOutput(file)
 	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
-	return nil
+	return queueDefaultLogger(file), nil
+}
+
+func queueDefaultLogger(out io.Writer) (stop func()) {
+	lines := accesslog.NewLines(out, slog.NewTextHandler(out, nil), nil, 4096, 8<<20)
+	log.SetOutput(lines)
+	return func() {
+		if left := lines.Close(defaultLoggerDrainBound); left > 0 {
+			fmt.Fprintf(os.Stderr, "dispatch api tests: %d lines of the default logger were not written\n", left)
+		}
+	}
 }
 
 func SharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
@@ -132,7 +173,7 @@ var processDefaultLogger = slog.Default()
 func TestServerLogger(t testing.TB) *slog.Logger {
 	handler := testServerHandler{
 		output: &testOutput{},
-		own:    slog.NewTextHandler(t.Output(), nil),
+		own:    slog.NewTextHandler(t.Output(), logform.Options(nil)),
 		derive: func(handler slog.Handler) slog.Handler { return handler },
 	}
 	testcleanup.Add(t, handler.output.End)
@@ -377,7 +418,8 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			  and a.attname <> all($1::text[])) end
 		from pg_tables t
 		where t.schemaname = 'public'
-		  and t.tablename not in ('duty_holds', 'duty_lease_generations')
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
 	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

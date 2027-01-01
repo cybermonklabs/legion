@@ -1,0 +1,16 @@
+# nats-exact-read-broken-header-comes-without-its-message: a stored message whose header cannot be decoded answers its error alone, so whoever reads that number stays at it.
+# package: ./internal/bus/
+# must fail: TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn/a_line_without_a_colon
+# must fail: TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn/no_version
+# must fail: TestAStoredMessageWithABrokenHeaderComesWithAnErrorOfItsOwn/no_empty_line_at_the_end
+--- a/packages/envoy/internal/bus/stream_values.go
++++ b/packages/envoy/internal/bus/stream_values.go
+@@ -305,7 +305,7 @@
+ 		value.FromServer = !WrittenByClient(got.Message.Header)
+ 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
+ 		if err != nil {
+-			broken = fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
++			return StreamValue{}, fmt.Errorf("%w: message %d: %w", ErrBrokenHeader, got.Message.Sequence, err)
+ 		}
+ 		value.Marker = kvOperation(header) != nats.KeyValuePut
+ 	}

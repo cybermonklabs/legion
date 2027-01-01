@@ -19,6 +19,8 @@ def _postgres_snapshot_impl(ctx):
     scripts = [ctx.file._script]
     command = 'bash "$@"'
     if ctx.attr.check:
+        if ctx.attr.builder_args:
+            fail("check = True takes no builder_args: pg_snapshot_check.sh runs the builder without any")
         # The check's script reads the archive pg_snapshot.sh wrote, so the action fails before Bazel
         # keeps an archive the check refused.
         scripts.append(ctx.file._check_script)

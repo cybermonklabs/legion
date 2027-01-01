@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"net/http"
@@ -20,13 +22,15 @@ type AgentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
+// AnsweredRoster returns the listener's answer with every session, whoever asks, or answers the request
+// with why there is none. Its callers leave out the sessions that the caller of r may not see.
 func (s *Server) AnsweredRoster(w http.ResponseWriter, r *http.Request) (RouteRoster, bool) {
 	if s.Deps.Envoy == nil {
 		WriteError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return RouteRoster{}, false
 	}
 
-	roster, err := s.ReadRouteRoster(r.Context())
+	roster, err := s.sendRouteRoster(r.Context()).whole(r.Context(), s, true)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return RouteRoster{}, false
@@ -56,7 +60,7 @@ type rosterVisibility struct {
 	BindingErr error                      `json:"-" dispatch:"private"`
 }
 
-func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPods bool) (rosterVisibility, error) {
+func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids []string, withPods bool) (rosterVisibility, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return rosterVisibility{}, err
@@ -73,6 +77,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	if s.Deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil
 	}
+	httpanswer.DeclareReadBound(w, PodViewReadBound)
 	var timed *AuthTime
 	if !answersWithPods {
 		timed = AuthTimeOf(ctx)
@@ -81,7 +86,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	result.Bindings, result.BindingErr = s.Deps.PodView.Bindings(ctx)
 	stop()
 	if result.BindingErr != nil {
-		if !errors.Is(result.BindingErr, podview.ErrNoLocations) {
+		if !errors.Is(result.BindingErr, podview.ErrNoLocations) && !accesslog.ClosedByClient(w, result.BindingErr) {
 			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
 				append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(result.BindingErr)...)...)
 		}
@@ -93,6 +98,13 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 		}
 	}
 	return result, nil
+}
+
+// SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents
+// (AgentRosterVisibility).
+func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session string) (bool, error) {
+	visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, false)
+	return visibility.Seen[session], err
 }
 
 const ownedPodSessionsStatement = `select listed.id

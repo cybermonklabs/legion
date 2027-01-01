@@ -8,13 +8,14 @@ import (
 )
 
 type roomShadow struct {
-	cursor     *roomCursor
-	load       *roomLoad
-	generation int64
-	from       uint64
-	until      uint64
-	repairs    []shadowRepair
-	logger     *slog.Logger
+	cursor         *roomCursor
+	load           *roomLoad
+	generation     int64
+	othersMeasured int64
+	from           uint64
+	until          uint64
+	repairs        []shadowRepair
+	logger         *slog.Logger
 
 	mu        sync.Mutex
 	doc       *crdt.Doc
@@ -34,7 +35,7 @@ func (w *liveWrite) newShadow() *roomShadow {
 	if w.finished || len(w.updates) == 0 || w.fork == nil || (!w.cold && w.point.cursor == nil) {
 		return nil
 	}
-	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, generation: w.generation, from: w.point.seq}
+	w.shadow = &roomShadow{doc: w.fork, cursor: w.point.cursor, generation: w.generation, othersMeasured: int64(w.versions[0]), from: w.point.seq}
 	return w.shadow
 }
 
@@ -175,23 +176,25 @@ func (s *Service) closeShadow(write *liveWrite) {
 }
 
 type storedClass struct {
-	changed bool
-	credit  *UpdateCredit
+	changed        bool
+	credit         *UpdateCredit
+	othersMeasured int64
 }
 
 func storedClasses(room string, window shadowWindow, classes []*queuedClass) []storedClass {
 	stored := make([]storedClass, len(classes))
 	for index, class := range classes {
-		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit}
+		stored[index] = storedClass{changed: class.contentChanged, credit: class.credit, othersMeasured: class.othersMeasured}
 		if window.shadow == nil || !window.provisional(class.cursor, class.seq) {
 			continue
 		}
 		changed := window.shadow.measure(room, class, window.repairs)
+		stored[index].othersMeasured = min(class.othersMeasured, window.shadow.othersMeasured)
 		switch {
 		case !changed:
-			stored[index] = storedClass{}
+			stored[index].changed, stored[index].credit = false, nil
 		case !class.contentChanged:
-			stored[index] = storedClass{changed: true, credit: class.roomCredit}
+			stored[index].changed, stored[index].credit = true, class.roomCredit
 		}
 	}
 	return stored

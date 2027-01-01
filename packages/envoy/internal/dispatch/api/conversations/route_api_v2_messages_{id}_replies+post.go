@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -27,7 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answers 201 the reply and appends message.answered. Once the attempt is answered, follow_up=true posts other " +
 			"text as the session's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
 			"with text the session already posted there, nothing is posted and the stored message answers 200 marked " +
-			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; an error on " +
+			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; one in the exact " +
+			"words that Dispatch writes for an attempt a Retry in another mode replaced is 400 INVALID_MESSAGE; an error on " +
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. " +
 			"{id} may also be the id of a definition whose side question went to the session. Nothing is posted then, and " +
 			"the answer is 202 with the definition's id, a state and a body. The first body sent within " +
@@ -44,9 +46,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: MessageRepliesV2Query{},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: MessageReplyInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: core.ReplyRead{},
+			Status: http.StatusCreated, Response: ReplyRead{},
 			Also: []core.RouteAnswer{
-				{Status: http.StatusOK, Body: core.ReplyRead{}},
+				{Status: http.StatusOK, Body: ReplyRead{}},
 				{Status: http.StatusOK, Body: model.MessageDelivery{}},
 				{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 			},
@@ -54,12 +56,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Delegation: core.DelegationMessageReplyForAPI,
 		Scope:      core.ScopeSessionForAPI,
 		IDs:        &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound, OrDefinition: true},
-		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
-			(&Server{Server: apiMoveServer}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
+		Reread: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
+			(&Server{Server: s}).rereadMessageReply(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
-			core.MessageInputRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, core.EnvoyUnreachableRefusal,
+			conversationkit.MessageInputRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 			core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, definitionLateRefusal,
 		},
 	}

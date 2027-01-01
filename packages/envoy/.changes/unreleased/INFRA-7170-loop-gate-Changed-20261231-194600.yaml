@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The search upkeep and the embedding queue ask once a second whether they may run, and keep the
+  answer for that second. Until now each asked before every batch, and the upkeep again in the batch.
+  The read of the gate now ends after 5 seconds without an answer, and is made again. Until now it
+  could wait without end on a dead connection.
+  A worker that lost its hold, or whose gate was turned off, still writes nothing more: each write
+  proves both in its own transaction, as before.
+time: 2026-12-31T19:46:00Z
+custom:
+  Issue: INFRA-7170

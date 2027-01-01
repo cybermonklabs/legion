@@ -1,0 +1,14 @@
+# nats-forms-joined-gap-loses-its-reason: a gap that two were joined into goes into the record without fan-out's word for its cause.
+# package: ./internal/catchup/forms/
+# must fail: TestEachNumberOfARecordComesBack
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -234,7 +234,7 @@
+ 		}
+ 		out[i].ID, out[i].Kind, out[i].Session, out[i].MailboxID = gap.ID, gap.Kind, gap.Session, gap.MailboxID
+ 		out[i].LastLost, out[i].Since, out[i].To = gap.LastLost, gap.Since, gap.To
+-		out[i].OpenStart, out[i].Reason = gap.OpenStart, gap.Reason
++		out[i].OpenStart = gap.OpenStart
+ 	}
+ 	return stores.EncodeGaps(out)
+ }

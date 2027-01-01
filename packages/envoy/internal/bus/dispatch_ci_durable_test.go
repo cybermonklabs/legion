@@ -1,14 +1,19 @@
 package bus
 
 import (
+	"bytes"
 	"errors"
+	"math"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestCIDurableDifferencesNamesEachSettingButTheStart(t *testing.T) {
@@ -146,5 +151,48 @@ func TestFirstStoredAfterAnswersTheEarliestMessageUnderItsFilters(t *testing.T) 
 	}
 	if got, found, err := client.FirstStoredAfter(rowWait(t), laterJob, filters); err != nil || found {
 		t.Errorf("the first message above the last copy = %s (found %t, %v), want none", got, found, err)
+	}
+	relay := testnats.StartPublishRewriteRelayOn(t, testnats.URL(t), jsAPI("STREAM.MSG.GET", Stream), func(request []byte) ([]byte, error) {
+		return bytes.Replace(request, []byte("workflow_job"), []byte("check_run"), 1), nil
+	})
+	if got, found, err := serverClient(t, relay.URL()).FirstStoredAfter(rowWait(t), 0, filters[:1]); !errors.Is(err, ErrOtherAnswer) {
+		t.Errorf("the first message under %s, answered with one of %s, = %s (found %t, %v), want ErrOtherAnswer", filters[0], filters[1], got, found, err)
+	}
+}
+
+func TestAPurgeTakesNoAnswerAboutAnotherStream(t *testing.T) {
+	t.Parallel()
+	const other, message = "OTHER", "test.message-of-another-stream"
+	uri := testnats.URL(t)
+	conn := testnats.Connect(t, uri)
+	testnats.CreateStreamOn(t, conn, nats.StreamConfig{Name: cievidence.CopiesStream, Subjects: []string{cievidence.CopiesSubjects}})
+	testnats.CreateStreamOn(t, conn, nats.StreamConfig{Name: other, Subjects: []string{"other"}})
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.AddConsumer(cievidence.CopiesStream, &nats.ConsumerConfig{
+		Durable: cievidence.CopiesDurable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: cievidence.CopiesSubjects,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish("envoy.ci.copies.o.r.workflow_job.completed", []byte("copy")); err != nil {
+		t.Fatal(err)
+	}
+	testnats.RespondOn(t, conn, message, `{"message":{"subject":"other","seq":1,"time":"2026-12-28T21:36:48Z"}}`)
+	for api, answerer := range map[string]string{"STREAM.INFO": jsAPI("STREAM.INFO", other), "STREAM.MSG.GET": message} {
+		relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI(api, cievidence.CopiesStream))
+		operator, err := ConnectCIPurgeOperator([]string{relay.URL()}, "unused on this server", "_INBOX.operator")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(operator.Close)
+		if plan, err := operator.InspectCIPurge(testwait.Context(t), 0); err != nil || plan.Gap == nil {
+			t.Fatalf("control: the plan for one unread copy = %+v, %v", plan, err)
+		}
+		relay.Misdirect(0, math.MaxInt, answerer)
+		if plan, err := operator.InspectCIPurge(testwait.Context(t), 0); !errors.Is(err, ErrOtherAnswer) {
+			t.Errorf("%s answered by another stream: the plan = %+v, %v; want ErrOtherAnswer", api, plan, err)
+		}
 	}
 }

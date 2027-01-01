@@ -54,6 +54,7 @@ const LONGEST_WAIT_MS = 375_000;
 const SAID_WITHIN_MS = 5 * 60_000;
 const END_AGAIN_MS = 10_000;
 const LONGEST_BEAT_WAIT_MS = 30_000;
+const GONE_AFTER_MS = 60 * 60_000;
 const LONGER = 1.25;
 const GAP_PUSHES_MS = 5 * 60_000;
 const OTHER_SESSION = "01a2a80a-e8ad-7241-9081-1218b905fdad";
@@ -64,7 +65,8 @@ const SETTLE_TURNS = 4;
 const HEARS = "only what it has to hear";
 
 export type Answer = "handled" | "handled before" | "not now" | "never";
-export type Told = "held" | "pending" | "lost" | "not allowed" | "newer" | "no answer";
+export const TOLD = ["held", "pending", "lost", "not allowed", "newer", "no answer"] as const;
+export type Told = (typeof TOLD)[number];
 
 export interface Client {
   claim(role: Letter, byForce: boolean): void;
@@ -115,7 +117,8 @@ export interface Outcome {
   readonly calls: readonly Went[];
 }
 
-type LeaseShown = Extract<RoleAnswer, { readonly result: "lease" }>;
+type Holder = RoleLeaseHolder | null | undefined;
+type Page = Extract<RoleCatchupAnswer, { readonly result: "page" }>;
 interface Lease {
   readonly session: string;
   readonly process: string;
@@ -123,7 +126,8 @@ interface Lease {
   rights: Rights;
   released: boolean;
   handedBack: boolean;
-  at: number;
+  backAt: number;
+  readonly at: number;
 }
 
 interface Stored {
@@ -170,6 +174,19 @@ interface Going {
   readonly seen: number;
 }
 
+interface KnownGap {
+  readonly after: number;
+  bound: number;
+  came: boolean;
+}
+
+interface Reading {
+  readonly reached: number;
+  readonly isOver: boolean;
+}
+
+const UNREAD: Reading = { reached: 0, isOver: false };
+
 interface Sent {
   readonly body: Verb;
   readonly at: number;
@@ -190,14 +207,14 @@ const MOODS: Record<MessageKind, Mood> = {
 
 interface RoleState extends Present {
   lease: Lease | undefined;
+  isHolderHidden: boolean;
   readonly mail: Stored[];
   gapAt: number;
   wants: boolean;
   forcedAt: number;
   gaveUpAt: number;
   modeAt: number;
-  saved: number;
-  savedIn: string;
+  readonly gapsSaved: Set<number>;
   begun: number;
   causes: number;
   asks: number;
@@ -211,6 +228,13 @@ interface Present {
   working: boolean;
   worksUntil: number;
   readonly gapsGiven: Set<number>;
+  readonly gapsKnown: Map<number, KnownGap>;
+  readonly gapsDue: Set<number>;
+  readonly savedHere: Set<number>;
+  gapsOff: HostCall[];
+  reading: Reading;
+  readonly unhanded: Set<string>;
+  isHeldAtStop: boolean;
   back: number;
   taken: number;
   carried: number;
@@ -231,6 +255,7 @@ interface Present {
   refused: boolean;
   toldToClaim: boolean;
   claimedAsToldAt: number;
+  isClaimToldToWait: boolean;
   claimedAgainAt: number;
   lost: boolean;
   asked: RoleClaimMode | undefined;
@@ -243,6 +268,9 @@ interface Present {
   heldSinceAsk: boolean;
   askedOf: bigint;
   askUnclear: boolean;
+  isSeenFree: boolean;
+  unnamedAt: number | undefined;
+  forcedBlindAt: number;
   mayLose: boolean;
   mayPend: boolean;
   mayBar: boolean;
@@ -256,6 +284,8 @@ interface Present {
   supersededOf: bigint | undefined;
   supersededAt: number;
   notAllowedAt: number;
+  otherAt: number;
+  waitsSince: number;
   ownAt: number;
   whoAt: number;
   steppedAt: number;
@@ -265,7 +295,20 @@ interface Present {
   mailOpen: { readonly at: number; readonly rights: string; readonly mark: string } | undefined;
   due: Map<string, object>;
   unanswered: Map<string, Call>;
+  unheardSince: Map<string, number>;
   owed: Map<string, number>;
+  began: Map<string, number>;
+  besideFrom: number | undefined;
+  mayReadAt: number;
+  readAt: number;
+  claimDueAt: number;
+  namedAt: number;
+  toldAt: number;
+  ownNameSince: number | undefined;
+  isGivenUp: boolean;
+  yields: boolean;
+  keeperRead: boolean;
+  keeps: boolean;
 }
 
 function newPresent(now: number): Present {
@@ -276,6 +319,13 @@ function newPresent(now: number): Present {
     working: false,
     worksUntil: Number.NEGATIVE_INFINITY,
     gapsGiven: new Set(),
+    gapsKnown: new Map(),
+    gapsDue: new Set(),
+    savedHere: new Set(),
+    gapsOff: [],
+    reading: UNREAD,
+    unhanded: new Set(),
+    isHeldAtStop: false,
     back: 0,
     taken: 0,
     carried: 0,
@@ -296,6 +346,7 @@ function newPresent(now: number): Present {
     refused: false,
     toldToClaim: false,
     claimedAsToldAt: Number.NEGATIVE_INFINITY,
+    isClaimToldToWait: false,
     claimedAgainAt: Number.NEGATIVE_INFINITY,
     lost: false,
     asked: undefined,
@@ -308,6 +359,9 @@ function newPresent(now: number): Present {
     heldSinceAsk: false,
     askedOf: 0n,
     askUnclear: false,
+    isSeenFree: false,
+    unnamedAt: undefined,
+    forcedBlindAt: Number.NEGATIVE_INFINITY,
     mayLose: false,
     mayPend: false,
     mayBar: false,
@@ -321,6 +375,8 @@ function newPresent(now: number): Present {
     supersededOf: undefined,
     supersededAt: Number.NEGATIVE_INFINITY,
     notAllowedAt: Number.NEGATIVE_INFINITY,
+    otherAt: Number.NEGATIVE_INFINITY,
+    waitsSince: Number.NEGATIVE_INFINITY,
     ownAt: Number.NEGATIVE_INFINITY,
     whoAt: Number.NEGATIVE_INFINITY,
     steppedAt: now,
@@ -330,7 +386,20 @@ function newPresent(now: number): Present {
     mailOpen: undefined,
     due: new Map(),
     unanswered: new Map(),
+    unheardSince: new Map(),
     owed: new Map(),
+    began: new Map(),
+    besideFrom: undefined,
+    mayReadAt: Number.NEGATIVE_INFINITY,
+    readAt: Number.NEGATIVE_INFINITY,
+    claimDueAt: Number.NEGATIVE_INFINITY,
+    namedAt: Number.NEGATIVE_INFINITY,
+    toldAt: Number.NEGATIVE_INFINITY,
+    ownNameSince: undefined,
+    isGivenUp: false,
+    yields: false,
+    keeperRead: false,
+    keeps: false,
   };
 }
 
@@ -338,14 +407,14 @@ function newRoleState(): RoleState {
   return {
     ...newPresent(BEGIN_MS),
     lease: undefined,
+    isHolderHidden: false,
     mail: [],
     gapAt: 0,
     wants: false,
     forcedAt: Number.NEGATIVE_INFINITY,
     gaveUpAt: Number.NEGATIVE_INFINITY,
     modeAt: Number.NEGATIVE_INFINITY,
-    saved: 0,
-    savedIn: "",
+    gapsSaved: new Set(),
     begun: 0,
     causes: 0,
     asks: 0,
@@ -379,6 +448,9 @@ class World {
   #env: Env | undefined;
   #lastEpoch = 0n;
   #leasesLostUntil = 0;
+  #ownNameUntil = 0;
+  #claimsWaitUntil = 0;
+  #isOtherGone = false;
   #seq = 0n;
   #calls = 0;
   #processes = 0;
@@ -400,7 +472,8 @@ class World {
   #beatOwed = false;
   #beatNotUntil = 0;
   #goneAt: number | undefined;
-  #stoppedOn: number | undefined;
+  #stoppedOn: string | undefined;
+  #within: number | undefined;
   #stoppedAt = 0;
   #lastBeatAt = Number.NEGATIVE_INFINITY;
   readonly #beatAt = new Map<string, number>();
@@ -411,12 +484,14 @@ class World {
   readonly #record = new Map<string, Answer>();
   readonly #asked = new Map<string, number>();
   readonly #brought = new Map<string, RoleMailCopy[]>();
+  readonly #firstPages = new Map<string, number>();
+  #pages = 0;
   #nth = 0;
   readonly #ready = new Set<string>();
   readonly #waits = new Set<string>();
   readonly #untaken = new Set<string>();
   readonly #owedEnds = new Map<string, bigint>();
-  readonly #passedOn = new Set<string>();
+  readonly #decidedAt = new Map<string, number>();
   readonly #lastWent = new Map<string, Going>();
   readonly #lastSent = new Map<string, number>();
   readonly #notUntil = new Map<string, number>();
@@ -562,11 +637,15 @@ class World {
   }
 
   #underRights(): string {
-    return `${this.#rights}${this.#rightsAt}`;
+    return `${this.#rights}${this.#reconnects}`;
   }
 
   #inConnection(): string {
     return `${this.#processes}.${this.#sessions}.${this.#reconnects}`;
+  }
+
+  #standing(): string {
+    return `${this.#connection}.${this.#reconnects}`;
   }
 
   #outside(env: Env): Outside {
@@ -596,7 +675,7 @@ class World {
       },
       handle: (l, copy, envelope, count, answer) =>
         !lives() || this.#handle(lives, l, copy, envelope, count, answer),
-      gap: (l, at, count, answer) => !lives() || this.#gap(lives, env, l, at, count, answer),
+      gap: (l, at, count, answer) => !lives() || this.#gap(lives, l, at, count, answer),
       unreadable: (l, copy) => lives() && this.#unreadable(l, copy),
       tell: (l, told) => {
         if (lives()) this.#tell(lives, l, told);
@@ -637,7 +716,9 @@ class World {
     this.#judgeCall(call, env, rights);
     const sentAt = this.#now();
     role.unanswered.set(key, call);
+    if (!role.unheardSince.has(key)) role.unheardSince.set(key, sentAt);
     if (!role.owed.has(key)) role.owed.set(key, sentAt);
+    if (!role.began.has(key)) role.began.set(key, sentAt);
     this.#lastSent.set(key, sentAt);
     if (!this.#up) return;
     const connection = this.#connection;
@@ -648,8 +729,7 @@ class World {
     const reply = (raw: string, after: number) =>
       this.#later(after, () => {
         if (!stands()) return;
-        const newest = this.#lastSent.get(key) === sentAt;
-        this.#judgeAnswer(call, env, under, readAnswer(call, raw), newest);
+        this.#judgeAnswer(call, env, under, readAnswer(call, raw), sentAt);
         answer(raw);
       });
     const stands = () => lives() && connection === this.#connection && this.#up;
@@ -757,10 +837,27 @@ class World {
     });
   }
 
-  #lives({ session, process }: Lease): boolean {
-    if (session === OTHER_SESSION) return true;
+  #stateOf({ session, process }: Lease): RoleLeaseHolder["holder_state"] {
+    if (session === OTHER_SESSION) return this.#isOtherGone ? "gone" : "live";
     const at = this.#beatAt.get(session + process);
-    return at !== undefined && this.#now() - at <= ms(this.#runs.world.live_for);
+    const age = at === undefined ? Number.POSITIVE_INFINITY : this.#now() - at;
+    if (age <= ms(this.#runs.world.live_for)) return "live";
+    return age <= GONE_AFTER_MS ? "unresponsive" : "gone";
+  }
+
+  #lives(lease: Lease): boolean {
+    return this.#stateOf(lease) === "live";
+  }
+
+  #holding(l: Letter): Lease | undefined {
+    const { lease } = this.#roles[l];
+    if (lease === undefined || lease.released) return undefined;
+    const isOver = lease.handedBack && this.#now() - lease.backAt >= ms(this.#runs.world.live_for);
+    return isOver ? undefined : lease;
+  }
+
+  #hides(l: Letter): boolean {
+    return this.#roles[l].isHolderHidden && this.#holding(l)?.session === OTHER_SESSION;
   }
 
   #nextEpoch(): bigint {
@@ -773,12 +870,13 @@ class World {
     const { verb, l, epoch } = call;
     const role = this.#roles[l];
     const { lease } = role;
+    const holding = this.#holding(l);
     const now = this.#now();
     const sees = this.#sees(rights, l);
     const holderOf = (x: Lease): RoleLeaseHolder => ({
       session: x.session,
       client_instance_id: x.process,
-      holder_state: this.#lives(x) ? "live" : "gone",
+      holder_state: this.#stateOf(x),
       last_seen: null,
       handed_back: x.handedBack,
     });
@@ -789,13 +887,15 @@ class World {
         return encodeRoleClaimAnswer(answer);
       }
       case "read":
-        if (!sees && (lease === undefined || lease.released || lease.session !== env.session)) {
+        if (!sees && (holding === undefined || holding.session !== env.session)) {
           return encodeRoleLeaseRead({ result: "not_allowed" });
         }
-        if (lease === undefined) return encodeRoleLeaseRead({ result: "no_lease" });
+        if (lease === undefined || this.#hides(l)) {
+          return encodeRoleLeaseRead({ result: "no_lease" });
+        }
         return encodeRoleLeaseRead({
           result: "lease",
-          holder: lease.released ? null : holderOf(lease),
+          holder: holding === undefined ? null : holderOf(holding),
           holder_epoch: lease.epoch,
         });
       case "catchup":
@@ -804,8 +904,8 @@ class World {
         if (lease === undefined) return encodeRoleEndAnswer({ result: "claim_again" });
         if (!isMine(lease, env, epoch)) return encodeRoleEndAnswer({ result: "superseded" });
         if (call.releases === "hand_back") {
+          if (!lease.handedBack) lease.backAt = now;
           lease.handedBack = true;
-          lease.at = now;
         } else lease.released = true;
         return encodeRoleEndAnswer({ result: "done" });
       case "receipt":
@@ -830,14 +930,23 @@ class World {
     holderOf: (lease: Lease) => RoleLeaseHolder
   ): RoleClaimAnswer {
     const role = this.#roles[l];
-    const { lease } = role;
+    const lease = this.#holding(l);
     const now = this.#now();
     if (!this.#sees(rights, l)) return { result: "refused", reason: "not_allowed" };
-    const free =
-      lease === undefined ||
-      lease.released ||
-      (lease.handedBack && now - lease.at > ms(this.#runs.world.live_for));
-    if (!free) {
+    if (now < this.#claimsWaitUntil) {
+      return { result: "unavailable", retry_after_ms: this.#claimsWaitUntil - now };
+    }
+    if (now < this.#ownNameUntil) {
+      const holder: RoleLeaseHolder = {
+        session: env.session,
+        client_instance_id: env.process,
+        holder_state: "live",
+        last_seen: null,
+        handed_back: false,
+      };
+      return { result: "refused", reason: "held_by_other", holder };
+    }
+    if (lease !== undefined) {
       const same = lease.process === env.process && lease.session === env.session;
       const last = lease.process === env.process && lease.session === previous;
       if (same && !lease.handedBack) {
@@ -849,9 +958,12 @@ class World {
           ? ifEpoch === undefined || ifEpoch === lease.epoch
           : last || !this.#lives(lease);
       if (!same && !wins) {
-        return { result: "refused", reason: "held_by_other", holder: holderOf(lease) };
+        const named = this.#hides(l) ? {} : { holder: holderOf(lease) };
+        return { result: "refused", reason: "held_by_other", ...named };
       }
-      if (lease.session === OTHER_SESSION && ifEpoch === undefined && lease.at > role.forcedAt) {
+      const isBlind = claims === "hard" && ifEpoch === undefined;
+      const isKept = lease.session === OTHER_SESSION && this.#lives(lease);
+      if (isBlind && isKept && lease.at > role.forcedAt) {
         this.#fail(
           "epoch",
           `a repeated claim by force takes role ${l} from a holder that came after the host's word`
@@ -869,6 +981,7 @@ class World {
             rights,
             released: false,
             handedBack: false,
+            backAt: Number.NEGATIVE_INFINITY,
             at: now,
           };
     return { result: "held", holder_epoch: epoch };
@@ -958,7 +1071,7 @@ class World {
     this.#judgeHandle(l, m, copy, envelope);
     return this.#host(lives, l, {
       what: m.name,
-      place: 2 * Number(m.copy.seq),
+      place: placeOf(Number(m.copy.seq)),
       gapAt: undefined,
       count,
       answer,
@@ -994,7 +1107,6 @@ class World {
 
   #gap(
     lives: () => boolean,
-    env: Env,
     l: Letter,
     at: number,
     count: number,
@@ -1003,16 +1115,27 @@ class World {
     const role = this.#roles[l];
     this.#say(() => `host gets a gap of ${l} with ${count}`);
     this.#judgeGap(l, at);
+    const what = gapName(l, at);
+    const known = role.gapsKnown.get(at);
+    const before = [...role.open, ...role.underWay];
+    const place = Math.max(behind(known?.bound ?? 0), ...before.map((call) => call.place | 1));
+    if (known !== undefined && !known.came) {
+      const earlier = before.filter(
+        (call) => call.gapAt === undefined && this.#cameFirst(call.what, what)
+      );
+      known.bound = Math.max(known.bound, ...earlier.map((call) => call.place / 2));
+      known.came = true;
+    }
     return this.#host(lives, l, {
-      what: `gap ${l} ${at}`,
-      place: Math.max(1, ...role.open.map(({ place }) => place + 1 - (place % 2))),
+      what,
+      place,
       gapAt: at,
       count,
       answer,
       mood: { takes: 1_000, off: 1 },
       decide: () => {
-        role.saved = Math.max(role.saved, at);
-        role.savedIn = env.process;
+        role.gapsSaved.add(at);
+        role.savedHere.add(at);
         return "handled";
       },
     });
@@ -1045,6 +1168,7 @@ class World {
       this.#judgeTaken(l, call, "not now");
       return false;
     }
+    role.unhanded.delete(call.what);
     const asked = this.#asked.get(call.what) ?? 0;
     if (asked >= call.mood.off && !this.#isRecorded(l, call)) this.#mayFail(lives, l, call, asked);
     role.open.push(call);
@@ -1096,14 +1220,14 @@ class World {
   }
 
   #behind(l: Letter, call: HostCall): HostCall[] {
-    return this.#roles[l].open.filter((x) => x.arrived && x.place > call.place);
+    return this.#roles[l].open.filter((x) => x.arrived && byPlace(x, call) > 0);
   }
 
   #row(l: Letter): HostCall[] {
     const { open, underWay } = this.#roles[l];
     const row = open
-      .filter((call) => call.arrived && !underWay.some((x) => x.place < call.place))
-      .sort((x, y) => x.place - y.place);
+      .filter((call) => call.arrived && !underWay.some((x) => byPlace(x, call) < 0))
+      .sort(byPlace);
     const failing = row.findIndex((call) => this.#fails(call));
     return failing === -1 ? row : row.slice(0, failing);
   }
@@ -1157,11 +1281,12 @@ class World {
       const isGap = call.gapAt !== undefined;
       let word: Answer = "not now";
       if (!call.off) word = call.decide();
-      else if (!this.#record.has(call.what) && !isGap) {
-        this.#waits.add(call.what);
+      else if (!this.#record.has(call.what)) {
+        if (!isGap) this.#waits.add(call.what);
         this.#untaken.add(call.what);
       }
       this.#say(() => `host answers ${call.what}: ${word}`);
+      this.#decidedAt.set(call.what, this.#now());
       role.answers.push(`${isGap ? "gap" : call.what} ${word}`);
       if (this.#isRecorded(l, call) && this.#meets(call.at, "crash_after_record")) {
         this.#crash();
@@ -1195,7 +1320,7 @@ class World {
   }
 
   #isRecorded(l: Letter, { what, gapAt }: HostCall): boolean {
-    return this.#record.has(what) || (gapAt !== undefined && this.#roles[l].saved >= gapAt);
+    return this.#record.has(what) || (gapAt !== undefined && this.#roles[l].gapsSaved.has(gapAt));
   }
 
   #tell(lives: () => boolean, l: Letter, told: Told): void {
@@ -1215,6 +1340,7 @@ class World {
       if (this.#run.stuck !== `host ${l}`) this.#later(0, () => this.#putOff(lives, l, row));
     }
     role.told = told;
+    role.toldAt = this.#now();
   }
 
   #crash(): void {
@@ -1316,9 +1442,10 @@ class World {
       this.#waits,
       this.#untaken,
       this.#brought,
+      this.#firstPages,
       this.#ready,
       this.#owedEnds,
-      this.#passedOn,
+      this.#decidedAt,
       this.#lastWent,
       this.#lastSent,
       this.#notUntil,
@@ -1386,12 +1513,28 @@ class World {
         for (const l of LETTERS) this.#roles[l].lease = undefined;
         this.#leasesLostUntil = now + ms(step.for);
         return;
+      case "own_name":
+        for (const l of LETTERS) this.#roles[l].lease = undefined;
+        this.#ownNameUntil = now + ms(step.for);
+        return;
+      case "claims_wait":
+        this.#claimsWaitUntil = now + ms(step.for);
+        return;
+      case "other_ends":
+        this.#isOtherGone = true;
+        return;
       case "stop":
         this.#stopping = true;
         this.#stoppedAt = now;
-        this.#stoppedOn = this.#up && this.#beaten ? this.#connection : undefined;
-        if (step.within !== undefined && client !== undefined) this.#isGoneAfter(ms(step.within));
-        client?.stop(step.within === undefined ? undefined : ms(step.within));
+        this.#within = step.within === undefined ? undefined : ms(step.within);
+        this.#stoppedOn = this.#up ? this.#standing() : undefined;
+        for (const l of LETTERS) {
+          this.#roles[l].isHeldAtStop = this.#roles[l].told === "held";
+          this.#moves(l);
+        }
+        this.#judgeStop();
+        if (this.#within !== undefined && client !== undefined) this.#isGoneAfter(this.#within);
+        client?.stop(this.#within);
         return;
       case "crash":
         this.#crash();
@@ -1415,6 +1558,7 @@ class World {
           role.mayBar = false;
           role.mayHearAgain = true;
           role.toldToClaim = false;
+          role.notAllowedAt = Number.NEGATIVE_INFINITY;
         }
         this.#forgetOpen();
         client?.rights(this.#rights);
@@ -1452,12 +1596,16 @@ class World {
       case "take": {
         const other = this.#otherLease(OTHER_SESSION, "other", now);
         role.lease = other;
+        this.#isOtherGone = false;
         this.#later(1_000, () => {
           if (role.lease !== other || other.released) return;
           for (const m of role.mail) if (isGiven(m)) m.ended = true;
         });
         return;
       }
+      case "hide_holder":
+        role.isHolderHidden = true;
+        return;
       case "take_own":
         this.#beatAt.set(`${this.#session()}other process`, now);
         role.lease = this.#otherLease(this.#session(), "other process", now);
@@ -1476,6 +1624,12 @@ class World {
         return;
       case "let_go":
         if (lease?.session === OTHER_SESSION) lease.released = true;
+        return;
+      case "hand_back":
+        if (lease?.session === OTHER_SESSION && !lease.handedBack) {
+          lease.handedBack = true;
+          lease.backAt = now;
+        }
         return;
       case "host_claim":
         this.#moves(l);
@@ -1513,8 +1667,12 @@ class World {
     role.heldSinceAsk = role.told === "held" && !this.#dead.has(l + role.heard);
     role.lost = false;
     role.askUnclear = false;
+    role.isSeenFree = false;
+    role.unnamedAt = undefined;
     role.mayHearAgain = true;
     role.toldToClaim = false;
+    role.keeps = false;
+    role.keeperRead = false;
   }
 
   #hostSpeaks(l: Letter): void {
@@ -1549,14 +1707,28 @@ class World {
     role.asked = undefined;
     role.lost = false;
     role.askUnclear = false;
+    role.ownNameSince = undefined;
+    const claim = keyOf("claim", l);
+    if (!role.unanswered.has(claim)) role.owed.delete(claim);
     this.#judgeGoes(l);
+  }
+
+  #judgeStop(): void {
+    const out = this.#out;
+    const connection = this.#connection;
+    const stands = this.#up;
+    const within = this.#bound + SOON_MS;
+    this.#later(within, () => {
+      if (out !== this.#out || this.#ended || !stands || connection !== this.#connection) return;
+      this.#fail("the end", `no end has gone out ${within} ms after the program was told to end`);
+    });
   }
 
   #isGoneAfter(within: number): void {
     const out = this.#out;
     const connection = this.#connection;
-    const stands = this.#up && this.#beaten;
-    if (stands) this.#goneAt = this.#now() + within;
+    const stands = this.#up;
+    this.#goneAt = this.#now() + within;
     this.#later(within, () => {
       if (out !== this.#out) return;
       if (!this.#ended && stands && connection === this.#connection) {
@@ -1569,7 +1741,16 @@ class World {
 
   #otherLease(session: string, process: string, at: number): Lease {
     const epoch = this.#nextEpoch();
-    return { session, process, epoch, rights: "full", released: false, handedBack: false, at };
+    return {
+      session,
+      process,
+      epoch,
+      rights: "full",
+      released: false,
+      handedBack: false,
+      backAt: Number.NEGATIVE_INFINITY,
+      at,
+    };
   }
 
   #judgeCall(call: Call, env: Env, rights: Rights): void {
@@ -1582,7 +1763,8 @@ class World {
     const m = this.#copyIn(call);
     if (m !== undefined) {
       this.#owedEnds.set(m.name, epoch);
-      if (this.#passedOn.has(m.name)) {
+      const decidedAt = this.#decidedAt.get(m.name) ?? now;
+      if (role.otherAt > decidedAt) {
         this.#fail(
           "epoch",
           `a ${verb} of ${m.name} goes out, and somebody else has had role ${l} since the host answered it`
@@ -1596,18 +1778,26 @@ class World {
     const causes = verb === "claim" ? role.asks : role.causes;
     if (verb === "claim") this.#judgeClaim(call, repeats);
     else if (verb === "release") this.#judgeRelease(call, repeats);
-    else if (verb === "catchup") this.#judgeCatchup(call, repeats);
+    else if (verb === "catchup") this.#judgeCatchup(call);
     if (asksWho(verb)) {
+      role.unnamedAt = undefined;
       const { holdOpen } = role;
       const isBeside = this.#goesBeside(l, verb);
+      const isLeft = this.#leavesItsPlace(l, verb);
+      const releaseSince = role.began.get(keyOf("release", l));
+      const isLookBeside = verb === "read" && holdOpen?.body === "release" && (isBeside || isLeft);
+      if (isLookBeside && role.besideFrom !== releaseSince) {
+        role.began.delete(key);
+        role.besideFrom = releaseSince;
+      }
       const isOpen = holdOpen !== undefined && now - holdOpen.at < FIRST_WAIT_MS;
-      if (isOpen && !isBeside && !this.#leavesItsPlace(l, verb)) {
+      if (isOpen && !isBeside && !isLeft) {
         this.#fail(
           "one at a time",
           `a ${verb} of ${l} goes out while a ${holdOpen.body} has no answer`
         );
       }
-      if (this.#up && (!isBeside || holdOpen?.body === "read")) {
+      if (this.#up && !(isBeside && this.#stopping && holdOpen?.body !== "read")) {
         role.holdOpen = { at: now, rights: this.#underRights(), body: verb };
       }
     }
@@ -1626,23 +1816,24 @@ class World {
   }
 
   #goesBeside(l: Letter, verb: Verb): boolean {
-    const { holdOpen, supersededAt, notAllowedAt } = this.#roles[l];
+    const { holdOpen, mayReadAt, notAllowedAt, readAt } = this.#roles[l];
     if (holdOpen === undefined || verb === "claim") return false;
     if (this.#stopping) return true;
     if (verb !== "read") return false;
     const now = this.#now();
-    if (holdOpen.body === "release" && now - notAllowedAt < FIRST_WAIT_MS) return true;
-    return now - supersededAt < FIRST_WAIT_MS && holdOpen.at < supersededAt;
+    const isRefused = notAllowedAt !== Number.NEGATIVE_INFINITY && holdOpen.body !== "read";
+    if (isRefused && (now - notAllowedAt < FIRST_WAIT_MS || readAt <= notAllowedAt)) return true;
+    return now - mayReadAt < FIRST_WAIT_MS && holdOpen.at < mayReadAt;
   }
 
   #leavesItsPlace(l: Letter, verb: Verb): boolean {
-    const { holdOpen, owed, unanswered } = this.#roles[l];
+    const { holdOpen, began, askedAt, claimDueAt } = this.#roles[l];
     if (holdOpen === undefined) return false;
-    const { body } = holdOpen;
-    const leaves = verb === "read" ? body !== "read" : verb === "release" && body === "read";
-    const key = keyOf(body, l);
-    const since = owed.get(key) ?? this.#now();
-    return leaves && unanswered.has(key) && this.#now() - since >= FIRST_WAIT_MS;
+    const { body, at } = holdOpen;
+    const isNewClaim = body === "claim" && Math.max(askedAt, claimDueAt) > at;
+    const leaves = verb === "claim" ? body === "read" || isNewClaim : verb !== body;
+    const since = began.get(keyOf(body, l)) ?? this.#now();
+    return leaves && this.#now() - since >= FIRST_WAIT_MS;
   }
 
   #judgeStates(call: Call, env: Env, rights: Rights): void {
@@ -1687,6 +1878,17 @@ class World {
         `a claim of ${l} goes out before the first heartbeat of its connection`
       );
     }
+    if (this.#stopping) {
+      this.#fail("the end", `a claim of ${l} goes out after the program was told to end`);
+    }
+    const isBlind = claims === "hard" && ifEpoch === undefined;
+    if (isBlind && role.unnamedAt === undefined) {
+      this.#fail(
+        "epoch",
+        `a claim of ${l} goes by force without an epoch, and no refusal without a name comes just before it`
+      );
+    }
+    if (isBlind) role.forcedBlindAt = this.#now();
     const repeatsForce = repeats && role.claimed === "hard" && isSince;
     if (claims === "hard" && role.asked !== "hard" && !repeatsForce) {
       this.#fail("epoch", `a claim of ${l} goes out by force, and the host has not asked for that`);
@@ -1701,17 +1903,18 @@ class World {
       if (!role.wants && role.twiceAt !== this.#now()) {
         this.#fail("the end", `a claim of ${l} goes out, and the host does not want the role`);
       }
-      if (role.toldToClaim) {
+      const isRetry = role.isClaimToldToWait;
+      if (role.toldToClaim && role.askSent && !isRetry) {
         const since = this.#now() - role.claimedAsToldAt;
         if (since < FIRST_WAIT_MS) {
           this.#fail(
             "no spin",
-            `a claim of ${l} follows a claim_again or no_lease ${since} ms after the last such claim`
+            `a claim of ${l} follows a claim_again, a no_lease or a refusal in the own name ${since} ms after the last such claim`
           );
         }
-        role.toldToClaim = false;
         role.claimedAsToldAt = this.#now();
       }
+      if (!isRetry) role.toldToClaim = false;
       if (role.barred) {
         this.#fail(
           "only what it may get",
@@ -1719,13 +1922,17 @@ class World {
         );
       }
     }
-    if (role.asked !== "hard" || claims === "hard") role.askSent = true;
+    if (role.asked !== "hard" || claims === "hard" || role.isSeenFree) role.askSent = true;
+    if (claims === "hard" && role.askedOf > 0n && ifEpoch !== role.askedOf) {
+      this.#fail("epoch", `a claim of ${l} by force names another epoch than the try before it`);
+    }
     if (claims === "hard") role.askedOf = ifEpoch ?? 0n;
     role.claimed = claims;
+    role.isClaimToldToWait = false;
     role.causes += 1;
   }
 
-  #judgeCatchup({ l, epoch, after }: Call, repeats: boolean): void {
+  #judgeCatchup({ l, epoch, after }: Call): void {
     const role = this.#roles[l];
     const now = this.#now();
     const mark = String(epoch);
@@ -1734,9 +1941,9 @@ class World {
       role.readIn = this.#inConnection();
     }
     const left = role.mail.find(
-      (m) => this.#ready.has(m.copy.copy) && m.copy.seq <= after && this.#isToCome(l, m)
+      (m) => role.unhanded.has(m.name) && m.copy.seq <= after && this.#isToCome(l, m)
     );
-    if (left !== undefined && !repeats) {
+    if (left !== undefined) {
       this.#fail(
         "the limits",
         `the next page of ${l}'s mail is read, and the host has not had ${left.name} of the page before`
@@ -1951,15 +2158,15 @@ class World {
 
   #judgeBeatAgain(end: boolean, isFirst: boolean): void {
     this.#beatOwed = true;
-    if (!this.#up || (end && (!isFirst || this.#connection !== this.#stoppedOn))) return;
+    if (!this.#up || (end && (!isFirst || this.#standing() !== this.#stoppedOn))) return;
     if (!end) this.#wantsBeat();
     const left = this.#goneAt === undefined ? END_AGAIN_MS : this.#goneAt - this.#now() - 1;
     const within = end ? left : BEAT_AGAIN_MS;
     const out = this.#out;
-    const connection = this.#connection;
+    const standing = this.#standing();
     const sent = this.#beatSent;
     this.#later(within, () => {
-      if (out !== this.#out || connection !== this.#connection || !this.#beatOwed) return;
+      if (out !== this.#out || standing !== this.#standing() || !this.#beatOwed) return;
       if (sent !== this.#beatSent || (!end && this.#stopping)) return;
       const what = end ? "end" : "heartbeat";
       this.#fail(
@@ -2062,7 +2269,8 @@ class World {
     const last = this.#lastWent.get(key);
     const moved = isTwice ? causes - 1 : causes;
     let used = last?.seen ?? 0;
-    const least = this.#stopping && key.startsWith("read") ? PAUSE_MS / 4 : PAUSE_MS;
+    const isLastLook = this.#stopping && key.startsWith("read") && this.#within !== undefined;
+    const least = isLastLook ? Math.min(PAUSE_MS, (this.#within ?? 0) / 4) : PAUSE_MS;
     if (last !== undefined && now - last.at < least) {
       if (last.used === causes) {
         this.#later(1, () => {
@@ -2088,6 +2296,7 @@ class World {
     for (const l of LETTERS) {
       const role = this.#roles[l];
       role.begun += 1;
+      role.reading = UNREAD;
       role.causes += 1;
       role.asks += 1;
     }
@@ -2098,16 +2307,24 @@ class World {
     env: Env,
     under: string,
     answer: RoleAnswer | undefined,
-    newest: boolean
+    sentAt: number
   ): void {
     const { verb, l, key, epoch, copy } = call;
     const role = this.#roles[l];
     const now = this.#now();
+    const newest = this.#lastSent.get(key) === sentAt;
     const isEnd = verb === "receipt" || verb === "refuse";
+    const isPresent = under === this.#underRights();
     const isUnavailable = answer?.result === "unavailable";
+    const isHeldByOther = answer?.result === "refused" && answer.reason === "held_by_other";
+    const refusedBy = isHeldByOther ? answer.holder : undefined;
+    const isInOwnName = role.wants && isUs(env, refusedBy);
+    if (isInOwnName && newest) this.#standsInOwnName(l, key);
     if (newest && answer !== undefined) {
       role.unanswered.delete(key);
-      if (!isUnavailable && answer.result !== "claim_again") {
+      role.unheardSince.delete(key);
+      if (!isUnavailable) role.began.delete(key);
+      if (!isUnavailable && answer.result !== "claim_again" && !isInOwnName) {
         const since = role.owed.get(key);
         if (since !== undefined && verb === "catchup" && role.pushedAt > since) this.#moves(l);
         role.owed.delete(key);
@@ -2117,7 +2334,8 @@ class World {
     if (
       verb === "catchup" &&
       role.mailOpen?.rights === under &&
-      role.mailOpen.mark === String(epoch)
+      role.mailOpen.mark === String(epoch) &&
+      (newest || sentAt >= role.modeAt || role.mailOpen.at < role.modeAt)
     ) {
       role.mailOpen = undefined;
     }
@@ -2125,7 +2343,6 @@ class World {
       if (answer !== undefined) role.gone = epoch;
       this.#settled(l);
     }
-    const isPresent = under === this.#underRights();
     const stands = newest && isPresent;
     const m = isEnd ? this.#copyIn(call) : undefined;
     const isOver =
@@ -2145,16 +2362,42 @@ class World {
         role.asked = undefined;
         role.askUnclear = false;
       }
-      role.mayBar ||= isPresent;
-      if (isPresent) role.notAllowedAt = this.#now();
+      if (isPresent) {
+        if (!role.mayBar && verb !== "read") this.#moves(l);
+        role.mayBar = true;
+        role.notAllowedAt = now;
+      }
     }
-    if (answer?.result === "refused" && answer.reason === "held_by_other") {
-      role.lostAgain ||= role.askSent && role.asked !== undefined;
+    const isOfWish = role.askSent && role.asked !== undefined;
+    if (isHeldByOther) role.lostAgain ||= isOfWish;
+    const saysWho = verb === "read" || verb === "claim";
+    if (saysWho && answer !== undefined && !isUnavailable) role.whoAt = now;
+    if (verb === "read" && answer !== undefined && !isUnavailable && isPresent) role.readAt = now;
+    this.#judgeHolder(call, env, answer, stands);
+    if (
+      verb === "read" &&
+      stands &&
+      (answer?.result === "lease" || answer?.result === "no_lease")
+    ) {
+      role.isSeenFree = sentAt >= role.askedAt && (answer.result === "no_lease" || !answer.holder);
+    }
+    const isUnnamed =
+      isHeldByOther && !refusedBy && role.asked === "hard" && call.claims === "soft";
+    const isLeftOpen = isHeldByOther && (isInOwnName || role.yields || isUnnamed);
+    if (isHeldByOther && stands && isOfWish && !isInOwnName) {
+      if (isUnnamed) this.#wantsForce(l, sentAt);
+      else this.#judgeRefused(l, env, refusedBy);
+      if (isLeftOpen) role.heldSinceAsk = false;
+      if (isLeftOpen && call.claims === "hard") {
+        role.asked = "soft";
+        role.askSent = false;
+      }
     }
     if (
       verb === "claim" &&
       newest &&
       role.askSent &&
+      !isLeftOpen &&
       (answer?.result === "held" || answer?.result === "refused")
     ) {
       if (stands) {
@@ -2166,22 +2409,18 @@ class World {
         role.askUnclear ||= role.told === "lost";
       }
     }
-    if (stands && answer?.result === "lease" && this.#endsTheWish(call, answer)) {
-      role.asked = undefined;
-      role.askUnclear = false;
-    }
-    const saysWho = verb === "read" || verb === "claim";
-    if (saysWho && answer !== undefined && !isUnavailable) role.whoAt = now;
-    this.#judgeHolder(call, env, answer, stands);
     if (stands && answer?.result === "refused") this.#wantsWord(l);
     const isNoLease = answer?.result === "no_lease";
-    const isToClaim = isNoLease || answer?.result === "claim_again";
+    const isToClaim = isNoLease || isInOwnName || answer?.result === "claim_again";
     if (isToClaim && now - role.claimedAgainAt >= MINUTE_MS) {
       role.asks += 1;
       role.claimedAgainAt = now;
     }
     role.unsure ||= isNoLease;
-    role.toldToClaim ||= newest && isToClaim && (isNoLease || epoch === role.heard);
+    if (newest && isToClaim && (verb !== "catchup" || epoch === role.heard)) {
+      role.toldToClaim ||= sentAt >= role.askedAt;
+      role.claimDueAt = now;
+    }
     switch (answer?.result) {
       case "held":
         if (!newest) {
@@ -2195,12 +2434,17 @@ class World {
         this.#hears(l, answer.holder_epoch);
         break;
       case "page":
-        if (answer.gap_at !== null) role.gapsGiven.add(answer.gap_at);
+        if (answer.gap_at !== null) {
+          role.gapsGiven.add(answer.gap_at);
+          if (counts) role.gapsDue.add(answer.gap_at);
+        }
         if (answer.next > call.after) {
           role.steppedAt = now;
           this.#moves(l);
         }
-        if (epoch !== role.heard || !isPresent) break;
+        if (epoch !== role.heard || !isPresent || role.gaveUpAt > sentAt) break;
+        this.#takesPage(l, Number(call.after), answer);
+        if (counts) this.#owesPage(l, call.after, answer.copies);
         for (const c of answer.copies) {
           this.#brought.set(c.copy, [...(this.#brought.get(c.copy) ?? []), c]);
           if (counts) this.#ready.add(c.copy);
@@ -2211,6 +2455,8 @@ class World {
         break;
       case "unavailable":
         if (counts) this.#notUntil.set(key, now + answer.retry_after_ms);
+        role.keeps ||= stands && verb === "claim" && role.keeperRead;
+        role.isClaimToldToWait ||= stands && verb === "claim";
         this.#mayWait.set(key, now + Math.max(answer.retry_after_ms, 1_000) * LONGER);
         break;
       case "claim_again":
@@ -2228,21 +2474,49 @@ class World {
     this.#comes(`${verb} ${l}: ${word}`);
   }
 
-  #endsTheWish({ l, key }: Call, { holder, holder_epoch }: LeaseShown): boolean {
+  #takesPage(l: Letter, after: number, { next, more, gap_at, copies }: Page): void {
     const role = this.#roles[l];
-    const waits = (this.#notUntil.get(keyOf("claim", l)) ?? 0) > this.#now();
-    const isAskedSince = (this.#lastSent.get(key) ?? 0) > role.askedAt;
-    const keeps = holder?.session === OTHER_SESSION && holder.holder_state === "live";
-    const isBeyond = role.asked !== "hard" || (role.askedOf > 0n && holder_epoch > role.askedOf);
-    return waits && isAskedSince && keeps && !holder.handed_back && isBeyond;
+    this.#pages += 1;
+    const brings = role.mail.filter((m) => copies.some(({ copy }) => copy === m.copy.copy));
+    const names = brings.map(({ name }) => name);
+    if (gap_at !== null) {
+      names.push(gapName(l, gap_at));
+      if (!role.gapsKnown.has(gap_at)) {
+        role.gapsKnown.set(gap_at, { after, bound: after, came: false });
+      }
+    }
+    for (const name of names) {
+      if (!this.#firstPages.has(name)) this.#firstPages.set(name, this.#pages);
+    }
+    const { reached, isOver } = role.reading;
+    if (after > reached) return;
+    role.reading = { reached: Math.max(reached, Number(next)), isOver: isOver || !more };
+  }
+
+  #cameFirst(what: string, other: string): boolean {
+    return (this.#firstPages.get(what) ?? 0) < (this.#firstPages.get(other) ?? 0);
+  }
+
+  #owesPage(l: Letter, after: bigint, copies: readonly RoleMailCopy[]): void {
+    const { unhanded, mail } = this.#roles[l];
+    if (after === 0n) unhanded.clear();
+    for (const { name, copy } of mail) {
+      if (!copies.some((c) => c.copy === copy.copy)) continue;
+      if (!this.#isOpen(l, name) && !this.#untaken.has(name)) unhanded.add(name);
+    }
   }
 
   #judgeLoss({ verb, key, l, epoch, copy }: Call, stands: boolean, counts: boolean): void {
     const role = this.#roles[l];
-    if (epoch === role.heard && role.supersededOf !== epoch) {
-      role.supersededOf = epoch;
-      role.supersededAt = this.#now();
-      this.#moves(l);
+    if (epoch === role.heard) {
+      const isFirst = role.supersededOf !== epoch;
+      if (isFirst) {
+        role.supersededOf = epoch;
+        role.supersededAt = this.#now();
+        this.#moves(l);
+      }
+      const hasLooked = (this.#lastSent.get(keyOf("read", l)) ?? 0) >= role.supersededAt;
+      if (isFirst || !hasLooked) role.mayReadAt = this.#now();
     }
     role.mayLose = true;
     const isGivenUpRead = verb === "catchup" && role.gaveUpAt > (this.#lastSent.get(key) ?? 0);
@@ -2305,6 +2579,8 @@ class World {
 
   #hears(l: Letter, epoch: bigint): void {
     const role = this.#roles[l];
+    role.namedAt = this.#now();
+    role.ownNameSince = undefined;
     if (epoch === role.heard) return;
     role.heard = epoch;
     role.newerTold = 0;
@@ -2318,16 +2594,38 @@ class World {
     this.#moves(l);
   }
 
-  #judgeHolder({ l, key }: Call, env: Env, answer: RoleAnswer | undefined, stands: boolean): void {
+  #judgeHolder(
+    { l, key, claims }: Call,
+    env: Env,
+    answer: RoleAnswer | undefined,
+    stands: boolean
+  ): void {
     const isRefused = answer?.result === "refused" && answer.reason === "held_by_other";
     if (answer?.result !== "lease" && !isRefused) return;
     const role = this.#roles[l];
     const holder = answer.holder ?? undefined;
-    const isUs = holder?.session === env.session && holder.client_instance_id === env.process;
-    if (stands && holder !== undefined && !isUs) {
-      for (const { name } of role.mail) {
-        if (this.#record.has(name) && !this.#isOpen(l, name)) this.#passedOn.add(name);
-      }
+    const isOurs = isUs(env, holder);
+    const isElsewhere = holder !== undefined && holder.session !== env.session;
+    const isLive = holder?.holder_state === "live";
+    const isWithoutEpoch = role.asked === "hard" && role.askedOf === 0n && role.isSeenFree;
+    const isLeftSoft = stands && isWithoutEpoch && holder !== undefined && !isOurs;
+    if (isLeftSoft) role.asked = "soft";
+    if (isRefused || holder !== undefined) role.namedAt = this.#now();
+    const hasHandedBack = isElsewhere && isLive && holder.handed_back;
+    role.isGivenUp = isRefused && claims === "soft" && hasHandedBack;
+    const canYield = !isRefused || role.isGivenUp || claims === "hard";
+    role.yields = isElsewhere && !keepsRole(env, holder) && canYield;
+    role.mayPend ||= role.isGivenUp && !role.lost;
+    if (stands && answer.result === "lease") {
+      const isKept = keepsRole(env, holder);
+      this.#judgeKeeper(l, key, isKept, answer.holder_epoch);
+      role.keeps ||= isLeftSoft && isKept && !this.#hasNoAnswer(l, "claim", FIRST_WAIT_MS);
+    }
+    const isOlder = answer.result === "lease" && answer.holder_epoch <= role.heard;
+    if (stands && holder !== undefined && !isOurs && !isOlder) role.otherAt = this.#now();
+    if (stands && holder !== undefined && !isOurs) {
+      role.ownNameSince = undefined;
+      if (!isElsewhere || hasHandedBack) role.waitsSince = this.#now();
     }
     if (holder?.session !== env.session) {
       role.mayLose = true;
@@ -2344,6 +2642,74 @@ class World {
       if (answer.holder_epoch > role.heard) role.mayHear = answer.holder_epoch;
       if (role.lost) this.#judgeLate(l);
     }
+  }
+
+  #wantsForce(l: Letter, sentAt: number): void {
+    const role = this.#roles[l];
+    const connection = this.#inConnection();
+    const { wordAt } = role;
+    const now = this.#now();
+    role.unnamedAt = now;
+    if (now - sentAt >= FIRST_WAIT_MS) return;
+    this.#later(SOON_MS, () => {
+      if (connection !== this.#inConnection() || !this.#up || this.#stopping) return;
+      if (wordAt !== role.wordAt || role.forcedBlindAt >= now) return;
+      this.#fail(
+        "epoch",
+        `a soft claim of ${l} was refused without a name, and no claim by force has gone out ${SOON_MS} ms later`
+      );
+    });
+  }
+
+  #judgeKeeper(l: Letter, key: string, isKept: boolean, epoch: bigint): void {
+    const role = this.#roles[l];
+    const now = this.#now();
+    const claim = keyOf("claim", l);
+    const sentAt = this.#lastSent.get(key) ?? 0;
+    const isSoft = role.asked === "soft" && (!role.askSent || role.claimed === "soft");
+    const isForced = role.asked === "hard" && role.askSent;
+    const isOver = isForced && role.askedOf > 0n && epoch > role.askedOf;
+    role.keeperRead = isKept && sentAt >= role.askedAt && (isSoft || isOver);
+    role.keeps = role.keeperRead && !role.unanswered.has(claim) && this.#mayRest(l, "claim");
+    const isWaiting = now < (this.#notUntil.get(claim) ?? 0);
+    if (role.keeps && isWaiting && now - sentAt < FIRST_WAIT_MS) this.#wantsToHear(l, "lost");
+  }
+
+  #judgeRefused(l: Letter, env: Env, holder: Holder): void {
+    const role = this.#roles[l];
+    if (holder?.session === env.session || role.isGivenUp) this.#wantsToHear(l, "pending");
+    else if (!holder || keepsRole(env, holder)) this.#wantsToHear(l, "lost");
+  }
+
+  #wantsToHear(l: Letter, word: "pending" | "lost"): void {
+    const role = this.#roles[l];
+    const connection = this.#inConnection();
+    const { askedAt, namedAt } = role;
+    this.#later(LOST_WITHIN_MS, () => {
+      if (connection !== this.#inConnection() || !this.#up || this.#stopping) return;
+      if (!role.wants || askedAt !== role.askedAt || namedAt !== role.namedAt) return;
+      if (role.told === word && (word === "pending" || role.toldAt >= askedAt)) return;
+      this.#fail(
+        HEARS,
+        `an answer about role ${l} calls for the word ${word}, and ${LOST_WITHIN_MS} ms later the last one is ${role.told}`
+      );
+    });
+  }
+
+  #standsInOwnName(l: Letter, key: string): void {
+    const role = this.#roles[l];
+    if (role.ownNameSince !== undefined) return;
+    const since = Math.max(role.owed.get(key) ?? this.#now(), role.waitsSince);
+    const out = this.#out;
+    role.ownNameSince = since;
+    this.#later(since + SAID_WITHIN_MS - this.#now(), () => {
+      if (out !== this.#out || role.ownNameSince !== since || role.silentAt >= since) return;
+      if (!role.wants || this.#stopping) return;
+      this.#fail(
+        HEARS,
+        `each claim of role ${l} was refused in the session's own name for ${SAID_WITHIN_MS} ms, and the host has not heard that it has no answer`
+      );
+    });
   }
 
   #wantsWord(l: Letter): void {
@@ -2412,6 +2778,7 @@ class World {
 
   #forgetPages(l: Letter): void {
     this.#roles[l].begun += 1;
+    this.#roles[l].reading = UNREAD;
     for (const m of this.#roles[l].mail) this.#brought.delete(m.copy.copy);
   }
 
@@ -2451,13 +2818,17 @@ class World {
     }
     if (this.#isOpen(l, m.name))
       this.#fail("order", `the host gets ${m.name} beside its open call`);
-    for (const earlier of role.mail) {
-      if (earlier === m) return;
-      if (!earlier.missed && this.#isToCome(l, earlier)) {
-        this.#fail("order", `the host gets ${m.name} before ${earlier.name}`);
-        return;
-      }
+    const first = this.#comesFirst(l, placeOf(Number(m.copy.seq)));
+    if (first !== undefined) {
+      this.#fail("order", `the host gets ${m.name} before ${first.name}`);
     }
+  }
+
+  #comesFirst(l: Letter, place: number, among = (_: Stored) => true): Stored | undefined {
+    return this.#roles[l].mail.find((m) => {
+      const isEarlier = placeOf(Number(m.copy.seq)) < place;
+      return isEarlier && among(m) && !m.missed && this.#isToCome(l, m);
+    });
   }
 
   #isToCome(l: Letter, m: Stored): boolean {
@@ -2500,6 +2871,14 @@ class World {
         `${call.what} carries ${call.count}, and the library has taken in ${role.taken}`
       );
     }
+    role.gapsOff = role.gapsOff.filter(({ gapAt }) => gapAt !== call.gapAt);
+    const isPast = (gap: HostCall) => isLater(call, gap) && !this.#cameFirst(call.what, gap.what);
+    if (call.gapAt === undefined && role.gapsOff.some(isPast)) {
+      this.#fail(
+        "order",
+        `the host gets ${call.what}, and a gap that it put off before has not come again`
+      );
+    }
     if (role.taken === role.carried) return;
     role.carried = role.taken;
     const { off } = role;
@@ -2518,7 +2897,6 @@ class World {
     const role = this.#roles[l];
     this.#untaken.delete(call.what);
     const m = role.mail.find(({ name }) => name === call.what);
-    if (word !== "not now") this.#passedOn.delete(call.what);
     if (word !== "not now" && m !== undefined && this.#isUnderWay(l)) {
       if (!this.#owedEnds.has(m.name)) this.#owedEnds.set(m.name, 0n);
     }
@@ -2526,10 +2904,14 @@ class World {
     if (word === "not now") {
       role.taken += 1;
       if (first === undefined || isLater(first, call)) role.off = call;
+      if (call.gapAt !== undefined) role.gapsOff.push(call);
       if (call.begun !== role.begun) {
         this.#moves(l);
         this.#readsAnew(l);
-        if (m !== undefined) this.#brought.delete(m.copy.copy);
+        if (m !== undefined) {
+          this.#brought.delete(m.copy.copy);
+          role.reading = UNREAD;
+        }
       }
     }
     if (word === "not now" || (first !== undefined && isLater(call, first))) {
@@ -2567,11 +2949,35 @@ class World {
         `the host gets a gap of ${l} at ${at}, and no page gave that time`
       );
     }
-    if (role.saved >= at && role.savedIn === this.#env?.process) {
+    const what = gapName(l, at);
+    if (role.savedHere.has(at)) {
       this.#fail("order", `the host gets a gap of ${l} again that it has saved`);
     }
-    if (this.#isOpen(l, `gap ${l} ${at}`)) {
+    if (this.#isOpen(l, what)) {
       this.#fail("order", `the host gets a gap of ${l} beside its open call`);
+    }
+    const { after, bound } = role.gapsKnown.get(at) ?? { after: 0, bound: 0 };
+    if (bound > role.reading.reached && !role.reading.isOver) {
+      this.#fail(
+        "order",
+        `the host gets a gap of ${l}, and the read has not come as far as its place`
+      );
+    }
+    const isBefore = (m: Stored) =>
+      this.#brought.has(m.copy.copy) && (m.copy.seq <= after || this.#cameFirst(m.name, what));
+    const first = this.#comesFirst(l, behind(bound), isBefore);
+    if (first !== undefined) {
+      this.#fail("order", `the host gets a gap of ${l} before ${first.name}`);
+    }
+    const isLeft = (older: number) => {
+      const name = gapName(l, older);
+      return !role.gapsSaved.has(older) && !this.#isOpen(l, name) && !this.#untaken.has(name);
+    };
+    if ([...role.gapsDue].some((older) => older < at && isLeft(older))) {
+      this.#fail(
+        "order",
+        `the host gets a gap of ${l}, and not an older one that this session knows and the host has not saved`
+      );
     }
   }
 
@@ -2624,10 +3030,19 @@ class World {
     if (role.isUp && told !== "not allowed") {
       this.#fail(HEARS, `the host has given role ${l} up, and is told that it is ${told}`);
     }
+    if (told === "pending" && role.told === "held" && role.isGivenUp) {
+      this.#fail(
+        "epoch",
+        `the host is told that role ${l} is pending, and not first that its hold is over`
+      );
+    }
     role.mayHearAgain = false;
     role.lostAgain = false;
+    if (told !== "held") role.ownNameSince = undefined;
     if (told === "lost") role.lostTo = role.named;
-    if (told === "not allowed") role.asked = undefined;
+    if (told === "not allowed" || (told === "lost" && role.keeps)) role.asked = undefined;
+    role.keeps = false;
+    role.keeperRead = false;
     const isAsked = role.asked !== undefined;
     role.lost = told === "lost" && !isAsked;
     role.askUnclear = told === "lost" && isAsked && role.heldSinceAsk;
@@ -2643,6 +3058,12 @@ class World {
       );
     }
     if (told !== "lost") return;
+    if (isAsked && role.yields && role.told !== "held") {
+      this.#fail(
+        "epoch",
+        `the host is told that role ${l} is lost, and its claim still wins against that holder`
+      );
+    }
     const since = this.#now() - role.supersededAt;
     if (since < FIRST_WAIT_MS && role.whoAt < role.supersededAt) {
       this.#fail(
@@ -2697,6 +3118,16 @@ class World {
   #judgeSilent(l: Letter): void {
     const role = this.#roles[l];
     role.silentAt = this.#now();
+    const named = this.#now() - role.waitsSince;
+    const isUnheard = [...role.unheardSince.values()].some(
+      (since) => this.#now() - since >= SILENT_AFTER_MS
+    );
+    if (role.told === "pending" && named < SILENT_AFTER_MS && !isUnheard) {
+      this.#fail(
+        HEARS,
+        `the host is told that role ${l} has no answer, and ${named} ms ago an answer named the process or the session that it waits for`
+      );
+    }
     const since = Math.min(role.steppedAt, ...role.owed.values());
     const waited = role.owed.size === 0 ? 0 : this.#now() - since;
     if (waited >= SILENT_AFTER_MS) return;
@@ -2747,8 +3178,9 @@ class World {
 
   #judgeRest(l: Letter): void {
     const role = this.#roles[l];
-    const { lease } = role;
-    const other = lease !== undefined && !lease.released && lease.session === OTHER_SESSION;
+    if (this.#stopping && role.wants && !role.isHeldAtStop) return;
+    const holding = this.#holding(l);
+    const other = holding?.session === OTHER_SESSION && this.#lives(holding);
     const want = role.wants && this.#sees(this.#rights, l) && !other && !role.lost;
     const holds = this.#holdsNow(l);
     const held = role.told === "held";
@@ -2775,8 +3207,25 @@ class World {
         fail(`the host has not heard that ${m.name} waits for a newer release`);
       }
     }
-    if (role.gapAt > role.saved) fail(`the host has not saved the last gap of role ${l}`);
+    if (role.gapAt > 0 && !role.gapsSaved.has(role.gapAt)) {
+      fail(`the host has not saved the last gap of role ${l}`);
+    }
+    for (const at of role.gapsDue) {
+      if (!role.gapsSaved.has(at)) {
+        fail(`the host has not saved each gap of role ${l} that this session knows`);
+      }
+    }
   }
+}
+
+function isUs(env: Env, holder: Holder): holder is RoleLeaseHolder {
+  return holder?.session === env.session && holder.client_instance_id === env.process;
+}
+
+function keepsRole(env: Env, holder: Holder): boolean {
+  if (!holder || holder.session === env.session) return false;
+  const isLast = holder.session === env.previous && holder.client_instance_id === env.process;
+  return holder.holder_state === "live" && !holder.handed_back && !isLast;
 }
 
 function isMine(lease: Lease | undefined, env: Env, epoch: bigint): boolean {
@@ -2791,9 +3240,17 @@ function wordOf(role: RoleState, isAgain: boolean): RoleReleaseMode {
   return role.handsBack ? "hand_back" : "release";
 }
 
+const placeOf = (seq: number): number => 2 * seq;
+const behind = (seq: number): number => placeOf(seq) + 1;
+const gapName = (l: Letter, at: number): string => `gap ${l} ${at}`;
+
+function byPlace(call: HostCall, other: HostCall): number {
+  return call.place - other.place || call.nth - other.nth;
+}
+
 function isLater(call: HostCall, other: HostCall): boolean {
   const isFixed = call.gapAt === undefined && other.gapAt === undefined;
-  return call.place > other.place && (isFixed || call.nth > other.nth);
+  return byPlace(call, other) > 0 && (isFixed || call.nth > other.nth);
 }
 
 function isGiven({ kind }: Stored): boolean {

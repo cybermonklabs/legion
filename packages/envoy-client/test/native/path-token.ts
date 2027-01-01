@@ -6,13 +6,12 @@ import { rightsTo, SESSION } from "./hub-bench";
 const key = await newDpopKey();
 
 export const NATIVE_CAPABLE: NativePathCapabilities = {
-  host: "claude",
   durableRecords: true,
   confirmsDurableWrites: true,
   removalRequestsAndReports: true,
   library: { roleMail: true, sessionMailR7ToR11: true },
   listenerSocket: false,
-  codexTakeBackApproved: false,
+  takesBackQueued: true,
 };
 
 export function pathToken(accessToken: string, path: string, pathProblem = ""): NatsToken {

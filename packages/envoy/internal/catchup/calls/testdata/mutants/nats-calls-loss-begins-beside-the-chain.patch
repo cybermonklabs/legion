@@ -1,0 +1,14 @@
+# nats-calls-loss-begins-beside-the-chain: a loss begins at an entry that the row leaves out.
+# package: ./internal/catchup/calls/
+# must fail: TestALossBeginsWhereALaterEntryNamesTheLastOne
+--- a/packages/envoy/internal/catchup/calls/losses.go
++++ b/packages/envoy/internal/catchup/calls/losses.go
+@@ -250,7 +250,7 @@
+ }
+ 
+ func (j *lossJudge) rowLacks(number uint64) bool {
+-	return len(j.Index.Numbers) != 0 && number > j.Index.Before && number < j.Index.Newest && !slices.Contains(j.Index.Numbers, number)
++	return false
+ }
+ 
+ func hasEnded(now int64, seq uint64, index mailrules.MailboxIndex, row native.FanoutRow, store bus.StreamInfo) (ended, known bool) {

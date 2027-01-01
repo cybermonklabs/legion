@@ -10,6 +10,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -37,6 +39,56 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 		if change := testwait.Receive(t, label, changes); want(change) {
 			return change
 		}
+	}
+}
+
+func TestChangesKeepTheirOrderInABucketMadeAgain(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	r := givenUpRegistry(t, client)
+	cacheReady(t, "the session cache's first read to end", r)
+	changes, stop := watchSessionChanges(t, r)
+	defer stop()
+	for _, epoch := range []string{"e1", "e2", "e3"} {
+		for _, sessionID := range []string{"ses_kept", "ses_gone"} {
+			if err := r.Put(sessionID, SessionEntry{MachineID: "m1", Delivery: DeliveryConsumer, Epoch: epoch}); err != nil {
+				t.Fatalf("put %s: %v", sessionID, err)
+			}
+		}
+	}
+	_, before, err := r.GetOrdered("ses_kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, revision, err := r.GetRevision("ses_kept")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
+		t.Fatalf("delete the session bucket: %v", err)
+	}
+	recreated := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: bus.SessionBucket})
+	putRaw(t, recreated, "ses_kept", SessionEntry{MachineID: "m2", Delivery: DeliveryConsumer, UpdatedAt: time.Now().UnixMilli()})
+	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
+		t.Fatalf("follow the bucket made again: %v", err)
+	}
+	for _, want := range []struct {
+		sessionID string
+		live      bool
+	}{{"ses_kept", true}, {"ses_gone", false}} {
+		change := awaitSessionChange(t, changes, func(c sessionChange) bool {
+			return c.SessionID == want.sessionID && c.live == want.live && (!c.live || c.entry.MachineID == "m2")
+		}, "the bucket made again to change "+want.sessionID)
+		if change.Order <= before {
+			t.Errorf("the change of %s in the bucket made again has order %d, want one past %d, the newest before it", want.sessionID, change.Order, before)
+		}
+	}
+	if _, again, err := r.GetRevision("ses_kept"); err != nil || again >= revision {
+		t.Fatalf("the plant did not take: ses_kept is at revision %d (%v), want one before %d, since the bucket's revisions begin anew", again, err, revision)
 	}
 }
 
@@ -84,6 +136,9 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 		"the delete of ses_remote")
 	if deleted.Entry != nil || deleted.Previous == nil || deleted.Previous.MachineID != "m3" {
 		t.Fatalf("the delete of ses_remote reported previous %+v and entry %+v, want m3's entry and none", deleted.Previous, deleted.Entry)
+	}
+	if _, newest, _ := follower.GetOrdered("ses_remote"); first.Order == 0 || moved.Order <= first.Order || deleted.Order <= moved.Order || newest < deleted.Order {
+		t.Errorf("the write, the rewrite and the delete of ses_remote reported orders %d, %d and %d, and the newest change is %d; want each after the one before", first.Order, moved.Order, deleted.Order, newest)
 	}
 
 	stop()
@@ -243,7 +298,7 @@ func TestOnLapseReportsALapsedEntryAndNoDelete(t *testing.T) {
 			if change.live || r.CacheSize() != 0 {
 				t.Fatalf("the swept row is still live: change %+v, cache size %d", change, r.CacheSize())
 			}
-			if got := r.LastSeen("ses_swept"); got != created.UnixMilli() {
+			if got := r.LastSeen(t.Context(), "ses_swept"); got != created.UnixMilli() {
 				t.Fatalf("LastSeen(ses_swept) = %d, want the retained heartbeat %d", got, created.UnixMilli())
 			}
 			r.sweep()

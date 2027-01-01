@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
+  HIDDEN_DELIVERY_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -180,6 +181,7 @@ test("the mode-change clause is offered only for a send that may have landed", (
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", HIDDEN_DELIVERY_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
 });
@@ -190,6 +192,7 @@ test("a mention's Retry promises no single delivery, and warns of a second where
     RECEIPT_TIMEOUT_CAUSE,
     STORE_UNCONFIRMED_CAUSE,
     KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    HIDDEN_DELIVERY_CAUSE,
   ]) {
     expect(safeRetryGuidance("mention", cause)).toContain(second);
   }

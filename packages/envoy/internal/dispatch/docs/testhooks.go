@@ -362,6 +362,29 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
+// AfterCommitFailedForTest sets the hook a failed document commit runs after releasing its room state.
+func (s *Service) AfterCommitFailedForTest(hook func(room string)) {
+	s.afterCommitFailed = hook
+}
+
+// BeforeFailedEvictionForTest sets the hook a failed room runs before its eviction starts.
+func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
+	s.beforeFailedEviction = hook
+}
+
+// LimitRoomItemsForTest makes limit the items a document may hold, so that a settlement that has
+// something to write into a room finds the document full. Set it while no settlement runs.
+func (s *Service) LimitRoomItemsForTest(limit int) { s.roomItemLimit = limit }
+
+// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
+// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
+// settlement there until the room's own append has landed, which that settlement's lock would
+// otherwise hold back. It is set before the service settles anything, since a settlement reads it
+// unlocked.
+func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
+	s.beforeSettleStart = hook
+}
+
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
@@ -382,10 +405,10 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
-// package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
+// package api's AwaitQuietDatabase does. An armed timer counts only while it is due before ctx's
 // deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
 // -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
-// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
+// settlement must stay out of the wait arms it a day out (package api's PastTheRun), past every
 // -timeout this repository gives.
 // It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {
@@ -986,11 +1009,10 @@ func countStoredWork(kind StoredWorkKind, bytes int) {
 	}
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
-func (s *Service) RoomCapsForTest() (rooms, connections int) {
-	return s.roomCap, s.connectionCap
+// ConnectionCapForTest is the service's connection cap (reserveConnection). cmd/dispatch's
+// settings test reads it to see DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
+func (s *Service) ConnectionCapForTest() int {
+	return s.connectionCap
 }
 
 type roomSettleDue struct{ time.Time }

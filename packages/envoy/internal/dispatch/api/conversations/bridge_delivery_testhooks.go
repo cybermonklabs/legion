@@ -3,6 +3,7 @@
 package conversations
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"time"
 )
 
@@ -23,8 +24,6 @@ func NewPreparedDeliveryForTest(resolved resolvedDelivery) *PreparedDelivery {
 	return &PreparedDelivery{resolvedDelivery: resolved}
 }
 
-const PossiblySentSupersededTextForTest = possiblySentSupersededText
-
 func PreparedDeliveryDeadlineForTest(v *PreparedDelivery) *func() time.Time { return &v.deadline }
 
 type PreparedDeliveryForTest = PreparedDelivery
@@ -43,6 +42,29 @@ func UndeliverableAttemptCauseForTest(v *UndeliverableAttempt) string { return v
 
 const UndeliverableDocumentGoneForTest = undeliverableDocumentGone
 
-const UndeliverableMentionGoneForTest = undeliverableMentionGone
+// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
 
-const UntriedSupersededTextForTest = untriedSupersededText
+func NewUndeliveredDocumentForTest(f core.UndeliveredDocumentFieldsForTest) *undeliveredDocument {
+	return &undeliveredDocument{Id: f.Id, IssueKey: f.IssueKey, Kind: f.Kind, Primary: f.Primary, Project: f.Project, Slug: f.Slug}
+}
+
+func NewUndeliveredEventForTest(f UndeliveredEventFieldsForTest) *UndeliveredEvent {
+	return &UndeliveredEvent{ArtifactID: f.ArtifactID, Document: f.Document, EventType: f.EventType, IssueKey: f.IssueKey, PostID: f.PostID, WrittenAt: f.WrittenAt}
+}
+
+type UndeliveredEventFieldsForTest struct {
+	ArtifactID *string
+	Document   undeliveredDocument
+	EventType  string
+	IssueKey   *string
+	PostID     string
+	WrittenAt  time.Time
+}
+
+type UndeliveredEventForTest = UndeliveredEvent
+
+var UndeliveredEventNameForTest = UndeliveredEvent.Name
+
+// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.

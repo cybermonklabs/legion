@@ -10,6 +10,7 @@ import (
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
@@ -31,6 +32,7 @@ func (r *runner) heard(signal Signal) {
 	}
 	if signal.ofJobs() {
 		if signal.Died {
+			r.came()
 			r.cut, r.dead = append(r.cut, r.cutOff(running(signal.Lost)...)...), true
 			r.notify()
 		}
@@ -68,6 +70,12 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) enter() {
+	// saveStart counts each turn of the program's own as input when the journal has its start. A turn that the
+	// program begins behind one of its own, whose end the journal does not have yet, counts now: its start waits
+	// for that end.
+	if t := r.turn; t != nil && t.kind == journal.KindProgram {
+		r.came()
+	}
 	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
@@ -162,7 +170,7 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 
 func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *journal.Ending {
 	ending := r.program.Ending(response, failure)
-	r.running = running(r.program.Background()) // The end can say that the program died, with no update after it.
+	r.running = running(r.program.Background())
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
@@ -287,12 +295,17 @@ func (r *runner) saveNext() (more bool, err error) {
 }
 
 func (r *runner) saveStart(t *turn) error {
-	begun, err := r.journal.BeginTurn(t.kind, t.message)
+	_, client := r.messages[t.message]
+	begun, err := r.journal.BeginTurn(t.kind, t.message, r.writer(t.message), r.program.Size(t.blocks), client)
 	if err := r.failure(err); err != nil {
 		return err
 	}
-	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
+	t.id, t.conversation, t.started, t.kind = begun.ID, begun.Conversation, begun.Started, begun.Kind
 	r.turn = t
+	r.steps++
+	if t.kind == journal.KindProgram {
+		r.came()
+	}
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()
 	return nil
@@ -309,10 +322,12 @@ func (r *runner) saveEnd(t *turn) error {
 		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
+	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
 	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
+	r.readItems(ending)
 	for _, later := range r.queue {
 		if later.counted {
 			later.keys = slices.Concat(later.keys, t.keys)
@@ -320,16 +335,27 @@ func (r *runner) saveEnd(t *turn) error {
 			later.keys = slices.Compact(later.keys)
 		}
 	}
+	if t.answered() {
+		for _, it := range t.notes {
+			r.release(it)
+		}
+	}
 	r.ended = append(r.ended, end)
 	r.turn = nil
-	r.past++
+	r.steps++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}
 	if t.message != "" && !t.shown {
 		r.unshown[t.message] = t
 	}
+	if owed && r.journal.Message(t.message).State == journal.MessageStarted {
+		r.hub.MessageState(t.message, legionacp.MessageSaved)
+	}
 	close(t.done)
+	if !t.sent {
+		r.forgetMessage(t, t.message, true)
+	}
 	r.announce()
 	r.poke()
 	return nil

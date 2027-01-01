@@ -86,6 +86,7 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 			records := record.NewStore()
 			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
+				LastDispatchSeq: 1,
 			}, phase.Planning); err != nil {
 				return err
 			}
@@ -185,11 +186,10 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
 	var queued string
-	testwait.Eventually(t, "the failing root architect's notice queued on its own issue", func() bool {
-		err := pool.QueryRow(context.Background(), "select payload::text from outbox where issue = $1 and kind = $2",
-			failing, string(record.OutboxKindNotice)).Scan(&queued)
-		return err == nil
-	})
+	if err := pool.QueryRow(t.Context(), "select payload::text from outbox where issue = $1 and kind = $2",
+		failing, string(record.OutboxKindNotice)).Scan(&queued); err != nil {
+		t.Fatalf("read the architect's failure notice after the refused launch committed: %v", err)
+	}
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(queued), &payload); err != nil {
 		t.Fatalf("decode the queued notice %q: %v", queued, err)
@@ -218,8 +218,10 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 
 func runOutDispatch(t *testing.T, project string) string {
 	t.Helper()
-	failed := project + "-2"
+	held, failed := project+"-1", project+"-2"
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+		issuePath, isIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		issue, isWorkflow := strings.CutSuffix(issuePath, "/workflow")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -227,13 +229,21 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{})); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":
+		case r.Method == http.MethodGet && isIssue && isWorkflow && (issue == held || issue == failed):
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{
-				"key": failed, "project": project, "title": "held", "status": "in_progress", "rank": "U",
+				"issue": issue, "project": project, "revision": 1, "open": true, "labeled": false, "status": "in_progress",
+				"admission": map[string]any{"eligible": false, "rank": "U", "blocked_by": []string{}},
+			}); err != nil {
+				t.Errorf("write Dispatch workflow for %s: %v", issue, err)
+			}
+		case r.Method == http.MethodGet && isIssue && (issuePath == held || issuePath == failed) && r.URL.RawQuery == "exclude=artifacts":
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{
+				"key": issuePath, "project": project, "title": "held", "status": "in_progress", "rank": "U",
 				"last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil,
 			}); err != nil {
-				t.Errorf("write Dispatch issue %s: %v", failed, err)
+				t.Errorf("write Dispatch issue %s: %v", issuePath, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)

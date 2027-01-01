@@ -189,7 +189,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	feed, stopFeed := rig.Deps.Events.Subscribe()
 	defer stopFeed()
 	registry := metrics.New()
-	rig.Deps.Events.Count(registry)
+	t.Cleanup(rig.Deps.Events.Count(registry, rig.Database.Pool))
 
 	first := rig.Serve(caller.Presenting(t, http.MethodPut, reportPath, token, nil))
 	if first.Code != http.StatusNoContent {
@@ -223,7 +223,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 	var rawPayload []byte
 	var publishedAt *time.Time
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select payload, published_at from events
+		select payload, published_at from event_delivery
 		where issue_key = $1
 		  and type = 'subscription.removed'
 		  and payload -> 'reported' = 'true'::jsonb

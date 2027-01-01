@@ -230,7 +230,7 @@ async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",
@@ -336,24 +336,6 @@ const LISTS: ListPlace[] = [
   },
 ];
 
-test.each(LISTS)(
-  "$name draws an agent that its reader may not see by its id, with no title and no time",
-  async ({ open }) => {
-    listed = [{ ...PLANNER, last_seen: 0, live: false, title: "" }];
-    const place = await open();
-    try {
-      const row = place.container.querySelector<HTMLElement>(
-        `[data-details-property="subscriber:${AGENT}"]`
-      );
-      expect(row?.querySelector("time")).toBeNull();
-      expect(row?.querySelector(`[href*="${AGENT}"]`)).not.toBeNull();
-      expect(within(row as HTMLElement).getByRole("button", { name: "Unsubscribe" })).toBeEnabled();
-    } finally {
-      place.close();
-    }
-  }
-);
-
 const LINES = [
   {
     line: activityDescription,
@@ -409,7 +391,7 @@ async function confirmUnsubscribe(page: OpenPlace, user: UserEvent): Promise<voi
   const place = within(page.container);
   await user.click(place.getByRole("button", { name: "Unsubscribe" }));
   await user.click(
-    within(place.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
+    within(screen.getByRole("dialog", { name: "Unsubscribe" })).getByRole("button", {
       name: "Confirm",
     })
   );
@@ -426,7 +408,7 @@ const isHeld = (button: HTMLElement) => button.getAttribute("aria-disabled") ===
 async function unsubscribeAgent(page: OpenPlace, title: string): Promise<void> {
   const user = userEvent.setup();
   await user.click(buttonIn(page, title));
-  const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+  const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 }
 
@@ -495,7 +477,7 @@ test.each(LISTS)(
     try {
       expect(drawnPlace.queryByText(NOTE)).toBeNull();
       await user.click(drawnPlace.getByRole("button", { name: "Unsubscribe" }));
-      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       expect(dialog.querySelector("p")?.textContent).toBe(
         `Unsubscribe Planner from ${place.from}? ${WHAT_A_REQUEST_DOES}`
       );
@@ -561,7 +543,7 @@ test.each(LISTS)(
     };
     try {
       await user.click(rowOf("Planner").getByRole("button", { name: "Unsubscribe" }));
-      const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
       expect(await rowOf("Planner").findByRole("button", { name: "Requesting…" })).toHaveAttribute(
         "aria-disabled",
@@ -572,7 +554,7 @@ test.each(LISTS)(
       expect(other()).toHaveAttribute("aria-disabled", "true");
       for (const title of ["Tester", "Planner"]) {
         await user.click(rowOf(title).getByRole("button"));
-        expect(within(page.container).queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
+        expect(screen.queryByRole("dialog", { name: "Unsubscribe" })).toBeNull();
       }
 
       listed = [TESTER];
@@ -1175,7 +1157,7 @@ test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocumen
       const user = userOnFakeClock();
       act(() => button.focus());
       await user.keyboard("{Enter}");
-      const dialog = drawnPlace.getByRole("dialog", { name: "Unsubscribe" });
+      const dialog = screen.getByRole("dialog", { name: "Unsubscribe" });
       act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
       mocks.push(
         spyOn(api, "getIssueSubscribers").mockImplementation(() => read.promise),

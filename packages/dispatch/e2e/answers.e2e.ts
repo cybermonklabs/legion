@@ -490,6 +490,48 @@ test("an issue page's decided ask offers Change answer to its answerer alone, an
   }
 });
 
+// SLOW(>=2s): a cold load of the Conversation by touch, then a tap on each of two neighbours
+test("on a touch screen 1280 px wide, a tap on the lower edge of Show 1 earlier answer opens it, and one just over Change answer opens the form", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Tap at an answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  const first = await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+  if (first.answer === null) throw new Error("the first answer is not in its write's response");
+  await answerAsk(ask.id, {
+    expected_answer_at: first.answer.at,
+    expected_edited_at: null,
+    selected: ["Hold"],
+  });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const turn = page.locator(`[data-turn="ask:${ask.id}"]`);
+    const earlier = turn.getByText("Show 1 earlier answer", { exact: true });
+    const change = turn.getByRole("button", { exact: true, name: "Change answer" });
+    await expect(change).toBeVisible();
+    const above = await earlier.boundingBox();
+    const below = await change.boundingBox();
+    if (above === null || below === null) throw new Error("a control of the record is not drawn");
+    const x = below.x + below.width / 2;
+    await page.touchscreen.tap(x, above.y + above.height - 1);
+    await expect(turn.locator("details[open]")).toContainText("Ship");
+    await expect(change).toBeVisible();
+
+    const moved = await change.boundingBox();
+    if (moved === null) throw new Error("Change answer is not drawn");
+    await page.touchscreen.tap(x, moved.y - 10);
+    await expect(turn.getByRole("radio", { name: "Hold" })).toBeChecked();
+  } finally {
+    await context.close();
+  }
+});
+
 test("changing a decision block's answer rewrites the block in the document", async ({
   browser,
 }) => {
