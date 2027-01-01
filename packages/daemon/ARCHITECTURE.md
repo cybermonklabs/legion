@@ -863,7 +863,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A refused replacement or an unreadable pod also keeps the round open until a later sweep succeeds.
   The daemon records the eviction as its own act before it asks for it, as it records a suspension, so the pod's end reads `pod_end_ours`.
   The replacement's line, `supervise: the pod of this update round is replaced and the round is over`, names the issue, the round, the pod and the round's reasons, and whether the disk is gone or on a kept volume (`diskRecovery`).
-  The record of each replacement that may take a disk (`pod_replacements`) names the round, its reasons and the repository the pod was built from, or, for a launch's own act, the launch's claim and why it replaced the pod.
+  The daemon records each replacement that may take a disk before the runtime acts (`pod_replacements`): a round's replacement before its call to the runtime, so the last word under the pod's launch turn is the last decision before the eviction, a launch's replacement as the round's own, and a launch's own replacement (`runtime.TakenPod`).
+  Each record has an identity of its own (`operation`), never the pod's: two acts on one pod are two records, and no record is written over another.
+  The record names the round, its reasons and the repository the pod was built from, or, for a launch's own act, the launch's claim and why it replaced the pod.
+  A target is taken once, so the finish of a record deletes every record that names a target the act took (`FinishPodReplacement`, which first locks every record of the issue in one statement, oldest first, so two finishes of one issue at once take the rows in one order and neither is aborted as a deadlock).
   A yield deletes the record that yields and changes nothing of the record it yields to.
 
 - `legion project release` waits, for each issue pod on its own and all pods at the same time, while a role of it is in a turn or its last activity report names a running subagent or background job, until none of its roles does or until the bound.
