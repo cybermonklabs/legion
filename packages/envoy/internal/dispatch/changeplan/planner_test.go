@@ -592,3 +592,30 @@ func TestAWordIsALabelOnlyWhenTheProjectOrTheRequestSaysSo(t *testing.T) {
 		}
 	}
 }
+
+func TestAWeakLabelYesBesideAnotherChangeIsDroppedAndAPlainOneAsks(t *testing.T) {
+	t.Parallel()
+	which := []string{"Which label should I add to DEMO-10?"}
+	for _, tc := range []struct {
+		words    string
+		labelAdd float64
+		priority bool
+		want     []string
+	}{
+		{"Set DEMO-10 to P2.", 0.56, true, []string{`PATCH DEMO-10 {"priority":2}`}},
+		{"Set DEMO-10 to P2.", 0.66, true, []string{`PATCH DEMO-10 {"priority":2}`}},
+		{"Set DEMO-10 to P2 and label it", 0.95, true, which},
+		{"Label DEMO-10.", 0.95, false, which},
+	} {
+		source := scripted{
+			issues:  map[string]Issue{"DEMO-10": {Key: "DEMO-10", Project: "DEMO", Title: "Export: PDF layout", Priority: new(3)}},
+			labels:  []string{"export", "pdf"},
+			scores:  map[string]float64{"op:label_add": tc.labelAdd},
+			yes:     map[string]bool{"op:priority": tc.priority},
+			choices: map[string]string{"priority:DEMO-10": "2"},
+		}
+		if got := planned(t, source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%q with label_add %.2f plans %s, want %s", tc.words, tc.labelAdd, got, tc.want)
+		}
+	}
+}
