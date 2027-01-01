@@ -14,6 +14,7 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
@@ -56,6 +57,7 @@ import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { useNearScreen } from "../../hooks/useQueriesOnScreen";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
@@ -74,7 +76,6 @@ import {
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
@@ -97,7 +98,6 @@ import { textSourceOf } from "../refs/text-references";
 import { DIALOG_SCOPE, type KeyBinding, type KeymapScope, takesText } from "../shell/keymap";
 import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
-import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import {
