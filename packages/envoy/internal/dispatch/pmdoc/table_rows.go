@@ -128,12 +128,7 @@ func holdsLineEnd(row *Node) bool {
 
 func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
 	rows := rowsToRead(kept, other)
-	small := *table
-	small.Children = []*Node{table.Children[0]}
-	for _, row := range rows {
-		small.Children = append(small.Children, table.Children[row])
-	}
-	read := ReadBackBlock(&small)
+	read := ReadBackBlock(tableOfRows(table, rows))
 	if read.Read != nil || read.Shape != nil || read.Block == nil {
 		return BlockReadBack{}, false
 	}
@@ -146,6 +141,69 @@ func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
 	}
 	read.Block = &whole
 	return read, true
+}
+
+func tableOfRows(table *Node, rows []int) *Node {
+	small := *table
+	small.Children = []*Node{table.Children[0]}
+	for _, row := range rows {
+		small.Children = append(small.Children, table.Children[row])
+	}
+	return &small
+}
+
+func (d documentText) ofRows(rows []int) (part documentText, same []string, ok bool) {
+	lines := rowLines(d)
+	if lines == nil {
+		return documentText{}, nil, false
+	}
+	var text strings.Builder
+	text.WriteString(lines[0])
+	same, left := lines[:1], rows
+	for row := 1; row < len(lines); row++ {
+		if len(left) == 0 || left[0] != row {
+			same = append(same, lines[row])
+			continue
+		}
+		left = left[1:]
+		text.WriteByte('\n')
+		text.WriteString(lines[row])
+	}
+	return documentText{doc: tableOfRows(d.doc, rows), markdown: text.String()}, same, true
+}
+
+// rowsToCompare is rowsToRead for the rows of both tables, so that what is read of the one and not
+// of the other is what the edit changed.
+func rowsToCompare(kept, stays []bool) (old, next []int) {
+	old, next = rowsToRead(kept, stays), rowsToRead(stays, kept)
+	with := func(rows []int, row int) []int {
+		if at, found := slices.BinarySearch(rows, row); !found {
+			return slices.Insert(rows, at, row)
+		}
+		return rows
+	}
+	for was, now := range rowPairs(kept, stays) {
+		switch {
+		case was == old[0]:
+			return old, with(next, now)
+		case now == next[0]:
+			return with(old, was), next
+		}
+	}
+	return old, next
+}
+
+func rowLines(table documentText) []string {
+	head := strings.IndexByte(table.markdown, '\n') + 1
+	delimiter := strings.IndexByte(table.markdown[head:], '\n')
+	if delimiter < 0 {
+		return nil
+	}
+	lines := strings.Split(table.markdown[head+delimiter+1:], "\n")
+	if len(lines) != len(table.doc.Children)-1 {
+		return nil
+	}
+	return slices.Insert(lines, 0, table.markdown[:head+delimiter])
 }
 
 func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]string {
