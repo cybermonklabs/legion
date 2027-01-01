@@ -598,17 +598,18 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 }
 
 // KnownLook is one look at whether the store's copy can be served. A request that reads several sessions
-// takes one, so that each of them gets the same answer also where the copy turns under the request.
+// takes one and judges each of them by that state, also where the copy turns under the request.
 type KnownLook struct {
-	store *KnownSessions
-	err   error
+	store   *KnownSessions
+	err     error
+	missing bool
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
 func (s *KnownSessions) Look() KnownLook {
 	look := KnownLook{store: s}
 	if watcher := s.watch(); watcher == nil {
-		if !s.BucketMissing() {
+		if look.missing = s.BucketMissing(); !look.missing {
 			look.err = ErrKnownSessionsUnavailable
 		}
 	} else if err := watcher.Servable(); err != nil {
@@ -621,11 +622,20 @@ func (s *KnownSessions) Look() KnownLook {
 // where the copy of an opened bucket fills again.
 func (l KnownLook) Err() error { return l.err }
 
+// BucketMissing says that the store had found no bucket.
+func (l KnownLook) BucketMissing() bool { return l.missing }
+
 // Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
-// served. A copy that fills again keeps its records until the new read has completed.
+// served. A copy that fills again keeps its records until the new read has completed. Where the bucket was
+// missing and has opened since, the copy can be half filled, so the answer is kvwatch.ErrRefilling.
 func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
-	if l.err != nil {
+	switch {
+	case l.err != nil:
 		return KnownSession{}, false, l.err
+	case l.missing && l.store.watch() != nil:
+		return KnownSession{}, false, fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, kvwatch.ErrRefilling)
+	case l.missing:
+		return KnownSession{}, false, nil
 	}
 	row, held := l.store.cached(sessionID)
 	return row.session(), held, nil
