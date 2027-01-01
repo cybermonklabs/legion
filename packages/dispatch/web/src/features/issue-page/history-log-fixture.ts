@@ -1,7 +1,6 @@
+import type { DispatchEvent } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-
 import type { EventPages } from "../../api/event-feed";
-import type { DispatchEvent } from "../../api/types";
 import { historyLogKey } from "./history-log";
 
 export function arriveInHistoryLog(
