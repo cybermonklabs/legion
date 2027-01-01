@@ -1,6 +1,7 @@
 import type { RoleReleaseMode } from "@legion/contracts/envoy-native";
 import { LoggableError } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
+import { uncoveredGiven } from "./given-again";
 import type { MailStatus, RoleName, SessionNotice, TopicChange } from "./host";
 import { MailHeartbeat } from "./mail-heartbeat";
 import { failureText, logLine } from "./mail-log";
@@ -211,7 +212,9 @@ export class NativeMail {
     if (this.#session !== undefined && !this.#session.session.end?.forever)
       throw new LoggableError("the stop of this session has finished, so it can no longer end");
     await stopped;
-    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session) };
+    if (this.#session === undefined) return { handled: [] };
+    const { session } = this.#session;
+    return { handled: [...uncovered(session), ...uncoveredGiven(session.again)] };
   }
 
   #stop(event: Extract<SessionEvent, { kind: "close" | "end" }>): Promise<void> {

@@ -2839,6 +2839,19 @@ describe("a message that an operator gives again", () => {
   });
   const shown = `${GIVEN_AGAIN}\nhello`;
 
+  test("does not show where the session before had handled it, also in a later program", async () => {
+    const world = new World(replaced());
+    const start = { handledBefore: [`m-1 ${T0}`], endedHere: ["old-a"] };
+    for (const setup of [start, {}]) {
+      const process = await world.start(setup);
+      expect(await process.handle({ ...again(T0), from: "old-a" })).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
+    const process = await world.start();
+    await process.handle({ ...again(T0 + 1), from: "old-a" });
+    expect(world.read).toEqual([shown]);
+  });
+
   test("shows once for each time that he gives it, at whichever write the process ends", async () => {
     const clean = new World();
     const process = await clean.start();
