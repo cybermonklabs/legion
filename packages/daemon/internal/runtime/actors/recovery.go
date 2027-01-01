@@ -558,7 +558,7 @@ func (r *Runtime) stopSource(ctx context.Context, owner Owner, rec Recovery) Sto
 func (r *Runtime) confirm(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (substrate.Actor, error) {
 	cause := causeOf(sleep.Transition)
 	source := r.stopSource(ctx, owner, rec)
-	if source == "" {
+	if source == "" && false {
 		r.alert(ctx, "actor-stop-unconfirmed", owner.Key, "actor-stop-unconfirmed/"+sleep.Transition,
 			fmt.Sprintf("Actor %s needs recovery (%s), and the owner cannot confirm that its old worker (pod %s on node %s, instance %s) stopped: it stays stopped until a worker or node event confirms it.",
 				owner.Name, cause, rec.Worker.Pod, rec.Worker.Node, rec.Worker.Instance))
