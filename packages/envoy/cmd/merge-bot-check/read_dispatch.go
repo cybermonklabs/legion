@@ -222,7 +222,7 @@ func readDispatchJournal(source string, raw []byte) ([]dispatchJournalEntry, gap
 	return journal.Entries, append(g, repeated.from(source)...)
 }
 
-// dispatchTargetReports is the answer of GET /api/internal/merges?kind=target_reports: every
+// dispatchTargetReports is the answer of GET /api/internal/merge-bot/target-reports: every
 // batch of the commit in one page, so a next that is not null names batches this check did not read.
 type dispatchTargetReports struct {
 	closedObject
@@ -306,7 +306,7 @@ func (c *apiClient) dispatchDayRaw(ctx context.Context, path, repo, day string) 
 // does not serve it answers 404, which stays an error, so the check never reads it as no batch.
 func (c *apiClient) dispatchTargetReportsRaw(ctx context.Context, repo, commit string) (json.RawMessage, error) {
 	var raw json.RawMessage
-	err := c.dispatchJSON(ctx, "/api/internal/merges", "/api/internal/merges", url.Values{"kind": {"target_reports"}, "repo": {repo}, "commit": {commit}}, &raw)
+	err := c.dispatchJSON(ctx, "/api/internal/merge-bot/target-reports", "/api/internal/merge-bot/target-reports", url.Values{"repo": {repo}, "commit": {commit}}, &raw)
 	return raw, err
 }
 

@@ -13,7 +13,7 @@ import (
 
 const publishedSchemas = "../../../contracts/schemas/dispatch-openapi-v2/components/schemas"
 
-// internalSchemas holds the schemas of GET /api/internal/merges, which merge-bot-check reads.
+// internalSchemas holds the schemas of GET /api/internal/merge-bot/target-reports, which merge-bot-check reads.
 const internalSchemas = "../../../contracts/schemas/dispatch-openapi-internal/components/schemas"
 
 func schemaProperties(schema publishedSchema) []string {
