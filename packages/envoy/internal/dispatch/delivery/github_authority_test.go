@@ -338,7 +338,9 @@ func TestGitHubAuthorityEventGrantEndsNoAuthority(t *testing.T) {
 
 // TestGitHubAuthorityEventsSendNoGitHubRequest routes an envelope of each authority action, grants
 // included, through an intake whose GitHub client counts every request it sends, whatever its
-// answer: applying an authority event reads and writes Dispatch's own store alone.
+// answer: applying an authority event reads and writes Dispatch's own store alone. Each envelope
+// that ends authority must be applied, so an envelope that never reaches the intake's authority
+// step fails the test rather than passing it with no request.
 func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -365,6 +367,9 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 		if sent := requests.Load(); sent != 0 {
 			t.Fatalf("applying %s sent %d GitHub requests, want none", item.Payload, sent)
 		}
+	}
+	if _, effects, _ := authorityApplicationState(t, ctx, pool); effects != len(items)-len(grantPayloads) {
+		t.Fatalf("the github_authority effect holds %d of the %d deliveries that end authority, want each of them and no grant", effects, len(items)-len(grantPayloads))
 	}
 	if _, err := github.Installation(ctx, "acme", "widgets"); err == nil || requests.Load() == 0 {
 		t.Fatalf("the control request through the intake's client: error %v, %d requests counted; want its refusal, counted", err, requests.Load())

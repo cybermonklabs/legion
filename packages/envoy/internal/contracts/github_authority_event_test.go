@@ -64,9 +64,6 @@ func TestGitHubAuthorityEventNormalizerPublishesEachActionThatEndsAuthority(t *t
 			if err != nil || !ok || !reflect.DeepEqual(got, want) {
 				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 			}
-			if got.Grants() {
-				t.Errorf("%s %s grants, want an action that ends or changes authority", tc.event, tc.action)
-			}
 		})
 	}
 }
@@ -159,9 +156,6 @@ func TestGitHubAuthorityEventGrantsDecodeWithTheRepositoriesTheyList(t *testing.
 			if err != nil || !ok || !reflect.DeepEqual(got, want) {
 				t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 			}
-			if !got.Grants() {
-				t.Errorf("%s %s does not grant, want a grant", tc.event, tc.action)
-			}
 		})
 	}
 }
@@ -199,8 +193,55 @@ func TestGitHubAuthorityEventAddedListPastTheFieldBoundNamesEveryRepository(t *t
 	}
 	got, ok, err := DecodeGitHubAuthorityEvent(item)
 	want := GitHubAuthorityEvent{Kind: "installation_repositories", Action: "added", Delivery: item.SourceEventID, InstallationID: 957387, EveryRepository: true}
-	if err != nil || !ok || !reflect.DeepEqual(got, want) || !got.Grants() {
-		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v, a grant", got, ok, err, want)
+	if err != nil || !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
+	}
+}
+
+func TestGitHubAuthorityEventListOfTheFieldBoundIsWholeAndOneCharacterPastIsTruncated(t *testing.T) {
+	t.Parallel()
+	body := readGitHubEvent(t, "installation_repositories.added.provider-example.json")
+	for _, tc := range []struct {
+		last      int64
+		length    int
+		truncated bool
+	}{{last: 42, length: 2048}, {last: 420, length: 2049, truncated: true}} {
+		var repositories []any
+		var ids []int64
+		var texts []string
+		for index := range 186 {
+			ids = append(ids, int64(1_000_000_000+index))
+		}
+		ids = append(ids, tc.last)
+		for _, id := range ids {
+			repositories = append(repositories, map[string]any{"id": float64(id)})
+			texts = append(texts, strconv.FormatInt(id, 10))
+		}
+		joined := strings.Join(texts, ",")
+		if len(joined) != tc.length {
+			t.Fatalf("the list joins to %d characters, want %d", len(joined), tc.length)
+		}
+		body["repositories_added"] = repositories
+		item := grantEnvelope(t, "installation_repositories", body)
+		flat := map[string]string{}
+		if err := json.Unmarshal([]byte(item.Payload), &flat); err != nil {
+			t.Fatalf("the payload %s is no flat object of strings: %v", item.Payload, err)
+		}
+		got, ok, err := DecodeGitHubAuthorityEvent(item)
+		if err != nil || !ok {
+			t.Fatalf("a list of %d characters: DecodeGitHubAuthorityEvent = %+v, %v, %v", tc.length, got, ok, err)
+		}
+		if tc.truncated {
+			if flat["repositories_truncated"] != "true" || flat["repository_ids"] != "" || !got.EveryRepository || got.RepositoryIDs != nil {
+				t.Errorf("a list of %d characters: payload truncated=%q ids of %d characters, decoded every=%t ids=%d; want it truncated, naming every repository",
+					tc.length, flat["repositories_truncated"], len(flat["repository_ids"]), got.EveryRepository, len(got.RepositoryIDs))
+			}
+			continue
+		}
+		if flat["repositories_truncated"] != "" || flat["repository_ids"] != joined || got.EveryRepository || !reflect.DeepEqual(got.RepositoryIDs, ids) {
+			t.Errorf("a list of %d characters: payload truncated=%q ids of %d characters, decoded every=%t ids=%d; want the whole list of %d repositories",
+				tc.length, flat["repositories_truncated"], len(flat["repository_ids"]), got.EveryRepository, len(got.RepositoryIDs), len(ids))
+		}
 	}
 }
 

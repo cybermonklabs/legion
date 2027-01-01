@@ -68,5 +68,6 @@ A test must send the body file's bytes unchanged for its signature to verify.
 `repository.privatized.provider-example.delivery-headers.wrong-secret.generated.json` signs the same body with another throwaway secret (`linux-3130-another-throwaway-secret`), for the refusal row.
 GitHub's signature covers the body alone, not `X-GitHub-Delivery`, `X-GitHub-Event` or the two target headers, so no header here says which App sent a delivery.
 
-`../tools/mkevents.sh` copied the bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
+`packages/dispatch/e2e/testdata/github-provider/tools/mkevents.sh` copied the 12 example bodies other than the four installation grant bodies from a scratch fetch of the pinned files, made the mutated body and wrote the 13 `delivery-headers.generated.json` files; its last loop recomputed each signature from the file and printed `signature ok` for all 13. The wrong-secret file was made after it, with `openssl dgst -sha256 -hmac 'linux-3130-another-throwaway-secret' -r repository.privatized.provider-example.json`.
 That check shows only that each body file is the one its signature was made over.
+The four installation grant bodies were copied later, with the `curl` line above, and have no delivery headers.
