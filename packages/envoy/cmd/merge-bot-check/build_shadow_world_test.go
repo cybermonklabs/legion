@@ -396,6 +396,30 @@ func pushNamedOf(n int) *int {
 	return &n
 }
 
+// withFile sets the edit of a part's failed-targets.json.
+func (w *shadowWorld) withFile(job string, file func(*mergebot.FailedTargetsFile)) {
+	part, ok := w.parts[job]
+	if !ok {
+		panic("no part " + job)
+	}
+	part.file = file
+	w.parts[job] = part
+}
+
+// leaveOut is a failed-targets.json edit that drops the entry of label.
+func leaveOut(label string) func(*mergebot.FailedTargetsFile) {
+	return func(f *mergebot.FailedTargetsFile) {
+		f.Targets = slices.DeleteFunc(f.Targets, func(t mergebot.FailedTarget) bool { return t.Label == label })
+	}
+}
+
+// buildFailedEvent is the BEP event of a target whose build failed: Bazel completes it without
+// success and without an aborted field.
+func buildFailedEvent(label string) string {
+	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":"k8"}}},"completed":{"success":false,"failureDetail":{"message":"%s failed to build"}}}`,
+		label, label)
+}
+
 // buildOnlyPart moves //a:lib out of part 1 into part 3, which then builds it and tests nothing.
 func (w *shadowWorld) buildOnlyPart(id string, n int) {
 	s := w.staging(id)

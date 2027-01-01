@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -632,6 +633,36 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.parts["mbm-0000-1-p1"] = part
 			trainFailsA(w)
 		}, 1, omitsB},
+		// The bot excuses a test that Bazel halted before testing and aborted when the part
+		// failed in build setup alone (build_result.go:968-978, 1016-1022 and 1064 at
+		// 524814f048df). The check does not read that setup, so it cannot tell whether the bot
+		// used the file.
+		{"base-file-leaves-out-a-test-bazel-halted-and-aborted", newShadowWorldB, func(w *shadowWorld) {
+			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
+				r.Exit = new(1)
+				r.BEP.Built = slices.DeleteFunc(slices.Clone(r.BEP.Built), func(label string) bool { return label == "//a:lib" })
+				r.BEP.Failed = map[string]string{shadowB: "INCOMPLETE: the build was interrupted"}
+				r.BEP.Tests[shadowB] = bepTest{Status: "TOOL_HALTED_BEFORE_TESTING", Ran: true}
+			})
+			part := w.parts["mbm-0000-1-p1"]
+			part.extra = []string{buildFailedEvent("//a:lib")}
+			w.parts["mbm-0000-1-p1"] = part
+			w.withFile("mbm-0000-1-p1", func(f *mergebot.FailedTargetsFile) {
+				f.Targets = []mergebot.FailedTarget{{Label: "//a:lib", Status: "FAILED_TO_BUILD", Inputs: []string{}, Class: "go_library"}}
+			})
+		}, 3, "main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's failed-targets.json leaves out //b:b_test, a test that Bazel halted before " +
+			"testing and aborted; the bot excuses such a test only when the part failed in build setup alone, which the check does not read, so the base's " +
+			"failure records are unknown"},
+		// The bot compares the second run's failures with the base through that run's own files:
+		// one that leaves out a failure keeps each failure of its part.
+		{"second-run-file-that-leaves-out-a-failure-keeps-a-base-failure", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.firstRunB(1)
+			w.withFile("mbb-0001-1-p1", func(f *mergebot.FailedTargetsFile) { f.TargetsOnly = true })
+			w.push(g, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.withFile("mbb-0001-2-p1", leaveOut(shadowA))
+		}, 1, "the failed tests left after the second run of staging " + g + " differ from the train's new failures: //b:b_test only after the second run"},
 		{"accepted-second-run-with-no-first-run", newShadowWorldB, func(w *shadowWorld) {
 			s := w.staging(g)
 			s.Pushes = s.Pushes[1:]
@@ -1102,6 +1133,25 @@ func TestBuildShadowTrainNeedsTheBotsBase(t *testing.T) {
 			run.Build.Result.Outcome = "failed"
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 			", so the train's new failures are unknown: it lists no part Job"},
+		// The bot does not use a failed-targets.json that leaves out a target that failed in its
+		// part, a test or a target whose build failed (checkPartFailedTargets).
+		{"a-failed-run-of-main-whose-file-leaves-out-a-failed-test", func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"base-a"}, shadowB: {"base-b"}})
+			w.withFile("mbm-0000-1-p1", leaveOut(shadowA))
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+			", so the train's new failures are unknown: part mbm-0000-1-p1 has a failed-targets.json that leaves out //a:a_test, which failed in the part"},
+		{"a-failed-run-of-main-whose-file-leaves-out-a-target-that-failed-to-build", func(w *shadowWorld) {
+			w.resetMainRuns()
+			w.mainRun(1, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+			setShadowPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
+				r.BEP.Built = slices.DeleteFunc(slices.Clone(r.BEP.Built), func(label string) bool { return label == "//a:lib" })
+			})
+			part := w.parts["mbm-0000-1-p1"]
+			part.extra = []string{buildFailedEvent("//a:lib")}
+			w.parts["mbm-0000-1-p1"] = part
+		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
+			", so the train's new failures are unknown: part mbm-0000-1-p1 has a failed-targets.json that leaves out //a:lib, which failed in the part"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

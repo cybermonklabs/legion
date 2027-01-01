@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test"
@@ -19,6 +21,27 @@ const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:3
 // recording, and both pass.
 func TestBuildShadowPasses(t *testing.T) {
 	t.Parallel()
+	// unusedFirstFile gives world B a first run whose part 1 failed-targets.json, after file, the
+	// bot does not use: it compares neither failure with the base, so its second run runs both.
+	// That run's file is whole, so the bot matches //b:b_test with the base there and leaves
+	// //a:a_test alone, as the train does.
+	unusedFirstFile := func(file func(*mergebot.FailedTargetsFile)) func(*testing.T) *shadowWorld {
+		return func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.firstRunB(1)
+			w.withFile("mbb-0001-1-p1", file)
+			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
+				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			return w
+		}
+	}
+	bothRerun := []string{
+		"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test",
+		"//b:b_test: first run failed, second run failed, train failed, base match yes",
+		"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave failed (outcome failed, verdict leaves)",
+		"the train's full run gives failed: new failures //a:a_test",
+	}
 	for _, tc := range []struct {
 		name  string
 		world func(*testing.T) *shadowWorld
@@ -106,6 +129,19 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 			return w
 		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test"}},
+		{"a-first-run-file-that-leaves-out-a-failed-test", unusedFirstFile(leaveOut(shadowA)), bothRerun},
+		{"a-first-run-file-that-lists-targets-only", unusedFirstFile(func(f *mergebot.FailedTargetsFile) { f.TargetsOnly = true }), bothRerun},
+		{"a-first-run-file-that-names-no-packages", unusedFirstFile(func(f *mergebot.FailedTargetsFile) { f.Packages = []string{} }), bothRerun},
+		// The bot's writer lists no target that Bazel only aborted, and the bot does not ask for
+		// one, so it uses main's file at the base.
+		{"a-base-file-that-leaves-out-a-target-bazel-aborted", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			setShadowPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
+				r.BEP.Built = slices.DeleteFunc(slices.Clone(r.BEP.Built), func(label string) bool { return label == "//a:lib" })
+				r.BEP.Failed = map[string]string{"//a:lib": "ANALYSIS_FAILURE: //a:lib does not compile"}
+			})
+			return w
+		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
 		{"a-comment-that-ends-with-the-test", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.comments[0].Body = "Planted break for the rehearsal: #104 breaks //c:c_test."
