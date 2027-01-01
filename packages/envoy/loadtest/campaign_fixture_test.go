@@ -261,6 +261,7 @@ func testMeasure(id string, value float64) measure {
 var testCampaignPrices = map[string]float64{
 	"db-custom-32-212992": 4000, "db-custom-48-319488": 6000, "db-custom-N4-48-393216": 7000, "db-perf-optimized-N-32": 8000,
 	"db-custom-64-425984": 9000, "db-custom-96-638976": 12000, "db-custom-N4-80-655360": 10000,
+	"db-custom-2-7680": 2000,
 }
 
 type fakeCampaignClock struct{ at time.Time }

@@ -674,6 +674,8 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 		t.Errorf("the recall part's dry run made %v of the copies %+v, want the prepared copy, its check and the copy's delete alone", roles, st.Dumps[0].Copies)
 	case cp.Recall.Attempts[0].Host != cp.Job || cp.Recall.Attempts[0].Instance != cp.Instance:
 		t.Errorf("the copy's check ran on %+v, want the copy's own instance %s", cp.Recall.Attempts[0], cp.Instance)
+	case argAfter(tc.cluster.jobs[cp.Job].args, "--ready-tier") != "":
+		t.Errorf("the copy that hosts its own check is brought to %s before it", argAfter(tc.cluster.jobs[cp.Job].args, "--ready-tier"))
 	case perr != nil || proof.Failure != "" || !slices.Contains(proof.Inputs, "CB_RECALL_WINDOW_ROWS") || !maps.Equal(proof.Version, st.RecallVersions[0].Files):
 		t.Errorf("the recall part's record is %+v (%v), want the check version it ran with every input, window_rows among them", proof, perr)
 	case tc.tools.catalogs != 0 || st.Estimate != nil:
