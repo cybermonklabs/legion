@@ -22,6 +22,7 @@ func WithAcquireWaits(registry *metrics.Registry) OpenOption {
 }
 
 var poolLabels = map[string]string{
+	requestPoolName:                           "request-role",
 	poolTable[sharedPool].Name:                "requests",
 	poolTable[documentChecksPool].Name:        "document-checks",
 	poolTable[roomAppendsPool].Name:           "room-appends",

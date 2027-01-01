@@ -482,6 +482,7 @@ workflowstore.TaskImportContinuation attempt.report.pull_request.repository_id n
 workflowstore.TaskImportContinuation attempt.report.rating none
 workflowstore.TaskImportContinuation attempt.report.rating_reason none
 workflowstore.TaskImportContinuation attempt.report.reason none
+workflowstore.TaskImportContinuation attempt.report.received_at none
 workflowstore.TaskImportContinuation attempt.report.return_to none
 workflowstore.TaskImportContinuation attempt.report.run none
 workflowstore.TaskImportContinuation attempt.report.session none
@@ -548,6 +549,7 @@ workflowstore.TaskWorkflowImport attempts[].report.pull_request.repository_id no
 workflowstore.TaskWorkflowImport attempts[].report.rating none
 workflowstore.TaskWorkflowImport attempts[].report.rating_reason none
 workflowstore.TaskWorkflowImport attempts[].report.reason none
+workflowstore.TaskWorkflowImport attempts[].report.received_at none
 workflowstore.TaskWorkflowImport attempts[].report.return_to none
 workflowstore.TaskWorkflowImport attempts[].report.run none
 workflowstore.TaskWorkflowImport attempts[].report.session none

@@ -131,6 +131,7 @@ type openOptions struct {
 	acquireWaits        *metrics.Histogram
 	decorators          []Decorator
 	identity            uuid.UUID
+	systemPart          bool
 	hooks               openHooks
 	connectionWaits     connwait.Bounds
 }
@@ -178,6 +179,13 @@ func WithConnectionWaits(bounds connwait.Bounds) OpenOption {
 	return func(o *openOptions) { o.connectionWaits = bounds }
 }
 
+// WithSystemPart opens the owner's pool with its part of the shared pool alone (Pool.SharedParts). A
+// process that opens a request pool beside it (OpenRequestStore) passes it, so that the two hold
+// together what the shared pool alone holds elsewhere.
+func WithSystemPart() OpenOption {
+	return func(o *openOptions) { o.systemPart = true }
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	config, err := ReadConfig(databaseURL, opts...)
 	if err != nil {
@@ -210,6 +218,10 @@ func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error)
 		return nil, err
 	}
 	config.MaxConns = int32(sizes[sharedPool])
+	if options.systemPart {
+		_, system := divideShared(options.roles, sizes[sharedPool])
+		config.MaxConns = int32(system)
+	}
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
 		if _, own := declared[connLifetimeJitterParam]; !own {
