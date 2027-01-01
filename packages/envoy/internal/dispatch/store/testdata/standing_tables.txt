@@ -310,6 +310,7 @@ pull_request_texts
 pull_request_window_check_first_reads
 pull_request_window_checks
 pull_request_window_facts
+pull_request_window_files
 push_deliveries
 push_subscriptions
 push_waits

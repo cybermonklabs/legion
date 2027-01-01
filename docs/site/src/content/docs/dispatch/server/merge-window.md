@@ -108,15 +108,11 @@ A push of a tag moves no branch.
 A repair pass records the parked pushes of one branch that name no `forced` flag as one uncertain invalidation at the newest of their push times, and then the parked forced pushes as one confirmed rewrite at the newest of theirs.
 A parked push with no usable push time is recorded as the branch's newest move.
 The repair records a parked push at its own push time, so a later move of the same branch that the window recorded first stays the branch's newest.
-During a roll, a replica of an earlier release still records every parked move as uncertain.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 
-A Dispatch build that reads changed-file lists fails on this schema, which has no `pull_request_window_files` and no `merge_window_current_file_lists`.
-So do not roll Dispatch back past the rollback floor, the first `legion-envoy` release that holds #21194 (`3424422048b9`): no build from there on reads a file list.
-
-When crossing from a Dispatch build that cannot record or check invalidations, deploy the listener first, then stop that build's intake and file reads before the new build migrates, while keeping the listener and delivery queue running.
-The old writer could otherwise acknowledge an unrecorded invalidation or finish a stale file read after migration.
+A Dispatch build that reads changed-file lists fails on this schema, which has no `pull_request_window_files` and no `merge_window_current_file_lists`, and a build without #21194 (`3424422048b9`) fails to record a base move on it.
+So migrate only where every serving Dispatch process holds #21194, and do not roll Dispatch back past the rollback floor, the first `legion-envoy` release that holds it.
 
 The window counts no review itself: GitHub's `reviewDecision` already counts only approvals from accounts that can write.
 

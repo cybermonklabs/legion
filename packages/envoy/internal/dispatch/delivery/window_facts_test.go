@@ -637,14 +637,15 @@ func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 	}
 }
 
-// The migrations leave no pull_request_window_files and no merge_window_current_file_lists, which
-// only the statement that recorded a base move before #21194 still read. A force push of a branch
-// other than the default is recorded there, and wakes the window where an open pull request has
-// that branch as its base: the record reads pull_request_heads alone to choose the wake. Such a
-// branch that no open pull request has as its base is recorded and wakes nothing.
+// The migrations leave no pull_request_window_files and no merge_window_current_file_lists. Before
+// #21194 the statement that records a base move read the table, so on this schema it fails. A force
+// push of a branch other than the default is recorded here, and wakes the window where an open pull
+// request has that branch as its base: the record reads pull_request_heads alone to choose the
+// wake. Such a branch that no open pull request has as its base is recorded and wakes nothing.
 //
-// Fails where the migrations leave the table or its view, or where the record reads the table: the
-// statement fails, so the move is not recorded and nothing wakes.
+// Fails where the migrations leave the table or its view: the check of the schema fails before any
+// push. Fails where the record reads the table: its statement fails, so the move is not recorded
+// and nothing wakes.
 func TestAForcePushIsRecordedAndWakesTheWindowWithNoFileListTable(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
