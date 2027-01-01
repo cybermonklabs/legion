@@ -18,7 +18,7 @@ import (
 // graph_edges too, and EdgesWithin leaves it out: it is the issue's own content and no link into it.
 var WithinKinds = []string{graphstore.TuplePreventedBy, graphstore.TuplePartOf}
 
-const placedTuple = `(t.kind = 'prevented_by' or t.kind = 'part_of' and t.from_kind in ('lens', 'constraint'))`
+const placedTuple = `t.to_kind <> 'value' and (t.kind = 'prevented_by' or t.kind = 'part_of' and t.from_kind in ('lens', 'constraint'))`
 
 func placedTuples(end string) string {
 	return graphstore.CurrentTupleRead(`t.to_kind, t.to_id collate "C", t.kind, t.from_kind, t.from_id`,

@@ -1250,6 +1250,9 @@ type laterGraphTuplesIndex struct {
 // that a document, a comment, a question or a message finds the tuples at its blocks through: a
 // block's address starts with its owner's, and no other index keys that part of it. No read of this
 // package compares that part, and the predicate's test of it for null keeps them off the index.
+// graph_tuples_placed_in is the index through which the read of what ends inside an issue finds its
+// risks, lenses and constraints (refs.EdgesWithin). It orders addresses by their bytes, so the
+// blocks of a document are one range of it.
 var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 	{
 		requiredGraphIndex: requiredGraphIndex{
@@ -1300,6 +1303,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
 		},
 		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_placed_in", table: "graph_tuples",
+			keys:      `to_kind, to_id collate "c", kind, from_kind, from_id, seq desc`,
+			predicate: "to_kind <> 'value' and (kind = 'prevented_by' or kind = 'part_of' and from_kind in ('lens', 'constraint'))",
+		},
+		migration: "20270101071500_graph_tuples_placed_in.up.sql",
 	},
 }
 
