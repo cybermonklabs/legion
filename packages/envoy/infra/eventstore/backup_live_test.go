@@ -406,7 +406,7 @@ func startServer(t *testing.T, binary string, f serverFiles) *server {
 		"users.d/" + eventstore.BackupFile: f.backupUsers,
 	}
 	writeFiles(t, dir, files)
-	s := &server{name: f.name, binary: binary, url: fmt.Sprintf("http://127.0.0.1:%d", httpPort), nativePort: nativePort, log: filepath.Join(dir, "server.log")}
+	s := &server{name: f.name, binary: binary, url: fmt.Sprintf("http://127.0.0.1:%d", httpPort), nativePort: nativePort, log: filepath.Join(dir, "stdout.log")}
 	s.cmd = exec.Command(binary, "server", "--config-file="+filepath.Join(dir, "config.xml"))
 	s.cmd.Dir = dir
 	s.cmd.Env = append(os.Environ(), eventstore.ReplicaEnv+"="+f.replica, eventstore.InterserverHostEnv+"=127.0.0.1")
