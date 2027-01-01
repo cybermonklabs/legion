@@ -338,17 +338,12 @@ func loseHoldUntilSevered(t *testing.T, holdClock *clocktest.Fake, intake *Intak
 			holdClock.Set(waited)
 			moved = true
 		}
-		return fmt.Sprintf("%s; the hold's clock %s past its loss deadline", reading, holdClock.Now().Sub(deadline)), done
+		return fmt.Sprintf("%s; the sever's wait in lostWith was seen: %v; the hold's clock %s past its loss deadline", reading, moved, holdClock.Now().Sub(deadline)), done
 	})
 }
 
 func severWaits(d *heldDurable) bool {
-	inLostWith := fmt.Sprintf("(*heldDurable).lostWith(%p", d)
-	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
-		header, stack, _ := strings.Cut(trace, "\n")
-		top, _, _ := strings.Cut(stack, "\n")
-		return strings.Contains(header, "[select") && strings.Contains(top, inLostWith)
-	})
+	return len(goroutinetest.AllParkedAt("select", fmt.Sprintf("(*heldDurable).lostWith(%p", d))) > 0
 }
 
 func holdLive(t *testing.T, pool *store.Pool, holder uuid.UUID) bool {

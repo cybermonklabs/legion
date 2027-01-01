@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
+import { apiPath } from "./api-path";
 import type { WalkRoutePath } from "./two-builds-routes";
 
 export interface ReviewSeed {
@@ -337,6 +338,14 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
     layers: ["scan"],
+    name: "project-finished",
+    path: (seed) => `/projects/${seed.project}/finished`,
+    pattern: "/projects/:key/finished",
+    ready: (page) => [page.getByRole("table", { exact: true, name: "Finished issues" })],
+  },
+  {
+    kind: "reviewed",
+    layers: ["scan"],
     name: "project-access",
     path: (seed) => `/projects/${seed.project}/access`,
     pattern: "/projects/:key/access",
@@ -594,12 +603,8 @@ const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
-  return (
-    pathname === "/api/v1/credential-requests" ||
-    pathname === "/api/v2/me/inbox" ||
-    pathname === "/auth/whoami" ||
-    pathname.startsWith("/api/v1/me/")
-  );
+  const path = apiPath(pathname) ?? "";
+  return path === "credential-requests" || path.startsWith("me/") || pathname === "/auth/whoami";
 }
 
 type InFlightRequests = () => Promise<readonly string[]>;

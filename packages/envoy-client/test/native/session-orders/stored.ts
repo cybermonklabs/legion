@@ -46,8 +46,8 @@ export function storesAgain(world: World, handled = false): boolean {
     for (const candidate of copies) if (world.host.handled.has(candidate.id)) copy = candidate;
   }
   if (copy === undefined || world.lostFromLog.includes(copy.id)) return false;
-  world.service.copyAgain(SESSION, copy.id);
-  isStored(world, world.last + 1n, copy.id, copy.project, copy.mode);
+  const seq = world.service.copyAgain(SESSION, copy.id);
+  isStored(world, seq, copy.id, copy.project, copy.mode);
   lives(world, "comes");
   return true;
 }

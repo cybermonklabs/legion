@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
@@ -132,10 +134,8 @@ func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 	if moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d ask.answered event(s) of ask %s, want the one the answer appended", moved.RowsAffected(), answeredAsk.ID)
 	}
-	if moved, err := database.Pool.Exec(context.Background(),
-		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply.ID); err != nil {
-		t.Fatalf("store the reply under \"Alice\": %v", err)
-	} else if moved.RowsAffected() != 1 {
+	if moved := facts.ExecItems(t, database.Pool,
+		`update comments set author = jsonb_set(author, '{id}', '"Alice"') where id = $1`, reply.ID); moved.RowsAffected() != 1 {
 		t.Fatalf("restated %d comment(s) with id %s, want the reply", moved.RowsAffected(), reply.ID)
 	}
 
@@ -213,15 +213,12 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	}
 	apitest.SettleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
 	if _, err := database.Pool.Exec(context.Background(), `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed legacy settlement retraction: %v", err)
 	}
@@ -480,6 +477,40 @@ func TestARootPageForAReaderWhoMayNotReadEveryProjectComparesNoItemWithEachIssue
 		if read > everyProject[index]+issuesOfTheTree {
 			t.Errorf("page %d reads %.0f rows of issues, and %.0f for a reader of every project: want at most the %d issues more, so none for each answer",
 				index+1, read, everyProject[index], issuesOfTheTree)
+		}
+	}
+}
+
+func TestThePageAndCountOfMyAnswersReadTheIndexAloneForAReaderWhoMayNotReadEveryProject(t *testing.T) {
+	t.Parallel()
+	f := seedAnswersOverATree(t)
+	hidden := apitest.CreateInteractionIssue(t, f.handler, "HIDE", "A hidden issue", "A spec").Key
+	apitest.CreateThreadComment(t, f.handler, hidden, map[string]any{
+		"body": "Hidden reply", "ask_id": apitest.CreateAnswerListAsk(t, f.handler, hidden, "Hidden question").ID,
+	}, "alice")
+	apitest.SeedExec(t, f.database, "a private project", `update projects set visibility = 'private', owner = 'bob' where key = 'HIDE'`)
+	for _, route := range []string{"/api/v1/me/answers", "/api/v2/me/answers"} {
+		listed := apitest.DispatchRequest(t, f.handler, http.MethodGet, route+"?limit=10", nil, "alice")
+		apitest.RequireTaken(t, "GET "+route, listed, http.StatusOK)
+		if total := apitest.DecodeBody[struct{ Total int }](t, listed).Total; total != answersOfTheTree {
+			t.Errorf("GET %s: total %d, want the %d answers outside HIDE", route, total, answersOfTheTree)
+		}
+		sent := f.recorder.Matching("from person_answers mine")
+		statement := sent[len(sent)-1]
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, statement.SQL,
+			[]string{"set local enable_seqscan = off", "set local enable_bitmapscan = off"}, statement.Args...)
+		scans := 0
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "person_answers" {
+				continue
+			}
+			scans++
+			if node.Type != "Index Only Scan" || node.Index != "person_answers_page" {
+				t.Errorf("GET %s reads person_answers by %s %s, want person_answers_page alone", route, node.Type, node.Index)
+			}
+		}
+		if scans != 2 {
+			t.Errorf("GET %s: %d scans of person_answers, want the count's and the page's: %s", route, scans, plan)
 		}
 	}
 }

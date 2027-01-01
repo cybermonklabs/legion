@@ -83,10 +83,12 @@ func (w *workflowRuntime) finalWriteStarted(key record.LaunchKey) bool {
 
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
-func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
+const skippedReadLine = "workflow: a fact sent no read to a starting agent"
+
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, readBooting bool) (workflow.FactReads, workflow.FactPendingFinals, workflow.FactSkippedReads) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	sup := r.supervisor
 	clock := w.readClock()
@@ -101,6 +103,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	}
 	var launches []*launchRead
 	var gone []claim.Token
+	var skipped workflow.FactSkippedReads
 	for _, agent := range agents {
 		machine, ok := sup.supervisedMachine(agent)
 		if !ok {
@@ -108,6 +111,14 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		}
 		view := machine.View()
 		if view.Locator == nil {
+			continue
+		}
+		if !readBooting && supervise.IsBooting(view.State) {
+			if skipped == nil {
+				skipped = workflow.FactSkippedReads{}
+			}
+			skipped[record.LaunchKey{Claim: agent, Generation: view.Generation}] = true
+			w.log.Info(skippedReadLine, "claim", string(agent), "generation", view.Generation)
 			continue
 		}
 		conn, ok := sup.deps.Conns.Conn(agent)
@@ -183,7 +194,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
-	return reads, pending
+	return reads, pending, skipped
 }
 
 func (w *workflowRuntime) readClock() supervise.Clock {

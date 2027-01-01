@@ -65,7 +65,6 @@ func runCommits(_ context.Context, args []string, log *slog.Logger, stdout io.Wr
 	slices.Sort(commits)
 
 	var buf bytes.Buffer
-	buf.Grow(len(commits) * 41)
 	for _, sha := range commits {
 		buf.WriteString(sha)
 		buf.WriteByte('\n')

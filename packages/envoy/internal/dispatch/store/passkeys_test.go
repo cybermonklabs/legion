@@ -36,7 +36,7 @@ func TestAPasskeySessionIsIssuedOnlyAtAConfirmedGeneration(t *testing.T) {
 			case "a_confirmed_account_at_the_captured_generation_stands":
 				want = true
 			case "an_unconfirmed_account_at_the_captured_generation_does_not_stand":
-				if _, err := database.Pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = null where email = $1`, email); err != nil {
+				if _, err := database.Pool.Exec(t.Context(), `update people set passkey_confirmed_at = null where email = $1`, email); err != nil {
 					t.Fatal(err)
 				}
 			case "a_deletion_after_the_finish_does_not", "deletion_and_new_enrollment_cannot_revive_the_old_generation":
@@ -110,8 +110,18 @@ func makeTestPasskeyLink(t *testing.T, database *Store, email string) [32]byte {
 	return hash
 }
 
+// recordTestPerson makes email's people row, where there is none, as the invited-member settlement
+// (access.PrepareInvitedMember) does before an enrollment records the person's handle in it.
+func recordTestPerson(t *testing.T, database *Store, email string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email) values ($1) on conflict (email) do nothing`, email); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func enrollTestPasskey(t *testing.T, database *Store, passkeys *PgPasskeys, email string, credential PasskeyCredential) int64 {
 	t.Helper()
+	recordTestPerson(t, database, email)
 	hash := makeTestPasskeyLink(t, database, email)
 	var generation int64
 	passkeyTransaction(t, database, func(tx pgx.Tx) error {
@@ -176,6 +186,7 @@ func TestPasskeyEnrollmentRollsBackAndSpendsItsLinkOnce(t *testing.T) {
 	database := openTestStore(t)
 	passkeys := NewPgPasskeys(database.Pool)
 	const email = "person@example.com"
+	recordTestPerson(t, database, email)
 	hash := makeTestPasskeyLink(t, database, email)
 	credential := testPasskeyCredential("enrolled")
 	tx, err := database.Pool.Begin(t.Context())
@@ -189,10 +200,14 @@ func TestPasskeyEnrollmentRollsBackAndSpendsItsLinkOnce(t *testing.T) {
 	if err := tx.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"passkeys", "passkey_accounts", "user_sessions"} {
+	for what, count := range map[string]string{
+		"passkeys":         `select count(*) from passkeys`,
+		"passkey handles":  `select count(*) from people where passkey_handle is not null or passkey_confirmed_at is not null`,
+		"browser sessions": `select count(*) from user_sessions`,
+	} {
 		var rows int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from `+table).Scan(&rows); err != nil || rows != 0 {
-			t.Fatalf("rolled-back %s: %d rows (%v), want none", table, rows, err)
+		if err := database.Pool.QueryRow(t.Context(), count).Scan(&rows); err != nil || rows != 0 {
+			t.Fatalf("rolled-back %s: %d rows (%v), want none", what, rows, err)
 		}
 	}
 	link, err := passkeys.Link(t.Context(), hash)
@@ -214,6 +229,29 @@ func TestPasskeyEnrollmentRollsBackAndSpendsItsLinkOnce(t *testing.T) {
 	if account, err := passkeys.Account(t.Context(), email); err != nil || len(account.Credentials) != 1 ||
 		!reflect.DeepEqual(account.UserHandle, credential.UserHandle) || !account.Confirmed {
 		t.Fatalf("enrolled account: %+v (%v), want one key and its confirmed handle", account, err)
+	}
+}
+
+// TestAPasskeyEnrollmentNeedsThePersonsRow: EnrollTx records the handle in the people row that the
+// invited-member settlement made, and makes none itself, so an enrollment of an address with no row
+// is refused and its transaction stores nothing.
+func TestAPasskeyEnrollmentNeedsThePersonsRow(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	passkeys := NewPgPasskeys(database.Pool)
+	const email = "rowless@example.com"
+	hash := makeTestPasskeyLink(t, database, email)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := passkeys.EnrollTx(t.Context(), tx, hash, email, testPasskeyCredential("rowless")); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("an enrollment of an address with no people row: %v, want pgx.ErrNoRows", err)
+	}
+	var people int
+	if err := tx.QueryRow(t.Context(), `select count(*) from people where email = $1`, email).Scan(&people); err != nil || people != 0 {
+		t.Fatalf("the refused enrollment left %d people rows (%v), want none", people, err)
 	}
 }
 
@@ -330,8 +368,8 @@ func TestPasskeyCountersAdvanceAtomicallyAndDeletedKeysStayDeleted(t *testing.T)
 	}
 	var used, confirmed bool
 	if err := database.Pool.QueryRow(t.Context(), `select k.last_used_at is not null,
-		a.signed_in_at is not null and a.confirmed_at is not null
-		from passkeys k join passkey_accounts a using (email) where k.credential_id = $1`, credential.ID).Scan(&used, &confirmed); err != nil || !used || !confirmed {
+		a.passkey_signed_in_at is not null and a.passkey_confirmed_at is not null
+		from passkeys k join people a using (email) where k.credential_id = $1`, credential.ID).Scan(&used, &confirmed); err != nil || !used || !confirmed {
 		t.Fatalf("sign-in stamps: used %t, confirmed %t (%v), want both", used, confirmed, err)
 	}
 	passkeyTransaction(t, database, func(tx pgx.Tx) error {
@@ -448,7 +486,10 @@ func TestEndingOnlyPasskeyLinksDoesNotRevokeSessions(t *testing.T) {
 	}
 }
 
-func TestPasskeyStoreSignInLeavesThePeopleRowAlone(t *testing.T) {
+// TestPasskeyStoreSignInLeavesGooglesPeopleColumnsAlone: an enrollment and a sign-in write only the
+// passkey columns of the person's people row, and no column of Google's sign-in, their kind or their
+// sign-in epoch.
+func TestPasskeyStoreSignInLeavesGooglesPeopleColumnsAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, kind string
@@ -470,7 +511,8 @@ func TestPasskeyStoreSignInLeavesThePeopleRowAlone(t *testing.T) {
 			readPerson := func() string {
 				t.Helper()
 				var state string
-				if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(p)::text from people p where email = $1`, email).Scan(&state); err != nil {
+				if err := database.Pool.QueryRow(t.Context(), `select (to_jsonb(p) - 'passkey_handle' - 'passkey_signed_in_at' - 'passkey_confirmed_at')::text
+					from people p where email = $1`, email).Scan(&state); err != nil {
 					t.Fatal(err)
 				}
 				return state
@@ -482,8 +524,8 @@ func TestPasskeyStoreSignInLeavesThePeopleRowAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.Pool.Exec(t.Context(), `update passkey_accounts
-				set signed_in_at = now() - interval '1 day', confirmed_at = null where email = $1`, email); err != nil {
+			if _, err := database.Pool.Exec(t.Context(), `update people
+				set passkey_signed_in_at = now() - interval '1 day', passkey_confirmed_at = null where email = $1`, email); err != nil {
 				t.Fatal(err)
 			}
 			passkeyTransaction(t, database, func(tx pgx.Tx) error {
@@ -497,7 +539,7 @@ func TestPasskeyStoreSignInLeavesThePeopleRowAlone(t *testing.T) {
 				t.Fatalf("signed-in passkey account: %+v (%v), want confirmed", account, err)
 			}
 			if after := readPerson(); before != after {
-				t.Fatalf("passkey writes changed the people row:\nbefore %s\nafter %s", before, after)
+				t.Fatalf("passkey writes changed the people row's other columns:\nbefore %s\nafter %s", before, after)
 			}
 		})
 	}
@@ -520,8 +562,9 @@ func TestPasskeySchemaRejectsMalformedIdentityRows(t *testing.T) {
 		{"aaguid_length", `insert into passkeys (credential_id, email, user_handle, public_key, aaguid, flags) values ('id', 'a@example.com', 'handle', 'key', 'short', 0)`},
 		{"flags_negative", `insert into passkeys (credential_id, email, user_handle, public_key, aaguid, flags) values ('id', 'a@example.com', 'handle', 'key', '', -1)`},
 		{"flags_overflow", `insert into passkeys (credential_id, email, user_handle, public_key, aaguid, flags) values ('id', 'a@example.com', 'handle', 'key', '', 256)`},
-		{"account_email", `insert into passkey_accounts (email, user_handle) values (' A@example.com ', '0123456789abcdef')`},
-		{"account_handle", `insert into passkey_accounts (email, user_handle) values ('a@example.com', 'short')`},
+		{"account_handle", `insert into people (email, passkey_handle) values ('a@example.com', 'short')`},
+		{"account_sign_in_without_handle", `insert into people (email, passkey_signed_in_at) values ('a@example.com', now())`},
+		{"account_confirmation_without_handle", `insert into people (email, passkey_confirmed_at) values ('a@example.com', now())`},
 		{"challenge_hash", `insert into passkey_ceremonies values ('short', now())`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -533,7 +576,7 @@ func TestPasskeySchemaRejectsMalformedIdentityRows(t *testing.T) {
 		})
 	}
 	for _, row := range []struct{ name, sql string }{
-		{"stable_handle_unique", `insert into passkey_accounts (email, user_handle) values ('a@example.com', '0123456789abcdef'), ('b@example.com', '0123456789abcdef')`},
+		{"stable_handle_unique", `insert into people (email, passkey_handle) values ('a@example.com', '0123456789abcdef'), ('b@example.com', '0123456789abcdef')`},
 		{"credential_id_unique", `insert into passkeys (credential_id, email, user_handle, public_key, aaguid, flags) values ('id', 'a@example.com', 'handle', 'key', '', 0), ('id', 'b@example.com', 'handle', 'key', '', 0)`},
 		{"challenge_unique", `insert into passkey_ceremonies values (decode(repeat('00', 32), 'hex'), now()), (decode(repeat('00', 32), 'hex'), now())`},
 	} {
@@ -552,6 +595,7 @@ func TestPasskeyDeletionLocksAnAddressBeforeItsFirstEnrollment(t *testing.T) {
 	database := openTestStore(t)
 	passkeys := NewPgPasskeys(database.Pool)
 	const email = "first@example.com"
+	recordTestPerson(t, database, email)
 	hash := makeTestPasskeyLink(t, database, email)
 	deleting, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -566,7 +610,7 @@ func TestPasskeyDeletionLocksAnAddressBeforeItsFirstEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer enrolling.Rollback(context.Background())
-	enrollingPID, deletingPID := int(enrolling.Conn().PgConn().PID()), int(deleting.Conn().PgConn().PID())
+	enrollingPID, deletingPID := int(BackendPID(enrolling)), int(BackendPID(deleting))
 	results := make(chan error, 1)
 	go func() {
 		_, err := passkeys.EnrollTx(t.Context(), enrolling, hash, email, testPasskeyCredential("first"))
@@ -641,7 +685,7 @@ func TestEndingAPasskeySignInRevokesForKeysOrConfirmation(t *testing.T) {
 			passkeys := NewPgPasskeys(database.Pool)
 			const email = "person@example.com"
 			generation := enrollTestPasskey(t, database, passkeys, email, testPasskeyCredential("ended"))
-			stage := `update passkey_accounts set confirmed_at = null where email = $1`
+			stage := `update people set passkey_confirmed_at = null where email = $1`
 			if state == "confirmation_only" {
 				stage = `delete from passkeys where email = $1`
 			}

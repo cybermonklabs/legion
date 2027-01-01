@@ -37,31 +37,48 @@ type listenerRequest struct {
 	publishFrom  string
 }
 
-type credentialListener struct {
-	*httptest.Server
+type listenerRequestLog struct {
 	mu       sync.Mutex
 	requests []listenerRequest
+}
+
+func (l *listenerRequestLog) note(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+	var from string
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {
+		var request listenerwire.PublishRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("read daemon publish: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return false
+		}
+		from = request.SourceSession
+	} else {
+		_, _ = io.Copy(io.Discard, r.Body)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), publishFrom: from})
+	return true
+}
+
+func (l *listenerRequestLog) received() []listenerRequest {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.requests)
+}
+
+type credentialListener struct {
+	*httptest.Server
+	listenerRequestLog
 }
 
 func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var from string
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" {
-			var request listenerwire.PublishRequest
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("read daemon publish: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			from = request.SourceSession
-		} else {
-			_, _ = io.Copy(io.Discard, r.Body)
+		if !l.note(t, w, r) {
+			return
 		}
-		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), publishFrom: from})
-		l.mu.Unlock()
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
@@ -76,12 +93,6 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	}))
 	t.Cleanup(l.Close)
 	return l
-}
-
-func (l *credentialListener) received() []listenerRequest {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.requests)
 }
 
 func listenerBrokerConfig(envoyURL string) config.Config {

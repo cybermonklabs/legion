@@ -1,0 +1,65 @@
+name: Publish Alpine tools mirror
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - bazel/tools/alpine-tools.lock.json
+  workflow_dispatch:
+    inputs:
+      lock_sha:
+        description: Commit with a proposed Alpine lock. Defaults to the lock on main.
+        type: string
+      archive_url:
+        description: HTTPS URL of a fallback tar.gz with APKs at files/<sha256>.
+        type: string
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  publish:
+    if: github.repository == 'cybermonklabs/legion' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    cache-mode: none
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Require the default branch
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            bazel/tools
+      - name: Prepare the lock and optional recovery archive
+        env:
+          LOCK_SHA: ${{ inputs.lock_sha }}
+          ARCHIVE_URL: ${{ inputs.archive_url }}
+        run: |
+          set -euo pipefail
+          lock="$RUNNER_TEMP/alpine-tools.lock.json"
+          if [[ -n "$LOCK_SHA" ]]; then
+            [[ "$LOCK_SHA" =~ ^[0-9a-f]{40}$ ]]
+            curl -qfsS --proto '=https' --retry 2 --max-time 30 \
+              --output "$lock" "https://raw.githubusercontent.com/cybermonklabs/legion/$LOCK_SHA/bazel/tools/alpine-tools.lock.json"
+          else
+            cp bazel/tools/alpine-tools.lock.json "$lock"
+          fi
+          if [[ -n "$ARCHIVE_URL" ]]; then
+            curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 \
+              --output "$RUNNER_TEMP/alpine-tools-apks.tgz" -- "$ARCHIVE_URL"
+          fi
+      - name: Publish the pinned APKs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          args=()
+          archive="$RUNNER_TEMP/alpine-tools-apks.tgz"
+          if [[ -f "$archive" ]]; then args+=(--archive "$archive"); fi
+          python3 -I .github/scripts/alpine-tools-mirror.py publish --lock "$RUNNER_TEMP/alpine-tools.lock.json" "${args[@]}"
+      - name: Read all pinned bytes with an anonymous token
+        run: python3 -I .github/scripts/alpine-tools-mirror.py check --lock "$RUNNER_TEMP/alpine-tools.lock.json"

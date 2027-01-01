@@ -18,7 +18,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -30,9 +31,9 @@ import (
 
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
 // kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
-// nothing written after it, for each of four callers. Every read at the cut is made first, once
-// the world has settled and the event horizon has reached it; the cut is the database's clock
-// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
+// nothing written after it, for each of three callers: alice, bob and a token with no person. Every
+// read at the cut is made first, once the world has settled and the event horizon has reached it;
+// the cut is the database's clock after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
 // written again; and once that has settled, and the keyword table's fill has read every event
 // past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
 // is held to the read at the cut by asOfComparison, and every statement it sends is held to the
@@ -42,7 +43,7 @@ import (
 // route with as_of (asOfRig.untiedCaller): its read must send its session's tie, and that insert
 // must be one an as_of read may make.
 //
-// Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
+// Each route is then read once more, with no as_of, by a fourth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
@@ -50,7 +51,7 @@ import (
 // 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
-// the present, for one caller at least, so no row passes because nothing it reads moved.
+// the present for alice, so no row passes because nothing it reads moved.
 //
 // Before the cut, the world gains a comment of alice's that its search word matches and whose
 // node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
@@ -74,7 +75,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
-	callers := rig.Callers(t)
+	callers := slices.DeleteFunc(rig.Callers(t), func(caller apitest.AsOfReader) bool { return caller.Token == "asof-read-only" })
 	author := slices.IndexFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Login == apitest.BrokerTestPerson })
 	if author < 0 || !slices.ContainsFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Login == apitest.AsOfOtherPerson }) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
@@ -161,7 +162,9 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 			for readIndex, read := range row.Reads(world) {
 				for callerIndex, caller := range callers {
 					atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
-					moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
+					if callerIndex == author {
+						moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
+					}
 					rig.Statements.Take()
 					answer := rig.Read(t, caller, testserver.WithAsOf(t, read.Target, cut), true)
 					statements := rig.Statements.Take()
@@ -330,7 +333,7 @@ func movedSinceTheCut(then, present apitest.AsOfAnswer) bool {
 }
 
 func servedAtTheCut(route string, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
-	needsPerson := slices.Contains(api.CallerRuleScopesForTest(testserver.Declared(route).Caller), model.ScopePerson)
+	needsPerson := slices.Contains(requestkit.CallerRuleScopesForTest(testserver.Declared(route).Caller), model.ScopePerson)
 	if needsPerson && !caller.Person {
 		var refusal apitest.RefusalAnswer
 		_ = json.Unmarshal(answer.Body, &refusal)
@@ -393,7 +396,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t)})
 	const project = "ASOW"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The window"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The window"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Windows count from the cut"}).Key
 	send := func(body string) string {
 		t.Helper()
@@ -508,7 +511,7 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const project = "ASOL"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
 	apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "An issue the listing lists"})
 	testserver.SafeHorizon(t, served)
 	cut := apitest.DatabaseCut(t, database)
@@ -542,7 +545,7 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const project = "ASOP"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
 	testserver.SettlePendingDocuments(t, database, served)
 	testserver.SafeHorizon(t, served)

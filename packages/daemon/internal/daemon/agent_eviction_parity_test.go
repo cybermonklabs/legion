@@ -54,7 +54,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	records := record.NewStore()
 	const issue = "LEGION-209"
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Testing))
-	life, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
 		Failure: "fixed failure", FailureCause: supervise.CauseDied})
 	loadOverMachine(t, sup, token)
 	requireOverMachines(t, sup, keep)
@@ -158,7 +158,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	records := record.NewStore()
 	const issue = "LEGION-209"
 	putOutboxIssue(t, pool, records, runningRoot(issue, phase.Testing))
-	life, err := st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, "legion", issue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 	onTheClaimsStore(sup, st, keep)
 	token := mustClaimToken(t, issue, claim.RoleTester)
 	c := putOverClaim(t, st, pool, supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleTester,
-		TreeEpoch: life.Epoch, Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
+		Generation: 1, Session: "ses-fixed", SessionFile: "/sessions/fixed.jsonl",
 		Failure: "fixed failure", FailureCause: supervise.CauseDied})
 	if err := st.PutDelivery(ctx, token, supervise.Delivery{ID: "delivery-fixed", Task: "kept task", Phase: phase.Testing, QueuedAt: time.Unix(100, 0).UTC()}); err != nil {
 		t.Fatal(err)

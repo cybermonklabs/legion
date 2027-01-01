@@ -300,6 +300,10 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
+}
+
 func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }
@@ -367,6 +371,10 @@ func LockClickHouseMigration() Take {
 
 func LockDeferredIndexBuild() Take {
 	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
+}
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 }
 
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head

@@ -32,7 +32,8 @@ func seedConfirmedPasskey(t *testing.T, pool *store.Pool, email string, handleBy
 	if listed {
 		listPasskeyPerson(t, pool, email)
 	}
-	exec(`insert into passkey_accounts (email, user_handle, signed_in_at, confirmed_at) values ($1, $2, now() - interval '2 hours', $3)`, email, handle, at)
+	exec(`update people set passkey_handle = $2, passkey_signed_in_at = now() - interval '2 hours', passkey_confirmed_at = $3
+		where email = $1`, email, handle, at)
 	if hasKey {
 		exec(`insert into passkeys (credential_id, email, user_handle, public_key, aaguid, flags)
 			values ($1, $2, $3, $4, $5, 5)`, []byte(email), email, handle, []byte("public-key"), []byte{})
@@ -71,7 +72,6 @@ func passkeyState(t *testing.T, pool *store.Pool, email string) string {
 	t.Helper()
 	var state string
 	if err := pool.QueryRow(t.Context(), `select jsonb_build_object(
-		'account', (select to_jsonb(a) from passkey_accounts a where email = $1),
 		'keys', (select jsonb_agg(to_jsonb(k) order by credential_id) from passkeys k where email = $1),
 		'links', (select jsonb_agg(to_jsonb(l) order by token_sha256) from passkey_links l where email = $1),
 		'session', (select to_jsonb(s) from user_sessions s where login = $1),
@@ -202,11 +202,11 @@ func TestPasskeyConfirmationRenewsOrEndsInTheListingTransaction(t *testing.T) {
 			var confirmedAt *time.Time
 			var keys, links int
 			var generation int64
-			if err := pool.QueryRow(t.Context(), `select confirmed_at,
+			if err := pool.QueryRow(t.Context(), `select passkey_confirmed_at,
 				(select count(*) from passkeys where email = $1),
 				(select count(*) from passkey_links where email = $1),
 				(select generation from user_sessions where login = $1)
-				from passkey_accounts where email = $1`, row.email).Scan(&confirmedAt, &keys, &links, &generation); err != nil {
+				from people where email = $1`, row.email).Scan(&confirmedAt, &keys, &links, &generation); err != nil {
 				t.Fatal(err)
 			}
 			if row.want == nil {
@@ -282,7 +282,7 @@ func TestPasskeySweepChecksOnlyDueCredentialsAndSkipsFailedReads(t *testing.T) {
 	}
 	for _, index := range []int{2, 3} {
 		var confirmedAt time.Time
-		if err := pool.QueryRow(t.Context(), `select confirmed_at from passkey_accounts where email = $1`, rows[index].email).Scan(&confirmedAt); err != nil || !confirmedAt.Equal(now) {
+		if err := pool.QueryRow(t.Context(), `select passkey_confirmed_at from people where email = $1`, rows[index].email).Scan(&confirmedAt); err != nil || !confirmedAt.Equal(now) {
 			t.Fatalf("the listed account %s was confirmed at %s (%v), want %s", rows[index].email, confirmedAt, err, now)
 		}
 	}
@@ -322,7 +322,7 @@ func TestPasskeyMembershipAgesItsSeparateConfirmationByTheDatabase(t *testing.T)
 	if stands, err := membership.Confirm(t.Context(), memberEmail); err != nil || stands != time.Second || calls != 0 {
 		t.Fatalf("fresh passkey confirmation: stands %s, error %v, checks %d; want one second, nil and none", stands, err, calls)
 	}
-	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = now() - make_interval(secs => $2) where email = $1`, memberEmail, MembershipMaxAge.Seconds()); err != nil {
+	if _, err := pool.Exec(t.Context(), `update people set passkey_confirmed_at = now() - make_interval(secs => $2) where email = $1`, memberEmail, MembershipMaxAge.Seconds()); err != nil {
 		t.Fatal(err)
 	}
 	if stands, err := membership.Confirm(t.Context(), memberEmail); err != nil || stands != time.Hour || calls != 1 {
@@ -332,7 +332,7 @@ func TestPasskeyMembershipAgesItsSeparateConfirmationByTheDatabase(t *testing.T)
 	if err != nil || !found || !got.PasskeyConfirmed || got.PasskeyConfirmedAge != 0 || got.RefreshToken != "" || got.Confirmed {
 		t.Fatalf("the renewed membership = %+v, found %t, %v; want only a fresh passkey confirmation", got, found, err)
 	}
-	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = null where email = $1`, memberEmail); err != nil {
+	if _, err := pool.Exec(t.Context(), `update people set passkey_confirmed_at = null where email = $1`, memberEmail); err != nil {
 		t.Fatal(err)
 	}
 	if stands, err := membership.Confirm(t.Context(), memberEmail); !errors.Is(err, ErrNoIdentity) || stands != 0 || calls != 1 {
@@ -370,7 +370,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		t.Fatalf("cookie before the confirmation expires: login %q, error %v; want %q", login, err, email)
 	}
 	cacheClock.Advance(time.Second)
-	if _, err := pool.Exec(t.Context(), `update passkey_accounts set confirmed_at = now() - interval '1 hour' where email = $1`, email); err != nil {
+	if _, err := pool.Exec(t.Context(), `update people set passkey_confirmed_at = now() - interval '1 hour' where email = $1`, email); err != nil {
 		t.Fatal(err)
 	}
 	if login, err := cookies.Login(request); !errors.Is(err, ErrNoIdentity) || login != "" {
@@ -537,6 +537,40 @@ func TestAPasskeyRecheckAnswersForThePasskeyWhenItsReadFindsAGoogleToken(t *test
 	stands, err := membership.Confirm(t.Context(), memberEmail)
 	if !errors.Is(err, ErrNoIdentity) || stands != 0 || checks != 1 || people.reads != 2 {
 		t.Fatalf("Confirm: stands %s, error %v, passkey checks %d, membership reads %d; want zero, ErrNoIdentity, 1 and 2", stands, err, checks, people.reads)
+	}
+}
+
+// freshGoogleLapsedPasskeyPeople answers a membership whose Google confirmation is fresh and whose
+// passkey confirmation has lapsed.
+type freshGoogleLapsedPasskeyPeople struct {
+	auth.PeopleStore
+}
+
+func (freshGoogleLapsedPasskeyPeople) Membership(context.Context, string) (auth.PersonMembership, bool, error) {
+	return auth.PersonMembership{
+		RefreshToken: "a Google refresh token", Subject: "google-subject", Confirmed: true,
+		PasskeyConfirmed: true, PasskeyConfirmedAge: 2 * MembershipMaxAge,
+	}, true, nil
+}
+
+// A session that a passkey signed in answers for the passkey's invitation, also where the same
+// address holds a fresh Google confirmation. A session that Google signed in takes that confirmation.
+func TestAPasskeySessionRechecksItsPasskeyBesideAFreshGoogleConfirmation(t *testing.T) {
+	t.Parallel()
+	checks := 0
+	cookies := CookieIdentity{
+		SigningKey: testSigningKey,
+		Sessions:   &testSessionStore{generations: map[string]int64{memberEmail: 1}},
+		Membership: &Membership{People: freshGoogleLapsedPasskeyPeople{}, Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+			checks++
+			return ErrNoIdentity
+		})},
+	}
+	if _, err := cookies.Login(sessionCookieRequest(t, auth.IssuePasskeySessionCookie(memberEmail, 1, testSigningKey, true))); !errors.Is(err, ErrNoIdentity) || checks != 1 {
+		t.Fatalf("passkey session: error %v, passkey checks %d; want ErrNoIdentity and 1: a Google confirmation answered for the passkey's invitation", err, checks)
+	}
+	if email, err := cookies.Login(cookieRequest(t, memberEmail, 1)); err != nil || email != memberEmail || checks != 1 {
+		t.Fatalf("Google session: %q, error %v, passkey checks %d; want %q, nil and still 1", email, err, checks, memberEmail)
 	}
 }
 

@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 
 import { createdPasskeyJSON, enrollmentOptions } from "../../__tests__/fake-passkeys";
 import { ApiError, NetworkError } from "../../api/client";
-import { invited, renderSignInApp, token } from "./signin-fixture";
+import { findSignedIn, invited, renderSignInApp, token } from "./signin-fixture";
 
 const address = `/enroll#${token}`;
 
@@ -147,7 +147,7 @@ test("ready: Create a passkey begins fresh, creates, finishes, and ignores same-
     await waitFor(() => expect(page.begin).toHaveBeenCalledTimes(2));
     expect(page.browser?.create).not.toHaveBeenCalled();
     await act(async () => answer.resolve(enrollmentOptions(invited)));
-    await screen.findByRole("link", { name: invited });
+    await findSignedIn();
     expect(page.finish).toHaveBeenCalledWith(createdPasskeyJSON);
     expect(page.finish).toHaveBeenCalledTimes(1);
     const asked = page.browser?.create.mock.calls[0]?.[0].publicKey;
@@ -167,7 +167,7 @@ test("creating: finish 200 resets cached reads and moves to the signed-in shell 
     const button = await screen.findByRole("button", { name: "Create a passkey" });
     page.client.setQueryData(["old-person-private-data"], { secret: "old" });
     await userEvent.setup().click(button);
-    await screen.findByRole("link", { name: invited });
+    await findSignedIn();
     expect(screen.getByLabelText("address")).toHaveTextContent(/^\/$/);
     expect(page.client.getQueryData(["old-person-private-data"])).toBeUndefined();
     expect(page.who).toHaveBeenCalled();
@@ -201,7 +201,7 @@ test("creating: CEREMONY_EXPIRED returns to ready and Try again starts a new cer
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Create a passkey" }));
     await user.click(await screen.findByRole("button", { name: "Try again" }));
-    await screen.findByRole("link", { name: invited });
+    await findSignedIn();
     expect(page.begin).toHaveBeenCalledTimes(3);
     expect(page.finish).toHaveBeenCalledTimes(2);
   } finally {

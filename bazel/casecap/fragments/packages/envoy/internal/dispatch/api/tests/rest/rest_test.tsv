@@ -164,7 +164,6 @@
 ["TestApprovalRequestSaysWhenTheSpecMarksNoRequirements"]	300
 ["TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold"]	300
 ["TestAskEventQueriesAvoidSequentialEventsScan"]	300
-["TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes"]	300
 ["TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding"]	300
 ["TestCheckRepositoryApplicabilityRoundTrips"]	300
 ["TestClosureBoundHitReadsTheBound"]	300
@@ -225,8 +224,6 @@
 ["TestTheDefinitionsRoutesServeNoOtherPerson"]	300
 ["TestTheHistoricalApprovalReadKeepsItsAnswer"]	300
 ["TestTheHistoricalApprovalReadReadsOnlyMatchingAsks"]	300
-["TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain"]	300
-["TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree"]	300
 ["TestTheLiveSocketUpgradesForACallerThatTakesGzip"]	300
 ["TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners"]	300
 ["TestTheNewTypesAreWrittenWithTheirNodesInOneWrite"]	300
@@ -236,6 +233,7 @@
 ["TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID"]	300
 ["TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved"]	300
 ["TestTheRewriteEventsAreQuietAndReachNoSession"]	300
+["TestTheSchemaRoutesServeTheInstalledSchemaAndTheLensCatalogue"]	300
 ["TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey"]	300
 ["TestTheStoreHoldsNodesAndAppendedTuples"]	300
 ["TestTheTestModelHeaderIsRefusedWithoutTheTestHooks"]	300

@@ -59,7 +59,7 @@ CANCELLERS = ("ci-replaced-head.yaml",)
 class Expression:
     """The part of GitHub's expression syntax that the workflows' concurrency settings use."""
 
-    TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|('(?:[^']|'')*')|(&&|\|\||==|!=|<=|>=|[!<>().,\[\]])|([A-Za-z_][\w-]*))")
+    TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?)|('(?:[^']|'')*')|(&&|\|\||==|!=|<=|>=|[!<>().,\[\]*])|([A-Za-z_][\w-]*))")
 
     def __init__(self, text, context):
         self.tokens, self.pos, self.context = [], 0, context
@@ -129,12 +129,18 @@ class Expression:
         return self.postfix()
 
     def postfix(self):
-        value = self.primary()
+        value, spread = self.primary(), False
         while True:
             if self.peek() == ("op", "."):
                 self.take()
-                _, name = self.take()
-                value = value.get(name) if isinstance(value, dict) else None
+                kind, name = self.take()
+                if (kind, name) == ("op", "*"):  # an object filter: `labels.*.name` is the list of the labels' names
+                    value = list(value.values()) if isinstance(value, dict) else value if isinstance(value, list) else None
+                    spread = True
+                elif spread and isinstance(value, list):
+                    value = [item.get(name) for item in value if isinstance(item, dict)]
+                else:
+                    value = value.get(name) if isinstance(value, dict) else None
             elif self.peek() == ("op", "["):
                 self.take()
                 key = self.disjunction()
@@ -164,9 +170,26 @@ class Expression:
                     if self.peek() == ("op", ","):
                         self.take()
                 self.take(")")
+                if value in STATUS_FUNCTIONS and "status" in self.context:
+                    return status(value, self.context["status"])
                 return call(value, args)
             return self.context.get(value)
         raise ValueError(f"unexpected token {value!r}")
+
+
+STATUS_FUNCTIONS = ("success", "failure", "cancelled", "always")
+
+
+def status(name, state):
+    """GitHub's status functions in a job's `if`. state is {"needs": [the results of the jobs it needs],
+    "cancelled": whether the run was cancelled}. A skipped or cancelled need is not a success."""
+    if name == "always":
+        return True
+    if name == "cancelled":
+        return state["cancelled"]
+    if name == "failure":
+        return any(result == "failure" for result in state["needs"])
+    return not state["cancelled"] and all(result == "success" for result in state["needs"])
 
 
 def truthy(value):
@@ -812,6 +835,84 @@ class MutationTest(unittest.TestCase):
             "release.yaml": [("endsWith(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\"'))",
                               "contains(github.event.head_commit.message, fromJSON('\"\\nRelease-Lane: urgent\\n\"'))")],
         })
+
+
+class QueueHopTest(unittest.TestCase):
+    """A ready pull request's ci run waits for a GitHub-hosted runner once when ci needs no planning job."""
+
+    REPOSITORY = "cybermonklabs/legion"
+
+    def context(self, head, author, *, event="pull_request", draft=False, selection=None):
+        pull_request = {"draft": draft, "head": {"repo": {"full_name": head}}, "user": {"login": author}}
+        return {"github": {"event_name": event, "repository": self.REPOSITORY, "event": {"pull_request": pull_request}},
+                "inputs": {"selection": selection} if selection else {}}
+
+    def test_a_pull_request_from_this_repository_starts_ci_with_the_run(self):
+        jobs = load("ci.yaml")["jobs"]
+        prepare, ci = jobs["prepare-packages"], jobs["ci"]
+        self.assertEqual(["prepare-packages", "package-part"], ci["needs"])
+        # (context, prepare-packages runs, ci runs all required tests itself)
+        cases = {
+            "a branch of this repository": (self.context(self.REPOSITORY, "agent"), False, True),
+            "a fork": (self.context("someone/legion", "someone"), True, False),
+            "Dependabot, which gets no build service secret": (self.context(self.REPOSITORY, "dependabot[bot]"), True, False),
+            "Full CI's larger tests": (self.context(self.REPOSITORY, "agent", selection="larger"), False, False),
+            "a merge bot staging push": (self.context(self.REPOSITORY, "agent", event="push"), False, False),
+        }
+        for name, (context, planned, one_job) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(planned, truthy(Expression(prepare["if"], context).evaluate()))
+                self.assertIs(one_job, interpolate(ci["env"].get("LEGION_ONE_JOB"), context))
+
+
+class FullCiQueueHopTest(unittest.TestCase):
+    """Full CI's larger tests wait for a GitHub-hosted runner once unless the full-ci label asks for the finder job."""
+
+    def context(self, action, *, labels=(), label=None, draft=False, finder=None, run=None, cancelled=False):
+        event = {"action": action, "pull_request": {"draft": draft, "labels": [{"name": name} for name in labels]}}
+        if label is not None:
+            event["label"] = {"name": label}
+        needs = {"earlier-run": {"result": finder or "skipped", "outputs": {"run": run} if run is not None else {}}}
+        return {"github": {"event_name": "pull_request", "event": event}, "needs": needs,
+                "status": {"needs": [finder or "skipped"], "cancelled": cancelled}}
+
+    def test_only_a_pull_request_with_the_full_ci_label_waits_for_the_finder_job(self):
+        jobs = load("ci-full.yaml")["jobs"]
+        finder, larger = jobs["earlier-run"], jobs["larger"]
+        self.assertEqual("earlier-run", larger["needs"])
+        # (finder's context, finder runs, larger's context after the finder, larger runs)
+        cases = {
+            "opened without the label": (self.context("opened"), False, self.context("opened"), True),
+            "marked ready without the label": (self.context("ready_for_review"), False, self.context("ready_for_review"), True),
+            "opened with the label": (self.context("opened", labels=["full-ci"]), True,
+                                      self.context("opened", labels=["full-ci"], finder="success", run="true"), True),
+            "label added, no earlier run": (self.context("labeled", labels=["full-ci"], label="full-ci"), True,
+                                            self.context("labeled", labels=["full-ci"], label="full-ci", finder="success", run="true"), True),
+            "label added, an earlier run covers the merge": (
+                self.context("labeled", labels=["full-ci"], label="full-ci"), True,
+                self.context("labeled", labels=["full-ci"], label="full-ci", finder="success", run="false"), False),
+            "label added, the finder failed, so the tests run": (
+                self.context("labeled", labels=["full-ci"], label="full-ci"), True,
+                self.context("labeled", labels=["full-ci"], label="full-ci", finder="failure"), True),
+            "another label added": (self.context("labeled", labels=["full-ci", "docs"], label="docs"), False,
+                                    self.context("labeled", labels=["full-ci", "docs"], label="docs"), False),
+            "a draft": (self.context("opened", draft=True), False, self.context("opened", draft=True), False),
+            "a draft with the label": (self.context("labeled", labels=["full-ci"], label="full-ci", draft=True), False,
+                                       self.context("labeled", labels=["full-ci"], label="full-ci", draft=True), False),
+            "the run was cancelled before the larger tests": (self.context("opened"), False,
+                                                              self.context("opened", finder="cancelled", cancelled=True), False),
+        }
+
+        def runs(job, context):
+            condition = job["if"].strip().removeprefix("${{").removesuffix("}}")
+            if not any(f"{name}(" in condition for name in STATUS_FUNCTIONS):
+                condition = f"success() && ({condition})"  # GitHub adds success() to an `if` with no status function
+            return truthy(Expression(condition, context).evaluate())
+
+        for name, (before, finds, after, tests) in cases.items():
+            with self.subTest(name):
+                self.assertIs(finds, runs(finder, dict(before, status={"needs": [], "cancelled": False})))  # it needs no job
+                self.assertIs(tests, runs(larger, after))
 
 
 if __name__ == "__main__":

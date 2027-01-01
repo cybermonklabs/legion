@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -62,7 +63,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 		if route.IDs != nil && route.IDs.Kind == "comment" {
 			walk.kinded[name] = route
 		}
-		if rootedAtAComment(strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))) {
+		if rootedAtAComment(route.RowAddress().Pattern) {
 			rooted[name] = route
 		}
 	}
@@ -97,7 +98,7 @@ func newOwnerlessWalk(t *testing.T, thread ownerlessThread) *ownerlessWalk {
 			walk.steps = append(walk.steps, ownerlessWalkStep{route: route, name: name, setup: setup})
 			continue
 		}
-		row := route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))
+		row := route.RowAddress().Method + " " + route.RowAddress().Pattern
 		if len(steps[row]) == 0 {
 			t.Errorf("%s addresses a comment by its {id}, and the route tour has no step of it", name)
 			continue
@@ -391,7 +392,7 @@ func (walk *ownerlessWalk) answerAsMissing(t *testing.T, private bool) {
 				wantStatus, wantCode = notFoundOf(step.route)
 			}
 			run, keyings := uuid.NewString(), []bool{false}
-			if core.KeyedMethodForTest(step.route) {
+			if usecases.KeyedMethodForTest(step.route) {
 				keyings = append(keyings, true)
 			}
 			for _, keyed := range keyings {
@@ -415,7 +416,7 @@ func (walk *ownerlessWalk) answerAsMissing(t *testing.T, private bool) {
 				})
 			}
 		}
-		if !core.KeyedMethodForTest(step.route) {
+		if !usecases.KeyedMethodForTest(step.route) {
 			continue
 		}
 		row := step.name + " under a person's credential and a key" + beside
@@ -472,7 +473,7 @@ func (walk *ownerlessWalk) holdWrites(t *testing.T) {
 			callers["the followed session's own token and an empty object"] = walk.agent
 		}
 		keys := []string{""}
-		if core.KeyedMethodForTest(step.route) {
+		if usecases.KeyedMethodForTest(step.route) {
 			keys = append(keys, "ownerless-guard-held-"+uuid.NewString())
 		}
 		for under, as := range callers {

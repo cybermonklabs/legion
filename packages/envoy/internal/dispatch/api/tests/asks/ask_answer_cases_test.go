@@ -32,7 +32,7 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 		for index, label := range selected {
 			options[index] = map[string]string{"label": label}
 		}
-		asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 			"question": "Which transport, for " + c.Name + "?", "options": options, "multiple": true,
 		}, "alice")
 		if asked.Code != http.StatusCreated {
@@ -41,11 +41,11 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 		ask := apitest.DecodeBody[model.Ask](t, asked)
 		want, _ := refs.FirstLine(c.Line, apitest.TestOrigins)
 
-		answer := map[string]any{"selected": selected, "text": written}
+		answer := map[string]any{"state": "answered", "expected_edited_at": nil, "selected": selected, "text": written}
 		if c.Line == "" {
-			answer = map[string]any{"text": "A stand-in."}
+			answer = map[string]any{"state": "answered", "expected_edited_at": nil, "text": "A stand-in."}
 		}
-		answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", answer, "bob")
+		answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", answer, "bob")
 		if answered.Code != http.StatusOK {
 			t.Fatalf("%s: bob's answer: status=%d body=%s", c.Name, answered.Code, answered.Body.String())
 		}

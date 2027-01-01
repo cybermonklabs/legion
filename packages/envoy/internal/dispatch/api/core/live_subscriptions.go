@@ -21,9 +21,8 @@ type LiveStreamer interface {
 }
 
 type NatsExitWait struct {
-	Ctx                    context.Context    `json:"-" dispatch:"private"`
-	Expire                 context.CancelFunc `json:"-" dispatch:"private"`
-	AbandonedSubscriptions atomic.Int64       `json:"-" dispatch:"private"`
+	Ctx    context.Context    `json:"-" dispatch:"private"`
+	Expire context.CancelFunc `json:"-" dispatch:"private"`
 }
 
 func (exit *NatsExitWait) Arm(deadline time.Time) {

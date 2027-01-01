@@ -153,7 +153,7 @@ export interface ConsumerDelivery {
   answered(answer: DeliveryAnswer): void;
   followedBefore(topic: string, storedAtMs: number): boolean;
   setFollowed(topics: Iterable<string>): void;
-  adoptFollows(topics: Iterable<string>): void;
+  adoptFollows(topics: Iterable<string>, sinceMs?: number): void;
   endFollowsAt(topics: Iterable<string>, atMs: number): void;
   resumeFollows(topics: Iterable<string>): void;
   unfollow(topics: Iterable<string>): void;
@@ -784,9 +784,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       letGoOfUnfollowed();
       persist();
     },
-    adoptFollows(topics) {
+    adoptFollows(topics, sinceMs = 0) {
       for (const topic of topics) {
-        if (!ownsSubject(topic) && !follows.has(topic)) follows.set(topic, 0);
+        if (!ownsSubject(topic) && !follows.has(topic)) follows.set(topic, sinceMs);
       }
       persist();
     },

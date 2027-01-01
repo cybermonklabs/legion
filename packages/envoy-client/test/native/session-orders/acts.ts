@@ -13,7 +13,11 @@ import { sendCall } from "./world-wire";
 
 /** @internal Does what the library has decided, and gives the word that comes back. The host answers what comes in one step only after
  * all of it, and a call that the same step has given up again never goes out. */
-export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) | undefined {
+export function carriesOut(
+  world: World,
+  act: SessionAct,
+  step: readonly SessionAct[]
+): (() => SessionEvent) | undefined {
   switch (act.kind) {
     case "call":
       if (openCalls(world.state).has(act.call)) sendCall(world, act.call, act.request);
@@ -36,7 +40,11 @@ export function carriesOut(world: World, act: SessionAct): (() => SessionEvent) 
       world.late = { ...world.late, next: onTimeWith(world, "whole"), isAsked: true };
       return undefined;
     case "tell":
-      tells(world, act.notice);
+      tells(
+        world,
+        act.notice,
+        step.some(({ kind }) => kind === "save" || kind === "whole")
+      );
       return undefined;
     case "sign-in-again":
       return () => ({ kind: "signed-in-again" });

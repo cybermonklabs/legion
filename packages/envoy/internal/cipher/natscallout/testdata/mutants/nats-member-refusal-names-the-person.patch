@@ -6,7 +6,7 @@
 +++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
 @@ -36,7 +36,7 @@
  	defer cancel()
- 	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
+ 	found, err := deps.Member(projectaccess.EndedWithToken(projectaccess.KeptKindWithin(asking, whole)), valid.answer.Person)
  	if err != nil {
 -		return rights.MemberUnknown, &projectaccess.UnreadKindError{Err: err}
 +		return rights.MemberUnknown, err

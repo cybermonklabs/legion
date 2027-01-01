@@ -244,11 +244,11 @@ const (
 )
 
 func (kv KeyValue) check(key string, overhead, headerBytes, totalBytes int) error {
-	prefix := len(nats.InboxPrefix) - len(".")
-	if conn := kv.Conn(); conn != nil && conn.Opts.InboxPrefix != "" {
-		prefix = len(conn.Opts.InboxPrefix)
+	prefix := ""
+	if conn := kv.Conn(); conn != nil {
+		prefix = conn.Opts.InboxPrefix
 	}
-	return keyWithin(key, protocolLineLimit(prefix+int(muxReply), headerBytes, totalBytes)-overhead)
+	return keyWithin(key, protocolLineLimit(inboxPrefixBytes(prefix)+int(muxReply), headerBytes, totalBytes)-overhead)
 }
 
 func keyWithin(key string, limit int) error {
@@ -281,6 +281,13 @@ func (kv KeyValue) write(key string, valueBytes int) error {
 		return err
 	}
 	return kv.check(key, putOverhead(kv.Bucket()), kvHeaderBytes, kvHeaderBytes+valueBytes)
+}
+
+func (kv KeyValue) createCheck(key string, valueBytes int) error {
+	if err := kv.write(key, valueBytes); err != nil {
+		return err
+	}
+	return kv.readCheck(key)
 }
 
 func (kv KeyValue) deleteCheck(key string) error {
@@ -363,12 +370,10 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 // read. What that read answers is a raw stream message rather than a KV entry, so a read of a
 // key's newest message reads the KV-Operation header's DEL and PURGE itself (NewestFromLeader,
 // kvOperation), and GetFromLeader answers a key whose newest message is a delete or a purge marker
-// as nats.ErrKeyNotFound, as Get answers it. The two reads the repair of a session's consumer makes
-// are direct gets (session.SessionRegistry.Refresh, store.Registry.RefreshAt). The window the
-// direct get leaves is one write wide and is closed without a leader read: a delete and a
-// registration each repair the session's consumer from the bucket's newest record and row
-// (cmd/listener's registeredTarget, which states what a copy behind costs that repair), and the
-// session's next heartbeat registers again.
+// as nats.ErrKeyNotFound, as Get answers it. The repair of a session's consumer reads the session's
+// record from the leader (session.SessionRegistry.RefreshFromLeader) and its interest row by a
+// direct get (store.Registry.RefreshAt); cmd/listener's registeredTarget states what a copy behind
+// costs that row's read.
 func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 	if err := kv.readCheck(key); err != nil {
 		return nil, err
@@ -865,7 +870,7 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 }
 
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
-	if err := kv.write(key, len(value)); err != nil {
+	if err := kv.createCheck(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
@@ -920,7 +925,7 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
-	if err := kv.write(key, len(value)); err != nil {
+	if err := kv.createCheck(key, len(value)); err != nil {
 		return 0, err
 	}
 	create := func(sends context.Context) (uint64, error) {
@@ -1406,6 +1411,12 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 // leader, where the copy that answered names no leader, names another peer, or is a member of several
 // copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
+
+// AnsweredByLeader returns nil where cluster, from an answer about a stream of that many copies, says
+// that the stream's leader gave the answer, and otherwise an error that wraps ErrNotFromLeader.
+func AnsweredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
+	return answeredByLeader(cluster, copies)
+}
 
 func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {

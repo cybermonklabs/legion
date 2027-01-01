@@ -5,10 +5,15 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
@@ -80,6 +85,92 @@ func TestARefusedOutsideLaunchStartsFromAPacedRead(t *testing.T) {
 			p, _ := newOutsideLaunchRig(t, key)
 			p.refusedUntilConfirmed("")
 		})
+	}
+}
+
+func TestAnOutsideTaskStartsAfterAStopEndedALaunchThatDispatchNeverGot(t *testing.T) {
+	t.Parallel()
+	p, _ := newOutsideLaunchRig(t, "default/build")
+	p.w.dispatch = newImportingLaunchDispatch(p.dispatch)
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+	p.deliverSettled()
+	p.waiting(1, staleLaunch.Code)
+	if err := store.Transact(p.ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update issues set stopped_by = key where key = $1`, custodyTestIssue); err != nil {
+			return err
+		}
+		if _, err := store.EndUnstartedOutsideTaskLaunches(ctx, tx, custodyTestIssue); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update issues set stopped_by = '' where key = $1`, custodyTestIssue)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := p.launch(); stopped.Launch != 1 || stopped.EndedAt == nil {
+		t.Fatalf("the stop left launch %+v, want launch 1 ended", stopped)
+	}
+	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+	p.deliverSettled()
+	if next, spawns := p.launch(), len(p.rt.CallsOf("Spawn")); next.Launch != 2 || next.ProcessGeneration == 0 || spawns != 1 {
+		t.Fatalf("the pass after the stop left launch %+v after %d spawns, want one process of launch 2", next, spawns)
+	}
+}
+
+func TestScratchDispatchConfirmsALaunchAfterTheOnesItNeverGot(t *testing.T) {
+	t.Parallel()
+	r := newBacklogReopenRig(t)
+	st, sup := r.w.bootStore, r.w.outbox.supervisor
+	sup.deps.TaskClaim = st.HasTaskClaim
+	r.reconcile("to take the task")
+	r.reconcile("to start it")
+	_, slot := r.read()
+	last, found, err := st.LatestTaskLaunch(r.ctx, r.issue, slot.Key, slot.Attempt)
+	if err != nil || !found || last.Launch != 1 || last.ProcessLocator == nil {
+		t.Fatalf("the started launch is %+v, found %t, %v; want launch 1 with its process", last, found, err)
+	}
+	m, unpin, found, err := sup.MachineOf(r.ctx, last.Claim)
+	if err != nil || !found {
+		t.Fatalf("load the worker: found %t, %v", found, err)
+	}
+	t.Cleanup(unpin)
+	m.Wait()
+	if err := r.rt.Stop(r.ctx, *last.ProcessLocator); err != nil {
+		t.Fatal(err)
+	}
+	gone := runtime.Observation{Locator: *last.ProcessLocator, Kind: runtime.Gone, At: time.Now()}
+	if err := m.Handle(r.ctx, supervise.RuntimeObservation{Observation: gone}); err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	if err := st.RecordTaskProcessExit(r.ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.client.RetireReportLaunch(r.ctx, r.issue, slot.Attempt, last.Launch); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		next := last.TaskLaunch
+		next.Launch++
+		if last, err = st.ReserveTaskLaunch(r.ctx, next, last.TeamRun, last.Claim); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.EndUnstartedTaskLaunch(r.ctx, last); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Pool().Exec(r.ctx, `update task_agent_launches set process_generation = 1 where issue = $1 and launch = 2`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile("after two launches that Dispatch never got")
+	m.Wait()
+	snapshot, _ := r.read()
+	attempt, _ := taskAttemptOf(snapshot, slot.Attempt)
+	if held := attempt.Launches; len(held) != 2 || !held[0].Retired || held[1].Number != 4 || held[1].Retired {
+		t.Fatalf("Dispatch holds launches %+v, want launch 1 retired and launch 4 confirmed", held)
+	}
+	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 2 {
+		t.Fatalf("the task's process started %d times, want once more for launch 4", spawns)
 	}
 }
 

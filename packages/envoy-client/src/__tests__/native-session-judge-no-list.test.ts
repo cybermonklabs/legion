@@ -148,3 +148,40 @@ test("a change that is stored ends the count", () => {
   change(b);
   expect(b.judge.faults).toEqual([]);
 });
+
+test("a page of a left mailbox ends the row of reads that found no list, and two in a row after it wait", () => {
+  const again = "calls: a read that has found no list twice goes again before its pause";
+  const anyRead: SessionRequest = { verb: "mail", request: { after: new Map() } };
+  const findsNone = (b: Bench): void => {
+    b.refuse(b.send(anyRead), "no_list");
+    b.answer(b.send(listOf(b, { start: true })), {
+      status: "stored",
+      list,
+      added: [],
+      refused: [],
+    });
+  };
+  for (const [isPaged, more] of [
+    [false, 1],
+    [true, 1],
+    [true, 2],
+  ] as const) {
+    const b = new Bench();
+    b.signed();
+    b.read();
+    b.judge.connects(b.now);
+    findsNone(b);
+    if (isPaged) {
+      const old = b.send(named);
+      b.judge.live("mailbox-2", 1n, undefined);
+      b.answer(old, page());
+    }
+    for (let nth = 0; nth < more; nth += 1) findsNone(b);
+    b.send(anyRead);
+    expect([isPaged, more, b.judge.faults.includes(again)]).toEqual([
+      isPaged,
+      more,
+      !isPaged || more > 1,
+    ]);
+  }
+});

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +23,8 @@ const passkeyMaintenanceSweepInterval = 2 * time.Second
 
 const passkeyRecheckOnlySweepInterval = time.Hour
 
-var maintenancePassRow = "suggestion-outcomes/" + strconv.FormatInt(passkeyMaintenanceSweepInterval.Nanoseconds(), 10)
+// passkeySweepPassRow is the duty pass of the delivery-resume loop, whose passes run the passkey sweep.
+var passkeySweepPassRow = duty.PassKey(conversations.DeliveryResumeLease, passkeyMaintenanceSweepInterval)
 
 func sweepEvery(interval time.Duration) map[string]string {
 	return map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": interval.String()}
@@ -169,7 +171,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		requirePasskeyStatus(t, answer, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE")
 		answer = passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/api/v2/me", "", session, "", "")
 		requirePasskeyStatus(t, answer, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE")
-		h.awaitMaintenancePasses(t, 3)
+		h.awaitPasskeySweepPasses(t, 3)
 		passkeys, confirmed, got := h.count(t, "passkeys", email), h.confirmedAt(t, email), h.generation(t, email)
 		if passkeys != 1 || confirmed != lapsed || got != generation {
 			t.Fatalf("while the invitations could not be read the account went to %d passkeys, confirmation %q (was %q) and generation %d (was %d); want each unchanged",
@@ -193,7 +195,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		h.awaitPasskeysDeleted(t, email)
 		h.requireEnded(t, email, generation)
 		ended := h.endedAccount(t, email)
-		h.awaitMaintenancePasses(t, 3)
+		h.awaitPasskeySweepPasses(t, 3)
 		if after := h.endedAccount(t, email); after != ended {
 			t.Fatalf("later sweep passes changed the ended account:\nbefore %+v\nafter  %+v", ended, after)
 		}
@@ -256,7 +258,7 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 		h.awaitPasskeysDeleted(t, joinedEmail)
 		google := signInWithGoogle(t, h.process, h.issuer, joinedEmail, "joined.example")
 		generation := h.generation(t, joinedEmail)
-		h.awaitMaintenancePasses(t, 3)
+		h.awaitPasskeySweepPasses(t, 3)
 		if person := readPasskeyWhoami(t, h.process, passkeyOrigin, google); person.Login != joinedEmail {
 			t.Fatalf("the Google session after later sweeps is %+v, want %s", person, joinedEmail)
 		}
@@ -479,8 +481,8 @@ func (h *passkeyHarness) requireEnded(t *testing.T, email string, generation int
 func (h *passkeyHarness) requireRenewed(t *testing.T, email string) {
 	t.Helper()
 	var renewed bool
-	if err := h.database.Pool.QueryRow(testwait.Context(t), `select coalesce(confirmed_at > now() - interval '1 minute', false)
-		from passkey_accounts where email = $1`, email).Scan(&renewed); err != nil || !renewed {
+	if err := h.database.Pool.QueryRow(testwait.Context(t), `select coalesce(passkey_confirmed_at > now() - interval '1 minute', false)
+		from people where email = $1`, email).Scan(&renewed); err != nil || !renewed {
 		t.Fatalf("%s's passkey confirmation was renewed=%t (%v), want it renewed by the recheck", email, renewed, err)
 	}
 }
@@ -503,7 +505,8 @@ func (h *passkeyHarness) endedAccount(t *testing.T, email string) endedAccount {
 	t.Helper()
 	ended := endedAccount{Generation: h.generation(t, email)}
 	if err := h.database.Pool.QueryRow(testwait.Context(t), `select
-		coalesce((select account::text from passkey_accounts account where email = $1), ''),
+		coalesce((select jsonb_build_object('handle', passkey_handle, 'signed_in_at', passkey_signed_in_at,
+			'confirmed_at', passkey_confirmed_at)::text from people where email = $1), ''),
 		coalesce((select string_agg(link::text, ';' order by link.token_sha256) from passkey_links link where email = $1), '')`,
 		email).Scan(&ended.Account, &ended.Links); err != nil {
 		t.Fatalf("read %s's ended account: %v", email, err)
@@ -511,25 +514,25 @@ func (h *passkeyHarness) endedAccount(t *testing.T, email string) endedAccount {
 	return ended
 }
 
-func (h *passkeyHarness) maintenanceBoundary(t *testing.T) time.Time {
+func (h *passkeyHarness) passkeySweepBoundary(t *testing.T) time.Time {
 	t.Helper()
 	var boundary time.Time
 	err := h.database.Pool.QueryRow(testwait.Context(t), `select boundary from duty_passes where lease = $1 and period_ns = $2`,
-		maintenancePassRow, passkeyMaintenanceSweepInterval.Nanoseconds()).Scan(&boundary)
+		passkeySweepPassRow, passkeyMaintenanceSweepInterval.Nanoseconds()).Scan(&boundary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}
 	}
 	if err != nil {
-		t.Fatalf("read the maintenance loop's recorded pass: %v", err)
+		t.Fatalf("read the passkey sweep loop's recorded pass: %v", err)
 	}
 	return boundary
 }
 
-func (h *passkeyHarness) awaitMaintenancePasses(t *testing.T, advances int) {
+func (h *passkeyHarness) awaitPasskeySweepPasses(t *testing.T, advances int) {
 	t.Helper()
-	last, seen := h.maintenanceBoundary(t), 0
-	testwait.Until(t, fmt.Sprintf("%d recorded maintenance passes", advances), func() (string, bool) {
-		if boundary := h.maintenanceBoundary(t); boundary.After(last) {
+	last, seen := h.passkeySweepBoundary(t), 0
+	testwait.Until(t, fmt.Sprintf("%d recorded passkey sweep passes", advances), func() (string, bool) {
+		if boundary := h.passkeySweepBoundary(t); boundary.After(last) {
 			last, seen = boundary, seen+1
 		}
 		return fmt.Sprintf("%d of %d advances, the last to %s", seen, advances, last), seen >= advances

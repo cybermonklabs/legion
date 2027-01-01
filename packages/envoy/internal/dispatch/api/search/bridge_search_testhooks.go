@@ -32,7 +32,13 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
-var NewSearchIndexCompactionForTest = newSearchIndexCompaction
+func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, true)
+}
+
+func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, false)
+}
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
@@ -70,8 +76,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 
 const SearchAuthorMaxForTest = searchAuthorMax
 
-type SearchFiltersV2ForTest = searchFiltersV2
-
 const SearchItemsDrainedForTest = searchItemsDrained
 
 var SearchItemsWorkerForTest = searchItemsWorker
@@ -88,18 +92,29 @@ const SearchRecordFailuresMetricForTest = searchRecordFailuresMetric
 
 var SweepSearchRecordsForTest = SweepSearchRecords
 
-const (
-	SearchDegradedMetricForTest     = searchDegradedMetric
-	SearchPipelineVersionHexForTest = searchPipelineVersionHex
-)
+const SearchDegradedMetricForTest = searchDegradedMetric
 
 type SearchRecordReadForTest = searchRecordRead
 
-type SearchTermStatsSkipForTest = searchTermStatsSkip
-
 var (
-	RefreshEverySearchTermStatsForTest = refreshEverySearchTermStats
-	RegisterSearchDegradedForTest      = RegisterSearchDegraded
+	RegisterSearchDegradedForTest = RegisterSearchDegraded
 
 	SearchPipelineInputsOfForTest = SearchPipelineInputsOf
 )
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+const SearchTermModeFullForTest = SearchTermModeFull
+
+const SearchTermModeStepForTest = searchTermModeStep
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+// What the tests of search alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var RunSearchCountsOnForTest = runSearchCountsOn
+
+var RunKeyFillOnForTest = runKeyFillOn

@@ -108,7 +108,8 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // transfer to them that committed meanwhile is read. Each project they no longer see once
 // restricted stays on the sessions tied to them as a project that they reached
 // (accessrule.RecordReachedProjects), and where they lost one, the revocation of their machine
-// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it.
+// logins is owed (store.RecordMachineLoginRevocation), as a removal from an access list owes it. The
+// secrets broker gets a note of each change to restricted (noteLimited).
 // Every change announces itself (store.AnnounceAccessChange), so each open socket resolves what its
 // caller sees again. Its errors name the read or the write that failed and never the person
 // (TestNoAccessErrorNamesAPerson).
@@ -166,6 +167,11 @@ func writeLockedMemberKind(ctx context.Context, tx pgx.Tx, login string, previou
 	}
 	if _, err := tx.Exec(ctx, `update people set member_kind = $2 where email = $1`, login, string(kind)); err != nil {
 		return model.Member{}, fmt.Errorf("write a member's kind: %w", err)
+	}
+	if kind == model.MemberRestricted {
+		if err := noteLimited(ctx, tx, login); err != nil {
+			return model.Member{}, err
+		}
 	}
 	if len(seen) > 0 {
 		if err := accessrule.RecordReachedProjects(ctx, tx, seen, []string{login}); err != nil {

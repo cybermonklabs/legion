@@ -66,7 +66,7 @@ func TestAProjectOwnerCannotEnrollTheirFirstPasskey(t *testing.T) {
 	answer := finishPasskey(t, h.process, passkeyOrigin, "register", device.register(t, begin.body), ceremony)
 	requirePasskeyRefusal(t, answer, http.StatusConflict, "PASSKEY_MEMBER_OWNS")
 	if h.linkUsed(t, link) || h.count(t, "passkeys", email) != 0 ||
-		h.count(t, "passkey_accounts", email) != 0 || h.count(t, "user_sessions", email) != 0 ||
+		h.handles(t, email) != 0 || h.count(t, "user_sessions", email) != 0 ||
 		h.count(t, "events", "") != events {
 		t.Fatal("the refused enrollment spent the link or wrote enrollment data")
 	}
@@ -116,7 +116,7 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 		h.requireMember(t, session, email, "restricted")
 
 		later := h.makeLink(t, email, passkeyOrigin)
-		ceremonies, accounts := h.count(t, "passkey_ceremonies", ""), h.count(t, "passkey_accounts", "")
+		ceremonies, handles := h.count(t, "passkey_ceremonies", ""), h.handles(t, "")
 		begin, _ := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, later))
 		options := readCeremonyOptions(t, begin.body)
 		var excluded []string
@@ -127,8 +127,8 @@ func TestAPasskeyLinkEnrollsTheInvitedEmail(t *testing.T) {
 			!slices.Equal(excluded, []string{base64.RawURLEncoding.EncodeToString(device.id)}) {
 			t.Fatalf("a later link's begin answered %s, want the person's user handle and their passkey excluded", begin.body)
 		}
-		if h.count(t, "passkey_ceremonies", "") != ceremonies || h.count(t, "passkey_accounts", "") != accounts || h.linkUsed(t, later) {
-			t.Fatal("the enrollment's begin wrote a ceremony, an account or the link's use")
+		if h.count(t, "passkey_ceremonies", "") != ceremonies || h.handles(t, "") != handles || h.linkUsed(t, later) {
+			t.Fatal("the enrollment's begin wrote a ceremony, a passkey handle or the link's use")
 		}
 	})
 
@@ -434,6 +434,21 @@ func TestAPasskeyLinkIsNotYetAvailable(t *testing.T) {
 		links != 0 || events != before || claimed != 0 {
 		t.Fatalf("mint answered %d %s and left %d links, %d events and %d request keys; want 409 RESTRICTED_MEMBER_UNAVAILABLE and no rows",
 			answer.status, answer.code(), links, events-before, claimed)
+	}
+	keysBefore := h.count(t, "request_keys", "")
+	invocation := uuid.NewString()
+	header := http.Header{}
+	header.Set("Idempotency-Key", uuid.NewString())
+	header.Set("Dispatch-Invocation-Id", invocation)
+	header.Set("Dispatch-Invocation-Digest", strings.Repeat("7", 64))
+	stepped := passkeyRequestWith(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, header)
+	var bound int
+	if err := h.database.Pool.QueryRow(t.Context(), `select count(*) from request_invocations where invocation_id = $1`, invocation).Scan(&bound); err != nil {
+		t.Fatal(err)
+	}
+	if keys := h.count(t, "request_keys", ""); stepped.status != http.StatusConflict || stepped.code() != "RESTRICTED_MEMBER_UNAVAILABLE" || bound != 0 || keys != keysBefore {
+		t.Fatalf("the mint as an invocation's step answered %d %s and left %d invocations and %d new request keys; want 409 RESTRICTED_MEMBER_UNAVAILABLE and none",
+			stepped.status, stepped.code(), bound, keys-keysBefore)
 	}
 }
 

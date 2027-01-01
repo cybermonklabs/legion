@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -67,39 +68,13 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 			err = errors.New("it had no open failure to give up")
 		}
 		if err == nil && given.Dropped {
-			given, err = keptByAnEarlierRelease(ctx, tx, message, deliveries, record.GiveUpBound, "the handler failed", replayNow.Add(-time.Minute))
+			given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, deliveries, record.GiveUpBound, "the handler failed", replayNow.Add(-time.Minute))
 		}
 		return err
 	}); err != nil {
 		t.Fatalf("give up %s's message %d: %v", consumer, seq, err)
 	}
 	return given
-}
-
-// keptByAnEarlierRelease writes the given-up record of message that a release before this one kept.
-// Today's give-up of an event of an issue that no Legion tree records keeps no record, but the
-// records an earlier release kept of such events stay, and replay and discard act on them.
-func keptByAnEarlierRelease(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, deliveries int,
-	reason record.IntakeGiveUpReason, lastError string, at time.Time) (record.IntakeFailure, error) {
-	records := record.NewStore()
-	failure, err := records.NoteFailure(ctx, tx, message, deliveries, lastError, at)
-	if err != nil {
-		return record.IntakeFailure{}, err
-	}
-	if _, err := tx.Exec(ctx, `update intake_failures set given_up_at = $2, give_up_reason = $3, ended_delivery = deliveries,
-		updated_at = $2 where id = $1`, failure.ID, at, string(reason)); err != nil {
-		return record.IntakeFailure{}, err
-	}
-	kept, err := records.IntakeRecords(ctx, tx)
-	if err != nil {
-		return record.IntakeFailure{}, err
-	}
-	for _, given := range kept {
-		if given.ID == failure.ID {
-			return given, nil
-		}
-	}
-	return record.IntakeFailure{}, fmt.Errorf("the record %d an earlier release kept is gone", failure.ID)
 }
 
 func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, decodeError string) record.IntakeFailure {
@@ -115,7 +90,7 @@ func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject strin
 			err = errors.New("it was recorded already")
 		}
 		if err == nil && given.Dropped {
-			given, err = keptByAnEarlierRelease(ctx, tx, message, 1, record.GiveUpUndecodable, decodeError, replayNow.Add(-time.Minute))
+			given, err = recordtest.SeedKeptGiveUp(ctx, tx, message, 1, record.GiveUpUndecodable, decodeError, replayNow.Add(-time.Minute))
 		}
 		return err
 	}); err != nil {

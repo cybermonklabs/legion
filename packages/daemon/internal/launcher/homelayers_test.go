@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -55,7 +56,7 @@ func TestALaunchersStartRemovesWhatOtherPodsLeftInTheHomeLayersAndKeepsItsOwn(t 
 		t.Fatal(err)
 	}
 	log := &lockedBuffer{}
-	clearOtherPodsHomeLayers(context.Background(), cover, false, &pidGuard{}, useContainedDeleter(t), (&roleLog{stdout: log, stderr: log}).linef)
+	clearOtherPods(context.Background(), cover, cover.HomeLayers, "home layers", false, &pidGuard{}, useContainedDeleter(t), (&roleLog{stdout: log, stderr: log}).linef)
 	for _, gone := range []string{earlier, filepath.Join(root, "linked-pod")} {
 		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s, which another pod left, is still there after the launcher's start (%v); its log:\n%s", gone, err, log.String())
@@ -72,6 +73,60 @@ func TestALaunchersStartRemovesWhatOtherPodsLeftInTheHomeLayersAndKeepsItsOwn(t 
 	}
 }
 
+func TestAControllersStartRemovesTheTemporaryFilesOfItsEarlierPods(t *testing.T) {
+	t.Parallel()
+	requireRoleNamespaces(t)
+	for name, c := range map[string]struct {
+		roles   []string
+		own     string
+		removed bool
+	}{
+		"the controller's pod": {roles: []string{"controller"}, own: "pod/controller/tmp/notes.md", removed: true},
+		"an issue's pod":       {roles: []string{"implementer", "tester"}, own: "implementer/tmp/notes.md"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cover := coverUnder(t, namespaceScratch(t, ""))
+			deleter, launched := useContainedDeleter(t), false
+			cfg := Config{
+				RolesDir: cover.RolesDir, Roles: c.roles, PodUID: filepath.Base(cover.HomeLayers),
+				trimDeleteLaunch: func(cover RoleCover, microVM bool) ([]string, []string, error) {
+					launched = true
+					return deleter(cover, microVM)
+				},
+				roleHome: cover.Home, roleHomeMounts: cover.HomeMounts, roleFixedRoot: cover.FixedRoot, roleTempDir: cover.TempDir, roleHomeLayers: cover.homeLayersRoot(),
+			}
+			own, earlier := filepath.Join(cover.TempDir, c.own), filepath.Join(cover.TempDir, "earlier-pod", "controller", "var-tmp", "big")
+			beside := filepath.Join(filepath.Dir(cover.TempDir), "workspaces", "notes.md")
+			for _, path := range []string{own, earlier, beside} {
+				mkdirFixture(t, filepath.Dir(path))
+				if err := os.WriteFile(path, []byte("written"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if in := cfg.cover().roleTemp(c.roles[0]); in != filepath.Dir(filepath.Dir(own)) {
+				t.Fatalf("the role's temporary files are under %s, want %s there", in, own)
+			}
+			if hides := pathsReplaced(cfg.cover().replaced()); !slices.Contains(hides, cover.TempDir) {
+				t.Errorf("a role's namespace hides %q, want all of %s, where an earlier pod's files are", hides, cover.TempDir)
+			}
+			log := &lockedBuffer{}
+			testwait.Receive(t, "the end of the removal", serveHomeLayersClear(context.Background(), cfg, &pidGuard{}, (&roleLog{stdout: log, stderr: log}).linef))
+			if _, err := os.Lstat(filepath.Join(cover.TempDir, "earlier-pod")); errors.Is(err, os.ErrNotExist) != c.removed {
+				t.Errorf("the directory of the earlier pod reads %v, want it removed = %t; the log:\n%s", err, c.removed, log.String())
+			}
+			if launched != c.removed {
+				t.Errorf("a deleter ran = %t, want %t; the log:\n%s", launched, c.removed, log.String())
+			}
+			for _, kept := range []string{own, beside} {
+				if body, err := os.ReadFile(kept); err != nil || string(body) != "written" {
+					t.Errorf("the file %s reads %q, %v, want it kept; the log:\n%s", kept, body, err, log.String())
+				}
+			}
+		})
+	}
+}
+
 func TestAHomeLayersClearMakesNothingOnAVolumeNoPodLeftLayersOn(t *testing.T) {
 	t.Parallel()
 	cover := coverUnder(t, namespaceScratch(t, ""))
@@ -85,7 +140,7 @@ func TestAHomeLayersClearMakesNothingOnAVolumeNoPodLeftLayersOn(t *testing.T) {
 		started = true
 		return nil, nil, errors.New("no deleter is wanted when nothing is there to remove")
 	}
-	clearOtherPodsHomeLayers(context.Background(), cover, false, &pidGuard{}, launch, (&roleLog{stdout: log, stderr: log}).linef)
+	clearOtherPods(context.Background(), cover, cover.HomeLayers, "home layers", false, &pidGuard{}, launch, (&roleLog{stdout: log, stderr: log}).linef)
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the clear left %s (%v), want nothing made on the volume; its log:\n%s", root, err, log.String())
 	}

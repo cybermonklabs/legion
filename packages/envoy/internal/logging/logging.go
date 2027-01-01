@@ -33,12 +33,16 @@ func New(machineID string, opts ...Option) *Logger {
 	return NewWithWriter(machineID, os.Stderr, opts...)
 }
 
+// NewWithWriter is New for lines that go to w. A line holds at most the first 4 KiB of each text and
+// the first 16 KiB of each list, so that whoever sent them does not choose how long the mask of the
+// line holds the log's lock. A text is masked before it is cut, and what is left out is counted. A
+// value whose JSON is over 32 KiB after that leaves its type and the length of its JSON alone.
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	o := options{level: slog.LevelInfo}
 	for _, opt := range opts {
 		opt(&o)
 	}
-	logger := NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level}))
+	logger := NewWithHandler(machineID, slog.NewJSONHandler(maskJSON(w), &slog.HandlerOptions{Level: o.level, ReplaceAttr: boundAttr}))
 	if o.instance != "" {
 		logger.ids = append(logger.ids, slog.String("instance", o.instance))
 	}
@@ -65,7 +69,7 @@ func NewWithHandler(machineID string, handler slog.Handler) *Logger {
 // again, so a character that was escaped without need, such as < written as \u003c, is written as
 // itself.
 func NewCloudHandler(w io.Writer) slog.Handler {
-	return cloudHandler{Handler: slog.NewJSONHandler(credentialMask{w}, cloudOptions)}
+	return cloudHandler{Handler: slog.NewJSONHandler(maskJSON(w), cloudOptions)}
 }
 
 // NewCloudHandlerThrough is NewCloudHandler for a program that has a mask of its own. mask makes the
@@ -77,7 +81,7 @@ func NewCloudHandler(w io.Writer) slog.Handler {
 // logmask.NotJSON for a line that is none. The mask of credentials reads each string to the quotation
 // mark that closes it, and never returns from a string that has none.
 func NewCloudHandlerThrough(w io.Writer, mask func(io.Writer) io.Writer) slog.Handler {
-	return cloudHandler{Handler: slog.NewJSONHandler(mask(credentialMask{w}), cloudOptions)}
+	return cloudHandler{Handler: slog.NewJSONHandler(mask(maskJSON(w)), cloudOptions)}
 }
 
 var cloudOptions = &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr}

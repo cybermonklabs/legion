@@ -13,12 +13,75 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+func catchupStorageInputs(publish []string) (Inputs, error) {
+	in := Inputs{
+		CatchupStorageCalls:   make([]CatchupStorageCall, 0, len(publish)),
+		CatchupStreamSubjects: map[string][]string{},
+	}
+	captures := declaredCaptures(Inputs{})
+	for _, f := range writerFamilies() {
+		captures[f.stream] = append(captures[f.stream], f.subject)
+	}
+	targets := catchupTargets()
+	for _, subject := range publish {
+		response, err := catchupResponseType(subject)
+		if err != nil {
+			return Inputs{}, err
+		}
+		stream, _ := jsNames(subject)
+		if !strings.HasPrefix(subject, jsSubjects) {
+			if stream, err = capturingStream(captures, subject); err != nil {
+				return Inputs{}, err
+			}
+			if stream == "" && strings.HasPrefix(subject, bus.NotificationTopicPrefix) {
+				stream = bus.Stream
+				in.CatchupStreamSubjects[stream] = append(in.CatchupStreamSubjects[stream], subject)
+			}
+		}
+		if _, ok := targets[stream]; !ok {
+			return Inputs{}, fmt.Errorf("natslayout: catch-up's storage grant permits %s, which names no catch-up store", subject)
+		}
+		in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: subject, Target: stream, Response: response})
+	}
+	return in, checkCatchupStorage(in)
+}
+
+func catchupResponseType(call string) (topology.ResponseType, error) {
+	operation := strings.TrimPrefix(call, jsAPI)
+	switch {
+	case !strings.HasPrefix(call, jsSubjects):
+		return topology.ResponseSingleton, nil
+	case strings.HasPrefix(operation, "CONSUMER.MSG.NEXT."):
+		return topology.ResponseStream, nil
+	case strings.HasPrefix(operation, "STREAM.INFO."), strings.HasPrefix(operation, "STREAM.MSG.GET."):
+		return topology.ResponseSingleton, nil
+	case strings.HasPrefix(operation, "DIRECT.GET.") && strings.Count(operation, ".") > 2:
+		return topology.ResponseSingleton, nil
+	}
+	return 0, fmt.Errorf("natslayout: catch-up's storage grant permits %s, and the layout does not know whether it answers once or more", call)
+}
+
+func capturingStream(captures map[string][]string, subject string) (string, error) {
+	streams := slices.Sorted(maps.Keys(captures))
+	for _, stream := range streams {
+		if slices.ContainsFunc(captures[stream], func(capture string) bool { return bus.SubjectContains(capture, subject) }) {
+			return stream, nil
+		}
+	}
+	for _, stream := range streams {
+		if i := slices.IndexFunc(captures[stream], func(capture string) bool { return natsgrant.SubjectsOverlap(capture, subject) }); i >= 0 {
+			return "", fmt.Errorf("natslayout: catch-up's storage grant permits %s, which %s's capture %s holds only in part", subject, stream, captures[stream][i])
+		}
+	}
+	return "", nil
+}
+
 func catchupTargets() map[string]string {
 	targets := map[string]string{}
 	for _, stream := range []string{
 		native.MailboxStream, bus.Stream, kvStream + native.ContextRecordsBucket,
 		kvStream + native.TransfersBucket, kvStream + topology.SessionRecordsBucket,
-		kvStream + native.FanoutBucket, kvStream + native.MarksBucket,
+		kvStream + native.FanoutBucket,
 		kvStream + bus.PrivateProjectsBucket, kvStream + native.PresenceBucket,
 		topology.ControlStream,
 	} {
@@ -37,7 +100,7 @@ func readsTransfers(call string) bool {
 }
 
 func declaredCaptures(in Inputs) map[string][]string {
-	captures := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+	captures := map[string][]string{bus.Stream: bus.StreamCapturableSubjects()}
 	for _, st := range stores() {
 		if bucket, ok := strings.CutPrefix(st.stream, kvStream); ok {
 			captures[st.stream] = []string{kvKeys + bucket + ".>"}

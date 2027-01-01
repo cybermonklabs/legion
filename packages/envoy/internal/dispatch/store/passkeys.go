@@ -68,19 +68,22 @@ type StoredPasskey struct {
 	PasskeyCredential
 }
 
-// PasskeyAccount holds an email's stable user handle and whether its passkey sign-in stands.
-// Account also fills Credentials, the ids a new enrollment must exclude.
+// PasskeyAccount holds an email's stable user handle and whether its passkey sign-in stands, from
+// the passkey columns of the person's people row. Account also fills Credentials, the ids a new
+// enrollment must exclude.
 type PasskeyAccount struct {
 	UserHandle  []byte
 	Confirmed   bool
 	Credentials [][]byte
 }
 
-// PgPasskeys stores passkey identity on the system pool, separately from Google's people columns.
-// A transaction that also locks people does so first. Every credential or confirmation write
-// then locks the account's address and row before any link or credential, and takes the session
-// row last. The address lock also serializes an account's first enrollment with its deletion,
-// when no account row exists yet. This order keeps every passkey write free of lock cycles.
+// PgPasskeys stores passkey identity on the system pool: links, credentials and used challenges in
+// their own tables, and a person's stable handle and sign-in in the passkey columns of their people
+// row, beside Google's columns, which it never writes. Every credential or confirmation write locks
+// the account's address (LockPasskeyAddress) and then the person's row before any link or
+// credential, and takes the session row last. The address lock also serializes a person's first
+// enrollment with its deletion, when no handle exists yet. This order keeps every passkey write
+// free of lock cycles.
 type PgPasskeys struct {
 	pool *Pool
 }
@@ -212,7 +215,7 @@ func readPasskeyLink(ctx context.Context, q Queryer, tokenHash [32]byte) (Passke
 // the caller makes 16 random bytes for its ceremony, and EnrollTx records them only at finish.
 func (p *PgPasskeys) Account(ctx context.Context, email string) (PasskeyAccount, error) {
 	login := fold.Login(email)
-	account, _, err := readPasskeyAccount(ctx, p.pool, login, "")
+	account, _, err := readPasskeyAccount(ctx, p.pool, login)
 	if err != nil {
 		return PasskeyAccount{}, err
 	}
@@ -227,10 +230,12 @@ func (p *PgPasskeys) Account(ctx context.Context, email string) (PasskeyAccount,
 	return account, nil
 }
 
-func readPasskeyAccount(ctx context.Context, q Queryer, email, lock string) (PasskeyAccount, bool, error) {
+// readPasskeyAccount reads email's handle and confirmation from their people row. A person with no
+// row, or whose row holds no handle, has no account: found is false.
+func readPasskeyAccount(ctx context.Context, q Queryer, email string) (PasskeyAccount, bool, error) {
 	var account PasskeyAccount
-	err := q.QueryRow(ctx, `select user_handle, confirmed_at is not null from passkey_accounts where email = $1 `+lock,
-		email).Scan(&account.UserHandle, &account.Confirmed)
+	err := q.QueryRow(ctx, `select passkey_handle, passkey_confirmed_at is not null from people
+		where email = $1 and passkey_handle is not null`, email).Scan(&account.UserHandle, &account.Confirmed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PasskeyAccount{}, false, nil
 	}
@@ -240,8 +245,8 @@ func readPasskeyAccount(ctx context.Context, q Queryer, email, lock string) (Pas
 	return account, true, nil
 }
 
-// LockAccountTx locks the address and any existing account before an invitation read and its
-// confirmation or end. A missing account returns found false. It creates no account.
+// LockAccountTx locks the address and the person's row, where there is one, before an invitation
+// read and its confirmation or end. A missing account returns found false. It creates no account.
 func (p *PgPasskeys) LockAccountTx(ctx context.Context, tx pgx.Tx, email string) (account PasskeyAccount, found bool, err error) {
 	return lockPasskeyAccountTx(ctx, tx, fold.Login(email))
 }
@@ -263,20 +268,29 @@ func LockPasskeyAddress(ctx context.Context, tx pgx.Tx, login string) error {
 	return nil
 }
 
+// lockPasskeyAccountTx takes the address's passkey lock, then the person's row for no key update as
+// a lock wait (ExecLockWait), as every writer of a people row takes it: an owner write holds the row
+// for share (access.OwnerAllowed) through its whole transaction, whose own lock waits wait past the
+// role's default statement_timeout. Then it reads the account.
 func lockPasskeyAccountTx(ctx context.Context, tx pgx.Tx, email string) (PasskeyAccount, bool, error) {
 	if err := LockPasskeyAddress(ctx, tx, email); err != nil {
 		return PasskeyAccount{}, false, err
 	}
-	return readPasskeyAccount(ctx, tx, email, "for update")
+	if err := ExecLockWait(ctx, tx, `select 1 from people where email = $1 for no key update`, email); err != nil {
+		return PasskeyAccount{}, false, fmt.Errorf("lock the person's passkey account: %w", err)
+	}
+	return readPasskeyAccount(ctx, tx, email)
 }
 
 // EnrollTx records a verified enrollment in the invited-member settlement's transaction, after
 // UseCeremony consumed its challenge before verification. It establishes or locks the stable
 // handle, locks and spends the link, stores the credential and confirms the account so
 // credential, account, link and session-generation changes stay atomic. A different first
-// enrollment's handle is refused. It returns the session generation captured while the account
-// lock is still held; the caller commits before checking SessionStands and signs only that
-// captured generation. Any error requires the caller to roll back the entire transaction.
+// enrollment's handle is refused. The handle goes into the person's people row, which the
+// settlement made (access.PrepareInvitedMember); a person with no row is refused, and no row is
+// made here. It returns the session generation captured while the account lock is still held;
+// the caller commits before checking SessionStands and signs only that captured generation. Any
+// error requires the caller to roll back the entire transaction.
 func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte, email string, credential PasskeyCredential) (int64, error) {
 	login := fold.Login(email)
 	account, found, err := p.LockAccountTx(ctx, tx, login)
@@ -294,9 +308,13 @@ func (p *PgPasskeys) EnrollTx(ctx context.Context, tx pgx.Tx, tokenHash [32]byte
 		return 0, err
 	}
 	if !found {
-		if _, err := tx.Exec(ctx, `insert into passkey_accounts (email, user_handle) values ($1, $2)`,
-			login, credential.UserHandle); err != nil {
+		recorded, err := tx.Exec(ctx, `update people set passkey_handle = $2 where email = $1 and passkey_handle is null`,
+			login, credential.UserHandle)
+		if err != nil {
 			return 0, fmt.Errorf("record the person's passkey handle: %w", err)
+		}
+		if recorded.RowsAffected() == 0 {
+			return 0, fmt.Errorf("record the person's passkey handle: the person has no row: %w", pgx.ErrNoRows)
 		}
 	} else if !bytes.Equal(account.UserHandle, credential.UserHandle) {
 		return 0, ErrEnrollmentSuperseded
@@ -364,7 +382,7 @@ func (p *PgPasskeys) SignInTx(ctx context.Context, tx pgx.Tx, read StoredPasskey
 }
 
 func confirmPasskeySignInTx(ctx context.Context, tx pgx.Tx, email string) (int64, error) {
-	if _, err := tx.Exec(ctx, `update passkey_accounts set signed_in_at = now(), confirmed_at = now() where email = $1`, email); err != nil {
+	if _, err := tx.Exec(ctx, `update people set passkey_signed_in_at = now(), passkey_confirmed_at = now() where email = $1`, email); err != nil {
 		return 0, fmt.Errorf("record the passkey sign-in: %w", err)
 	}
 	return EnsureSessionIn(ctx, tx, email)
@@ -375,8 +393,8 @@ func confirmPasskeySignInTx(ctx context.Context, tx pgx.Tx, email string) (int64
 func (p *PgPasskeys) SessionStands(ctx context.Context, email string, generation int64) (bool, error) {
 	var stands bool
 	err := p.pool.QueryRow(ctx, `select exists (
-		select 1 from passkey_accounts a join user_sessions s on s.login = a.email
-		where a.email = $1 and a.confirmed_at is not null and s.generation = $2
+		select 1 from people a join user_sessions s on s.login = a.email
+		where a.email = $1 and a.passkey_confirmed_at is not null and s.generation = $2
 	)`, fold.Login(email), generation).Scan(&stands)
 	if err != nil {
 		return false, fmt.Errorf("check the passkey session's generation: %w", err)
@@ -387,7 +405,7 @@ func (p *PgPasskeys) SessionStands(ctx context.Context, email string, generation
 // AccountsDueForSweep reads only accounts that still hold a credential and whose confirmation
 // is absent or at least maxAge old, judged by the database's clock.
 func (p *PgPasskeys) AccountsDueForSweep(ctx context.Context, maxAge time.Duration) ([]string, error) {
-	rows, err := p.pool.Query(ctx, `select a.email from passkey_accounts a where `+passkeySweepDueSQL+` order by a.email`, maxAge.Seconds())
+	rows, err := p.pool.Query(ctx, `select a.email from people a where `+passkeySweepDueSQL+` order by a.email`, maxAge.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the passkey accounts due for a check: %w", err)
 	}
@@ -398,7 +416,8 @@ func (p *PgPasskeys) AccountsDueForSweep(ctx context.Context, maxAge time.Durati
 	return emails, nil
 }
 
-const passkeySweepDueSQL = `(a.confirmed_at is null or a.confirmed_at <= now() - make_interval(secs => $1))
+const passkeySweepDueSQL = `a.passkey_handle is not null
+	and (a.passkey_confirmed_at is null or a.passkey_confirmed_at <= now() - make_interval(secs => $1))
 	and exists (select 1 from passkeys k where k.email = a.email)`
 
 // LockAccountDueForSweepTx locks the account before rechecking the sweep's selection. A deletion
@@ -409,7 +428,7 @@ func (p *PgPasskeys) LockAccountDueForSweepTx(ctx context.Context, tx pgx.Tx, em
 		return false, err
 	}
 	var due bool
-	err = tx.QueryRow(ctx, `select `+passkeySweepDueSQL+` from passkey_accounts a where a.email = $2`,
+	err = tx.QueryRow(ctx, `select `+passkeySweepDueSQL+` from people a where a.email = $2`,
 		maxAge.Seconds(), fold.Login(email)).Scan(&due)
 	if err != nil {
 		return false, fmt.Errorf("check whether the passkey account is still due: %w", err)
@@ -421,8 +440,8 @@ func (p *PgPasskeys) LockAccountDueForSweepTx(ctx context.Context, tx pgx.Tx, em
 // LockAccountTx and has checked either the request's existing confirmation or the sweep's due
 // predicate, then read the invitation in tx. Only the sweep may renew a null confirmation.
 func (p *PgPasskeys) ConfirmLockedTx(ctx context.Context, tx pgx.Tx, email string) (bool, error) {
-	updated, err := tx.Exec(ctx, `update passkey_accounts set confirmed_at = now()
-		where email = $1 and exists (select 1 from passkeys where email = $1)`, fold.Login(email))
+	updated, err := tx.Exec(ctx, `update people set passkey_confirmed_at = now()
+		where email = $1 and passkey_handle is not null and exists (select 1 from passkeys where email = $1)`, fold.Login(email))
 	if err != nil {
 		return false, fmt.Errorf("confirm the passkey sign-in: %w", err)
 	}
@@ -454,7 +473,7 @@ func deletePasskeysTx(ctx context.Context, tx pgx.Tx, email string, endLinks boo
 		return false, fmt.Errorf("delete the person's passkeys: %w", err)
 	}
 	if account.Confirmed {
-		if _, err := tx.Exec(ctx, `update passkey_accounts set confirmed_at = null where email = $1`, login); err != nil {
+		if _, err := tx.Exec(ctx, `update people set passkey_confirmed_at = null where email = $1`, login); err != nil {
 			return false, fmt.Errorf("end the passkey confirmation: %w", err)
 		}
 	}

@@ -43,16 +43,22 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // passkey lock (store.LockPasskeyAddress), so a second sign-in of a new person waits there past
 // that default, and not on the row the first created and holds.
 //
+// A person with no row, whom Answer judges as a full member for the secrets broker, becomes a
+// restricted member when it makes their row, so the broker gets a note of it (noteLimited), as
+// writeLockedMemberKind writes one for a full member made restricted; both go with the caller's
+// transaction.
+//
 // lock, where it is not nil, takes the caller's own locks once the person's row is locked and the
 // listing read, and before any write of the kind: an enrollment passes the lock of its link's row
 // (store.LockPasskeyLink). Making a full member restricted takes their sessions' lock
 // (accessrule.RecordReachedProjects), and an access write that withdraws the person's links
 // (withdrawUnlistedLinks) takes their link rows before that lock, so the enrollment takes its link
 // row before that lock too. The locks of an enrollment, in order: the address's passkey lock; for
-// a person with no passkey account, their machine-login approvals lock and the owner lock of each
-// project they see as a full member (lockRestrictedMemberWrite); their people row; the link's row
-// (lock); their sessions' lock, where a full member is made restricted; then, in EnrollTx, the
-// passkey account's row, the link's row again, and user_sessions. Each other writer takes the
+// a person with no passkey account (no passkey handle in their people row), their machine-login
+// approvals lock and the owner lock of each project they see as a full member
+// (lockRestrictedMemberWrite); their people row; the link's row (lock); their sessions' lock, where
+// a full member is made restricted; then, in EnrollTx, their people row again, which holds the
+// passkey account, the link's row again, and user_sessions. Each other writer takes the
 // locks it shares with this one in the same order: an access write takes owner locks, the
 // approvals lock and people rows, then the email's links lock, then link rows, then the sessions'
 // lock; a link's creation (store.MakeLinkTx) takes the links lock, then link rows; a passkey
@@ -107,6 +113,9 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		}
 	}
 	if isNew {
+		if err := noteLimited(ctx, tx, login); err != nil {
+			return false, err
+		}
 		return true, store.AnnounceAccessChange(ctx, tx)
 	}
 	if !hasAccount && kind == model.MemberFull {
@@ -122,4 +131,4 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 	return true, nil
 }
 
-const passkeyAccountExistsSQL = `select exists (select 1 from passkey_accounts where email = $1)`
+const passkeyAccountExistsSQL = `select exists (select 1 from people where email = $1 and passkey_handle is not null)`

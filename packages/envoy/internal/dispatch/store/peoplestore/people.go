@@ -56,7 +56,7 @@ const staleRequestWrite = `update people set last_request_at = now() where email
 // The server calls it each time it resolves the person again, and it stores a request once an hour
 // at most. So one statement reads whether email has a row and whether that row owes a request, a
 // read that waits for no row's lock, and only a missing row or one that owes a request opens a
-// transaction. That transaction is no part of the request's own change (store.WithoutBeforeCommit),
+// transaction. That transaction is no part of the request's own change (store.AsideFromRequest),
 // so the limit on the request's waits for its turn stays in force. A row that owes a request is
 // written after its lock is waited for (writeStaleRequest), and the write asks again, since two
 // requests can both read an old row. A missing row is created by createPerson.
@@ -76,7 +76,7 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 }
 
 // createPerson creates email's row with the request recorded, in a transaction of its own that is
-// no part of the request's change (store.WithoutBeforeCommit). It first takes the address's passkey
+// no part of the request's change (store.AsideFromRequest). It first takes the address's passkey
 // lock as a lock wait (store.LockPasskeyAddress), as a sign-in does (signIn). A first passkey
 // sign-in of the address (access.PrepareInvitedMember) takes that lock before it creates the row.
 // It holds the row uncommitted through its whole transaction, whose link lock waits past the role's
@@ -90,7 +90,7 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 // then. A seed tool's insert takes no such lock: a row it committed first is locked and written as
 // a stored row is, and the insert waits under the role's default for one it has not committed.
 func (s *PgPeopleStore) createPerson(ctx context.Context, email string) error {
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := store.LockPasskeyAddress(ctx, tx, email); err != nil {
 			return err
@@ -133,7 +133,7 @@ func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 }
 
 func (s *PgPeopleStore) writeStaleRequest(ctx context.Context, email string) error {
-	return s.writeRow(store.WithoutBeforeCommit(ctx), email, lockStaleRequestRow, staleRequestWrite, email)
+	return s.writeRow(store.AsideFromRequest(ctx), email, lockStaleRequestRow, staleRequestWrite, email)
 }
 
 func lockPersonRow(ctx context.Context, tx pgx.Tx, email string) error {
@@ -160,10 +160,6 @@ func (s *PgPeopleStore) writeRow(ctx context.Context, email string, lock func(co
 	})
 }
 
-// retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text, so a
-// sign-in that replaces it (SignIn or SignInSubject) never forgets one the pool still accepts.
-// When the pool does not revoke it, this logs that at ERROR, naming the person to sign out at the
-// pool since no later boot will see the token, and proceeds.
 func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email string) error {
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
@@ -172,6 +168,8 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	}
 	if stored != nil && !strings.HasPrefix(*stored, sealedRefreshTokenPrefix) {
 		switch err := s.retire(ctx, email, *stored); {
+		case store.EndedByClient(ctx, err):
+			return err
 		case errors.Is(err, errNotRevoked):
 			slog.Error("dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 		case err != nil:
@@ -344,7 +342,7 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
 	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, ''),
-		(select clock_timestamp() - a.confirmed_at from passkey_accounts a where a.email = people.email)
+		clock_timestamp() - passkey_confirmed_at
 		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil

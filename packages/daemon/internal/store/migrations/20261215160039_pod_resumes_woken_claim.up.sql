@@ -9,8 +9,8 @@
 -- the wake (CancelledWakeTask in internal/workflow/wake.go), and it retells only a task that
 -- begins with the text it would write itself. A task this release wrote does not begin so, so the
 -- earlier release's cancel resumes that role with no task, and the role learns of the settlement
--- only at the head's next one. So with this release still running, before the runbook's step 2
--- stops the daemons (docs/kubernetes/the-ways-back-a-rollback-runs.md), let the queued starts of
+-- only at the head's next one. So with this release still running,
+-- let the queued starts of
 -- CI wakes deliver:
 --   select count(*) from outbox where kind = 'supervise' and payload->>'wakeKind' = 'checks';
 -- It reads 0 once they have. A rollback that does not wait takes that cost for each such start a

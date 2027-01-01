@@ -410,20 +410,49 @@ func TestADaemonDownForThreeIntervalsSendsOneGoalCheck(t *testing.T) {
 	r.advance(3 * goalHour)
 	bootAt := r.clock.Now()
 	r.configure(0)
+	next := bootAt.Add(goalHour)
+	beforeDue := next.Add(-time.Microsecond)
+	rearming, release := make(chan struct{}), make(chan struct{})
+	r.selectors.beforeGoalTimerArm = func(ctx context.Context, at, now time.Time) {
+		if !at.Equal(next) || !now.Equal(beforeDue) {
+			return
+		}
+		close(rearming)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
 	stop := r.runOutbox()
 	r.awaitPublications(1)
-	next := bootAt.Add(goalHour)
-	testwait.Eventually(t, "the restarted documents lane to arm the next goal check", func() bool {
-		return r.timerArmed(next)
+	testwait.Eventually(t, "the catch-up notice row to clear", func() bool {
+		return len(r.rows(goalRootA, record.OutboxKindNotice)) == 0
+	})
+	testwait.Eventually(t, "the restarted documents lane to wait for the next goal check", func() bool {
+		return r.waitingOnDocumentsTimer(goalRootA, next)
 	})
 	if g := r.mustOpen(goalRootA, next); g.Opening != first.Opening {
 		t.Fatalf("restart replaced the opening: %+v", g)
 	}
 	r.wantPublications("restart catches up once", goalRootA, bootAt)
+	sweepAt := bootAt.Add(r.runner.sweepInterval())
+	testwait.Eventually(t, "the restarted outbox to arm its periodic sweep", func() bool {
+		return r.timerArmed(sweepAt)
+	})
 	r.advance(goalHour - time.Microsecond)
+	testwait.Receive(t, "the sweep to read the next goal check before it is due", rearming)
 	r.wantPublications("no intervening catch-up", goalRootA)
 	r.advance(time.Microsecond)
-	r.awaitPublications(2)
+	close(release)
+	shifted := false
+	testwait.Eventually(t, "the second goal check at the promised deadline", func() bool {
+		r.advance(0)
+		shifted = r.timerArmed(next.Add(time.Microsecond))
+		return shifted || len(r.publisher.publications()) >= 2
+	})
+	if shifted {
+		t.Fatal("the sweep moved the goal check past its promised deadline")
+	}
 	stop()
 	r.wantPublications("the next interval after restart", goalRootA, next)
 }
@@ -915,6 +944,13 @@ func (r *goalTimerRig) timerArmed(at time.Time) bool {
 	return slices.ContainsFunc(clock.timers, func(timer *waveTimer) bool { return !timer.done && timer.due.Equal(at) })
 }
 
+func (r *goalTimerRig) waitingOnDocumentsTimer(issue string, at time.Time) bool {
+	r.runner.mu.Lock()
+	defer r.runner.mu.Unlock()
+	return laneWaitingLocked(r.runner, record.LaneKey{Issue: issue, Lane: record.LaneDocuments}) &&
+		r.timerArmed(at)
+}
+
 func (r *goalTimerRig) awaitPublications(n int) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%d goal checks to reach the architect", n), func() bool {
@@ -1012,9 +1048,18 @@ func (p *goalTimerPublisher) stalled() []goalTimerPublication {
 
 type goalTimerSelectors struct {
 	projectRecords
-	assumeOpened   string
-	ignorePending  bool
-	deliverOpening *record.GoalCheck
+	assumeOpened       string
+	ignorePending      bool
+	deliverOpening     *record.GoalCheck
+	beforeGoalTimerArm func(context.Context, time.Time, time.Time)
+}
+
+func (s *goalTimerSelectors) NextDue(ctx context.Context, tx pgx.Tx, issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool, error) {
+	at, found, err := s.projectRecords.NextDue(ctx, tx, issue, kinds, now)
+	if err == nil && found && s.beforeGoalTimerArm != nil && slices.Contains(kinds, record.OutboxKindGoalCheckDue) {
+		s.beforeGoalTimerArm(ctx, at, now)
+	}
+	return at, found, err
 }
 
 func (s *goalTimerSelectors) withAssumedOpening(key string, gates map[record.DesignStep]record.DesignGate) map[record.DesignStep]record.DesignGate {

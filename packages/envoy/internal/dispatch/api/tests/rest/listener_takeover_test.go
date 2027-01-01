@@ -19,7 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -51,10 +52,10 @@ func TestTheListenerStepEndsAHeldCallAndCutsNoneOnItsWay(t *testing.T) {
 		steps time.Duration
 	}{
 		{name: "the window of the held call", steps: dispatchenvoy.CallWindow, arm: hold},
-		{name: "a wait of the server that began after the call was held", steps: core.RelayOutcomeBoundForTest,
+		{name: "a wait of the server that began after the call was held", steps: conversationkit.RelayOutcomeBoundForTest,
 			arm: func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {
 				hold(fake, calls)
-				fake.NewTimer(core.RelayOutcomeBoundForTest)
+				fake.NewTimer(conversationkit.RelayOutcomeBoundForTest)
 			}},
 		{name: "the next call's window while a call that timed out still counts as held",
 			arm: func(fake *clocktest.Fake, calls *apitest.ListenerCalls) {

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -82,6 +84,7 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	dsn := pool.Config().ConnString()
 	tokens := map[fleetClaim]claim.Token{}
 	pods := map[string]string{}
+	var busy []claim.Token
 	for _, issue := range issues {
 		pods[issue.key] = issue.pod
 		claims := make([]supervise.Claim, 0, len(issue.roles))
@@ -101,6 +104,8 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 				seeded.PluginContract, seeded.CapabilityHash, seeded.ServingGeneration = 0, nil, 0
 			case slices.Contains(issue.failed, role):
 				seeded.State, seeded.Locator = supervise.StateFailed, nil
+			default:
+				busy = append(busy, token)
 			}
 			claims = append(claims, seeded)
 		}
@@ -141,6 +146,16 @@ func newFleetRig(t *testing.T, issues ...fleetIssue) *fleetRig {
 	for _, token := range tokens {
 		workers[token] = fake.NewConn()
 		conns.Register(token, workers[token])
+	}
+	// The round asks no worker anything, so what holds a fleet's pods is each registered worker's
+	// report of a running subagent, until signal reports that nothing of it runs.
+	for _, token := range busy {
+		known, err := st.PutClaimActivity(ctx, token, 1, claim.SessionActivity{
+			At: fleetStart.UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
+		})
+		if err != nil || !known {
+			t.Fatalf("report the running subagent of %s: known %v, %v", token, known, err)
+		}
 	}
 	records := record.NewStore()
 	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
@@ -285,6 +300,18 @@ func (r *fleetRig) signal(issue string, role claim.Role, head string) {
 	}
 }
 
+// holdsWithSubagent reports a running subagent of the role's current process, which holds its pod.
+func (r *fleetRig) holdsWithSubagent(issue string, role claim.Role) {
+	r.t.Helper()
+	c := r.machineOf(issue, role).Claim()
+	known, err := r.sup.store.PutClaimActivity(r.ctx, c.Token, c.Generation, claim.SessionActivity{
+		At: r.clock.Now().UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
+	})
+	if err != nil || !known {
+		r.t.Fatalf("report the running subagent of %s's %s: known %v, %v", issue, role, known, err)
+	}
+}
+
 func (r *fleetRig) handle(issue string, role claim.Role, ev supervise.Event) {
 	r.t.Helper()
 	if err := r.machineOf(issue, role).Handle(r.ctx, ev); err != nil {
@@ -339,25 +366,13 @@ func (d *fleetHandoffs) HandOver(context.Context, dispatch.Issue, string) error 
 func (d *fleetHandoffs) ReleaseClaim(context.Context, string) error                { return nil }
 func (d *fleetHandoffs) PostComment(context.Context, string, string, string) error { return nil }
 func (d *fleetHandoffs) WebhookAppInstalled(context.Context, string) (bool, error) { return true, nil }
-func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
-	return dispatch.ArtifactChanges{}, nil
+func (d *fleetHandoffs) ArtifactChanges(context.Context, string, int, int) (documents.ArtifactChanges, error) {
+	return documents.ArtifactChanges{}, nil
 }
 func (d *fleetHandoffs) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
 	return 0, nil, nil
 }
 func (d *fleetHandoffs) PutGatedSteps(context.Context, string, []string) error { return nil }
-func (d *fleetHandoffs) PutStep(context.Context, string, string, dispatch.StepWrite) error {
-	return nil
-}
-func (d *fleetHandoffs) PutStepRating(context.Context, string, string, dispatch.StepWrite, dispatch.PlanRating) error {
-	return nil
-}
-func (d *fleetHandoffs) PutStepExperiment(context.Context, string, string, dispatch.StepWrite, dispatch.StepExperiment) error {
-	return nil
-}
-func (d *fleetHandoffs) PutPlan(context.Context, string, string, dispatch.PlanWrite) error {
-	return nil
-}
 func (d *fleetHandoffs) PutDesignGates(context.Context, string, []dispatch.DesignGateDocument, *bool) error {
 	return nil
 }

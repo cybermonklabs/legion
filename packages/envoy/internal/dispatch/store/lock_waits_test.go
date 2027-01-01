@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,20 +23,21 @@ const (
 )
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
-// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the snippet
-// cache's publication lock, a pending GitHub link's row lock, the stale meaning vector sweep's
-// progress row, a meaning graph build's session lock, a person's passkey links and passkey account
-// locks, an enrollment's passkey link row lock and a new link's lock of the email's unused link
-// rows wait for their holder past the role's default statement_timeout and give their transaction
-// back the bound in force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index
-// pass over a large document among them - holds its lock through its whole transaction, as a
-// search items batch, a BM25 counts fill batch, a snippet publication, a link completion, a stale
-// sweep batch, a new passkey link, a passkey enrollment (whose settlement takes its link's row
-// before the person's sessions' lock, LockPasskeyLink) and an access write that withdraws a link
-// hold theirs. The role's default is lockWaitRoleDefault on the test's database; each row holds
-// the lock in one transaction, runs the wait in another and lets the lock go
-// lockWaitPastTheDefault after the waiter's backend queued behind it. The wait answers nil, and
-// its transaction reads the role's default again. A shared wait waits behind an exclusive hold.
+// (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the stale
+// meaning vector sweep's progress row, a meaning graph build's session lock, a person's passkey
+// links and passkey account locks (the address's, then the person's people row), an enrollment's
+// passkey link row lock and a new link's lock of the email's unused link rows wait for their holder
+// past the role's default statement_timeout and give their transaction back the bound in force
+// before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large document
+// among them - holds its lock through its whole transaction, as a search items batch, a BM25 counts
+// fill batch, a stale sweep batch, a new passkey link, a passkey enrollment (whose settlement takes
+// its link's row before the person's sessions' lock, LockPasskeyLink), an access write that
+// withdraws a link and an owner write that holds the new owner's people row for share
+// (access.OwnerAllowed) hold theirs. The role's default is
+// lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs the
+// wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend queued
+// behind it. The wait answers nil, and its transaction reads the role's default again. A shared
+// wait waits behind an exclusive hold.
 //
 //nolint:paralleltest // every statement of each row runs under the 200 ms role default it gives its database (lockWaitRoleDefault, testdb.WithRoleStatementTimeout), a wall-clock bound parallel tests' load could push a statement around the wait past.
 func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -63,12 +63,6 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			return nil
 		})
 	}
-	claim := GitHubLinkClaim{Nonce: "lock-wait-nonce", Principal: auth.Principal{Issuer: "https://issuer.example.test", Subject: "lock-wait-subject"}}
-	if _, err := s.Pool.Exec(ctx, `insert into github_pending_links (nonce, person, issuer, subject, connection_generation)
-		values ($1, 'waiter@example.test', $2, $3, 0)`, claim.Nonce, claim.Principal.Issuer, claim.Principal.Subject); err != nil {
-		t.Fatalf("record the pending GitHub link whose row the lock waits on: %v", err)
-	}
-	pendingLink := func(ctx context.Context, tx pgx.Tx) error { return lockPendingLink(ctx, tx, claim) }
 	if _, err := s.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 		values ('message', 'lock-wait', now(), 'message', 'lock-wait', 'small', ''::tsvector)`); err != nil {
 		t.Fatalf("record the search item whose row the BM25 fill's lock waits on: %v", err)
@@ -90,7 +84,13 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		_, _, err := lockPasskeyAccountTx(ctx, tx, "waiter@example.test")
 		return err
 	}
+	recordTestPerson(t, s, "waiter@example.test")
+	ownerWriteRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select 1 from people where email = 'waiter@example.test' for share`)
+		return err
+	}
 	const enrollee = "enrollee@example.test"
+	recordTestPerson(t, s, enrollee)
 	enrolleeLink := makeTestPasskeyLink(t, s, enrollee)
 	linkRow := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select 1 from passkey_links where token_sha256 = $1 for no key update`, enrolleeLink[:])
@@ -138,10 +138,9 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
-		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
-		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},
 		{name: "a person's passkey links (MakeLinkTx)", hold: passkeyLink(1), wait: passkeyLink(2)},
 		{name: "a person's passkey account (lockPasskeyAccountTx)", hold: passkeyAccount, wait: passkeyAccount},
+		{name: "a person's passkey account behind an owner write's share of their row (lockPasskeyAccountTx)", hold: ownerWriteRow, wait: passkeyAccount},
 		{name: "a passkey link's row behind its withdrawal (EnrollTx)", hold: linkRow, wait: enrollment},
 		{name: "an email's unused passkey link behind its enrollment (MakeLinkTx)", hold: enrollingLink, wait: replacement},
 		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},
@@ -151,7 +150,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 			if before := lockWaitTimeoutIn(t, waiter); before != lockWaitRoleDefault {
 				t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s, or this test reads nothing", before, lockWaitRoleDefault)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := BackendPID(waiter)
 			waited := make(chan error, 1)
 			go func() { waited <- row.wait(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -265,7 +264,7 @@ func TestALockWaitKeepsATransactionsOwnBound(t *testing.T) {
 			if _, err := waiter.Exec(ctx, StatementTimeoutSetting(keptBound)); err != nil {
 				t.Fatalf("set the waiter transaction's own bound: %v", err)
 			}
-			pid := waiter.Conn().PgConn().PID()
+			pid := BackendPID(waiter)
 			waited := make(chan error, 1)
 			go func() { waited <- wait.wait(lockSQL)(ctx, waiter) }()
 			testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {
@@ -871,7 +870,7 @@ func assertLockWaitLiftsDefault(t *testing.T, holderPool *Pool, waiterConn lockW
 	if before := lockWaitTimeoutIn(t, waiter); before != wantDefault {
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want %s", before, wantDefault)
 	}
-	pid := waiter.Conn().PgConn().PID()
+	pid := BackendPID(waiter)
 	waited := make(chan error, 1)
 	go func() { waited <- ExecLockWait(ctx, waiter, lockSQL) }()
 	testwait.Until(t, "the waiter to queue behind the held lock", func() (bool, bool) {

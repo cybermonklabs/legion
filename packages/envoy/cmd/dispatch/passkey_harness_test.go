@@ -346,6 +346,18 @@ func (h *passkeyHarness) count(t *testing.T, table, email string) int64 {
 	return count
 }
 
+// handles counts the people rows that hold a passkey handle: email's, or everybody's where email is
+// empty.
+func (h *passkeyHarness) handles(t *testing.T, email string) int64 {
+	t.Helper()
+	var count int64
+	if err := h.database.Pool.QueryRow(testwait.Context(t), `select count(*) from people
+		where passkey_handle is not null and ($1 = '' or email = $1)`, email).Scan(&count); err != nil {
+		t.Fatalf("count the passkey handles on this process's database: %v", err)
+	}
+	return count
+}
+
 func (h *passkeyHarness) ageLink(t *testing.T, email string, age time.Duration) {
 	t.Helper()
 	h.exec(t, `update passkey_links set made_at = now() - $2::interval,
@@ -354,7 +366,7 @@ func (h *passkeyHarness) ageLink(t *testing.T, email string, age time.Duration) 
 
 func (h *passkeyHarness) ageConfirmation(t *testing.T, email string, age time.Duration) {
 	t.Helper()
-	h.exec(t, `update passkey_accounts set confirmed_at = now() - $2::interval where email = $1`, email, fmt.Sprintf("%f seconds", age.Seconds()))
+	h.exec(t, `update people set passkey_confirmed_at = now() - $2::interval where email = $1`, email, fmt.Sprintf("%f seconds", age.Seconds()))
 }
 
 func (h *passkeyHarness) setSignCount(t *testing.T, device *virtualAuthenticator, count uint32) {
@@ -415,8 +427,8 @@ func (h *passkeyHarness) linkUsed(t *testing.T, link passkeyLink) bool {
 
 func (h *passkeyHarness) requireNothingEnrolled(t *testing.T, email string, link passkeyLink) {
 	t.Helper()
-	if passkeys, accounts := h.count(t, "passkeys", email), h.count(t, "passkey_accounts", email); passkeys != 0 || accounts != 0 {
-		t.Errorf("%s holds %d passkeys and %d passkey accounts after the refusal, want none", email, passkeys, accounts)
+	if passkeys, handles := h.count(t, "passkeys", email), h.handles(t, email); passkeys != 0 || handles != 0 {
+		t.Errorf("%s holds %d passkeys and %d passkey handles after the refusal, want none", email, passkeys, handles)
 	}
 	if h.linkUsed(t, link) {
 		t.Errorf("a refused ceremony spent %s's link", email)
@@ -436,8 +448,8 @@ func (h *passkeyHarness) unusedLinks(t *testing.T, email string) int64 {
 func (h *passkeyHarness) confirmedAt(t *testing.T, email string) string {
 	t.Helper()
 	var confirmed string
-	if err := h.database.Pool.QueryRow(testwait.Context(t), `select coalesce((select confirmed_at::text
-		from passkey_accounts where email = $1), '')`, email).Scan(&confirmed); err != nil {
+	if err := h.database.Pool.QueryRow(testwait.Context(t), `select coalesce((select passkey_confirmed_at::text
+		from people where email = $1), '')`, email).Scan(&confirmed); err != nil {
 		t.Fatalf("read %s's passkey confirmation: %v", email, err)
 	}
 	return confirmed

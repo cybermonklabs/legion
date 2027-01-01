@@ -84,7 +84,7 @@ test("config get reads the projects again when one leaves between two pages", as
     client,
   } as unknown as CommandContext);
   expect(JSON.parse(result.text)).toBe("acme/last");
-  expect(offsets).toEqual({ "": [0, 199, 0] });
+  expect(offsets).toEqual({ "": [0, 199, 0, 199] });
 });
 
 test("config list shares one whole reading of the projects between their settings", async () => {
@@ -97,5 +97,5 @@ test("config list shares one whole reading of the projects between their setting
   const read = (setting: string) => rows.find((row) => row.setting === setting);
   expect(read("default-repository")).toMatchObject({ value: "acme/last" });
   expect(read("gated-steps")).toMatchObject({ value: ["spec"] });
-  expect(offsets).toEqual({ "": [0, 199, 0], default_assignee: [0, 199, 0] });
+  expect(offsets).toEqual({ "": [0, 199, 0, 199], default_assignee: [0, 199, 0, 199] });
 });
