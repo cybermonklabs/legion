@@ -25,11 +25,15 @@ func TestAReconnectsNewPassWritesOnlyWhatItMakes(t *testing.T) {
 			t.Parallel()
 			rig := newOutcomeRig(t)
 			log, lines := withRelayLog(t, rig)
-			waits := make(chan string, 16)
+			waits, goesOn, bound := make(chan string, 16), make(chan struct{}), testwait.Context(t)
 			rig.relays.beforeReconnectWait = func(sessionID string) {
 				select {
 				case waits <- sessionID:
 				default:
+				}
+				select {
+				case <-goesOn:
+				case <-bound.Done():
 				}
 			}
 			rig.relays.setOwned(endlessTerm())
@@ -76,6 +80,9 @@ func TestAReconnectsNewPassWritesOnlyWhatItMakes(t *testing.T) {
 			if got := testwait.Receive(t, "the relay to lose its connection", waits); got != sessionID {
 				t.Fatalf("UNKNOWN: the relay of %s lost its connection, want %s's", got, sessionID)
 			}
+			newPass := tapPullRequests(t, rig.url, fixedConsumerName(t, sessionID))
+			close(goesOn)
+			newPass.next(t, "the new pass's pull, which goes out once the pass has read the stream")
 			if row.remade {
 				requireFrames(t, standIn.receive(t, 1), unconfirmed)
 			}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -43,6 +44,7 @@ func newFilterLostRig(t *testing.T, mode consumernames.Mode, topics ...string) *
 	r := &filterLostRig{outcomeRig: outcomeRigOver(relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil))}
 	r.relays.setOwned(endlessTerm())
 	r.standIn = startSessionStandIn(t, url, filterLostSession, answerByPrefix)
+	r.storeEvent(t, filterLostOther)
 	r.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", topics...))
 	r.awaitStarted(t, filterLostSession)
 	return r
@@ -72,21 +74,40 @@ func (r *filterLostRig) registers(t *testing.T, topics ...string) (toldAGap bool
 	return *answer.Delivery.Gap
 }
 
-func (r *filterLostRig) losesTheTopic(t *testing.T) {
+func (r *filterLostRig) losesTheTopic(t *testing.T, delivered bool) {
 	t.Helper()
 	older := []string{contracts.LegacyAgentSubject(filterLostSession), filterLostOther}
 	if _, err := r.consumers.UpdateFilter(testwait.Context(t), filterLostSession, sessionConsumerFilter(filterLostSession, older)); err != nil {
 		t.Fatalf("write an older list on another listener's behalf: %v", err)
 	}
 	r.storeEvent(t, heldAddedMessage)
-	if r.hearsOfAGap(t, "") {
-		t.Fatal("the plant did not take: the session heard of a gap before anyone found the lost topic")
+	if delivered {
+		if r.hearsOfAGap(t, "") {
+			t.Fatal("the plant did not take: the session heard of a gap before anyone found the lost topic")
+		}
+		return
+	}
+	stands := func() *jetstream.ConsumerInfo {
+		info, err := r.consumers.Info(testwait.Context(t), filterLostSession)
+		if err != nil {
+			t.Fatalf("read the consumer: %v", err)
+		}
+		return info
+	}
+	answer, err := r.harness.client.Connection().RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+stands().Name, []byte(`{"batch":1,"expires":200000000}`))
+	if err != nil || answer.Header.Get("Status") != "408" {
+		t.Fatalf("the plant did not take: a short pull was answered %+v (%v), want the 408 that the server sends after it has looked for a message", answer, err)
+	}
+	if info := stands(); info.Delivered.Stream >= info.Config.OptStartSeq {
+		t.Fatalf("the plant did not take: the consumer that starts at %d shows itself at %d, want nothing that says how far it looked", info.Config.OptStartSeq, info.Delivered.Stream)
 	}
 }
 
 // A write that lands late, or that carries an older list, takes a topic that the session follows off its
 // consumer, and a message on the topic goes by. Whoever finds that puts the topic back, and the session
-// hears once that messages may be missing. Control: leave out the comparison with the stored row.
+// hears once that messages may be missing, also where the consumer has delivered nothing, so that the
+// server does not show how far it looked. Controls: leave out the comparison with the stored row, and
+// take a consumer that has delivered nothing for one that has passed nothing.
 func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -118,21 +139,23 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 				return false
 			}},
 		} {
-			t.Run(fmt.Sprintf("%s names, found by %s", mode, row.name), func(t *testing.T) {
-				t.Parallel()
-				r := newFilterLostRig(t, mode, heldAdded, filterLostOther)
-				r.losesTheTopic(t)
-				told := row.finds(t, r)
-				if filters := r.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
-					t.Fatalf("the consumer follows %v, want the lost topic %s back", filters, heldAdded)
-				}
-				if heard := r.hearsOfAGap(t, heldAddedMessage); told == heard {
-					t.Errorf("the registration told a gap: %t; the next frame told one: %t; want exactly one of the two", told, heard)
-				}
-				if r.hearsOfAGap(t, heldAddedMessage) || r.registers(t, heldAdded) {
-					t.Error("the session heard of the same gap again")
-				}
-			})
+			for _, delivered := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s names, a message delivered before: %t, found by %s", mode, delivered, row.name), func(t *testing.T) {
+					t.Parallel()
+					r := newFilterLostRig(t, mode, heldAdded, filterLostOther)
+					r.losesTheTopic(t, delivered)
+					told := row.finds(t, r)
+					if filters := r.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
+						t.Fatalf("the consumer follows %v, want the lost topic %s back", filters, heldAdded)
+					}
+					if heard := r.hearsOfAGap(t, heldAddedMessage); told == heard {
+						t.Errorf("the registration told a gap: %t; the next frame told one: %t; want exactly one of the two", told, heard)
+					}
+					if r.hearsOfAGap(t, heldAddedMessage) || r.registers(t, heldAdded) {
+						t.Error("the session heard of the same gap again")
+					}
+				})
+			}
 		}
 	}
 	for _, row := range []struct {
@@ -213,7 +236,7 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 
 // A topic that the session starts to follow was on no list before, so no message on it is missing.
 // Controls: compare the consumer's filter with the topics that the registration is about to store, and
-// compare it also where no pull has reached the consumer.
+// take every message stored since the consumer's start for one on the topic.
 func TestAnOrdinaryFollowTellsNoGap(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -240,6 +263,9 @@ func TestAnOrdinaryFollowTellsNoGap(t *testing.T) {
 		clock.Advance(consumerCreateGrace)
 		testwait.Receive(t, "the registration's answer while its create is held", answers)
 		rig.subscribe(t, consumerRegistration(filterLostSession, "epoch-1", heldAdded))
+		if _, err := rig.harness.client.JS().Publish(filterLostOther, marshalListenerEnvelope(t, listenerTestEnvelope(filterLostOther, "filter-lost-"+id.New()))); err != nil {
+			t.Fatalf("store a message on a topic that the session does not follow: %v", err)
+		}
 		held.let()
 		testwait.Receive(t, "the create's landing to return", landed)
 		if filters := rig.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
