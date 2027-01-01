@@ -1,5 +1,10 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, type UseQueryResult } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -428,6 +433,70 @@ for (const status of [403, 404]) {
     } finally {
       again.unmount();
       client.clear();
+    }
+  });
+}
+
+function watchPane(root: HTMLElement): {
+  readonly failed: () => boolean;
+  readonly retried: () => boolean;
+  readonly stop: () => void;
+} {
+  const page = within(root);
+  let failed = page.queryAllByText("Could not load this thread.").length > 0;
+  let retried = page.queryAllByRole("button", { name: "Retry" }).length > 0;
+  const watch = new MutationObserver(() => {
+    failed ||= page.queryAllByText("Could not load this thread.").length > 0;
+    retried ||= page.queryAllByRole("button", { name: "Retry" }).length > 0;
+  });
+  watch.observe(root, { attributes: true, characterData: true, childList: true, subtree: true });
+  return { failed: () => failed, retried: () => retried, stop: () => watch.disconnect() };
+}
+
+for (const status of [403, 404, 500]) {
+  const refused = status !== 500;
+  test(`a read answered ${status} ${refused ? "takes the card away at once with one read in all and no Retry at any moment, and the question is read again when it is opened again and after a reconnect" : "keeps the card with Retry above it, and Retry makes the second read"}`, async () => {
+    const user = userEvent.setup();
+    const client = newClient(false);
+    const pane = drawPane(client);
+    const seen = watchPane(pane.container);
+    try {
+      await waitFor(() => expect(pane.attempts).toHaveLength(1));
+      await act(async () => {
+        pane.attempts[0]?.reject(new ApiError(status, { error: "failed" }));
+      });
+      await waitFor(() => expect(seen.failed()).toBe(true));
+      await afterFrameAndTasks();
+      if (!refused) {
+        expect(drawnCard(pane.container)).not.toBeNull();
+        expect(pane.attempts).toHaveLength(1);
+        await user.click(within(pane.container).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(pane.attempts).toHaveLength(2));
+        return;
+      }
+      expect(drawnCard(pane.container)).toBeNull();
+      expect({ reads: pane.attempts.length, retry: seen.retried() }).toEqual({
+        reads: 1,
+        retry: false,
+      });
+    } finally {
+      seen.stop();
+      pane.unmount();
+    }
+    const again = drawPane(client);
+    try {
+      await waitFor(() => expect(again.attempts, "read again when opened again").toHaveLength(1));
+      await act(async () => {
+        again.attempts[0]?.reject(new ApiError(status, { error: "failed" }));
+      });
+      await afterFrameAndTasks();
+      expect(again.attempts).toHaveLength(1);
+      act(() => onlineManager.setOnline(false));
+      act(() => onlineManager.setOnline(true));
+      await waitFor(() => expect(again.attempts, "read again after a reconnect").toHaveLength(2));
+    } finally {
+      onlineManager.setOnline(true);
+      again.unmount();
     }
   });
 }
