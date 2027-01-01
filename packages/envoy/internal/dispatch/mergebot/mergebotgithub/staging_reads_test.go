@@ -524,7 +524,7 @@ func TestActionsRunsOfChecksKeepsTheRunAndAttemptOfEachCheck(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, []int64{5002, 6001, 5003})
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, askedChecks(5002, 6001, 5003))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,12 +563,55 @@ func TestActionsRunsOfChecksReadsTheEndOfAnEarlierAttempt(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, []int64{5001})
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, askedChecks(5001))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []mergebot.GroupRun{{ID: 100, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "cancelled"}}; !slices.Equal(runs, want) {
 		t.Fatalf("runs = %+v, want %+v: the earlier attempt with its own end", runs, want)
+	}
+}
+
+// askedChecks is the failed check runs ids of GitHub Actions, each with no check suite.
+func askedChecks(ids ...int64) []mergebot.StagingCheck {
+	checks := make([]mergebot.StagingCheck, len(ids))
+	for i, id := range ids {
+		checks[i] = mergebot.StagingCheck{ID: id, Name: "leg", App: 15368, Status: "completed", Conclusion: "failure"}
+	}
+	return checks
+}
+
+// ActionsRunsOfChecks reads the jobs only of the runs whose check suite holds an asked check run:
+// the run of an earlier push of the same commit, in another suite, is not read, so GitHub's refusal
+// of its jobs does not stop the read of the failure's run. A check run that GitHub gives no suite
+// keeps the read of every run at the commit (TestActionsRunsOfChecksKeepsTheRunAndAttemptOfEachCheck).
+func TestActionsRunsOfChecksReadsOnlyTheSuitesOfTheAskedChecks(t *testing.T) {
+	var read []string
+	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch path := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/actions/runs"); {
+		case path == "" && r.URL.Query().Get("head_sha") == head:
+			_, _ = fmt.Fprintf(w, `{"total_count":2,"workflow_runs":[`+
+				`{"id":100,"check_suite_id":1100,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"},`+
+				`{"id":200,"check_suite_id":1200,"run_attempt":1,"head_sha":%q,"event":"push","status":"completed","conclusion":"failure"}]}`, head, head)
+		case path == "/100/attempts/1/jobs":
+			read = append(read, "100")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		case path == "/200/attempts/1/jobs":
+			read = append(read, "200")
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"id":2001,"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/6001"}]}`, head)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	asked := []mergebot.StagingCheck{{ID: 6001, Name: "ci", App: 15368, Status: "completed", Conclusion: "failure", Suite: 1200}}
+	runs, err := reads.ActionsRunsOfChecks(t.Context(), repo, head, asked)
+	if err != nil {
+		t.Fatalf("read the runs of the failed check: %v; want run 200 read past the earlier push's refused jobs", err)
+	}
+	if want := []mergebot.GroupRun{{ID: 200, Attempt: 1, HeadSHA: head, Completed: true, Conclusion: "failure"}}; !slices.Equal(runs, want) || !slices.Equal(read, []string{"200"}) {
+		t.Fatalf("runs = %+v, jobs read of %v; want %+v, read from run 200's suite alone", runs, read, want)
 	}
 }
 

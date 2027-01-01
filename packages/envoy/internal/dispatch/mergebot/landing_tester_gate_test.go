@@ -10,14 +10,14 @@ import (
 )
 
 // The rules of newStagingRig's snapshot (botRequired, cutOverRules) take ci-ok and pr-title from
-// GitHub Actions alone, legion-verdict from any App, and merge-bot from the bot's own App alone,
+// GitHub Actions alone, review-status from any App, and merge-bot from the bot's own App alone,
 // which posts it on no staging commit.
 func passedStagingCommit() ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
 	return []mergebot.StagingCheck{
 			{ID: 1, Name: mergebot.CIOKCheck, App: actionsApp, Status: "completed", Conclusion: "success"},
 			{ID: 2, Name: "pr-title", App: actionsApp, Status: "completed", Conclusion: "success"},
 		},
-		[]mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
+		[]mergewindow.CommitStatus{{Context: "review-status", State: "success"}}
 }
 
 // checksAfterThePass answers, at each read of the staging commit's checks, the passed checks while
@@ -57,7 +57,7 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 		{name: "every_required_check_passed"},
 		{name: "a_required_check_skipped_or_neutral", plant: func(c *commit) {
 			c.runs[1].Conclusion = "skipped"
-			c.runs = append(c.runs, mergebot.StagingCheck{ID: 3, Name: "legion-verdict", App: otherApp, Status: "completed", Conclusion: "neutral"})
+			c.runs = append(c.runs, mergebot.StagingCheck{ID: 3, Name: "review-status", App: otherApp, Status: "completed", Conclusion: "neutral"})
 		}},
 		{name: "a_required_check_missing", waits: true, plant: func(c *commit) {
 			c.runs = slices.DeleteFunc(c.runs, func(run mergebot.StagingCheck) bool { return run.Name == "pr-title" })
@@ -79,7 +79,7 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 		}},
 		{name: "no_required_check_ended_with_success", failed: "success", plant: func(c *commit) {
 			c.runs[0].Conclusion, c.runs[1].Conclusion = "skipped", "neutral"
-			c.runs = append(c.runs, mergebot.StagingCheck{ID: 3, Name: "legion-verdict", App: otherApp, Status: "completed", Conclusion: "neutral"})
+			c.runs = append(c.runs, mergebot.StagingCheck{ID: 3, Name: "review-status", App: otherApp, Status: "completed", Conclusion: "neutral"})
 			c.statuses = nil
 		}},
 	} {
@@ -131,6 +131,52 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassed(t *testing.T) {
 			}
 			if failure := landingFailure(t, r); !strings.Contains(failure, row.failed) || !strings.Contains(failure, "staging commit sha") {
 				t.Fatalf("landing failure = %q; want it to name the required check %s and the staging commit", failure, row.failed)
+			}
+		})
+	}
+}
+
+// A group that the GitHub tester passed on its checks where the bot never saw the push's run (the
+// listing named none) has no run to name: each squash goes with no Train trailer, and the bot
+// confirms each squash it sent without one, also where GitHub's reply to the first merge was lost,
+// and for a stack's one merge of its layers. Before, the bot refused its own squash as a merge
+// outside the landing, since it wanted trailers that it had not sent.
+func TestMergeBotLandsAGroupTheGitHubTesterPassedWithNoRun(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		lost   bool
+		layers []int
+	}{
+		{name: "answered"},
+		{name: "first_reply_lost", lost: true},
+		{name: "stack", layers: []int{2, 3}},
+		{name: "stack_reply_lost", lost: true, layers: []int{2, 3}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			g := wireLandingGitHub(r, stackLayers(t, r, row.layers...)...)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.b.NewStagingTester = mergebot.TesterGitHub
+			r.g.noRuns = true
+			switch {
+			case row.lost && len(row.layers) > 0:
+				g.loseStack = true
+			case row.lost:
+				g.lose[1] = true
+			}
+			for range 8 {
+				r.checksAfterThePass(t, g, nil)
+				r.landSteps(t, g, 1)
+			}
+			s := r.first(t)
+			if s.Tester != mergebot.TesterGitHub || len(s.Pushes) != 1 || s.Pushes[0].Run != 0 {
+				t.Fatalf("staging = %+v; want a GitHub staging whose one push has no run", s)
+			}
+			if !landed(t, r) || len(g.applied) != 4 || g.commits[g.main].Tree != "tree" {
+				t.Fatalf("staging = %+v, merges %v, applied %v, landing failure %q; want the four members landed on the tested tree", s, g.merges(), g.applied, landingFailure(t, r))
+			}
+			if slices.ContainsFunc(g.messages, func(message string) bool { return strings.Contains(message, "Train-") }) {
+				t.Fatalf("squash messages = %q; want no Train trailer for a push with no run", g.messages)
 			}
 		})
 	}

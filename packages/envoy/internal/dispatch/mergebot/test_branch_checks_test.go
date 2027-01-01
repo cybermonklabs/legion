@@ -17,8 +17,8 @@ import (
 )
 
 // The checks of newStagingRig's default list (botRequired less merge-bot, cutOverRules): ci-ok
-// and pr-title from GitHub Actions alone, and legion-verdict from any App or as a status.
-var defaultStagingList = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict"}
+// and pr-title from GitHub Actions alone, and review-status from any App or as a status.
+var defaultStagingList = []string{mergebot.CIOKCheck, "pr-title", "review-status"}
 
 const otherCheckApp int64 = 99
 
@@ -39,12 +39,12 @@ func (r *stagingRig) atStagingCommit(checks []mergebot.StagingCheck, statuses ..
 	r.g.statuses = map[string][]mergewindow.CommitStatus{"sha": statuses}
 }
 
-// passingChecks is every check of the default list passed, the status legion-verdict's.
+// passingChecks is every check of the default list passed, the status review-status's.
 func passingChecks() []mergebot.StagingCheck {
 	return []mergebot.StagingCheck{check(1, mergebot.CIOKCheck, actionsApp, "success"), check(2, "pr-title", actionsApp, "success")}
 }
 
-var verdictStatus = mergewindow.CommitStatus{Context: "legion-verdict", State: "success"}
+var verdictStatus = mergewindow.CommitStatus{Context: "review-status", State: "success"}
 
 // requireChecks makes the rules of the rig's snapshot require names beside its own, each passed
 // at every member's head.
@@ -139,7 +139,7 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 
 	t.Run("own_app_checks_left_out", func(t *testing.T) {
 		r := newStagingRig(t)
-		own := []string{checknames.MergeWindowCheck, checknames.MergeOrderCheck, checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck}
+		own := []string{checknames.MergeWindowCheck, checknames.MergeOrderCheck, checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck, checknames.LegionVerdictCheck}
 		r.requireChecks(own...)
 		requirePassed(t, r.steps(t, 4))
 		asked, _ := r.g.asked()
@@ -167,14 +167,14 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 	t.Run("success_neutral_skipped_pass", func(t *testing.T) {
 		r := newStagingRig(t)
 		r.atStagingCommit([]mergebot.StagingCheck{check(1, mergebot.CIOKCheck, actionsApp, "success"), check(2, "pr-title", actionsApp, "neutral"),
-			check(3, "legion-verdict", otherCheckApp, "skipped")})
+			check(3, "review-status", otherCheckApp, "skipped")})
 		requirePassed(t, r.steps(t, 4))
 	})
 
 	t.Run("no_success_at_all_is_no_pass", func(t *testing.T) {
 		r := newStagingRig(t)
 		r.atStagingCommit([]mergebot.StagingCheck{check(1, mergebot.CIOKCheck, actionsApp, "skipped"), check(2, "pr-title", actionsApp, "neutral"),
-			check(3, "legion-verdict", otherCheckApp, "neutral")})
+			check(3, "review-status", otherCheckApp, "neutral")})
 		requireNoResult(t, r.steps(t, 4))
 	})
 
@@ -202,7 +202,7 @@ func TestMergeBotTestBranchChecks(t *testing.T) {
 		}
 		t.Run("failed_status", func(t *testing.T) {
 			r := newStagingRig(t)
-			r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "legion-verdict", State: "failure"})
+			r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "review-status", State: "failure"})
 			requireRed(t, r.steps(t, 4))
 		})
 		t.Run("failed_status_of_a_pinned_check", func(t *testing.T) {

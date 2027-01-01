@@ -123,7 +123,7 @@ func TestStagingAFailureInAnotherSuiteNeedsNoJobsOfThePushRun(t *testing.T) {
 // the group once both waits end.
 func TestStagingAFailureOfAnotherAppStandsBesideAFailureWithNoResult(t *testing.T) {
 	t.Parallel()
-	failedVerdict := mergewindow.CommitStatus{Context: "legion-verdict", State: "failure"}
+	failedVerdict := mergewindow.CommitStatus{Context: "review-status", State: "failure"}
 	t.Run("a_failed_status_beside_a_check_of_a_cancelled_run", func(t *testing.T) {
 		t.Parallel()
 		r := newStagingRig(t)
@@ -137,7 +137,7 @@ func TestStagingAFailureOfAnotherAppStandsBesideAFailureWithNoResult(t *testing.
 		r := newStagingRig(t)
 		holdRecoveryPushes(r)
 		r.d.ended = map[int64]string{100: "success"}
-		r.atStagingCommit(append(passingChecks(), check(9, "legion-verdict", otherCheckApp, "failure")))
+		r.atStagingCommit(append(passingChecks(), check(9, "review-status", otherCheckApp, "failure")))
 		r.b.StagingGitHub = actionsRunsRefused{r.g}
 		requireRed(t, r.steps(t, 4))
 	})
@@ -211,14 +211,14 @@ func TestStagingALaterPushPassesOnlyOnItsOwnChecks(t *testing.T) {
 		t.Parallel()
 		r := secondPush(t)
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success")},
-			mergewindow.CommitStatus{Context: "legion-verdict", State: "success", At: earlier})
+			mergewindow.CommitStatus{Context: "review-status", State: "success", At: earlier})
 		if s := r.steps(t, 3); s.Verdict != "" || len(s.Pushes) != 2 {
-			t.Fatalf("staging = %+v; want the second push to wait for its own legion-verdict", s)
+			t.Fatalf("staging = %+v; want the second push to wait for its own review-status", s)
 		}
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success")},
-			mergewindow.CommitStatus{Context: "legion-verdict", State: "success", At: later()})
+			mergewindow.CommitStatus{Context: "review-status", State: "success", At: later()})
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
-			t.Fatalf("staging = %+v; want the second push passed on its own legion-verdict", s)
+			t.Fatalf("staging = %+v; want the second push passed on its own review-status", s)
 		}
 	})
 	t.Run("an_earlier_runs_check_that_ends_after_the_send", func(t *testing.T) {
@@ -238,17 +238,17 @@ func TestStagingALaterPushPassesOnlyOnItsOwnChecks(t *testing.T) {
 	t.Run("another_apps_check_that_started_before_the_push", func(t *testing.T) {
 		t.Parallel()
 		r := secondPush(t)
-		stale := check(9, "legion-verdict", otherCheckApp, "success")
+		stale := check(9, "review-status", otherCheckApp, "success")
 		stale.StartedAt, stale.CompletedAt = earlier, later()
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success"), stale})
 		if s := r.steps(t, 3); s.Verdict != "" || len(s.Pushes) != 2 {
-			t.Fatalf("staging = %+v; want the second push to wait for its own legion-verdict", s)
+			t.Fatalf("staging = %+v; want the second push to wait for its own review-status", s)
 		}
-		fresh := check(10, "legion-verdict", otherCheckApp, "success")
+		fresh := check(10, "review-status", otherCheckApp, "success")
 		fresh.StartedAt, fresh.CompletedAt = later(), later()
 		r.atStagingCommit([]mergebot.StagingCheck{own, check(2, "pr-title", actionsApp, "success"), fresh})
 		if s := r.steps(t, 2); s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 2 {
-			t.Fatalf("staging = %+v; want the second push passed on its own legion-verdict", s)
+			t.Fatalf("staging = %+v; want the second push passed on its own review-status", s)
 		}
 	})
 	t.Run("a_newer_rerun_of_the_earlier_runs_check", func(t *testing.T) {
@@ -270,15 +270,15 @@ func TestStagingAPendingListedStatusHoldsTheStartGrace(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.noRuns = true
-	r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "legion-verdict", State: "pending"})
+	r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "review-status", State: "pending"})
 	s := r.steps(t, 1)
 	sentAgo(t, r, s, 11)
 	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
 		t.Fatalf("staging = %+v; want the push to wait for its pending listed status past the start grace", s)
 	}
 	sentAgo(t, r, s, 31)
-	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["legion-verdict"] != 1 {
-		t.Fatalf("staging = %+v; want no result naming legion-verdict after the grace and both waits", s)
+	if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 2 || s.Cancels["review-status"] != 1 {
+		t.Fatalf("staging = %+v; want no result naming review-status after the grace and both waits", s)
 	}
 }
 
@@ -291,7 +291,7 @@ func TestStagingACancelledUnlistedJobDoesNotCutAListedChecksWait(t *testing.T) {
 	r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "success"},
 		{Name: "report", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"},
 		{Name: "shard", HeadSHA: "sha", Status: "in_progress"}}
-	r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "legion-verdict", State: "pending"})
+	r.atStagingCommit(passingChecks(), mergewindow.CommitStatus{Context: "review-status", State: "pending"})
 	if s := r.steps(t, 4); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
 		t.Fatalf("staging = %+v; want the push to wait for its running listed status", s)
 	}

@@ -820,15 +820,16 @@ func (b *Bot) judgeStagingChecksRun(ctx context.Context, s Staging, push Staging
 		// A failed status, or a failed check run of another App, has no Actions run to look for.
 		evidence := []GroupRun{evidenceRun}
 		var ids []int64
+		var actions []StagingCheck
 		if len(checks.FailedNames) > 0 {
 			for _, check := range checks.Failed {
 				if check.App == githubActionsApp {
-					ids = append(ids, check.ID)
+					ids, actions = append(ids, check.ID), append(actions, check)
 				}
 			}
 			evidence = nil
-			if len(ids) > 0 {
-				if evidence, err = b.StagingGitHub.ActionsRunsOfChecks(ctx, s.Repo, s.SHA, ids); err != nil {
+			if len(actions) > 0 {
+				if evidence, err = b.StagingGitHub.ActionsRunsOfChecks(ctx, s.Repo, s.SHA, actions); err != nil {
 					if !checks.Foreign || !waitEnded {
 						return false, err
 					}

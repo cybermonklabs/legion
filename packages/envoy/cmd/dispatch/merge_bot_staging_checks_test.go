@@ -41,6 +41,8 @@ func TestMergeBotStagingChecksSetting(t *testing.T) {
 		{name: "repeated check", lists: `{"acme/widgets": ["ci", "ci"]}`, refusal: `entry "acme/widgets": check ci is named twice`},
 		{name: "blank check", lists: `{"acme/widgets": [" ci"]}`, refusal: `entry "acme/widgets": check name " ci" is blank or has spaces at an end`},
 		{name: "dispatch's own check", lists: `{"acme/widgets": ["ci", "merge-bot"]}`, refusal: `entry "acme/widgets": Dispatch posts the check merge-bot itself`},
+		{name: "the verdict App's check", lists: `{"acme/widgets": ["ci", "legion-verdict"]}`, refusal: `entry "acme/widgets": Dispatch posts the check legion-verdict itself`},
+		{name: "merge order by its name", lists: `{"acme/widgets": ["ci", "Legion merge order"]}`, refusal: `entry "acme/widgets": Dispatch posts the check Legion merge order itself`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot, err := resolveBootConfig(bootEnvironment(map[string]string{

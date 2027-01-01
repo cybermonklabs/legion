@@ -66,7 +66,7 @@ type stagingReads struct {
 	attemptFailures map[int]map[int64]mergebot.RunFailures
 	// checks and statuses are what GitHub holds at a commit where the test sets them (ChecksAt);
 	// where it sets none, the checks at a commit are the jobs of the newest push run as GitHub
-	// Actions' check runs, with pr-title passed and legion-verdict's status success
+	// Actions' check runs, with pr-title passed and review-status's status success
 	// (jobsAsChecks). checksAsked lists the names each ChecksAt asked for, and checkRunsAsked the
 	// check runs each ActionsRunsOfChecks asked about.
 	checks         map[string][]mergebot.StagingCheck
@@ -88,7 +88,7 @@ func jobCheckRun(run int64, index int, job mergebot.RunJob) int64 {
 
 // jobsAsChecks is the checks at the commit sha that the newest push run's jobs make there, each job
 // at sha a check run of GitHub Actions by its name, beside the other checks the rig's rules require:
-// pr-title from GitHub Actions and legion-verdict's status, both passed. A job at another commit
+// pr-title from GitHub Actions and review-status's status, both passed. A job at another commit
 // makes no check at sha.
 func (g *stagingReads) jobsAsChecks(ctx context.Context, sha string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
 	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent, "")
@@ -113,7 +113,7 @@ func checksOfJobs(run int64, sha string, jobs []mergebot.RunJob) ([]mergebot.Sta
 			checks = append(checks, mergebot.StagingCheck{ID: jobCheckRun(run, i, job), Name: job.Name, App: actionsApp, Status: job.Status, Conclusion: job.Conclusion})
 		}
 	}
-	return checks, []mergewindow.CommitStatus{{Context: "legion-verdict", State: "success"}}
+	return checks, []mergewindow.CommitStatus{{Context: "review-status", State: "success"}}
 }
 
 // ChecksAt answers, as GitHub's reader does (mergebotgithub.Reads.ChecksAt), every check run of
@@ -163,8 +163,12 @@ func (g *stagingReads) ActionsSuiteBranches(ctx context.Context, _, sha string) 
 }
 
 // ActionsRunsOfChecks answers the runs the test set (actionsRuns), else each push run whose job
-// made one of ids (jobCheckRun), at its first attempt.
-func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, ids []int64) ([]mergebot.GroupRun, error) {
+// made the check run of one of checks (jobCheckRun), at its first attempt.
+func (g *stagingReads) ActionsRunsOfChecks(ctx context.Context, _, _ string, checks []mergebot.StagingCheck) ([]mergebot.GroupRun, error) {
+	ids := make([]int64, len(checks))
+	for i, check := range checks {
+		ids[i] = check.ID
+	}
 	g.mu.Lock()
 	g.checkRunsAsked = append(g.checkRunsAsked, slices.Clone(ids))
 	set := g.actionsRuns
@@ -545,7 +549,7 @@ func (r *stagingRig) freezeReadinessClock() {
 func setStagingGitHubInputs(pr *mergewindow.PullRequest, base string) {
 	mergewindowtest.SetGitHubInputs(pr, base)
 	o := pr.GitHubReadiness
-	for i, name := range []string{"pr-title", "legion-verdict"} {
+	for i, name := range []string{"pr-title", "review-status"} {
 		o.Rules.Required = append(o.Rules.Required, name)
 		o.Rules.Checks.CheckApps[name] = []int64{actionsApp}
 		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
