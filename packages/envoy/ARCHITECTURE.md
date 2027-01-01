@@ -4335,6 +4335,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A project that a `nativeclient` session loses takes its waiting mail along at once, whether the service's word, a page that counts for nothing or the rights of a sign-in say so first (`lostprojects.go`, `withheld.go`).
   Such a message stays unfinished without its text, so no receipt passes it, and a reading from the confirmed place brings it once the project is back under the same rights.
   Under rights without the project the service leaves it out, and its place is passed like that of each other hidden copy: then the host hears from when to when mail may be missing.
+  Rights that name their projects hold none once the last one is taken away, while those of the kinds `all`, `person` and `public` never name any, and nobody can see from them what they hold.
+  So `NewRights` hands the difference on, and an empty list alone says nothing.
   A word can be older than a right that came back since, so it takes the project only where its log number is above the first list under the present rights.
   Each word leads to rights that were asked for after the host has saved it, and only a list that is stored under them settles it: a crash before that leaves it open, and the next start settles it.
   A word is known by its id alone, since its time and the host's come from two clocks, and its number is confirmed once a saved record has the id.

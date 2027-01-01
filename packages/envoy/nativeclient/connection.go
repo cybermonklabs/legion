@@ -56,12 +56,15 @@ type Dial func(ctx context.Context, rights Rights, events Events) (Connection, e
 // Rights are what one sign-in gave the session, as the contracts write them (NewRights). The zero Rights are
 // those of a session that no sign-in has given any. Context is the session's context under them, the last part
 // of each subject. Authority is the text that states them in each call. Projects are the projects that they name.
-// NATS are the options that sign a connection in under them.
+// NamesProjects says that they hold those alone, also where none is left. Without it nobody can see which projects
+// they hold, as with the rights of a person or of the public. NATS are the options that sign a connection in under
+// them.
 type Rights struct {
-	Context   string
-	Authority string
-	Projects  []string
-	NATS      []nats.Option
+	Context       string
+	Authority     string
+	Projects      []string
+	NamesProjects bool
+	NATS          []nats.Option
 }
 
 // NewRights are the rights that a sign-in's answer states for session, whose connection signs in with
@@ -75,5 +78,16 @@ func NewRights(session string, answer native.TokenAnswer, options ...nats.Option
 	if err != nil {
 		return Rights{}, fmt.Errorf("nativeclient: the session's rights: %w", err)
 	}
-	return Rights{Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects), NATS: options}, nil
+	return Rights{
+		Context: id, Authority: string(authority), Projects: slices.Clone(answer.Projects),
+		NamesProjects: !slices.Contains([]string{native.RoleScopeAll, native.RoleScopePerson, native.RoleScopePublic}, answer.Scope),
+		NATS:          options,
+	}, nil
+}
+
+func (r Rights) heldProjects() heldProjects {
+	if !r.NamesProjects {
+		return heldProjects{}
+	}
+	return heldProjects{areNamed: true, names: slices.Clone(r.Projects)}
 }

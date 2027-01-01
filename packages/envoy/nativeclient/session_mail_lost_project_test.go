@@ -22,7 +22,7 @@ func isTakenAway(c *native.SessionMailCopy) {
 
 func rightsTo(name string, projects ...string) nativeclient.Rights {
 	r := rights(name)
-	r.Projects = projects
+	r.Projects, r.NamesProjects = projects, true
 	return r
 }
 
@@ -116,5 +116,26 @@ func TestSessionMail_RI3_ALostProjectShowsNothingMore(t *testing.T) {
 		r.host.nth(1).answer(nativeclient.Handled)
 		after(time.Minute)
 		r.svc.placeIs(5)
+	})
+}
+
+func TestSessionMail_RI3_TheOnlyProjectIsToldToo(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the fresh token names none any more", func(t *testing.T, r *mailRig) {
+		r.config.Rights = rightsTo("full", "OPS")
+		r.svc.with(func() { r.svc.lists, r.svc.hides = 1, true })
+		r.signedIn(topicOne)
+		r.svc.stores("one", ofOps)
+		after(time.Second)
+		since := time.Now()
+		r.SetRights(rightsTo("narrow"))
+		after(10 * time.Second)
+		r.svc.stores("two", ofOps)
+		after(time.Minute)
+		r.host.got("one")
+		gone, missing := r.hearsOfProjects()
+		if !slices.Equal(gone, []string{"OPS"}) || len(missing) != 1 || missing[0].Project != "OPS" || missing[0].Since.Before(since) || !missing[0].Until.IsZero() {
+			t.Fatalf("the host hears that %q are gone and saves %+v, want OPS alone, lost from %s on", gone, missing, since)
+		}
 	})
 }

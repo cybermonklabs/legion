@@ -8,12 +8,12 @@ import (
 )
 
 type mailCore struct {
-	list     *follows
-	box      *inbox
-	lost     *coverage
-	context  string
-	projects []string
-	saving   *mailSave
+	list    *follows
+	box     *inbox
+	lost    *coverage
+	context string
+	held    heldProjects
+	saving  *mailSave
 
 	awaitsRoles bool
 	hadPage     bool
@@ -44,10 +44,10 @@ func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 	return c
 }
 
-func (c *mailCore) connect(context string, projects []string, isRenewed bool, now time.Time) {
+func (c *mailCore) connect(context string, held heldProjects, isRenewed bool, now time.Time) {
 	changed, isAsked := context != c.context, isRenewed && c.list.tokenAsked
-	c.context, c.projects = context, slices.Clone(projects)
-	c.lost.stands(projects, changed, now)
+	c.context, c.held = context, held
+	c.lost.stands(held, changed, now)
 	if changed || isAsked {
 		c.list.renewed(context, now)
 	}
@@ -149,12 +149,12 @@ func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.Sess
 	if c.list.answers != before && a.Result != nil {
 		switch r := a.Result; r.Status {
 		case native.SessionListStatusStored:
-			c.lost.isStored(c.list.answers, number, r.List.SessionListBase, c.projects, now)
+			c.lost.isStored(c.list.answers, number, r.List.SessionListBase, c.held, now)
 			if anyIsTaken(r.Replaced) {
 				c.box.awaitsOthers()
 			}
 		case native.SessionListStatusChanged:
-			c.lost.isChanged(c.list.answers, r.List.SessionListBase, r.Lacks, c.projects, r.ContextID == c.context, now)
+			c.lost.isChanged(c.list.answers, r.List.SessionListBase, r.Lacks, c.held, r.ContextID == c.context, now)
 		case native.SessionListStatusNoList:
 			c.lost.hasNoList(c.list.answers, r.Lacks)
 		}

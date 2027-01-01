@@ -17,7 +17,7 @@ type coverageWord struct {
 type coverageAnswer struct {
 	answer    uint64
 	lacks     *native.SessionListLacks
-	projects  []string
+	held      heldProjects
 	ownRights bool
 	bound, at time.Time
 	settles   []string
@@ -63,12 +63,12 @@ func (c *coverage) isConfirmed(sent time.Time) {
 	}
 }
 
-func (c *coverage) isChanged(answer uint64, list native.SessionListBase, lacks *native.SessionListLacks, projects []string, ownRights bool, now time.Time) {
-	c.adopts(list, coverageAnswer{answer: answer, lacks: lacks, projects: projects, ownRights: ownRights, at: now})
+func (c *coverage) isChanged(answer uint64, list native.SessionListBase, lacks *native.SessionListLacks, held heldProjects, ownRights bool, now time.Time) {
+	c.adopts(list, coverageAnswer{answer: answer, lacks: lacks, held: held, ownRights: ownRights, at: now})
 }
 
-func (c *coverage) isStored(answer, call uint64, list native.SessionListBase, projects []string, now time.Time) {
-	a := coverageAnswer{answer: answer, projects: projects, ownRights: true, at: now}
+func (c *coverage) isStored(answer, call uint64, list native.SessionListBase, held heldProjects, now time.Time) {
+	a := coverageAnswer{answer: answer, held: held, ownRights: true, at: now}
 	if call > c.signedBy && len(c.signed) > 0 {
 		a.settles, c.freshAt = slices.Clone(c.signed), listNumber{list.LogID, list.ListSeq}
 	}
@@ -104,10 +104,10 @@ func (c *coverage) gives(answer uint64, now time.Time) (record string, words []c
 	for _, a := range c.answers[:through] {
 		c.misses(a)
 		if a.ownRights {
-			c.last = slices.Clone(a.projects)
-			c.closes(a.projects, a.at)
+			c.last = a.held.names
+			c.closes(a.held, a.at)
 		}
-		c.settles(a.settles, a.projects, a.at)
+		c.settles(a.settles, a.held, a.at)
 		for _, l := range a.losses {
 			c.isLost(l.project, l.since)
 		}
@@ -141,9 +141,9 @@ func (c *coverage) misses(a coverageAnswer) {
 	}
 }
 
-func (c *coverage) closes(projects []string, now time.Time) {
+func (c *coverage) closes(held heldProjects, now time.Time) {
 	for _, project := range slices.Sorted(maps.Keys(c.open)) {
-		if project == "" || names(projects, project) && !c.isUnsettled(project) {
+		if project == "" || held.has(project) && !c.isUnsettled(project) {
 			c.comesBack(project, c.open[project], now)
 		}
 	}
