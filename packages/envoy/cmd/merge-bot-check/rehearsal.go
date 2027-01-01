@@ -28,22 +28,24 @@ Each step prints FAIL or UNKNOWN lines that start with its name:
   land        one group merged whole in land mode, each member of the group from its staging
   tree        after each merge in the window, main's tree is the tree of the member's staging commit, and
               the merge is on main; a file main and the staging both changed, a file both removed while
-              each added others (two renames), and a path that is a file on one side and a directory on
-              the other read UNKNOWN
+              each added others (two renames), a path that is a file on one side and a directory on the
+              other, and a path one side added in a directory the other removed whole read UNKNOWN
   planted     the member whose staging commit adds fail-on-test-branch at the root left with its reason
               in one comment of the bot's on its Dispatch issue, and the others ran again at their heads
               and merged after their run at its staging commit passed; a comment on the pull request
               reads UNKNOWN, as no merge bot code writes one
   second-run  the failed job ran once more at the same staging commit and its rerun ended before the split;
               the bot's record of both runs is t-second-run's, so that part reads UNKNOWN
-  merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged
+  merge-405   a merge call refused with 405 was made once more, 1 minute or more later, and merged, and
+              the bot made no third call
   silent      the member whose read GitHub left unanswered left after 10 minutes with the layers above it,
               with a WARN line for which Cloud Monitoring opened an alert of the production policy from
               the line's pod, and the others merged from the same staging after it left
   restart     the bot restarted during a landing: each process that ran the merge window when the
               landing began stopped, and a process that started after it started the merge bot for the
-              repository; no member had a merge call after it merged, no member merged twice, and each
-              member that remained then merged once, at its tested head
+              repository and held the merge window's lease after the next merge; no member had a merge
+              call after it merged, no member merged twice, and each member that remained then merged
+              once, at its tested head
 A step that lacks its part of the rehearsal reads UNKNOWN where the journal or the bot's log names a
 staging in the window that Dispatch's staging routes do not list.
 Four facts read UNKNOWN in a good rehearsal, as the check text does not name their source:
@@ -439,12 +441,16 @@ const (
 )
 
 // rehearsalWindowLease is the lease of the merge window's passes, and rehearsalPassLines are the
-// lines that end each pass a process tries: each of the merge window's passes logs one of them.
-const rehearsalWindowLease = "merge-window"
+// lines that end each pass a process tries: each of the merge window's passes logs one of them. A
+// process held the lease for each pass but one it skipped.
+const (
+	rehearsalWindowLease = "merge-window"
+	rehearsalPassSkipped = "dispatch duty: leased pass skipped"
+)
 
 var rehearsalPassLines = []string{
 	"dispatch duty: leased pass ran",
-	"dispatch duty: leased pass skipped",
+	rehearsalPassSkipped,
 	"dispatch duty: leased pass cut short by shutdown; its period is left unserved",
 	"dispatch duty: leased pass ended by a later holder of its lease; its period is left unserved",
 }

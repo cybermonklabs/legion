@@ -517,7 +517,8 @@ func (v *rehearsalView) journal() ([]rehearsalEntry, error) {
 // unlisted lists the stagings that the journal or the bot's log names in the window and Dispatch's
 // staging routes do not list: a staging that started before the day before the window and is still
 // active, or ended after the window, is in neither list. A journal row names its staging where a
-// time of it is in the window; a line of the window names one in its staging field.
+// time of it, or of a layer's merge, is in the window; a line of the window names one in its
+// staging field.
 func (v *rehearsalView) unlisted() ([]string, error) {
 	stagings, err := v.stagings()
 	if err != nil {
@@ -530,7 +531,11 @@ func (v *rehearsalView) unlisted() ([]string, error) {
 	named := map[string]bool{}
 	journal, journalErr := v.journal()
 	for _, e := range journal {
-		if slices.ContainsFunc([]*time.Time{&e.IntendedAt, e.PostedAt, e.ConfirmedAt, e.RefusedAt}, func(t *time.Time) bool { return t != nil && v.inWindow(*t) }) {
+		times := []*time.Time{&e.IntendedAt, e.PostedAt, e.ConfirmedAt, e.RefusedAt}
+		for _, layer := range e.Layers {
+			times = append(times, layer.LandedAt)
+		}
+		if slices.ContainsFunc(times, func(t *time.Time) bool { return t != nil && v.inWindow(*t) }) {
 			named[e.Staging] = true
 		}
 	}
@@ -858,10 +863,12 @@ type rehearsalPage struct {
 // may retry it later: a failed delivery is given with its alert. The policies are read as they are
 // when the check reads them: whether a policy was enabled when the line was logged, and where it
 // notified, is in no record the check reads, so neither is judged. Unknown are: whether an alert of
-// a policy that no longer matches the line, or that no longer exists, is the line's page; which line
-// opened an alert when another line of the same pod, level, message and value came in the pageWait
-// before the alert opened; and whether an alert opened for the line when Cloud Monitoring's alerts
-// were read before the pageWait after it ended.
+// a policy that no longer matches the line, or that no longer exists, is the line's page; whether
+// the line's pod opened an alert that names no pod; whether an alert that opened past the pageWait
+// is the line's page; which line opened an alert when another line of the same pod, level, message
+// and value came in the pageWait before the alert opened, or when that pageWait reaches outside the
+// window, whose lines the check does not read; and whether an alert opened for the line when Cloud
+// Monitoring's alerts were read before the pageWait after it ended.
 func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) (rehearsalPage, error) {
 	policies, policiesErr := readAs[rehearsalPolicies](v.reads, rehearsalPoliciesKey)
 	alerts, alertsErr := readAs[rehearsalAlerts](v.reads, rehearsalAlertsKey)
@@ -898,30 +905,57 @@ func (v *rehearsalView) page(line rehearsalLine, labels []string, value string) 
 	until := line.at.Add(pageWait)
 	var undelivered *rehearsalPage
 	var unsure, open []string
+	// Another line of the pod, message and value in the pageWait before an alert opened could have
+	// opened it; the check reads the bot's lines in the window only.
+	otherLine := func(a rehearsalAlert) (rehearsalLine, bool, bool) {
+		if a.OpenTime.Add(-pageWait).Before(v.since) || a.OpenTime.After(v.until) {
+			return rehearsalLine{}, false, false
+		}
+		i := slices.IndexFunc(lines, func(l rehearsalLine) bool {
+			return l.message == line.message && l.level == line.level && v.botLine(l) && l.labels["pod_name"] == pod && l.fields[field] == value &&
+				!l.at.Before(a.OpenTime.Add(-pageWait)) && !l.at.After(a.OpenTime) && (l.insert != line.insert || !l.at.Equal(line.at))
+		})
+		if i < 0 {
+			return rehearsalLine{}, false, true
+		}
+		return lines[i], true, true
+	}
 	for _, a := range alerts.Alerts {
 		if a.Resource.Type != "k8s_container" || a.Resource.Labels["project_id"] != v.log.Project || a.Resource.Labels["cluster_name"] != v.log.Cluster ||
-			a.Resource.Labels["namespace_name"] != v.log.Namespace || a.Resource.Labels["container_name"] != v.log.Container ||
-			a.Resource.Labels["pod_name"] != pod || a.Log == nil ||
+			a.Resource.Labels["namespace_name"] != v.log.Namespace || a.Resource.Labels["container_name"] != v.log.Container || a.Log == nil ||
 			!slices.ContainsFunc(labels, func(label string) bool { return a.Log.ExtractedLabels[label] == value }) {
+			continue
+		}
+		alertPod := a.Resource.Labels["pod_name"]
+		if alertPod != "" && alertPod != pod {
 			continue
 		}
 		id := a.Name[strings.LastIndex(a.Name, "/")+1:]
 		opened := !a.OpenTime.Before(line.at) && !a.OpenTime.After(until)
+		late := a.OpenTime.After(until)
 		switch {
+		case (opened || late) && matching[a.Policy.Name] && alertPod == "":
+			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s for %s and names no pod, so whether the line's pod %s opened it is unknown",
+				id, a.Policy.Name, utcText(a.OpenTime), value, pod))
 		case opened && matching[a.Policy.Name]:
-			other := slices.IndexFunc(lines, func(l rehearsalLine) bool {
-				return l.message == line.message && l.level == line.level && v.botLine(l) && l.labels["pod_name"] == pod && l.fields[field] == value &&
-					!l.at.Before(a.OpenTime.Add(-pageWait)) && !l.at.After(a.OpenTime) && (l.insert != line.insert || !l.at.Equal(line.at))
-			})
+			other, found, read := otherLine(a)
 			why, notDelivered := failed[id]
 			switch {
-			case other >= 0:
+			case !read:
+				unsure = append(unsure, fmt.Sprintf("alert %s opened at %s from pod %s, and the bot's lines from %s to %s, which could have opened it, are partly outside the window the check reads, so which line opened it is unknown",
+					id, utcText(a.OpenTime), pod, utcText(a.OpenTime.Add(-pageWait)), utcText(a.OpenTime)))
+			case found:
 				unsure = append(unsure, fmt.Sprintf("alert %s opened at %s from pod %s, and besides the line at %s, the bot's line at %s from that pod, with the same message and %s, came in the %s before it, so which line opened it is unknown",
-					id, utcText(a.OpenTime), pod, utcText(line.at), utcText(lines[other].at), field, pageWait))
+					id, utcText(a.OpenTime), pod, utcText(line.at), utcText(other.at), field, pageWait))
 			case !notDelivered:
 				return rehearsalPage{alert: id, opened: a.OpenTime}, nil
 			case undelivered == nil:
 				undelivered = &rehearsalPage{alert: id, opened: a.OpenTime, failed: why}
+			}
+		case late && matching[a.Policy.Name]:
+			if _, found, read := otherLine(a); !found || !read {
+				unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s from the line's pod for %s, %s after the line, past the %s the check allows a page, so whether it is the line's page is unknown",
+					id, a.Policy.Name, utcText(a.OpenTime), value, a.OpenTime.Sub(line.at), pageWait))
 			}
 		case opened && !known[a.Policy.Name]:
 			unsure = append(unsure, fmt.Sprintf("alert %s of policy %s opened at %s, from the line's pod for %s, and the policy's condition does not match the line now, or the policy no longer exists, so whether it is the line's page is unknown",
