@@ -146,13 +146,13 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case !natsgrant.SessionToken(request.SessionID):
 		return unknown()
 	}
-	if refusal := blankSenderRefusal(request.Envelope.SourceSession); refusal != "" {
-		return "", nil, errBadEndpointRequest(refusal)
-	}
 	if request.Project != nil {
 		if refusal := sendProjectRefusal(request.Envelope.Source, *request.Project); refusal != "" {
 			return "", nil, errBadEndpointRequest(refusal)
 		}
+	}
+	if refusal := blankSenderRefusal(request.Envelope.SourceSession); refusal != "" {
+		return "", nil, errBadEndpointRequest(refusal)
 	}
 	msgID := bus.KeyedMsgID(request.Envelope, contracts.LegacyAgentSubject(request.SessionID))
 	if err := sendRefusal(d, request.Envelope, request.Subject, msgID, nil); err != nil {
