@@ -1,5 +1,6 @@
-import { afterEach, beforeAll, expect, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, test } from "bun:test";
 import { cleanup, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries } from "../../../__tests__/query-provider";
@@ -118,4 +119,40 @@ test("a turn that nothing replaced keeps its foot and its plan's buttons", () =>
   expect(within(turn).queryByText("Replaced")).toBeNull();
   expect(turn.textContent).toContain("Done");
   expect(within(turn).getAllByRole("button", { name: /^Approve/u }).length).toBeGreaterThan(0);
+});
+
+test("under an answer the foot says Done, with Copy, which copies the answer's words, and Retry when the bar offers it", async () => {
+  const writeText = jest.fn((_text: string) => Promise.resolve());
+  const user = userEvent.setup();
+  const originalClipboard = navigator.clipboard;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const retry = jest.fn(() => undefined);
+  try {
+    const turn = drawn(
+      turnModel({
+        answer: "Two are open.",
+        foot: "Done",
+        retry: { label: "Retry", run: retry },
+      })
+    );
+    const foot = turn.querySelector("[data-run-foot]");
+    expect(foot?.textContent).toBe("Done");
+    const actions = turn.querySelector<HTMLElement>("[data-run-foot-actions]");
+    expect(actions?.className).toContain("group-hover/turn:opacity-100");
+    expect(turn.className).toContain("group/turn");
+    await user.click(within(turn).getByRole("button", { name: "Copy the answer" }));
+    expect(writeText).toHaveBeenCalledWith("Two are open.");
+    expect(within(turn).getByRole("button", { name: "Copied the answer" }).textContent).toBe(
+      "Copied"
+    );
+    await user.click(within(turn).getByRole("button", { name: "Retry" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+  } finally {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
+  }
+});
+
+test("a foot with no answer and no Retry offers neither", () => {
+  const turn = drawn(turnModel({ foot: "Done" }));
+  expect(turn.querySelector("[data-run-foot-actions]")).toBeNull();
 });

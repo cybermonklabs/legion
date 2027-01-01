@@ -31,6 +31,7 @@ import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
 import { StatusMark } from "../../../components/list/status";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { copyText } from "../../../lib/clipboard";
 import {
   badgeHigh,
   diffAddedBg,
@@ -164,6 +165,7 @@ export interface RunModel {
   readonly blocks: readonly GoingBlockData[];
   readonly reply: string | undefined;
   readonly replaced?: boolean;
+  readonly retry?: RunAction;
   readonly spoken?: string;
   readonly running: readonly RunningStep[];
   readonly status: string;
@@ -1742,11 +1744,46 @@ function RequestHeading({
   );
 }
 
+const COPIED_MS = 2000;
+
+function AnswerActions({ model }: { readonly model: RunModel }): ReactNode {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const text = model.answer ?? model.reply;
+  if (text === undefined && model.retry === undefined) return null;
+  return (
+    <span
+      className="inline-flex items-center gap-3 opacity-0 transition-opacity group-hover/turn:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100"
+      data-run-foot-actions=""
+    >
+      {text === undefined ? null : (
+        <Button
+          aria-label={copied ? "Copied the answer" : "Copy the answer"}
+          onClick={() => void copyText(text).then(setCopied)}
+          variant="link"
+        >
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      )}
+      {model.retry === undefined ? null : (
+        <Button onClick={model.retry.run} variant="link">
+          {model.retry.label}
+        </Button>
+      )}
+    </span>
+  );
+}
+
 function RunFoot({ model }: { readonly model: RunModel }): ReactNode {
   return model.foot === undefined ? null : (
-    <p className={`text-xs ${textMutedOnSurface}`} data-run-foot="">
-      {model.foot}
-    </p>
+    <div className={`flex min-w-0 flex-wrap items-center gap-x-3 text-xs ${textMutedOnSurface}`}>
+      <p data-run-foot="">{model.foot}</p>
+      <AnswerActions model={model} />
+    </div>
   );
 }
 
@@ -1817,7 +1854,7 @@ export function TurnView({
   const replaced = model.replaced === true;
   return (
     <div
-      className={`flex min-w-0 flex-col gap-3 ${replaced ? "opacity-60" : ""}`}
+      className={`group/turn flex min-w-0 flex-col gap-3 ${replaced ? "opacity-60" : ""}`}
       data-plan-earlier={turn}
       data-plan-replaced={replaced ? "" : undefined}
       tabIndex={-1}
@@ -1937,7 +1974,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
   const said = saidNow(model);
   return (
     <div
-      className="flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+      className="group/turn flex min-h-20 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
       data-plan-scroll=""
       data-testid="plan-run"
       onScroll={onScroll}
