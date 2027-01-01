@@ -830,8 +830,6 @@ func definiteVerdict[T any](ctx context.Context, owner *Client, nc *nats.Conn, r
 			return noAnswer(got.err)
 		case endedUnanswered(got.err) || !repliedOn(nc) && (ctx.Err() != nil || !after.connected):
 			return noAnswer(fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err))
-		case ctx.Err() != nil:
-			return keep(got)
 		default:
 			return got.value, got.err
 		}
