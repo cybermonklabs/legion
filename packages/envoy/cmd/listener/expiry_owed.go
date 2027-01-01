@@ -136,8 +136,13 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		if c.spent(m) {
 			return false, errors.Join(beaten...)
 		}
+		phaseAt := time.Now()
 		if err := m.readExpiryFloors(ctx, c.next.Sequence, window); err != nil {
 			return false, err
+		}
+		if p := c.profile; p != nil {
+			p.floors += time.Since(phaseAt)
+			p.floorWindows++
 		}
 		var owed []expiryRecipient
 		for _, recipient := range window {
@@ -160,7 +165,12 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if c.spent(m) {
 		return false, errors.Join(beaten...)
 	}
+	phaseAt := time.Now()
 	exists, err := m.cfg.client.StoredMessageExists(ctx, c.next.Sequence)
+	if p := c.profile; p != nil {
+		p.confirm += time.Since(phaseAt)
+		p.confirmations++
+	}
 	if err != nil {
 		return false, err
 	}

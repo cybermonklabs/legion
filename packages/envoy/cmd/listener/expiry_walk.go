@@ -207,7 +207,15 @@ func (term expiryTerm) current(m *sessionRelays) bool {
 	return term.owned && m.owned.Load() && term.binding == m.receiptBinding
 }
 
+type expiryWalkProfileKey struct{}
+
+type expiryWalkProfile struct {
+	lead, observe, read, judge, save, floors, confirm    time.Duration
+	reads, judgments, saves, floorWindows, confirmations int
+}
+
 type expiryCycle struct {
+	profile   *expiryWalkProfile
 	now       time.Time
 	until     time.Time
 	term      expiryTerm
@@ -252,6 +260,7 @@ func (c *expiryCycle) take(read expiryRead) error {
 
 func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	c := m.newExpiryCycle(now)
+	c.profile, _ = ctx.Value(expiryWalkProfileKey{}).(*expiryWalkProfile)
 	m.cfg.client.ResumeStoredReads()
 	known := m.cfg.known
 	// A walk without the right to read the sessions' consumers counts mail that a session has read as unread.
@@ -275,7 +284,11 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 func (m *sessionRelays) moveExpiryPlace(ctx context.Context, c *expiryCycle) (place session.ExpiryWalk, err error) {
 	calls, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkCalls)
 	defer cancel()
+	phaseAt := time.Now()
 	leads, err := m.leadExpiryWalk(calls, c)
+	if p := c.profile; p != nil {
+		p.lead += time.Since(phaseAt)
+	}
 	if m.expiry.stopped != (session.ExpiryKey{StreamID: c.walk.StreamID, Sequence: c.walk.Through}) {
 		m.expiry.floors = nil
 	}
@@ -337,7 +350,12 @@ func (m *sessionRelays) leadExpiryWalk(ctx context.Context, c *expiryCycle) (boo
 
 func (m *sessionRelays) saveExpiryWalk(ctx context.Context, c *expiryCycle, revision uint64) (bool, error) {
 	c.walk.StoredAt = c.stream.At.UnixMilli()
+	phaseAt := time.Now()
 	written, stored, err := m.cfg.known.WriteExpiryWalk(ctx, c.walk, revision)
+	if p := c.profile; p != nil {
+		p.save += time.Since(phaseAt)
+		p.saves++
+	}
 	if !stored {
 		return false, err
 	}
@@ -577,7 +595,11 @@ func (r *expiryReadAhead) next(ctx context.Context, through uint64) expiryRead {
 }
 
 func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiryCycle) error {
+	phaseAt := time.Now()
 	observed, err := m.cfg.known.Observe(calls, expiryWalkBudget)
+	if p := c.profile; p != nil {
+		p.observe += time.Since(phaseAt)
+	}
 	if err != nil {
 		return err
 	}
@@ -606,15 +628,25 @@ func (m *sessionRelays) passExpiryMessages(ctx, calls context.Context, c *expiry
 			saved = c.walk
 		}
 		if !c.read {
+			phaseAt := time.Now()
 			walkErr = m.nextExpiry(readCtx, c, ahead)
+			if p := c.profile; p != nil {
+				p.read += time.Since(phaseAt)
+				p.reads++
+			}
 			continue
 		}
 		if !c.due() {
 			break
 		}
 		var done bool
+		judgingAt := time.Now()
 		if done, walkErr = m.oweExpiryMessage(calls, c); !done {
 			break
+		}
+		if p := c.profile; p != nil {
+			p.judge += time.Since(judgingAt)
+			p.judgments++
 		}
 		c.walk.Through, c.walk.PassedAt = c.next.Sequence, c.next.Time.UnixMilli()
 		c.next, c.nextOrder, c.read = bus.StoredMessage{}, 0, false

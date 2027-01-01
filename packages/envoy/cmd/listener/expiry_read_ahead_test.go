@@ -271,6 +271,7 @@ func TestTheExpiryWalkPassesABusyMinuteEachCycle(t *testing.T) {
 
 func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	t.Parallel()
+	fixtureStarted := time.Now()
 	const (
 		readers = 3 * expiryPositionReadsAtOnce
 		topic   = "notifications.team.expiry-read-ahead-read"
@@ -292,11 +293,32 @@ func TestTheExpiryWalkPassesABusyMinuteOfMailItsSessionsHaveRead(t *testing.T) {
 	if observed, err := rig.deps.known.Observe(ctx, untilGiveUp(t)); err != nil || !observed.CaughtUp {
 		t.Fatalf("the known-session copy did not catch up: %+v, %v", observed, err)
 	}
+	setup := time.Since(fixtureStarted)
+	before := len(proxy.Traffic().APIRequests)
+	profile := new(expiryWalkProfile)
+	ctx = context.WithValue(ctx, expiryWalkProfileKey{}, profile)
 	proxy.SetLatency(readRoundTrip)
 	began := time.Now()
 	walkErr := rig.walkAt(ctx, time.Now().Add(walkedAge))
 	took := time.Since(began)
 	proxy.SetLatency(0)
+	t.Logf("EXPIRY_WALK_PHASE setup=%s total=%s lead=%s observe=%s read=%s judge=%s save=%s floors=%s confirm=%s reads=%d judgments=%d saves=%d floor_windows=%d confirms=%d",
+		setup, took, profile.lead, profile.observe, profile.read, profile.judge, profile.save, profile.floors, profile.confirm,
+		profile.reads, profile.judgments, profile.saves, profile.floorWindows, profile.confirmations)
+	seen := make(map[uint64]int)
+	numbered, repeated, other := 0, 0, 0
+	for _, request := range proxy.Traffic().APIRequests[before:] {
+		if request.Subject != storedReads || request.Get == nil || request.Get.Seq == 0 {
+			other++
+			continue
+		}
+		numbered++
+		if seen[request.Get.Seq] > 0 {
+			repeated++
+		}
+		seen[request.Get.Seq]++
+	}
+	t.Logf("EXPIRY_WALK_WIRE numbered=%d distinct=%d repeated=%d other=%d", numbered, len(seen), repeated, other)
 	place := rig.readPlace(t).Through
 	t.Logf("with %s round trips and %d sessions that had read each message, one cycle took %s and stood at %d of %d: %v", readRoundTrip, readers, took, place, last, walkErr)
 	if walkErr != nil || place < last {
