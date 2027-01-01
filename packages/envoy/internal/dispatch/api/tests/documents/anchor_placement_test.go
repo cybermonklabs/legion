@@ -367,10 +367,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 				return rig.Suggestion(t, "Alpha beta.", replaceWith, nil)
 			}},
 			{name: "browser-created", make: func(t *testing.T, rig *testserver.AnchorRig, replaceWith string) model.Comment {
-				apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
-					Kind: docs.MarkSuggestion, ID: "m-sugg",
-					Attrs: apitest.BrowserSuggestionAttrs("m-sugg", "user:alice", "replace"),
-				}, "Alpha beta.")
+				apitest.WriteCraftedMark(t, rig.Database, rig.Documents, rig.Spec, apitest.BrowserSuggestion("m-sugg", "user:alice", "replace"), "Alpha beta.")
 				created := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 					"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-sugg"},
 					"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": replaceWith},
