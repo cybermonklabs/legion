@@ -114,7 +114,7 @@ async function respond(attempt: Attempt, response: Response) {
 function renderInsertions(editor: EditorHandle, owner: ArtifactOwner = ISSUE) {
   const tree = (handle: EditorHandle | undefined, enabled: boolean, key: string) => (
     <StrictMode>
-      <DocumentInsertions key={key} editor={handle} enabled={enabled} owner={owner} />
+      <DocumentInsertions key={key} editor={handle} enabled={enabled} menus owner={owner} />
     </StrictMode>
   );
   const view = renderWith(tree(editor, true, "first"));

@@ -89,6 +89,7 @@ export function StagedDocument({
             onToolbarChange={onToolbarChange}
             onVersionChange={onVersionChange}
             owner={{ key: issueKey, kind: "issue" }}
+            pastePictures
             showDiff={showDiff}
             undo={ROW_EDITOR_UNDO}
             user={user.data}

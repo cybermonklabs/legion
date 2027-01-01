@@ -28,6 +28,7 @@ export interface FileInsertion {
 }
 
 export interface EditorInsertHost {
+  readonly menus?: boolean;
   receiveFiles(insertions: readonly FileInsertion[]): void;
 }
 
@@ -42,6 +43,11 @@ const insertHosts = new WeakMap<EditorView, EditorInsertHost>();
 
 export function insertHostOf(view: EditorView): EditorInsertHost | undefined {
   return insertHosts.get(view);
+}
+
+export function insertMenusOf(view: EditorView): boolean {
+  const host = insertHosts.get(view);
+  return host !== undefined && host.menus !== false;
 }
 
 export function setEditorInsertHost(view: EditorView, host: EditorInsertHost | null): void {

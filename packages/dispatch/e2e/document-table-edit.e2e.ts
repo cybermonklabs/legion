@@ -3,6 +3,7 @@
 import { readFile } from "node:fs/promises";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createAsk, createComment, getArtifactBlocks, patchIssue } from "./api";
+import { pasteFiles } from "./document-files";
 import {
   DOCUMENT_PAGES,
   DOCUMENT_PAGES_WITHOUT_MENUS,
@@ -30,6 +31,7 @@ import {
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { PNG_RED } from "./tiny-pictures";
 
 const before = "Before the table.";
 const after = "After the table.";
@@ -317,6 +319,26 @@ test("insert: the new issue page's document box keeps a slash as text", async ({
   await page.keyboard.press("/");
   await expect(editor.locator("p").last()).toHaveText("/");
   await expect(insertMenu(page)).toHaveCount(0);
+});
+
+// SLOW(>=2s): The row turns on the Preview setting, opens a document box in the other issue page and uploads a picture.
+test("insert: the new issue page's document box keeps a pasted picture in the spec and draws no insert button", async ({
+  page,
+}) => {
+  const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(
+    page,
+    ":::requirement{#r1}\nRequirement text.\n:::\n"
+  );
+  await page.goto(document.path);
+  await expectOpeningLanded(page);
+  await focusRow(page, blockNodeId(document.slug, "r1"));
+  await page.keyboard.press("Enter");
+  const editor = documentEditor(page);
+  await expect(editor).toBeFocused();
+  await placeCaret(page, "after", "Requirement");
+  await pasteFiles(editor, [{ base64: PNG_RED, mimeType: "image/png", name: "shot.png" }]);
+  await expectSaved(page, document, /Requirement!\[shot\.png\]\([^)\s]+\) text\./u);
+  await expect(insertButton(page)).toBeHidden();
 });
 
 const rows = [

@@ -9,10 +9,12 @@ import type { EditorHandle } from "./editor";
 export function DocumentInsertions({
   editor,
   enabled,
+  menus,
   owner,
 }: {
   editor: EditorHandle | undefined;
   enabled: boolean;
+  menus: boolean;
   owner: ArtifactOwner;
 }): ReactNode {
   const editorNow = useRef(editor);
@@ -25,12 +27,13 @@ export function DocumentInsertions({
   useEffect(() => {
     if (!enabled || editor === undefined) return;
     editor.setInsertHost({
+      menus,
       receiveFiles(insertions) {
         setFiles((current) => [...current, ...insertions]);
       },
     });
     return () => editor.setInsertHost(null);
-  }, [editor, enabled]);
+  }, [editor, enabled, menus]);
 
   return files.map(({ file, picture }) => (
     <DocumentFileUpload
