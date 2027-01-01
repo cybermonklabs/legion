@@ -279,22 +279,8 @@ func goingCapital(b byte) bool {
 }
 
 func goingAnswerWords(answer []byte) string {
-	decoder := json.NewDecoder(bytes.NewReader(answer))
-	var words []string
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			words = append(words, string(answer))
-			break
-		}
-		if word, isText := token.(string); isText {
-			words = append(words, word)
-		}
-	}
-	return strings.Join(words, "\n")
+	words, _ := goingAnswerRead(answer, false)
+	return words
 }
 
 var goingAnswerText = map[string]bool{"title": true, "name": true, "body": true, "question": true, "snippet": true,
@@ -318,21 +304,27 @@ func goingNameWhole(value string) bool {
 	return value != "" && (text.IsIssueKey(value) || goingCapital(value[0]) && goingWordsProject.FindString(value) == value)
 }
 
-func goingIdentityNames(path string, answer []byte) []string {
-	if path == goingProjectList {
-		return nil
-	}
+func goingAnswerRead(answer []byte, identities bool) (string, []string) {
 	type container struct {
 		object, wantKey, echo bool
 		field                 string
 	}
 	var open []container
-	var names []string
+	var words, names []string
 	decoder := json.NewDecoder(bytes.NewReader(answer))
 	for {
 		token, err := decoder.Token()
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				words = append(words, string(answer))
+			}
 			break
+		}
+		if word, isText := token.(string); isText {
+			words = append(words, word)
+		}
+		if !identities {
+			continue
 		}
 		top := len(open) - 1
 		if delim, isDelim := token.(json.Delim); isDelim {
@@ -363,7 +355,7 @@ func goingIdentityNames(path string, answer []byte) []string {
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names)
+	return strings.Join(words, "\n"), slices.Compact(names)
 }
 
 func goingNamesSplit(names []string) (issues, projects []string) {
@@ -421,7 +413,8 @@ func (s *Server) namesSeen(ctx context.Context, reader model.Actor, names []stri
 }
 
 func (s *Server) readNames(ctx context.Context, reader model.Actor, before model.Viewer, path string, query url.Values, answer []byte) (read, mentioned []string, err error) {
-	answered, returned, addressed := goingNamesIn(goingAnswerWords(answer)), goingIdentityNames(path, answer), goingNamesIn(path)
+	words, returned := goingAnswerRead(answer, path != goingProjectList)
+	answered, addressed := goingNamesIn(words), goingNamesIn(path)
 	seen, unseen, lost, err := s.namesSeen(ctx, reader, slices.Concat(goingNamesIn(query.Encode()), answered, returned, addressed), before)
 	if err != nil {
 		return nil, nil, err

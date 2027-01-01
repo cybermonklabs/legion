@@ -1,7 +1,11 @@
 package going
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -119,6 +123,103 @@ func TestARunReadsTheNamesTheNameExpressionsFind(t *testing.T) {
 		want := words != "" && (dispatchtext.IsIssueKey(words) || goingWordsProject.FindString(words) == words)
 		if got := goingNameWhole(words); got != want {
 			t.Errorf("goingNameWhole(%q) = %t, want the expression's %t", words, got, want)
+		}
+	}
+}
+
+// One pass over an answer gives the same words and the same names of what it returned as the two
+// passes it replaced (wordsApart and identitiesApart, as they stood), for valid and broken JSON of
+// random pieces around names (a fixed seed, so a failure repeats), on the project list and off it.
+func TestOnePassReadsTheAnswerAsTheTwoPassesDid(t *testing.T) {
+	t.Parallel()
+	wordsApart := func(answer []byte) string {
+		decoder := json.NewDecoder(bytes.NewReader(answer))
+		var words []string
+		for {
+			token, err := decoder.Token()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				words = append(words, string(answer))
+				break
+			}
+			if word, isText := token.(string); isText {
+				words = append(words, word)
+			}
+		}
+		return strings.Join(words, "\n")
+	}
+	identitiesApart := func(path string, answer []byte) []string {
+		if path == goingProjectList {
+			return nil
+		}
+		type container struct {
+			object, wantKey, echo bool
+			field                 string
+		}
+		var open []container
+		var names []string
+		decoder := json.NewDecoder(bytes.NewReader(answer))
+		for {
+			token, err := decoder.Token()
+			if err != nil {
+				break
+			}
+			top := len(open) - 1
+			if delim, isDelim := token.(json.Delim); isDelim {
+				if delim == '{' || delim == '[' {
+					field, echo := "", false
+					if top >= 0 {
+						field, echo = open[top].field, open[top].echo || goingAnswerEchoes[open[top].field]
+					}
+					open = append(open, container{object: delim == '{', wantKey: delim == '{', field: field, echo: echo})
+					continue
+				}
+				open = open[:top]
+				if top > 0 && open[top-1].object {
+					open[top-1].wantKey = true
+				}
+				continue
+			}
+			if top >= 0 && open[top].object && open[top].wantKey {
+				open[top].field, _ = token.(string)
+				open[top].wantKey = false
+				continue
+			}
+			if value, isText := token.(string); isText && (top < 0 || !open[top].echo && !goingAnswerText[open[top].field] && !goingAnswerReferences[open[top].field]) && goingNameWhole(value) {
+				names = append(names, value)
+			}
+			if top >= 0 && open[top].object {
+				open[top].wantKey = true
+			}
+		}
+		slices.Sort(names)
+		return slices.Compact(names)
+	}
+	answers := []string{"", "{}", `{"key":"OPS-1","title":"OPS-2","filters":{"project":"QA"},"items":[{"key":"BET-3","needs":["GO-4"]}]}`, `["OPS", "ops", 1, null]`, `{"key":"OPS-1"`, `{"a":1}{"b":"QA"}`}
+	random := rand.New(rand.NewPCG(1588, 321))
+	pieces := []string{"{", "}", "[", "]", ",", ":", " ", `"key"`, `"title"`, `"filters"`, `"blocked_by"`, `"project"`, `"items"`,
+		`"OPS-1"`, `"OPS"`, `"ops"`, `"AB CD-2"`, `"QA9"`, "1", "-2.5", "true", "null", `"`, `\`, `"é\u00e9"`}
+	for range 5000 {
+		var answer strings.Builder
+		for range random.IntN(24) {
+			answer.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		answers = append(answers, answer.String())
+	}
+	for _, answer := range answers {
+		if got, want := goingAnswerWords([]byte(answer)), wordsApart([]byte(answer)); got != want {
+			t.Errorf("goingAnswerWords(%q) = %q, want %q", answer, got, want)
+		}
+		for _, path := range []string{"/api/v2/issues", goingProjectList} {
+			words, names := goingAnswerRead([]byte(answer), path != goingProjectList)
+			if want := wordsApart([]byte(answer)); words != want {
+				t.Errorf("goingAnswerRead(%q) words = %q, want %q", answer, words, want)
+			}
+			if want := identitiesApart(path, []byte(answer)); !slices.Equal(names, want) {
+				t.Errorf("goingAnswerRead(%q) on %s names = %q, want %q", answer, path, names, want)
+			}
 		}
 	}
 }
