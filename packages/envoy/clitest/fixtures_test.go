@@ -702,15 +702,60 @@ func TestFixtureEnvironmentReadPolicy(t *testing.T) {
 
 func TestFixtureForbidigo(t *testing.T) {
 	f := newFixtures(t)
-	if _, err := exec.LookPath("golangci-lint"); err != nil {
+	lint, err := exec.LookPath("golangci-lint")
+	if err != nil {
 		t.Fatalf("golangci-lint is not on PATH (%v), so the forbidigo rule is not run: UNKNOWN", err)
 	}
-	cmd := exec.CommandContext(f.ctx, "bash", "clitest/testdata/lint/forbidigo.sh")
-	cmd.Dir = f.module
-	out, err := cmd.CombinedOutput()
-	t.Logf("bash clitest/testdata/lint/forbidigo.sh, in %s:\n%s", f.module, out)
-	if err != nil {
-		t.Fatalf("the forbidigo check failed: %v", err)
+	const forbidden = "./clitest/testdata/lint/forbidden"
+	reads := []string{"getenv.go:11:", "getenv.go:12:", "renamed.go:10:"}
+	clean := []string{
+		"./serverentry",
+		fixtureDir + "baseline",
+		fixtureDir + "cmd/good",
+		fixtureDir + "cmd/mutant",
+		fixtureDir + "cmd/normal",
+		fixtureDir + "cmd/planted",
+		fixtureDir + "command",
+		fixtureDir + "environment",
+		fixtureDir + "server/good",
+		fixtureDir + "serverfixture",
+	}
+	env := append(os.Environ(), "CGO_ENABLED=0", "GOLANGCI_LINT_CACHE="+t.TempDir())
+	for _, tags := range []string{"", "testhooks"} {
+		t.Run("tags="+tags, func(t *testing.T) {
+			list := exec.CommandContext(f.ctx, f.goCommand, append([]string{"list", "-tags", tags, forbidden}, clean...)...)
+			list.Dir, list.Env = f.module, env
+			listed, err := list.Output()
+			if named := len(strings.Fields(string(listed))); err != nil || named != 1+len(clean) {
+				t.Fatalf("%s named %d packages of %d (%v), so the lint would pass over the others: UNKNOWN", list, named, 1+len(clean), err)
+			}
+			run := func(packages ...string) (string, error) {
+				args := []string{"run", "--config", "../../.golangci.yml", "--enable-only", "forbidigo", "--allow-parallel-runners"}
+				if tags != "" {
+					args = append(args, "--build-tags", tags)
+				}
+				cmd := exec.CommandContext(f.ctx, lint, append(args, packages...)...)
+				cmd.Dir, cmd.Env = f.module, env
+				out, err := cmd.CombinedOutput()
+				t.Logf("%s: %v\n%s", cmd, err, out)
+				return string(out), err
+			}
+
+			found, err := run(forbidden)
+			if err == nil {
+				t.Errorf("the rule passed %s, so it is not shown to catch a read: UNKNOWN", forbidden)
+			}
+			for _, read := range reads {
+				if !slices.ContainsFunc(strings.Split(found, "\n"), func(line string) bool {
+					return strings.Contains(line, "/lint/forbidden/"+read) && strings.Contains(line, "(forbidigo)")
+				}) {
+					t.Errorf("the rule did not report the read at %s: UNKNOWN", read)
+				}
+			}
+			if _, err := run(clean...); err != nil {
+				t.Errorf("the rule does not pass serverentry and the fixture programs: %v", err)
+			}
+		})
 	}
 }
 
