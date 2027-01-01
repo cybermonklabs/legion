@@ -942,6 +942,7 @@ type retirementRequest struct {
 	FinalPass   bool                   `json:"finalPass,omitempty"`
 	Records     []json.RawMessage      `json:"records,omitzero"`
 	Publication *retirementPublication `json:"publication,omitempty"`
+	Census      *retirementCensus      `json:"census,omitempty"`
 }
 
 type retirementPublication struct {
@@ -953,6 +954,16 @@ type retirementPublication struct {
 
 func (p *retirementPublication) complete() bool {
 	return p != nil && ValidGeneration(p.BaseGeneration) && p.OverlayRevision >= 0 && ValidEngineHash(p.OverlayDigest) && ValidEngineHash(p.ScopeDigest)
+}
+
+type retirementCensus struct {
+	Digest  string `json:"digest"`
+	StartNs string `json:"startNs"`
+}
+
+func (c *retirementCensus) valid() bool {
+	return c != nil && ValidEngineHash(c.Digest) && len(c.StartNs) >= 1 && len(c.StartNs) <= 20 &&
+		strings.Trim(c.StartNs, "0123456789") == ""
 }
 
 func (r retirementRequest) target() string {
