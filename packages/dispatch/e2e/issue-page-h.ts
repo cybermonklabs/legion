@@ -32,6 +32,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { actionsControl, actionsMenu, issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -84,15 +85,22 @@ export function footReferences(page: Page): Locator {
   return page.getByTestId("issue-foot-references");
 }
 
-export function countControl(page: Page, label: "collaborators" | "subscribers"): Locator {
+export function countControl(page: Page, label: "collaborators"): Locator {
   const words = PROPERTY_LABELS[label];
   return detailsRow(page, words).getByRole("button", {
     name: new RegExp(`^(${COUNT_THEM}|${words} \\d+)$`),
   });
 }
 
-export function countedName(label: "collaborators" | "subscribers", count: number): string {
-  return `${PROPERTY_LABELS[label]} ${count}`;
+export async function openAgentsFollowing(page: Page): Promise<Locator> {
+  await actionsControl(page).click();
+  await actionsMenu(page)
+    .getByRole("menuitem")
+    .filter({ hasText: CONTROL_LABELS.agents_following })
+    .click();
+  return issueHeader(page)
+    .getByTestId("issue-following")
+    .getByRole("region", { exact: true, name: "Subscribed agents" });
 }
 
 export async function liveUpdateTakesTheParentLink(

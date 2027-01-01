@@ -20,7 +20,6 @@ export const PROPERTY_LABELS = Object.freeze({
   repository: "Repository",
   route: "Messages go to",
   status: "Status",
-  subscribers: "Subscribers",
   tasks: "Checklist",
   title: "Title",
   waiting_on_agents: "Waiting on agents",

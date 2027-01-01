@@ -136,6 +136,7 @@ import {
   liveUpdateTakesTheParentLink,
   marginSection,
   marginSectionDisclosure,
+  openAgentsFollowing,
   pinsList,
 } from "./issue-page-h";
 import { focusedNodeId, focusInside, openEveryDeeperBranch } from "./issue-page-i";
@@ -189,7 +190,7 @@ import {
   whollyInHistoryView,
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
-import { approvalChip, viewportAt } from "./issue-page-p";
+import { actionsControl, actionsMenu, approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
 import { viewButton } from "./issue-views";
 import { answerTo } from "./keyed-writes";
@@ -3224,7 +3225,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
 
 const SUBSCRIBER = "e2e-details-subscriber";
 
-test("the People section counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
+test("Agents following counts the subscribed agents and requests the unsubscribe of one after Confirm", async ({
   browser,
 }) => {
   await phase(
@@ -3246,16 +3247,17 @@ test("the People section counts the subscribed agents and requests the unsubscri
     },
     async (page, key) => {
       await gotoIssue(page, `/issues/${key}`);
-      await openDetails(page);
-      const details = marginShell(page);
-      const subscribers = details.getByRole("button", {
-        exact: true,
-        name: `${PROPERTY_LABELS.subscribers}: 1`,
-      });
-      await expect(subscribers, "Details does not count the one subscribed agent").toBeVisible();
-      await subscribers.click();
-      const listed = details.getByRole("region", { name: "Subscribed agents" });
+      const listed = await openAgentsFollowing(page);
       await expect(listed.getByText("Worker (e2e)", { exact: true })).toBeVisible();
+      const following = actionsMenu(page)
+        .getByRole("menuitem")
+        .filter({ hasText: CONTROL_LABELS.agents_following });
+      await actionsControl(page).click();
+      await expect(
+        following,
+        "Agents following does not count the one subscribed agent"
+      ).toHaveText(`${CONTROL_LABELS.agents_following} (1)`);
+      await page.keyboard.press("Escape");
 
       await listed.getByRole("button", { name: "Unsubscribe" }).click();
       const dialog = page.getByRole("dialog", { name: "Unsubscribe" });
@@ -3272,7 +3274,12 @@ test("the People section counts the subscribed agents and requests the unsubscri
       await expect(listed.getByText("Unsubscribe requested", { exact: true })).toBeVisible();
       await expect(listed.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
       await expect(listed).toContainText("the agent's program has not confirmed it yet");
-      await expect(subscribers).toBeVisible();
+      await actionsControl(page).click();
+      await expect(
+        following,
+        "Agents following stopped counting the agent before its program confirmed"
+      ).toHaveText(`${CONTROL_LABELS.agents_following} (1)`);
+      await page.keyboard.press("Escape");
       await expect
         .poll(async () =>
           (await getUnsubscribeCalls()).some((call) => call.session_id === SUBSCRIBER)
@@ -3318,14 +3325,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
     async (page, { key, parent }) => {
       await gotoIssue(page, `/issues/${key}`);
       await openDetails(page);
-      const details = marginShell(page);
-      const subscribers = details.getByRole("button", {
-        exact: true,
-        name: `${PROPERTY_LABELS.subscribers}: 2`,
-      });
-      await expect(subscribers, "Details does not count the two subscribed agents").toBeVisible();
-      await subscribers.click();
-      const listed = details.getByRole("region", { name: "Subscribed agents" });
+      const listed = await openAgentsFollowing(page);
       const unsubscribeOf = (title: string) =>
         listed
           .getByRole("listitem")

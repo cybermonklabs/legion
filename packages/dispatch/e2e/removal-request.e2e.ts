@@ -16,8 +16,8 @@ import {
 } from "./api";
 import { shownCardRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
-import { gotoIssue, marginShell, openDetails } from "./issue-page";
-import { countControl } from "./issue-page-h";
+import { gotoIssue } from "./issue-page";
+import { openAgentsFollowing } from "./issue-page-h";
 import { historyEntries } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { answerTo, pendingWrites, replayed } from "./keyed-writes";
@@ -139,17 +139,13 @@ async function openIssuePage(page: Page, { at }: Subscription): Promise<Required
   return { list: subscribedAgents(page), records: activity.getByRole("listitem") };
 }
 
-async function openDetailsForm(page: Page, { at }: Subscription): Promise<View> {
+async function openFollowingList(page: Page, { at }: Subscription): Promise<View> {
   await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ height: 900, width: 1440 });
   await gotoIssue(page, at);
-  await openDetails(page);
-  const subscribers = countControl(page, "subscribers");
-  await expect(subscribers, "Details counts no subscribed agent").toHaveAccessibleName(
-    /^Subscribers [1-9]/u
-  );
-  await subscribers.click();
-  return { list: subscribedAgents(marginShell(page)), records: historyEntries(page) };
+  const list = await openAgentsFollowing(page);
+  await expect(list, "Agents following lists no subscribed agent").toBeVisible();
+  return { list, records: historyEntries(page) };
 }
 
 async function openDocument(page: Page, { at }: Subscription): Promise<View> {
@@ -174,10 +170,10 @@ const ISSUE_PAGE: Place = {
   seed: seedIssue,
 };
 
-const DETAILS: Place = {
+const AGENTS_FOLLOWING: Place = {
   ...ISSUE_PAGE,
-  name: "the issue page's Details",
-  open: openDetailsForm,
+  name: "the new issue page's Agents following",
+  open: openFollowingList,
 };
 
 const DOCUMENT: Place = {
@@ -198,7 +194,7 @@ const QUESTION: Place = {
   seed: seedQuestion,
 };
 
-const PLACES: readonly Place[] = [ISSUE_PAGE, DETAILS, DOCUMENT, QUESTION];
+const PLACES: readonly Place[] = [ISSUE_PAGE, AGENTS_FOLLOWING, DOCUMENT, QUESTION];
 
 const agentIn = (list: Locator, agent: FakeSession) =>
   list.getByRole("listitem").filter({ hasText: agent.title });
@@ -638,7 +634,7 @@ test("on a question, a press on one agent leaves the other's button its words an
 });
 
 for (const { drawn, place } of [
-  { drawn: PAGE_SIZE, place: DETAILS },
+  { drawn: PAGE_SIZE, place: AGENTS_FOLLOWING },
   { drawn: PAGE_SIZE + 5, place: DOCUMENT },
 ]) {
   // SLOW(>=2s): a page load with over 20 subscribed agents, and a request that it takes from the live socket.

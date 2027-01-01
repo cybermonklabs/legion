@@ -1,6 +1,4 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { deadlineFor } from "@legion/test-fixtures/deadline";
-import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the events the title's and the actions group's cases send: a blur of the window and its focus as the reader comes back.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,7 +8,7 @@ import { type ReactNode, useRef } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -25,7 +23,6 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -411,6 +408,32 @@ test("the header follows issue and user-state cache updates after a preset-only 
     expect(
       await screen.findByRole("button", { name: CONTROL_LABELS.unpin_issue })
     ).not.toHaveAttribute("aria-pressed");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
+test("Review follows an issue cache update that drops the primary document, and its Not requested goes", async () => {
+  const restore = stubHeader(issue);
+  const queryClient = pageClient();
+  const view = renderPage("/issues/CORE-1/spec", queryClient);
+  try {
+    await screen.findByRole("heading", { level: 1, name: issue.title });
+    expect(
+      await within(await reviewGroup()).findByText(CONTROL_LABELS.not_requested)
+    ).toBeInTheDocument();
+    act(() => {
+      queryClient.setQueryData(issueQuery(issue.key).queryKey, {
+        ...issue,
+        primary_artifact_id: "",
+        title: "Review the updated spec",
+      });
+    });
+    await screen.findByRole("heading", { level: 1, name: "Review the updated spec" });
+    await waitFor(() =>
+      expect(screen.queryByText(CONTROL_LABELS.not_requested)).not.toBeInTheDocument()
+    );
   } finally {
     view.unmount();
     restore();
