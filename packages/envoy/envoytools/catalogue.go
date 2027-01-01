@@ -72,7 +72,7 @@ var topicGuide = "\n\nTopic guide\n" +
 	"`whatsapp.<phone>.<jid>.<kind>` and `envoy.exceptions.<original-topic>`. " +
 	"Replace the dot in a Slack thread timestamp with `_` in the topic only."
 
-const localOnly = " Without ENVOY_AGENT_SOCKET, this tool refuses with NO_SOCKET and changes nothing."
+const noSocketRefusal = " With no `ENVOY_AGENT_SOCKET`, this tool gives a `NO_SOCKET` tool error that names the missing local registration, and sends nothing."
 
 func metadataFields() []field {
 	return []field{
@@ -104,11 +104,11 @@ var catalogue = []spec{
 	{
 		name: "envoy_subscribe", command: []string{"topic", "follow"}, local: true,
 		description: "Subscribe this session to Envoy topics. Read warnings and refusals. A registered topic receives nothing until a stream captures it. " +
-			"On a returned `registrationError`, the change is saved and the session retries registration until it works. " +
-			"Envoy can refuse single topics; `refused` names each with Envoy's reason, and the other topics stay. " +
+			"On a returned `registrationError`, the session retries registration for topics it still follows. " +
+			"A project refusal removes only the refused topics. " +
 			"A thrown error does not confirm a follow. " +
 			"A local follow is not proof of registration. " +
-			storedDelivery("Envoy stores messages on these notification topics", storedKinds) + " " + deliveryContract + localOnly + topicGuide,
+			storedDelivery("Envoy stores messages on these notification topics", storedKinds) + " " + deliveryContract + noSocketRefusal + topicGuide,
 		fields: []field{{name: "topics", kind: texts, required: true, description: "Topic patterns. See the topic guide."}},
 		check:  checkTopics,
 		call:   callSubscribe,
@@ -116,33 +116,32 @@ var catalogue = []spec{
 	{
 		name: "envoy_unsubscribe", command: []string{"topic", "unfollow"}, local: true,
 		description: "Remove subscriptions from this session. Use the same topic forms as `envoy_subscribe`. " +
-			"Omit `topics` to remove all subscriptions you can remove. `kept` lists what must stay: this session's own inbox and what belongs to its role." + localOnly,
+			"Omit `topics` to remove all subscriptions you can remove. `kept` is the socket's list of what must stay: the session's own inbox and the topics of its role." + noSocketRefusal,
 		fields: []field{{name: "topics", kind: texts}},
 		check:  checkUnsubscribe,
 		call:   callUnsubscribe,
 	},
 	{
 		name: "envoy_list", command: []string{"topic", "list"}, local: true,
-		description: "List this session's Envoy topic subscriptions and where each came from: `registry` (only Envoy lists it), `live` (only this session's program follows it) or `both`." + localOnly,
+		description: "List this session's Envoy topic subscriptions and where each came from." + noSocketRefusal,
 		call:        callList,
 	},
 	{
 		name: "envoy_inbox", command: []string{"inbox", "view"}, local: true,
-		description: "Read up to 50 recent Envoy deliveries for this session, newest first, of what came since its local program started. " +
-			"`from` is `agent:<session>`, `person:<email>` only when Dispatch confirms the person, or the service. `state` is `waiting` or `saved`." + localOnly,
-		call: callInbox,
+		description: "Read up to 50 recent Envoy deliveries for this session, newest first." + noSocketRefusal,
+		call:        callInbox,
 	},
 	{
 		name: "envoy_send", command: []string{"session", "send"},
 		description: "Send a direct message to one Envoy session. Check `recipient` in the result. " +
 			fmt.Sprintf("Envoy queues the message for up to %d hours if `state` is ", duplicateWindowHours) +
 			"`stopped` (no receiving connection found) or `no_receiver` (the session advertises no way to receive messages in its conversation). " +
-			"`kept` means no live session took it and the listener keeps it until `kept_until`. " +
 			"Wait for the recipient to accept messages instead of resending or choosing another recipient. " +
 			"Do not redirect a stored send just because the recipient is unresponsive. " +
 			"A queue result does not justify replacing a session or taking its claims. Check its registry state. " +
 			"If `state` is `no_receiver`, the result has no `recipient_state`. " +
 			"Otherwise the tool uses `live` if an older listener omits `recipient_state`. " +
+			"A `202` answer, which means that the listener kept the message, gives a result with `state: \"kept\"` and `kept_until`, the time until which the listener keeps it. " +
 			"If the send returns an error that leaves storage uncertain, follow the retry instructions in that error. A key in the error is not always safe to reuse. " +
 			notSentGuide + " " + sessionStateGuide,
 		fields: append(append([]field{{name: "session_id", kind: text, required: true,
@@ -173,9 +172,7 @@ var catalogue = []spec{
 	{
 		name: "envoy_role_set", command: []string{"role", "claim"}, local: true,
 		description: "Claim a named role for this session. Envoy routes `notifications.role.<role>` messages to the holder. " +
-			"A role replaces this session's earlier one, which the result names in `released`; taking the same role again is safe. " +
-			"A role that another session holds moves to this one, and that session is told; to leave a holder alone, look first with `envoy_role_get`. " +
-			"A role that Legion gave this session at its start stays (`role_fixed`). `topics` are this session's subscriptions as read just before the claim." + localOnly,
+			"The socket's refusals `role_fixed`, `refused` and `not_connected` each give a tool error." + noSocketRefusal,
 		fields: []field{{name: "role", kind: text, required: true}},
 		call:   callRoleSet,
 	},
@@ -189,10 +186,8 @@ var catalogue = []spec{
 	},
 	{
 		name: "envoy_whoami", command: []string{"session", "view"},
-		description: "Get this session's reply address, machine and directory. Share a nonempty `session_id` for replies. " +
-			"Without ENVOY_AGENT_SOCKET, it gives the session that the environment names, with `machine_id` from ENVOY_MACHINE_ID, else AGENTBOX_HOST, " +
-			"else the host name, and `dir` from CLAUDE_PROJECT_DIR, else the working directory, and sends nothing.",
-		call: callWhoami,
+		description: "Get this session's address, machine and directory. Share a nonempty `session_id` for replies.",
+		call:        callWhoami,
 	},
 	{
 		name: "envoy_sessions", command: []string{"session", "list"},
