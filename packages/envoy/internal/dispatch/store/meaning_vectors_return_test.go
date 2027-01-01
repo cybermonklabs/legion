@@ -613,6 +613,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = writer.Rollback(context.WithoutCancel(ctx)) })
 		if _, err := writer.Exec(ctx, `update embeddings set embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = any($1)`, written); err != nil {
 			t.Fatal(err)
 		}
@@ -621,7 +622,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 			_, err := back.run(ctx, db, 2, time.Now().Add(time.Hour))
 			ended <- err
 		}()
-		testwait.Until(t, "the attach to wait for the writer", func() (int, bool) {
+		testwait.UntilBeforeAnswer(t, "the attach to wait for the writer", "the attach worker", ended, func() (int, bool) {
 			return p.waitingFor(t, int(BackendPID(writer)))
 		})
 		if err := writer.Commit(ctx); err != nil {
