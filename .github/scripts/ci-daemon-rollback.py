@@ -319,7 +319,7 @@ def named_path(name, directory):
     if not name or name.startswith("/") or "\0" in name:
         return None
     path = posixpath.normpath(posixpath.join(directory, name))
-    if path in (".", "..") or path.startswith("../") or path == directory or directory.startswith(path + "/"):
+    if path in (".", "..") or path.startswith("../"):
         return None
     return path
 
