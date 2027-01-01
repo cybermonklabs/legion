@@ -45,6 +45,9 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
+	// going holds the names of pods an eviction deleted whose processes onPodGone has not yet ended:
+	// reconcile makes no next pod of such a name until then, as it calls onPodGone before onPodReady.
+	going map[string]bool
 }
 
 type kubeEvent struct {
@@ -205,6 +208,7 @@ func (a *issueSandboxAPI) reconcile() {
 			a.reportSuspendedLocked(name, object)
 		}
 		switch {
+		case mode == "Running" && !hasPod && a.going[name]:
 		case mode == "Running" && !hasPod:
 			uid := a.createPodLocked(name, object)
 			if unbound := a.unboundLaunchersLocked(name); uid != "" && len(unbound) > 0 {
@@ -788,6 +792,8 @@ func kubeEviction(path string) (pod string, ok bool) {
 
 // evict serves an eviction as the API server does with no disruption budget: the pod of that name
 // goes when the eviction's UID precondition names it, a 409 answers another UID and a 404 no pod.
+// The evicted pod's processes end with it, as on a deletion in reconcile: onPodGone tells the rig,
+// so its launchers of that pod stop and the next pod of the name starts its own.
 func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name string) {
 	var eviction struct {
 		DeleteOptions *metav1.DeleteOptions `json:"deleteOptions"`
@@ -810,7 +816,20 @@ func (a *issueSandboxAPI) evict(w http.ResponseWriter, r *http.Request, name str
 		return
 	}
 	a.deleteLocked("pods", name)
+	gone := a.onPodGone
+	if gone != nil {
+		if a.going == nil {
+			a.going = map[string]bool{}
+		}
+		a.going[name] = true
+	}
 	a.mu.Unlock()
+	if gone != nil {
+		gone(name)
+		a.mu.Lock()
+		delete(a.going, name)
+		a.mu.Unlock()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(metav1.Status{TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"}, Status: "Success", Code: http.StatusCreated})
