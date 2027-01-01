@@ -437,7 +437,7 @@ spec_check_run_reads event | each CI run that was read for results of the specif
 spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
 task_progress_owed duty | the issues whose count of done tasks has to be made again
-task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error
+task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
