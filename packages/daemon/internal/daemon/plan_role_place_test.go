@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -31,7 +33,8 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 			{ID: "attempt-port-1", TaskKey: "port", Definition: defined("port", "porter", stepplan.TypeReview, "Look at it.")},
 			{ID: "attempt-port", TaskKey: "port", Current: true, Definition: defined("port", "porter", stepplan.TypeImplementation, "Port it.")},
 			{ID: "attempt-away", TaskKey: "away", Current: true, TeamIssue: "LEGION-77", Definition: defined("away", "scout", stepplan.TypeReview, "Look around.")}}}
-	apps := roleApps(planRoleOf(st))
+	read := planRoleOf(st).withOpenPlans(st)
+	apps := roleApps(read)
 	known := func(issue string, role claim.Role, want appauth.AppRole) {
 		t.Helper()
 		if app, err := apps.Of(ctx, issue, role); err != nil || app != want {
@@ -67,7 +70,7 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	if len(agents) != 2 {
 		t.Errorf("the plan has the agents %v, want the one of checker and the one of porter", agents)
 	}
-	if role, found, err := planRoleOf(st).of(ctx, custodyTestIssue, "checker"); err != nil || !found || role.Prompt != "Check the error messages." || role.Model != "a-model" {
+	if role, found, err := read.of(ctx, custodyTestIssue, "checker"); err != nil || !found || role.Prompt != "Check the error messages." || role.Model != "a-model" {
 		t.Errorf("the role checker is %+v, found %t, %v; want the text and the model of the selected plan", role, found, err)
 	}
 
@@ -82,4 +85,59 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	w.expectPlanAgents(snapshot)
 	unknown(custodyTestIssue, "checker")
 	unknown("LEGION-77", "scout")
+}
+
+func TestAPlansRoleGivesNoAgentAnotherRolesPermissions(t *testing.T) {
+	t.Parallel()
+	const team = "LEGION-77"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	w := &workflowRuntime{bootStore: st}
+	defined := func(role string, typ stepplan.Type) dispatch.WorkflowTask {
+		return dispatch.WorkflowTask{ID: role, Role: role, Type: string(typ), Model: "a-model", RolePrompt: new("Do it.")}
+	}
+	repository := func(_ context.Context, _ string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error) {
+		if names[0] != "checker" {
+			return nil, nil, nil
+		}
+		return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeReview, Model: "a-model", Prompt: "The repository's text."}}, nil, nil
+	}
+	apps := roleApps(planRoleOf(st).withRepositoryRoles("legion", stepplan.Deployment{Models: []string{"a-model"}}, repository).withOpenPlans(st))
+	want := func(when, issue string, role claim.Role, want appauth.AppRole) {
+		t.Helper()
+		if app, err := apps.Of(ctx, issue, role); app != want || (err != nil) != (want == "") {
+			t.Errorf("%s: the App of %s on %s is %q, %v; want %q", when, role, issue, app, err, want)
+		}
+	}
+	borrowed := func(source string, tasks ...dispatch.WorkflowTask) {
+		snapshot := dispatch.WorkflowSnapshot{Issue: source, Project: "LEGION", Open: true}
+		for _, task := range tasks {
+			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: source + task.ID, TaskKey: task.ID, Current: true, TeamIssue: team, Definition: task})
+		}
+		w.expectPlanAgents(snapshot)
+	}
+
+	borrowed("LEGION-80", defined("checker", stepplan.TypeImplementation), defined("scout", stepplan.TypeReview))
+	want("a borrowed task has a name of the repository's role", team, "checker", appauth.Review)
+	want("one borrowed task defines the role", team, "scout", appauth.Review)
+	borrowed("LEGION-81", defined("scout", stepplan.TypeImplementation))
+	want("two borrowed tasks give the role different types", team, "scout", "")
+	borrowed("LEGION-81")
+	want("the second borrowed task is over", team, "scout", appauth.Review)
+
+	ended := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	earlier := dispatch.WorkflowAttempt{ID: "attempt-1", TaskKey: "look", Definition: defined("looker", stepplan.TypeReview),
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-1"}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: team, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{earlier}}
+	w.expectPlanAgents(snapshot)
+	want("the earlier agent of the role still runs", team, "looker", appauth.Review)
+	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{defined("looker", stepplan.TypeImplementation)}}
+	w.expectPlanAgents(snapshot)
+	want("the plan gives the role of a running agent another type", team, "looker", "")
+	snapshot.Attempts[0].Launches[0].EndedAt = &ended
+	w.expectPlanAgents(snapshot)
+	want("the earlier agent has ended", team, "looker", appauth.Implement)
+	snapshot.Plan = nil
+	w.expectPlanAgents(snapshot)
+	want("no plan and no running agent has the role", team, "looker", "")
 }
