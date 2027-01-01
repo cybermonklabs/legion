@@ -615,6 +615,8 @@ answer from the previous version. While a step-on server starts, `/readyz` answe
 order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
+- `migration <version>` for each migration that the newest baseline names, of which the image holds no file, where the database records other migrations but not this one.
+  No run of this version applies it: `envoy-dispatch migrate` refuses such a database and names the release to run first ([Migrations](#migrations)).
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
