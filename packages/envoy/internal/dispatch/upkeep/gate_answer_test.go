@@ -22,9 +22,8 @@ type wokenWorker struct {
 	ended      <-chan error
 }
 
-func openWokenWorker(t *testing.T) *wokenWorker {
+func openWokenWorker(t *testing.T, f *fixture) *wokenWorker {
 	t.Helper()
-	f := openFixture(t, false)
 	w := &wokenWorker{fixture: f, statements: &storetest.StatementRecorder{}, wake: make(chan struct{})}
 	worker, hold := (&fixture{Store: storetest.TracedStore(t, f.Store, w.statements)}).worker(t)
 	must(t, worker.Activate(t.Context()))
@@ -45,7 +44,7 @@ func (w *wokenWorker) look(t *testing.T) {
 
 func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	t.Parallel()
-	w := openWokenWorker(t)
+	w := openWokenWorker(t, openFixture(t, false))
 	before, started := len(w.statements.Statements()), time.Now()
 	const looks = 20
 	for range looks {
@@ -73,10 +72,12 @@ func TestTheUpkeepAsksOnceASecondWhetherItMayRun(t *testing.T) {
 func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
+		open       func(*testing.T) *fixture
 		endAndMark func(*testing.T, *wokenWorker)
 		settle     func(*testing.T, *wokenWorker)
 	}{
 		"another holder took the hold": {
+			open: func(t *testing.T) *fixture { return openFixture(t, false) },
 			endAndMark: func(t *testing.T, w *wokenWorker) {
 				exec(t, w.Pool, `with taken as (update duty_holds set holder = $2 where name = $1)
 					insert into search_upkeep_marks(source, kind, items) select 'count', 'result', 1 from generate_series(1, 3)`, upkeep.HoldName, uuid.New())
@@ -96,6 +97,7 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 			},
 		},
 		"an older process registered": {
+			open: openBeforeUpkeepSwitch,
 			endAndMark: func(t *testing.T, w *wokenWorker) {
 				registerOlder(t, w.fixture)
 				addMarks(t, w.fixture, 3)
@@ -108,7 +110,7 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			w := openWokenWorker(t)
+			w := openWokenWorker(t, tc.open(t))
 			tc.endAndMark(t, w)
 			tc.settle(t, w)
 			if left := number(t, w.fixture, ownMarks, upkeep.OwnSources); left != 3 {

@@ -889,7 +889,7 @@ func TestARelayWhoseSessionMovedToAnotherMachinePassesOnOnlyTheSessionsDone(t *t
 		t.Run(answered, func(t *testing.T) {
 			t.Parallel()
 			got, seqs, record := relayAnswersOnceTheSessionLeft(t, answered, "ses_moved_answers_", "the move", moveAway, nil)
-			want := []consumerAnswer{{kind: "+ACK", seq: seqs[2]}}
+			want := []watchedAnswer{{kind: "+ACK", seq: seqs[2]}}
 			if !slices.Equal(got, want) {
 				t.Fatalf("the relay of the session that moved to another machine answered the consumer %v, want %v: the session's done for seq %d acked, and neither its nak for seq %d nor its progress for seq %d passed on", got, want, seqs[2], seqs[0], seqs[1])
 			}
@@ -945,7 +945,7 @@ func TestARelayWhoseSessionLostItsRecordPassesOnOnlyTheSessionsDone(t *testing.T
 				})
 			}
 			got, seqs, record := relayAnswersOnceTheSessionLeft(t, answered, "ses_gone_answers_", "the record's delete", dropRecord, registerElsewhere)
-			want := []consumerAnswer{{kind: "+ACK", seq: seqs[2]}}
+			want := []watchedAnswer{{kind: "+ACK", seq: seqs[2]}}
 			if !slices.Equal(got, want) {
 				t.Fatalf("the relay of the session whose record went answered the consumer %v once the session registered on another machine, want %v: the session's done for seq %d acked, neither its nak for seq %d nor its progress for seq %d passed on, and nothing given back", got, want, seqs[2], seqs[0], seqs[1])
 			}
@@ -957,7 +957,7 @@ func TestARelayWhoseSessionLostItsRecordPassesOnOnlyTheSessionsDone(t *testing.T
 	}
 }
 
-func relayAnswersOnceTheSessionLeft(t *testing.T, answered, prefix, why string, leave, left func(t *testing.T, rig *relayRig, sessionID string)) (got []consumerAnswer, seqs []uint64, record map[string]any) {
+func relayAnswersOnceTheSessionLeft(t *testing.T, answered, prefix, why string, leave, left func(t *testing.T, rig *relayRig, sessionID string)) (got []watchedAnswer, seqs []uint64, record map[string]any) {
 	t.Helper()
 	rig, _ := newRelayRigOnFakeClock(t)
 	sessionID := prefix + id.New()

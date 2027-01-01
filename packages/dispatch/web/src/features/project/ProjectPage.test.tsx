@@ -39,12 +39,15 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
+import * as accessLoader from "./access-panel-loader";
+import { loadAccessPanel, resetAccessPanel } from "./access-panel-store";
 import { ProjectPage } from "./ProjectPage";
 
 pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadAccessPanel();
 });
 
 function LocationProbe() {
@@ -454,6 +457,87 @@ test("Access reports the private switch refusal without changing the displayed v
   }
 });
 
+test("the private switch is held while its write is out, and a second press sends nothing", async () => {
+  const saved = Promise.withResolvers<void>();
+  const sent: unknown[] = [];
+  let record = coreAccess;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      sent.push(await request.json());
+      await saved.promise;
+      record = { ...record, visibility: "private" };
+      return Response.json(record);
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    expect(screen.getByText("Visibility: Public")).toBeInTheDocument();
+    expect(visibility.getAttribute("aria-disabled")).toBeNull();
+    await pressHeld(userEvent.setup(), visibility, {
+      name: "the private switch",
+      sent: () => sent.length,
+    });
+    saved.resolve();
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(visibility).toBeChecked();
+    expect(visibility.getAttribute("aria-disabled")).toBeNull();
+    expect(sent).toEqual([{ visibility: "private" }]);
+  } finally {
+    saved.resolve();
+    page.restore();
+  }
+});
+
+test.each([
+  {
+    after: () =>
+      Response.json({ code: "READ_REFUSED", error: "Access could not be read" }, { status: 400 }),
+    focused: () => screen.getByRole("button", { name: "Retry" }),
+    how: "fails and its error replaces the panel",
+    shows: () => screen.findByText("Access could not be read"),
+  },
+  {
+    after: () => Response.json({ ...coreAccess, owner: "new@example.com", visibility: "private" }),
+    focused: () => screen.getByRole("tab", { name: "Access" }),
+    how: "shows another owner",
+    shows: () => screen.findByText("new@example.com"),
+  },
+])(
+  "the private switch hands the focus on when the read after its write $how",
+  async ({ after, focused, shows }) => {
+    const saved = Promise.withResolvers<void>();
+    let written = false;
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () =>
+        written ? after() : Response.json(coreAccess)
+      ),
+      http.put("/api/v2/projects/CORE/access", async () => {
+        await saved.promise;
+        written = true;
+        return Response.json({ ...coreAccess, visibility: "private" });
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const user = userEvent.setup();
+      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      act(() => visibility.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(visibility).toHaveAttribute("aria-disabled", "true"));
+      expect(visibility).toHaveFocus();
+      saved.resolve();
+      expect(await shows()).toBeInTheDocument();
+      expect(visibility).not.toBeInTheDocument();
+      await waitFor(() => expect(focused()).toHaveFocus());
+    } finally {
+      saved.resolve();
+      page.restore();
+    }
+  }
+);
+
 test("the switch makes a project private and public again", async () => {
   const sent: unknown[] = [];
   let record = coreAccess;
@@ -649,6 +733,48 @@ test.each(resentChanges)(
   }
 );
 
+test.each([
+  { at: "its tab", projects: undefined },
+  { at: "a private project's page of its own", projects: [] as never[] },
+])(
+  "Access on $at says that its script loads, and one that fails offers a Retry that draws it",
+  async ({ projects }) => {
+    answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+    const parts = await accessLoader.importAccessPanel();
+    resetAccessPanel();
+    const asks: ReturnType<typeof Promise.withResolvers<accessLoader.AccessPanelParts>>[] = [];
+    const load = spyOn(accessLoader, "importAccessPanel").mockImplementation(() => {
+      const ask = Promise.withResolvers<accessLoader.AccessPanelParts>();
+      asks.push(ask);
+      return ask.promise;
+    });
+    const page = renderPage("/projects/CORE/access", projects, coreAccess.owner);
+    try {
+      expect(await screen.findByText("Loading project access…")).toHaveAttribute("role", "status");
+      expect(asks).toHaveLength(1);
+      await act(async () => asks[0]?.reject(new TypeError("Failed to fetch")));
+      const failure = await screen.findByRole("alert");
+      expect(failure).toHaveTextContent("Could not load project access.");
+      expect(screen.queryByText("Loading project access…")).not.toBeInTheDocument();
+
+      const retry = within(failure).getByRole<HTMLButtonElement>("button", { name: "Retry" });
+      await userEvent.setup().click(retry);
+      expect(asks).toHaveLength(2);
+      expect(heldNotDisabled(retry, "Retry")).toBe(true);
+      expect(retry).toHaveFocus();
+      await act(async () => asks[1]?.resolve(parts));
+      expect(await screen.findByRole("switch", { name: "Private project" })).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(document.body).not.toHaveFocus();
+    } finally {
+      page.restore();
+      load.mockRestore();
+      resetAccessPanel();
+      await loadAccessPanel();
+    }
+  }
+);
+
 test("an administrator opens a private project's access record without seeing its content tabs", async () => {
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () =>
@@ -658,6 +784,8 @@ test("an administrator opens a private project's access record without seeing it
   const page = renderPage("/projects/CORE/access", [], "admin@example.com");
   try {
     expect(await screen.findByRole("switch", { name: "Private project" })).toBeChecked();
+    expect(screen.getByText("Private project")).toBeInTheDocument();
+    expect(screen.getByText("Visibility: Private")).toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(document.title).toBe("CORE access · Dispatch");
   } finally {

@@ -13,8 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -135,10 +136,10 @@ func storeAListenerAnswerForARoutedIssue(t *testing.T, rig failedReadRig) {
 
 func linkAnExpiredGitHubToken(t *testing.T, rig failedReadRig) {
 	t.Helper()
-	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey), "alice", apitest.DrivePrincipal,
+	githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), apitest.DrivePrincipal,
 		githuboauth.User{ID: 10, Login: "alice"},
 		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
-	apitest.SeedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+	githubrows.ExpireAccessToken(t, rig.database.Pool, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 }
 
 func createBareProject(t *testing.T, rig failedReadRig) {

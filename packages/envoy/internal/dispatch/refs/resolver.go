@@ -28,7 +28,7 @@ type Reader struct {
 
 type sourceReads struct {
 	issues    map[string]bool
-	questions map[string]text.Ref
+	questions mentions.Questions
 	asked     bool
 	pending   *PendingDocument
 }
@@ -152,7 +152,7 @@ func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	return answer, nil
 }
 
-func (r *Reader) Questions() (map[string]text.Ref, error) {
+func (r *Reader) Questions() (mentions.Questions, error) {
 	source := r.source
 	if source.asked {
 		return source.questions, nil
@@ -161,17 +161,17 @@ func (r *Reader) Questions() (map[string]text.Ref, error) {
 	document, err := r.scope()
 	if err != nil {
 		r.failed("read the document a text belongs to", err)
-		return nil, nil
+		return mentions.Questions{}, nil
 	}
 	if document == "" {
-		return nil, nil
+		return mentions.Questions{}, nil
 	}
 	questions, err := questionMap(r.ctx, r.q, nil, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
-		return nil, nil
+		return mentions.Questions{}, nil
 	}
-	source.questions = questions.Questions
+	source.questions = mentions.NewQuestions(questions.Questions)
 	return source.questions, nil
 }
 

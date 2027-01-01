@@ -328,7 +328,7 @@ func TestRefreshCountsAProjectCreatedSinceTheLastPass(t *testing.T) {
 		}
 	}
 
-	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool, &search.SearchTermStatsSkip{}); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 
@@ -364,7 +364,7 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 		t.Fatal("the delete queued nothing, so the test holds nothing")
 	}
 
-	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool); err != nil || outcome.MissingInputs != "" {
+	if outcome, err := search.RefreshEverySearchTermStats(ctx, fixture.database.Pool, &search.SearchTermStatsSkip{}); err != nil || outcome.MissingInputs != "" {
 		t.Fatalf("refresh every project's term statistics: %+v, %v", outcome, err)
 	}
 

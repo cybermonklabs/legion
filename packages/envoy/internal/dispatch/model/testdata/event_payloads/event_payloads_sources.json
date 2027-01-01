@@ -4,10 +4,10 @@
   "production_recordings_source": "packages/envoy/internal/dispatch/asof/testdata/payloads",
   "event_types_source": "packages/envoy/internal/contracts/generated.go:DispatchEventTypes",
   "counts": {
-    "event_types": 95,
+    "event_types": 96,
     "production_recordings": 249,
-    "additional_recordings": 186,
-    "total_recordings": 435
+    "additional_recordings": 187,
+    "total_recordings": 436
   },
   "copied_recordings": [
     {
@@ -2851,6 +2851,14 @@
       "source_symbol": "claimEvent"
     },
     {
+      "file": "issue.role_failed-writer.json",
+      "event_type": "issue.role_failed",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/issue_role_failures.go",
+      "source_symbol": "recordRoleFailure",
+      "notes": "The writer came after base_commit, with the route that records an issue's agent failures; source_path names it in that change's tree."
+    },
+    {
       "file": "issue.role_holders_changed-writer.json",
       "event_type": "issue.role_holders_changed",
       "construction": "manually_constructed_from_writer",
@@ -5272,6 +5280,23 @@
       ]
     },
     {
+      "event_type": "issue.role_failed",
+      "files": [
+        "issue.role_failed-writer.json"
+      ],
+      "payload_members": [
+        "at",
+        "cause",
+        "detail",
+        "key",
+        "kind",
+        "launch",
+        "role",
+        "session",
+        "task"
+      ]
+    },
+    {
       "event_type": "issue.role_holders_changed",
       "files": [
         "issue.role_holders_changed-writer.json"
@@ -6160,7 +6185,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 166,
+    "manually_constructed_from_writer": 167,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

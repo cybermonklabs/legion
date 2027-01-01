@@ -221,7 +221,12 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			after = event.Event.ID
 			continue
 		}
-		if err := d.cut(&event, &names); err != nil {
+		err := d.cut(&event, &names)
+		if d.leavesOut(event.Event, err) {
+			after = event.Event.ID
+			continue
+		}
+		if err != nil {
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
 			return false
 		}
@@ -230,6 +235,15 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		}
 		after = event.Event.ID
 	}
+	return true
+}
+
+func (d *socketEventDelivery) leavesOut(event model.Event, err error) bool {
+	var undecodable *core.UndecodablePlanError
+	if !errors.As(err, &undecodable) {
+		return false
+	}
+	d.server.Log().Warn("dispatch: an events subscription leaves out a recorded plan that does not decode", "event_id", event.ID, "event_type", event.Type, "error", err)
 	return true
 }
 
@@ -561,7 +575,12 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			frames[i].Wire.Event = nil
 			continue
 		}
-		if err := d.cut(&page[i], &names); err != nil {
+		err := d.cut(&page[i], &names)
+		if d.leavesOut(page[i].Event, err) {
+			frames[i].Wire.Event = nil
+			continue
+		}
+		if err != nil {
 			return err
 		}
 		frames[i].Wire.Event = page[i].Encoded

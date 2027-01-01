@@ -11,7 +11,7 @@
 // the delivery_ready wake report that says a session's deliveries reach it again (DeliveryReady)
 // and its reader (DecodeDeliveryReady), and the envelope and the states they carry. The listener
 // (cmd/listener) writes and reads these types, and so does each of its Go clients. Two of them call
-// the listener through Client: Dispatch (internal/dispatch/envoy) and the load-test harness
+// the listener through listenerclient: Dispatch (internal/dispatch/envoy) and the load-test harness
 // (loadtest). The others make requests of their own: the broker's wake (internal/cipher/wake), the
 // refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
 // Legion daemon's publisher, controller probe and agent registry writer, which are another module
@@ -22,7 +22,7 @@
 // (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
-// standard library alone, so a client links nothing of the server by calling it here. No test
+// standard library alone, so a client links nothing of the server by reading its bodies. No test
 // holds the package to those imports, or a client to encoding and decoding its bodies with these
 // types: a change keeps both by hand.
 //

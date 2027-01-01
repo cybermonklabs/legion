@@ -127,7 +127,7 @@ func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	var partial atomic.Bool
 	var unanswered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if partial.Load() && (r.URL.Path == "/api/v1/projects/BBB/membership" || r.URL.Path == "/api/v1/projects/NEW/membership") {
+		if partial.Load() && (r.URL.Path == "/api/v2/projects/BBB/membership" || r.URL.Path == "/api/v2/projects/NEW/membership") {
 			unanswered.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_, _ = w.Write([]byte(`{"error":"the project read is unavailable"}`))
@@ -204,7 +204,7 @@ func TestHungDispatchReadsKeepEveryProjectsOriginalMailVerdict(t *testing.T) {
 	var started atomic.Int64
 	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hangs.Load() && strings.HasPrefix(r.URL.Path, "/api/v1/projects/") {
+		if hangs.Load() && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") {
 			started.Add(1)
 			select {
 			case <-r.Context().Done():

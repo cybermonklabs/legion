@@ -13,6 +13,7 @@ go_library(
         "github_use.go",
         "nohooks.go",
         "reader.go",
+        "statementproxy.go",
         "store.go",
         "storeservice.go",
         "testhooks.go",

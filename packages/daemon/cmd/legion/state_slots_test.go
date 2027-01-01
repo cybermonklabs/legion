@@ -167,7 +167,7 @@ func TestTheSlotsLineAndTheJSONAgreeAndTheTickWakesNoController(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: projectToken, Tree: key, Issue: key, Role: role,
-			TreeEpoch: 1, Generation: 1, State: state, Session: "ses_" + string(token), LastTurnStart: start, LastTurnEnd: end}); err != nil {
+			Generation: 1, State: state, Session: "ses_" + string(token), LastTurnStart: start, LastTurnEnd: end}); err != nil {
 			t.Fatalf("record the %s claim of %s: %v", role, key, err)
 		}
 	}

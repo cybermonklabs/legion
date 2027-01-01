@@ -209,7 +209,6 @@ _INTAKE_INPUTS_ARM64 = {
             variable: "$(rlocationpath %s)" % label
             for variable, label in inputs.items()
         },
-        services = ["nats_jetstream"] if runtime_test else [],
         tagged = "intake_image",
         tags = ["block-network"] + (["x86_64"] if arch == "amd64" else []),
         target_compatible_with = (["@platforms//cpu:x86_64"] if runtime_test else []) + ["@platforms//os:linux"],
@@ -219,11 +218,12 @@ _INTAKE_INPUTS_ARM64 = {
         ],
         deps = ["//packages/envoy/internal/testimage"] + ([
             "//packages/envoy/internal/cmdtest",
+            "//packages/envoy/internal/intake/delivery",
             "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/queue/queuetest",
             "//packages/envoy/internal/testport",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/listenerwire",
-            "@com_github_nats_io_nats_go//:nats_go",
         ] if runtime_test else []),
     )
     for arch, inputs, runtime_test in [

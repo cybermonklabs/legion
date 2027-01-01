@@ -9,6 +9,7 @@ import {
   carries,
   deletedByThePageItself,
   givePageHighYjsClient,
+  newsToThePage,
   writtenByThePage,
 } from "./document-pieces";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
@@ -63,7 +64,7 @@ for (const { name, during } of [
       transport.holdServerFrames();
       await transport.release();
       await expect(documentEditor(page)).toContainText(AGENTS_LAST_LINE);
-      expect(sent().flatMap(({ deletes }) => deletes)).toEqual([]);
+      expect(deletedByThePageItself(transport)).toEqual([]);
       if (during) {
         const writers = sent().flatMap(({ clocks }) => clocks.map(({ client }) => client));
         expect(new Set(writers).size).toBe(1);
@@ -72,7 +73,7 @@ for (const { name, during } of [
         expect(await storedRows(page, document)).toEqual([]);
         expect((await getArtifactText(document)).token).toBe(before.token);
       }
-      const answer = transport.serverFrames().slice(cut).filter(carries);
+      const answer = newsToThePage(transport, cut);
       expect(answer.map(({ sync }) => sync)).toEqual(["step2"]);
       expect(answer[0]?.message.length).toBeGreaterThan(FIRST_JOIN_FRAME_BYTES);
       await transport.releaseServerFrames();

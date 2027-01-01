@@ -218,7 +218,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 	}
 	giveSeen(reg, bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, failingPutJS{KeyValue: state.WatchHandle()}, state.Streams()))
 	t.Cleanup(reg.StopWatch)
-	if _, _, err := reg.PutWithin(testnats.Context(t), "ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+	if _, err := reg.PutWithin(testnats.Context(t), "ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register with a failing last-seen record: %v, want the registration written", err)
 	}
 	if _, err := reg.watcher.KV().Get("ses_unrecorded"); err != nil {
@@ -255,16 +255,16 @@ func TestAnUnchangedHeartbeatRecordsItsLastSeen(t *testing.T) {
 	giveSeen(reg, state)
 	ctx := testnats.Context(t)
 	entry := SessionEntry{Port: 4242, MachineID: "box-a"}
-	registered, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+	registered, err := reg.PutWithin(ctx, sessionID, entry, nil)
 	if err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 	if err := state.Legacy().Delete(bus.LastSeenKey(sessionID)); err != nil {
 		t.Fatalf("delete the full registration's last-seen record: %v", err)
 	}
-	written, _, lost, err := reg.PutAt(ctx, sessionID, entry, registered, nil)
+	written, _, lost, err := reg.PutAt(ctx, sessionID, entry, registered.Revision, nil)
 	if err != nil || lost {
-		t.Fatalf("the unchanged heartbeat at revision %d: lost=%v err=%v", registered, lost, err)
+		t.Fatalf("the unchanged heartbeat at revision %d: lost=%v err=%v", registered.Revision, lost, err)
 	}
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -309,7 +309,7 @@ func TestARenewalRecordsItsLastSeen(t *testing.T) {
 	t.Cleanup(reg.StopWatch)
 	giveSeen(reg, state)
 	ctx := testnats.Context(t)
-	registered, _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil)
+	registered, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil)
 	if err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
@@ -329,8 +329,8 @@ func TestARenewalRecordsItsLastSeen(t *testing.T) {
 		t.Fatalf("open the session bucket: %v", err)
 	}
 	renewal, err := sessions.Get(sessionID)
-	if err != nil || renewal.Revision() <= registered {
-		t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not a renewal after the registration at revision %d", sessionID, renewal, err, registered)
+	if err != nil || renewal.Revision() <= registered.Revision {
+		t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not a renewal after the registration at revision %d", sessionID, renewal, err, registered.Revision)
 	}
 	record, err := state.Get(bus.LastSeenKey(sessionID))
 	if err != nil {
@@ -376,7 +376,7 @@ func TestAHangingLastSeenBucketLeavesTheRegistrationItsContext(t *testing.T) {
 	reg.SetLastSeenBucket(bus.NewKeyValue(hangingGetKV{KeyValue: state.Legacy(), release: release}, state.WatchHandle(), state.Streams()))
 	ctx, cancel := context.WithTimeout(testnats.Context(t), 20*lastSeenRecordBudget)
 	defer cancel()
-	if _, _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+	if _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register %s beside a hanging last-seen bucket: %v, want the registration written", sessionID, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -475,7 +475,7 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 	}
 	t.Cleanup(reg.StopWatch)
 	giveSeen(reg, lastSeenBucket(t, conn))
-	if _, _, err := reg.PutWithin(testnats.Context(t), sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+	if _, err := reg.PutWithin(testnats.Context(t), sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 
@@ -673,7 +673,7 @@ func (p *seenOrderPod) warnings() int {
 func (r *seenOrderRig) register(p *seenOrderPod, port int) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := p.reg.PutWithin(r.ctx, seenOrderSession, SessionEntry{Port: port, MachineID: "box-a"}, nil)
+		_, err := p.reg.PutWithin(r.ctx, seenOrderSession, SessionEntry{Port: port, MachineID: "box-a"}, nil)
 		done <- err
 	}()
 	return done

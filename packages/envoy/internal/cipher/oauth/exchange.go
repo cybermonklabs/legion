@@ -543,7 +543,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	if limited {
-		if err := p.store.RevokeAccessToken(txCtx, request.GetID()); err != nil {
+		if err := p.store.EndAccessTokens(txCtx, request.GetID()); err != nil {
 			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 			return
 		}

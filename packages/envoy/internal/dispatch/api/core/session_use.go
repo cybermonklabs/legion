@@ -157,7 +157,7 @@ func missedRecordReason(err error) string {
 	switch {
 	case state.Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected):
 		return "lock"
-	case state.Is(pgerrcode.QueryCanceled, "25P04"), errors.Is(err, context.DeadlineExceeded):
+	case state.Is(pgerrcode.QueryCanceled, store.TransactionTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "time"
 	}
 	return "error"
@@ -193,10 +193,13 @@ func (s *Server) writeSessionUseBriefly(ctx context.Context, use store.SessionUs
 func (s *Server) writeSessionUseBounded(ctx context.Context, use store.SessionUse) (bool, error) {
 	ctx, cancel := BoundedTransaction(ctx)
 	defer cancel()
-	tx, err := s.Begin(ctx)
 	settled := false
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{})
 	if err == nil {
-		settled, err = s.writeSessionUse(ctx, tx, use)
+		defer tx.Rollback(ctx)
+		if err = limitToTransactionBound(ctx, tx); err == nil {
+			settled, err = s.writeSessionUse(ctx, tx, use)
+		}
 	}
 	if stoppedBeforeCommit(ctx, err) {
 		return false, Errorf(apicode.TransactionTimeout,

@@ -399,6 +399,19 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 	return read, true, nil
 }
 
+func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string, error) {
+	read, found, err := askForParts(ctx, q, askID)
+	if err != nil || !found {
+		return nil, err
+	}
+	indexed := AskIndexedText(read.ask, read.held)
+	var texts []string
+	for _, part := range AskParts(read.ask) {
+		texts = append(texts, indexed.PartLinks(part))
+	}
+	return texts, nil
+}
+
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
 // are owed, which is when its state row is missing (a build older than the part index wrote the
 // ask), owed (owed_at set by such a build's write, or by rebuild-refs), or indexed from other

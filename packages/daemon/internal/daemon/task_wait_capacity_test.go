@@ -780,7 +780,8 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 	}
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
 	path := "/api/v2/issues/" + issue
-	var intercepted atomic.Bool
+	var patchMu sync.Mutex
+	var intercepted bool
 	changeIssue := func(ctx context.Context) error {
 		change, err := http.NewRequestWithContext(ctx, http.MethodPatch, board.base+"/api/v1/issues/"+changeKey, strings.NewReader(edit))
 		if err != nil {
@@ -811,15 +812,21 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		return nil
 	}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPatch && request.URL.Path == path && intercepted.CompareAndSwap(false, true) {
-			if !afterCheck {
-				if err := changeIssue(request.Context()); err != nil {
-					t.Errorf("write the intervening issue change: %v", err)
-					http.Error(w, "could not write issue change", http.StatusInternalServerError)
-					return
+		if request.Method == http.MethodPatch && request.URL.Path == path {
+			// An owed pass and a reconciliation can check the same reservation.
+			patchMu.Lock()
+			defer patchMu.Unlock()
+			if !intercepted {
+				intercepted = true
+				if !afterCheck {
+					if err := changeIssue(request.Context()); err != nil {
+						t.Errorf("write the intervening issue change: %v", err)
+						http.Error(w, "could not write issue change", http.StatusInternalServerError)
+						return
+					}
 				}
+				request.Header.Set("X-Test-Observe-Grant", "1")
 			}
-			request.Header.Set("X-Test-Observe-Grant", "1")
 		}
 		proxy.ServeHTTP(w, request)
 	}))

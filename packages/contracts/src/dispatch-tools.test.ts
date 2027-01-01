@@ -18,6 +18,7 @@ import {
   uploadExtensionOf,
   uploadTypeFrom,
 } from "./dispatch-tools";
+import { VerifiedCloseRequestSchema } from "./dispatch-verified-close";
 import { type SchemaApi, type SchemaNode, zodSchemaApi } from "./tool-schema";
 
 const schemaApi = zodSchemaApi(z);
@@ -219,8 +220,10 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
   }
 }
 
+const REQUEST_UUID = "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93";
+
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event.";
+  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
@@ -1224,6 +1227,56 @@ describe("dispatchToolSpecs", () => {
     expect(
       schema.safeParse({ issue: "DSP-1", status: "done", reason: "x".repeat(32001) }).success
     ).toBe(true);
+  });
+
+  test("dispatch_issue_update ends work only with a reason that shows a character, and only alone", () => {
+    const schema = schemaFor("dispatch_issue_update");
+    const ended = {
+      issue: "DSP-1",
+      status: "done",
+      ended: true,
+      reason: "The work was superseded.",
+      expected_sequence: 4,
+    };
+    expect(schema.safeParse(ended).success).toBe(true);
+    for (const reason of [
+      "\u200b",
+      "\u00ad\u2060",
+      "\u0007\u001b",
+      "\u200b \u00ad",
+      "\u3164",
+      "\u2800",
+    ]) {
+      const refused = schema.safeParse({ ...ended, reason });
+      expect(refused.success, JSON.stringify(reason)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(reason)
+      ).toEqual([expect.stringContaining("an ended close's reason needs a visible character")]);
+    }
+    expect(schema.safeParse({ ...ended, include_children: false }).success).toBe(true);
+    for (const reason of ["\u200b", "\u3164", "\u2800", "\u0007", " "]) {
+      expect(
+        VerifiedCloseRequestSchema.safeParse({
+          request_id: REQUEST_UUID,
+          expected_revision: 4,
+          reason,
+        }).success,
+        JSON.stringify(reason)
+      ).toBe(false);
+    }
+    expect(
+      VerifiedCloseRequestSchema.safeParse({
+        request_id: REQUEST_UUID,
+        expected_revision: 4,
+        reason: "The work was superseded.",
+      }).success
+    ).toBe(true);
+    const withOption = schema.safeParse({ ...ended, include_children: true });
+    expect(withOption.success).toBe(false);
+    expect(withOption.error?.issues.map((issue) => issue.message)).toEqual([
+      expect.stringContaining("ended goes with status done, reason and expected_sequence alone"),
+    ]);
   });
 
   // If this test fails because it is brittle, delete it.

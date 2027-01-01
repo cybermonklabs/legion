@@ -958,6 +958,8 @@ const ScopeSessionForTest = ScopeSessionForAPI
 
 var ScopelessCredentialForTest = ScopelessCredential
 
+const SearchWordsMemoryForTest = SearchWordsMemory
+
 var SeenAskStatementForTest = seenAskStatement
 
 type ServerFieldsForTest struct {

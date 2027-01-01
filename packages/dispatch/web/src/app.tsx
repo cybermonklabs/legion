@@ -107,6 +107,7 @@ import {
   MOD_KEY_LABEL,
   useKeymap,
 } from "./features/shell/keymap";
+import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
@@ -1137,6 +1138,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                 </PageDrawings>
               </Suspense>
             </ErrorBoundary>
+            <PlaceAfterBack main={mainRef} pathname={location.pathname} />
             {}
             <MountedLiveViews
               collapsed={agentColumnHidden}

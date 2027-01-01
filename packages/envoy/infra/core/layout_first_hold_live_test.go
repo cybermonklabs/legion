@@ -144,6 +144,46 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Equal(t, "served", string(reply.Data))
 }
 
+func TestWebhookListenerSharesHandledIDsAcrossHubLayouts(t *testing.T) {
+	t.Parallel()
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			const bucket = "envoy_webhook_handled"
+			const key = "github.queue-replay"
+			sides, added := storeSides(t, natsLayout(t, step), kvStream(bucket))
+			r := startStepRig(t, step, nil, "released", added...)
+			side := connectStatic(t, r.s.url, sides[kvStream(bucket)])
+			ctx := rigContext(t)
+			store, err := rigJetStream(t, side.Conn).CreateKeyValue(ctx, jetstream.KeyValueConfig{
+				Bucket: bucket, Storage: jetstream.MemoryStorage,
+			})
+			require.NoError(t, err)
+			open := func() bus.KeyValue {
+				c := static(t, r.s.url, rigWebhook, r.hub.seeds[rigWebhook])
+				js, err := c.Conn.JetStream()
+				require.NoError(t, err)
+				kv, err := bus.OpenKeyValue(ctx, c.Conn, js, bucket)
+				require.NoError(t, err)
+				return kv
+			}
+			writer := open()
+			rev, err := writer.UpdateWithin(ctx, key, []byte("claimed"), 0)
+			require.NoError(t, err)
+			_, err = writer.UpdateWithin(ctx, key, []byte("handled"), rev)
+			require.NoError(t, err)
+			stored, err := store.Get(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, "handled", string(stored.Value()))
+			reader := open()
+			seen, err := reader.GetFromLeader(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, stored.Revision(), seen.Revision())
+			require.Equal(t, "handled", string(seen.Value()))
+		})
+	}
+}
+
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
 	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
@@ -1642,7 +1682,7 @@ func importSend(t *testing.T, step, account string, kind jwt.ExportType, local s
 		for _, carried := range bus.StreamCarriedSubjects() {
 			sends = append(sends, instance(carried))
 		}
-		sends = append(sends, native.CatchupPrefix+"p1.session.s1")
+		sends = append(sends, native.CatchupPrefix+"p1.session.s1", "$KV.envoy_webhook_handled.github.queue-replay")
 		for _, k := range todayOwnKeys(rigListener) {
 			sends = append(sends, k.subject())
 		}

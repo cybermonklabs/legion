@@ -1710,7 +1710,9 @@ test("the reader's own answer leaves the Inbox on the next read, even though the
     if (row === null) throw new Error("ask-b row missing");
     const preceding = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
     if (preceding === null) throw new Error("The preceding row was not drawn");
-    const precedingControl = focusableIn(preceding)
+    const precedingHead = preceding.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (precedingHead === null) throw new Error("The preceding question drew no head");
+    const precedingControl = focusableIn(precedingHead)
       .filter((control) => !takesText(control))
       .at(-1);
     expect(precedingControl).toBeDefined();
@@ -4341,6 +4343,54 @@ test("Assign to me stays held until it goes with its row, in the commit that dra
     await waitFor(() => expect(rowIds()).toEqual([]));
 
     expect(drawnChanges(fromPress())).toEqual(["held Assigning…", "(no row)"]);
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("an Assign to me that lands as its row goes, after the reader's press ended, still hands the focus its row held to the list's own stop", async () => {
+  const user = userEvent.setup();
+  const orphan = issueAsk(
+    {
+      id: "ask-orphan",
+      issue: { assignee: null, key: "CORE-3", title: "Nobody's issue" },
+      issue_key: "CORE-3",
+      question: "Orphan question?",
+    },
+    null
+  );
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([orphan]);
+  const getAsk = mockAskReads([orphan]);
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const { unmount } = renderInbox("/?assignee=unassigned", { pane: false });
+  try {
+    await screen.findByText("Orphan question?");
+    const button = screen.getByRole("button", { name: "Assign CORE-3 to me" });
+    await user.click(button);
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
+    );
+    expect(button).toHaveFocus();
+    fireEvent.pointerDown(document.body);
+    expect(button).toHaveFocus();
+    getInbox.mockResolvedValue([
+      {
+        ...orphan,
+        issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
+        waiting_on_person: "alice",
+      },
+    ]);
+    await act(async () => {
+      save.resolve(narrowIssueOf(orphan, "alice"));
+      await save.promise;
+    });
+    await waitFor(() => expect(rowIds()).toEqual([]));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByTestId("inbox-list"));
   } finally {
     unmount();
     patchIssue.mockRestore();

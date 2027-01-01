@@ -126,8 +126,10 @@ type Pool struct {
 // record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
 // the delivery relay's, that marks no hold and takes no BeforeCommit step. On a request pool a
 // transaction carries the reader and the role that its context names, and the server's own work opens it
-// on the system pool. CheckContext refuses method, by which the pool is about to hand out a connection
-// that sends what its holder writes, under a context the decorator does not let such a connection serve.
+// on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
+// text of a transaction's statements binds its text too. CheckContext refuses method, by which the pool
+// is about to hand out a connection that sends what its holder writes, under a context the decorator
+// does not let such a connection serve.
 type Conn interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -136,6 +138,7 @@ type Conn interface {
 	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
+	PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Duration, sql string, args []any, open ...int) (*PlannedStatement, error)
 	BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
@@ -361,7 +364,7 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 	if err != nil {
 		return nil, err
 	}
-	state.forget = watchOpened(conn.Conn().PgConn())
+	state.forget = watchOpened(ctx, conn.Conn(), state.readOnly)
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	if viewer == nil {
@@ -989,6 +992,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // inside the take-over beside its lease's connection. That is four more callers. The CI copy,
 // receipt, and repair holds each have two callers: renewal and the intake goroutine, with no
 // take-over (delivery.ReserveCIIntakeLeases).
+// The pull request intake runs in place of the delivery intake when there is no GitHub
+// reader. Its standalone CI record watch adds two callers, for its own hold and renewal.
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -1019,7 +1024,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 143 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -1035,7 +1040,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 50
+const LeasePoolSize = 52
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

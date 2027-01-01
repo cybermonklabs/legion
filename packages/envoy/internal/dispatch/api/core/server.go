@@ -1285,7 +1285,7 @@ func CutText(cut time.Time) string {
 //
 // It resolves no other credential, though optionalActor would resolve any: none other can be
 // read-only and undecided here, and resolving one would change the rows that take no credential
-// (GET /api/v1, GET /api/v1/schema/blocks, GET /api/v2, GET /api/v2/block-schema), which never
+// (GET /api/v1, GET /api/v2, GET /api/v2/block-schema), which never
 // resolve their caller. A sign-in is read from the store, and some sign-ins record their person
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
@@ -1498,7 +1498,7 @@ func DecodeJSON(r *http.Request, value any) error {
 	return DecodeJSONWithin(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
 }
 
-// decodeJSONWithin is decodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
+// DecodeJSONWithin is DecodeJSON for a route whose body has a limit of its own (routeRow.BodyLimit): a body
 // past limit bytes is tooLarge, the 413 that route answers one with.
 func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode.Refused) error {
 	body, err := ReadJSONBody(r, value, limit, tooLarge)
@@ -1509,9 +1509,9 @@ func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode
 	return nil
 }
 
-// decodeJSONBody is decodeJSON for a route that reads its body's bytes again for what the decoded
+// DecodeJSONBody is DecodeJSON for a route that reads its body's bytes again for what the decoded
 // value cannot say, such as whether a member was there at all (ReplaceFieldsRefusal); it answers
-// them.
+// them. Exported for packages/pi-legion/scripts/skill-scenarios, which finds it by this name.
 func DecodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	body, err := ReadJSONBody(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
 	if err != nil {

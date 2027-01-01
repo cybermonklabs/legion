@@ -119,12 +119,6 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	return kept && created.Before(since.Truncate(time.Second))
 }
 
-func (r *Runtime) IssueDiskEndsWithPod(issue string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.endingDisks[issue]
-}
-
 func (r *Runtime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
 	r.mu.Lock()
 	hold := r.holdReplace
