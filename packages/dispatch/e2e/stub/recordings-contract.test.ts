@@ -77,9 +77,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "LensFinding.text",
   "LensFindingRead.text",
   "LensInvoked.verdict",
-  "LensKindRead.words",
-  "LensKindSourceRead.reference",
-  "LensKindSourceRead.standard",
   "LensRead.verdict",
   "LensReadKind.words",
   "MessageReplyResult.body",
@@ -157,6 +154,9 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
   "MeInboxAsk.question",
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
@@ -196,7 +196,7 @@ const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
   title: ["rows"],
   value: ["constraints"],
   verdict: ["lens", "lenses"],
-  words: ["kind", "lens_kinds"],
+  words: ["kind"],
 };
 
 interface OpenApiDocument {

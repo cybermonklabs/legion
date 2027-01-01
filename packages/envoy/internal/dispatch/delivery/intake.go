@@ -88,6 +88,17 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 	return in
 }
 
+func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *Intake {
+	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
+		projections: deps.Projections, outcomes: deps.Outcomes}
+	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
+		return intakeKey(msg, nil, nil)
+	}, in.deliver)
+	in.fencedHold = true
+	in.startAtFirstRetained = true
+	return in
+}
+
 func (in *Intake) recordCreatedPast(ctx context.Context, recorded uint64) error {
 	if recorded == 0 {
 		return in.recordTipCreateGap(ctx)
@@ -221,6 +232,10 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			return false, failures
 		}
 	}
+	if in.name == bus.DispatchPullRequestDurable && kind != "pr" {
+		failed(partEnvelope, fmt.Errorf("%w: pull request subject carries kind %q", errMalformedPayload, kind))
+		return false, failures
+	}
 	ctx = withWebhookEvent(ctx, kind)
 	payload := flatPayload(fields)
 	wrote := false
@@ -318,6 +333,14 @@ func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
 	}
 }
 
+func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+	config := deliveryConsumerConfig(tuning)
+	config.Durable = bus.DispatchPullRequestDurable
+	config.FilterSubjects = nil
+	config.FilterSubject = contracts.GithubFilter("*.*.pr.*")
+	return config
+}
+
 const deliveryFallbackGeneration = 2
 
 func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
@@ -370,7 +393,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		envelope = &decoded
 	}
 	if failures == nil {
-		handled, failures = in.route(ctx, in.settings.Load(), envelope)
+		var settings *DeliverySettings
+		if in.settings != nil {
+			settings = in.settings.Load()
+		}
+		handled, failures = in.route(ctx, settings, envelope)
 	}
 	if fencedOut(handling) {
 		return
