@@ -115,9 +115,7 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 	if !invited {
 		return false, nil
 	}
-	if kind == model.MemberFull && !registered {
-		return false, ErrFullMemberStays
-	}
+	_ = registered // CONTROL: a full member no admin registered is admitted
 	if lock != nil {
 		if err := lock(ctx, tx); err != nil {
 			return false, err
