@@ -347,6 +347,7 @@ A 408 says only that GitHub could not answer in time, so like a 5xx it leaves th
 A patch of a title or summary outside a merge group or a queue stay uses at most half of each limit, so such patches alone never use up the attempts that a new verdict needs.
 A title or summary on GitHub can therefore be stale while new runs use that half, and name a pull request that no longer holds it.
 Writes held to half of each limit go last, because an attempt that a limit refuses stops its repository's writes after it, and a new verdict may still use the rest of the limit.
+A refused attempt holds back the writes, not the judgement: a pass that left conflict questions unanswered is tried again at its own retry, at most a minute later, also where a limit refused one of its writes and frees later.
 A change of the title or summary alone makes no new run where the posted run is confirmed and GitHub accepts its patch, because the CI settlement of a new run wakes a Legion merger.
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.

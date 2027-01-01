@@ -479,6 +479,7 @@ type publication struct {
 	creates, patches []change
 	left             int
 	stopped, all     bool
+	unanswered       bool
 	capped           bool
 	due              time.Time
 	lending          []deliveryrank.StackLending
@@ -692,7 +693,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil && (s.Bot == nil || s.Bot.Unread == ""), unanswered: !asked, lending: w.stackLending(), journal: windowJournal, factWake: factWake, resultsUnread: resultsUnread}
 	p.refresh = func() time.Time {
 		_, wake := e.inform(m.ctx, m.repo, fetch, e.clock().Now().Add(informTimeout), w, &m.cost, true)
 		return wake
@@ -742,6 +743,9 @@ func (e *Evaluator) end(p *publication) time.Time {
 			due = retry
 		}
 		due = sooner(due, wake)
+	}
+	if p.unanswered {
+		due = sooner(due, retry)
 	}
 	return e.finishPass(p.lease, p.repo, p.fingerprint, p.all, due, p.state.failures, p.resultsUnread, p.lending)
 }
