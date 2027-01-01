@@ -63,11 +63,7 @@ func TestTheListOfASessionsRolesHoldsTheRolesOfBothSides(t *testing.T) {
 		if got := rig.heartbeat(t, token, sidesHolder, "epoch-1"); !slices.Equal(got, want) {
 			t.Errorf("%s the heartbeat names %v, want %v", when, got, want)
 		}
-		select {
-		case call := <-calls:
-			t.Errorf("%s the heartbeat asked the service with %s", when, call.Subject)
-		default:
-		}
+		rig.heardNothing(t, when+" the heartbeat", calls)
 	}
 	require("with one group on each side", both...)
 
@@ -143,11 +139,7 @@ func TestTheListOfRolesAsksTheServiceNothingWhileTheListenerServesEveryRole(t *t
 	if got := rig.listedRoles(t, token, sidesHolder); !slices.Equal(got, both) {
 		t.Errorf("the list names %v, want %v", got, both)
 	}
-	select {
-	case call := <-calls:
-		t.Errorf("the list asked the service with %s", call.Subject)
-	default:
-	}
+	rig.heardNothing(t, "the list", calls)
 	rig.stopService(t)
 	if got := rig.listedRoles(t, token, sidesHolder); !slices.Equal(got, both) {
 		t.Errorf("with no service running the list names %v, want %v", got, both)

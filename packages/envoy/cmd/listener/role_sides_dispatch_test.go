@@ -87,11 +87,7 @@ func TestADispatchAtItsListenerHearsTryAgainForEachRoleThatTheListenerDoesNotSer
 				t.Errorf("the endpoint of the sessions' roles names %v, want %v", byEndpoint, want)
 			}
 
-			select {
-			case call := <-calls:
-				t.Errorf("the listener asked the service with %s", call.Subject)
-			default:
-			}
+			rig.heardNothing(t, "a call of Dispatch", calls)
 			if counted := strings.Contains(registryBody(t, rig.met), `envoy_listener_role_try_again_total{cause="dispatch_through_listener"} 6`); counted == (row.asked.Side == roles.GroupListener) {
 				t.Errorf("the metrics count six calls of Dispatch under their own cause: %t\n%s", counted, registryBody(t, rig.met))
 			}
