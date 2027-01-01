@@ -20,9 +20,8 @@ type GroupMemory struct {
 
 type newestGroup struct {
 	Group
-	// served counts the answers that gave it from a store that did not fail.
-	served   int
-	disputed bool
+	goodAnswers int
+	disputed    bool
 }
 
 func (m *GroupMemory) newest(key string) newestGroup {
@@ -42,7 +41,7 @@ func (m *GroupMemory) hears(key string, answer GroupAnswer) {
 		newest = newestGroup{Group: answer.Group}
 	}
 	if answer.Said == GroupGood {
-		newest.served++
+		newest.goodAnswers++
 	}
 	newest.disputed = newest.disputed || !newest.Equal(answer.Group)
 	if m.read == nil {
@@ -77,7 +76,7 @@ func (a *GroupAsk) Hears(store int, answer GroupAnswer) {
 // than this process has read, nor one of two that it has read under one number.
 func (a *GroupAsk) Join() JoinedGroup {
 	newest, said := a.memory.newest(a.key), a.said
-	byOthers := newest.served
+	byOthers := newest.goodAnswers
 	for _, answer := range said {
 		if answer.Said == GroupGood && answer.Group.Number == newest.Number {
 			byOthers--

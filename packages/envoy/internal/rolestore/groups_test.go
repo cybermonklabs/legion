@@ -82,7 +82,6 @@ func (s *groupScene) writesBoth(record roles.Group) {
 	}
 }
 
-// reads also wants that the read writes nothing.
 func (s *groupScene) reads(when string, small, rest roleservice.Side, differ bool) roleservice.Groups {
 	s.Helper()
 	stored := s.written()
@@ -108,7 +107,6 @@ func (s *groupScene) alarms(when string, differ bool) {
 	}
 }
 
-// written is the last sequence of each store, 0 for one that is missing.
 func (s *groupScene) written() (last [2]uint64) {
 	s.Helper()
 	for i, stream := range []string{groupsStream, copyStream} {
@@ -460,14 +458,12 @@ func oneStoreIsUnfit(t *testing.T, r *rig) {
 	}
 }
 
-// unwritten is the first store while somebody installs it.
 func unwritten() nats.StreamConfig {
 	config := rolestoretest.Configs()[groupsStream]
 	config.Metadata = map[string]string{topology.RoleGroupKeysMetadataKey: topology.RoleGroupKeysUnwritten}
 	return config
 }
 
-// marksWritten says that the first store has its records now.
 func (r *rig) marksWritten(t *testing.T) {
 	t.Helper()
 	info, err := r.js.StreamInfo(groupsStream)

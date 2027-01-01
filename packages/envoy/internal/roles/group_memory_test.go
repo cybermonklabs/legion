@@ -11,26 +11,25 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// leader is what the leader of one store says of a group at one read. cut is a store that fails after that.
 type leader struct {
-	said  GroupSaid
-	group Group
-	cut   bool
+	said           GroupSaid
+	group          Group
+	failsAfterThat bool
 }
 
 func (l leader) answer() GroupAnswer {
 	answer := GroupAnswer{Said: l.said, Group: l.group}
-	if l.cut && l.said != GroupNewer {
+	if l.failsAfterThat && l.said != GroupNewer {
 		answer.Said = GroupUnread
 	}
 	return answer
 }
 
-func (l leader) fails() leader { l.cut = true; return l }
+func (l leader) fails() leader { l.failsAfterThat = true; return l }
 
 func (l leader) String() string {
 	name := [...]string{GroupAbsent: "none", GroupGood: shown(l.group), GroupSpoiled: "spoiled", GroupUnread: "-", GroupNewer: "newer"}[l.said]
-	if l.cut {
+	if l.failsAfterThat {
 		name += " cut"
 	}
 	return name
@@ -244,12 +243,12 @@ func rule(before, between []leader, said [2]leader) string {
 	own := said[:]
 	all := slices.Concat(before, between, own)
 	highest := top(all)
-	newer := highest > top(before) && slices.ContainsFunc(between, func(b leader) bool { return b.group.Number == highest && !b.cut })
+	newer := highest > top(before) && slices.ContainsFunc(between, func(b leader) bool { return b.group.Number == highest && !b.failsAfterThat })
 	counts := func(l leader) bool {
 		late := newer && (l.said == GroupGood || l.said == GroupAbsent) && l.group.Number >= top(before)
-		return !l.cut && (l.said == GroupGood && l.group.Number == highest || late)
+		return !l.failsAfterThat && (l.said == GroupGood && l.group.Number == highest || late)
 	}
-	hidden := func(l leader) bool { return l.cut || l.said == GroupUnread || l.said == GroupSpoiled }
+	hidden := func(l leader) bool { return l.failsAfterThat || l.said == GroupUnread || l.said == GroupSpoiled }
 	older := func(l leader) bool { return l.group.Number < top(before) }
 	switch {
 	case said[0].said == GroupNewer || said[1].said == GroupNewer:
@@ -295,9 +294,9 @@ func TestEverySequenceOfReads(t *testing.T) {
 		told   string
 	}
 	type state struct {
-		newest           string
-		served, disputed bool
-		read             uint
+		newest             string
+		followed, disputed bool
+		read               uint
 	}
 	with := func(read uint, answers ...leader) uint {
 		for _, l := range answers {
@@ -347,7 +346,7 @@ func TestEverySequenceOfReads(t *testing.T) {
 				t.Fatalf("%s then a higher number in the first store alone is not followed: %s", told(), out)
 			}
 			read := with(p.read, answers[0], answers[1])
-			if s := (state{shown(newest.Group), newest.served > 0, newest.disputed, read}); !known[s] {
+			if s := (state{shown(newest.Group), newest.goodAnswers > 0, newest.disputed, read}); !known[s] {
 				known[s] = true
 				next = append(next, process{newest, read, told()})
 			}
