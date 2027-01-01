@@ -11,6 +11,7 @@ import {
   type NativeRegistry,
   type NativeRegistryOptions,
 } from "@legion/envoy-client/host/native-registry"
+import type { RecordView } from "@legion/envoy-client/host/records"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type {
   OpenRecord,
