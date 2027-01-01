@@ -1930,6 +1930,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-neighbour-tier", file("neighbour-cpu.json", map[string]any{"tier": map[string]any{"name": "db-custom-8-32768"}}),
 		"-neighbour-releases", file("neighbour-releases.json", []any{}),
 		"-copy-tier", "db-custom-96-638976", "-hyperdisk-copy-tier", "db-custom-N4-80-655360",
+		"-prepare-stop-first", "483", "-prepare-stop-rest", "329.5", "-first-runs-by", "2027-01-14T07:00:00Z",
+		"-prepare-hours", testPrepareHours,
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
 		"-prewarm-duration", "20m", "-prewarm-at", "35m", "-harness-loadgen", filepath.Join(root, "loadgen"),
 		"-degraded-mark-evidence", file("request-lines.log", []byte(evidence)), "-rules-seed-dsn-file", file("seed.dsn", []byte("postgres://example.invalid/seed\n")),
@@ -2039,9 +2041,11 @@ func testOnTheDump(tc *testCampaign, start []string) []string {
 }
 
 func testDryRunStart(start []string) []string {
-	return append(dropFlags(start, "-hub-growth", "-recall-dry-run", "-dry-run-steps", "-dry-run-alone", "-dry-run-shared",
+	return append(dropFlags(start, "-hub-growth", "-prepare-stop-first", "-prepare-stop-rest", "-prepare-hours", "-first-runs-by", "-recall-dry-run", "-dry-run-steps", "-dry-run-alone", "-dry-run-shared",
 		"-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version"), "-dry-run")
 }
+
+const testPrepareHours = "before-sets=6.43/8.67,sets=12.24/13.96,after-sets=4.64/6.57,fill=4.22/6.52,indexes=9.38/17.89,after-indexes=3.36/11.56,clone=6.02/11.81,runs=14.8/23.4"
 
 const testScheduleFullCount = "dispatch://example/comment/full-count"
 

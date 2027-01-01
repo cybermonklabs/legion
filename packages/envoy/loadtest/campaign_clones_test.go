@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -284,6 +286,31 @@ func TestAPreparedCopysMultiplyMustEndInTimeForItsRuns(t *testing.T) {
 				t.Errorf("prepare takes --multiply-end-by %q and --index-allowance %q, want %q, %s before its delete time, and %q", got, allowance, by, want.before, want.allowance)
 			}
 		})
+	}
+}
+
+func TestAPreparationTakesTheBoundsOfItsCost(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, nil)
+	tc.cluster.crashWhen = func(st *campaignState) bool {
+		return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare })
+	}
+	if err := tc.run(tc.start...); !errors.Is(err, errFakeCampaignCrash) {
+		t.Fatalf("the campaign ended with %v, want the crash at its first copy's create; it printed:\n%s", err, &tc.out)
+	}
+	cp := tc.stateNow().Dumps[0].Copies[0]
+	var price campaignPriceFile
+	if err := readJSONFile(filepath.Join(tc.state, "prices", "estimate-copy-"+cp.Key+".json"), &price); err != nil {
+		t.Fatal(err)
+	}
+	args := tc.cluster.jobs[cp.Job].args
+	for flag, want := range map[string]string{
+		"--money-stop": "483,329.5", "--money-hours": testPrepareHours, "--first-runs-by": "2027-01-14T07:00:00Z",
+		"--money-rate": fmt.Sprintf("%.4f", price.MonthlyUSD.Zonal.Total/campaignMonthHours),
+	} {
+		if got := argAfter(args, flag); got != want {
+			t.Errorf("the copy %s is prepared with %s %q, want %q", cp.Key, flag, got, want)
+		}
 	}
 }
 

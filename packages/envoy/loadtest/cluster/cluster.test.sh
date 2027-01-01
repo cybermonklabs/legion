@@ -12209,13 +12209,14 @@ FAKE_HNSW=fail-m1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit
 ((RC == 1)) || fail "prepare whose 1x reading failed exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF "the 1x reading on the clone $m1inst failed" "$tmp/out" && grep -qF 'canceling statement due to statement timeout' "$tmp/out" ||
   fail "prepare's stop does not name the failed 1x reading and its error: $(cat "$tmp/out")"
-[ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && ! grep -qx "delete $inst" <(scratch_verbs) ||
-  fail "the failed 1x reading did not delete its clone once, alone: $(scratch_verbs)"
+[ "$(scratch_verbs | grep '^delete ')" = "delete $m1inst
+delete $inst" ] ||
+  fail "the failed 1x reading did not delete its clone and then the copy, each once: $(scratch_verbs)"
 ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" && ! grep -qF -- '-out /work/copy/hnsw-m10.json' "$fake/kubectl.log" ||
   fail "prepare went on to the 10x count or the freeze after a failed 1x reading"
 [ ! -f "$fake/lock.json" ] || fail "prepare whose 1x reading failed did not run down"
 grep -qF -- "delete $inst" "$tmp/out" || fail "prepare whose 1x reading failed does not name the instance's delete command: $(cat "$tmp/out")"
-pass "a failed 1x reading deletes the clone once, stops prepare before the 10x count and the freeze, and leaves the instance with its delete command"
+pass "a failed 1x reading deletes the clone once, stops prepare before the 10x count and the freeze, and deletes the copy too"
 }
 
 part_prepare_m1_log() {
@@ -12226,6 +12227,69 @@ FAKE_LOG_FLAG_GONE=clone:log_statement run_cluster prepare "${up_args[@]}" --dis
   fail "prepare started a server on a 1x clone whose log can hold statements, or did not name the flag: exit $RC: $(cat "$tmp/out")"
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] || fail "the refused 1x clone was not deleted once: $(scratch_verbs)"
 pass "a 1x clone whose log can hold statements gets no server and is deleted"
+}
+
+prepare_money_args=(--money-rate 10 --money-hours before-sets=6/8,sets=12/14,after-sets=4/6,fill=4/6,indexes=9/17,after-indexes=3/11,clone=6/11,runs=14/23
+  --first-runs-by 2027-01-14T07:00:00Z)
+
+part_prepare_money() {
+
+local bad ends='[0-9]\.[0-9] hours and \$[0-9] so far, forecast'
+prepare_stop_setup "$tmp/root-prepare-money"
+for bad in "--money-stop 250,329|go together" "--money-stop 250 ${prepare_money_args[*]}|--money-stop '250' is not FIRST,REST" \
+  "--money-stop 250,329 ${prepare_money_args[*]/indexes=9/index=9}|is not before-sets=EXPECTED/SLOW,sets=EXPECTED/SLOW"; do
+  read -ra flags <<<"${bad%|*}"
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad##*|}" "$tmp/out" && no_create; } || fail "prepare took '${bad%|*}', or made something before it refused it (exit $RC): $(tail -n 3 "$tmp/out")"
+done
+
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --money-stop 250,1000 "${prepare_money_args[@]}"
+((RC == 1)) && [ "$(grep -cE "prepare: STOPS FOR MONEY after the first replica: $ends \\\$26[0-9] for the whole preparation, limit \\\$250; now the copy $inst, its 1x clone $m1inst and the run's pods go\$" "$tmp/out")" = 1 ] ||
+  fail "prepare did not stop for a forecast above its first bound, or did not say so in one line: exit $RC: $(grep 'MONEY' "$tmp/out")"
+grep -q '^copy-multiply ' "$fake/runner-starts" && ! grep -q '^copy-fills ' "$fake/runner-starts" || fail "prepare did not stop between its first replica and the fill of search_items"
+[ "$(scratch_verbs | grep '^delete ')" = "delete $m1inst
+delete $inst" ] && [ ! -f "$fake/lock.json" ] || fail "a prepare that stopped for money left something that costs money: $(scratch_verbs)"
+grep -qF 'the steps that ended: [{"step":"create","started_at":"' "$tmp/out" || fail "a prepare that stopped for money kept no record of its steps: $(grep 'exiting' "$tmp/out")"
+
+prepare_stop_setup "$tmp/root-prepare-money-fill"
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --money-stop 300,150 "${prepare_money_args[@]}"
+((RC == 1)) && grep -qE "prepare: MONEY after the first replica: .* here \\\$300 bounds the whole preparation\$" "$tmp/out" &&
+  [ "$(grep -cE "prepare: STOPS FOR MONEY before the fill of search_items: $ends \\\$[12][0-9][0-9] for what is left, limit \\\$150; now the copy $inst" "$tmp/out")" = 1 ] ||
+  fail "prepare did not stop before the fill of search_items for a rest above its second bound: exit $RC: $(grep 'MONEY' "$tmp/out")"
+! grep -q '^copy-fills ' "$fake/runner-starts" && [ "$(scratch_verbs | tail -n 1)" = "delete $inst" ] ||
+  fail "prepare filled search_items after its stop for money, or left the copy: $(scratch_verbs)"
+pass "prepare stops for money after the first replica by the whole forecast and before the fill of search_items by that of the rest, says each in one line, keeps the steps that ended in its log, and deletes the copy and its clone"
+}
+
+# money_forecast BOUNDS: what prepare says 28 hours after its create, before the fill of search_items, its clone made 22 hours ago.
+money_forecast() (
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  # shellcheck disable=SC2034 # prepare_money reads them
+  RUN_DIR=$tmp CMD=prepare SCRATCH_KEPT=the-copy PREPARE_M1=the-clone SCRATCH_STEPS='[{"step": "create", "started_at": "2027-01-10T07:00:00.000Z"}, {"step": "clone-m1", "started_at": "2027-01-10T13:00:00.000Z"}]'
+  # shellcheck disable=SC2034
+  declare -A OPT=([money-stop]=$1 [money-rate]=${prepare_money_args[1]} [money-hours]=${prepare_money_args[3]} [first-runs-by]=${2:-${prepare_money_args[5]}})
+  # shellcheck disable=SC2317 # prepare_money calls it
+  now() { date -u -d 2027-01-11T11:00:00Z +%s; }
+  prepare_money_opts
+  prepare_money fill 2>&1
+)
+
+part_prepare_money_forecast() {
+
+local said rc=0
+said=$(money_forecast 300,250) || rc=$?
+((rc == 0)) && grep -qF 'MONEY before the fill of search_items: 28.0 hours and $500 so far; forecast $679 for the whole preparation and $179 for what is left ($840 and $340 if each part left is slow); here $250 bounds what is left' <<<"$said" ||
+  fail "a copy that has passed the first bound does not go on to its fill where the rest is under the second, or the forecast is another (exit $rc): $said"
+grep -qF 'DAYS before the fill of search_items: the copy is ready at about 2027-01-12T04:54:32Z (slow: 2027-01-12T21:00:00Z) and the first runs end at about 2027-01-12T18:54:32Z (slow: 2027-01-13T20:00:00Z), 36.0 hours before --first-runs-by 2027-01-14T07:00:00Z' <<<"$said" ||
+  fail "prepare does not say when the first runs end, or not how far that is from --first-runs-by: $said"
+said=$(money_forecast 300,250 2027-01-12T06:54:32Z) && grep -qF '12.0 hours AFTER --first-runs-by 2027-01-12T06:54:32Z' <<<"$said" ||
+  fail "prepare stops for days that don't fit, or does not say that they don't: $said"
+rc=0
+said=$(money_forecast 300,170) || rc=$?
+((rc == 1)) && grep -qF 'STOPS FOR MONEY before the fill of search_items: 28.0 hours and $500 so far, forecast $179 for what is left, limit $170; now the copy the-copy, its 1x clone the-clone and the run'"'"'s pods go' <<<"$said" ||
+  fail "a rest above the second bound does not stop prepare (exit $rc): $said"
+pass "before the fill of search_items what is spent stops nothing and the forecast of the rest alone does, at the pace so far but for the indexes; days that don't fit are said and stop nothing"
 }
 
 part_prepare_ready_tier() {
