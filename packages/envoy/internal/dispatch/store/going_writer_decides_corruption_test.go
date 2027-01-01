@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestGoingStoredKeyChecksDoNotProveItsOriginalWriterDecision(t *testing.T) {
@@ -19,9 +21,9 @@ func TestGoingStoredKeyChecksDoNotProveItsOriginalWriterDecision(t *testing.T) {
 		if err := SetViewer(ctx, tx, Viewer{Person: "carol", HeldTo: project, Open: true, Sees: []string{project}}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into going_requests (id,author,project,words,ends_at)
+		facts.Exec(t, tx, `insert into going_requests (id,author,project,words,ends_at)
 			values ($1,'{"kind":"user","id":"carol"}',$2,'writer decision evidence',now()+interval '1 hour')`, id, project)
-		return err
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
