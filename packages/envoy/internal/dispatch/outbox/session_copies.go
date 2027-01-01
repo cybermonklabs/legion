@@ -14,7 +14,7 @@ func judgedCopy(item *batchEvent, dest destination) (access.SessionCopy, bool) {
 		return access.SessionCopy{}, false
 	}
 	session, ok := subjectnames.AgentSession(dest.subject)
-	return access.SessionCopy{Session: session, Project: item.project()}, ok
+	return access.SessionCopy{Session: session, Project: item.project(), Login: item.protected.For(session).LoginEntry()}, ok
 }
 
 func leaveOutUnseenCopies(ctx context.Context, deps Deps, events []*batchEvent) {
