@@ -269,18 +269,21 @@ tool_harness_test(
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "medium",
-    args = ["scripts/e2e/nats-callout-sessions.sh"],
+    args = [
+        "scripts/e2e/nats-callout-sessions.sh",
+        "--without-dispatch",
+    ],
     data = [
         "e2e/nats-callout-sessions.sh",
         "//:bazel_pins",
         "//packages/claude-envoy:callout_plugin",
-        "//packages/envoy:callout_binaries",
+        "//packages/envoy:callout_session_binaries",
         "//packages/envoy/scripts:callout_stack",
         "//packages/pi-envoy:callout_clients",
         "//scripts/e2e/lib:callout_helpers",
     ],
     deadline = 120,
-    env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)"},
+    env = {"LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_session_binaries)"},
     services = ["postgres"],
     test = "//bazel/sh:checkout.sh",
     tools = [

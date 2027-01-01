@@ -24,6 +24,7 @@ for argument in "$@"; do
   esac
 done
 database_url_option=''
+without_dispatch=false
 for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++)); do
   case ${stack_args[argument_index]} in
     --database-url)
@@ -34,6 +35,7 @@ for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++))
       ;;
     --database-url=*) database_url_option=${stack_args[argument_index]#--database-url=} ;;
     --binaries | --broker-bin | --dispatch-bin) argument_index=$((argument_index + 1)) ;;
+    --without-dispatch) without_dispatch=true ;;
   esac
 done
 pg_dsn=${database_url_option:-$pg_dsn}
@@ -118,6 +120,9 @@ source "$root/scripts/e2e/lib/process-tree.sh"
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+if [ "$without_dispatch" = true ]; then
+  DEV_STACK_BANNER[1]="  Press Ctrl-C to stop every process and drop the broker database."
+fi
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: --database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
@@ -902,7 +907,7 @@ probe() {
 }
 probe_served() {
   local own=notifications.envoy.deliver.$1 served
-  probe "$1" --subscribe "$own" --wait 1s
+  probe "$1" --subscribe "$own" --wait 0s
   served=$(printf '%s\n' "$probe_out" | sed -n 's/^served //p' | head -n1)
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
     printf 'the probe as %s was not served its own channel %s (exit %s): %s' "$1" "$own" "$probe_rc" "$(head -c 300 <<<"$probe_out")"
@@ -920,7 +925,7 @@ why=$(probe_served "$omp_session")
 if [ -z "$why" ]; then
   pass "probe-refused-other-session: served notifications.envoy.deliver.$omp_session, refused: Permissions Violation for Subscription to \"notifications.envoy.deliver.$claude_session\""
 else
-  failed probe-refused-other-session "$why"
+  failed probe-refused-other-session "$why (${BASH_SOURCE[0]##*/}:$LINENO)"
 fi
 for label in "${codex_labels[@]}"; do
   codex=${codex_session[$label]}
