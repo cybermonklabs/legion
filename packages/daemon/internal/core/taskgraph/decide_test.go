@@ -113,6 +113,43 @@ func TestAHeldRetroKeepsAnOrdinaryCloseAndReleasesACancelledGrant(t *testing.T) 
 	}
 }
 
+// TestARetroAfterTheCloseKeepsItsWorkersSlotAndStartsNothingOnIt: a closed issue keeps its slot whose claim works
+// an open retro after the close, and starts nothing on it, also when Dispatch readies its launch. A stop, a cancel
+// or a release under way releases it, and the retro's end, which clears the flag, releases it.
+func TestARetroAfterTheCloseKeepsItsWorkersSlotAndStartsNothingOnIt(t *testing.T) {
+	t.Parallel()
+	worker := Slot{Key: "test", Role: "tester", TeamRun: "ours", Attempt: "t", RetroWorker: true}
+	with := func(slot Slot, change func(*Slot)) Slot {
+		change(&slot)
+		return slot
+	}
+	closed := Issue{Closed: true, Selected: true, TeamRun: "ours"}
+	release := []Action{{Kind: Release, Task: "test", Attempt: "t"}}
+	for _, tc := range []struct {
+		name  string
+		issue Issue
+		slots []Slot
+		want  []Action
+	}{
+		{"the retro's worker is kept", closed, []Slot{worker}, nil},
+		{"a readied launch of the retro's worker does not start", closed, []Slot{with(worker, func(s *Slot) { s.LaunchReady, s.Ready = true, true })}, nil},
+		{"the retro's end releases its worker", closed, []Slot{with(worker, func(s *Slot) { s.RetroWorker = false })}, release},
+		{"a stop releases the retro's worker", Issue{Closed: true, Stopped: true, Selected: true, TeamRun: "ours"}, []Slot{worker}, release},
+		{"a cancel releases the retro's worker", closed, []Slot{with(worker, func(s *Slot) { s.Cancelled = true })}, release},
+		{"a release under way releases the retro's worker", closed, []Slot{with(worker, func(s *Slot) { s.Releasing = true })}, release},
+		{"another team's slot is not ours to keep or release", closed, []Slot{with(worker, func(s *Slot) { s.TeamRun = "theirs" })}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := tc.issue
+			issue.Slots = tc.slots
+			if got := Decide(issue); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("decisions = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAnOpeningPullRequestDefaultOmitsImplementation(t *testing.T) {
 	t.Parallel()
 	tester := Role{Name: "tester", Type: "testing"}

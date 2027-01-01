@@ -1239,6 +1239,178 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 }
 
+const inputPull = apitest.SettlementPull + 1
+
+const apiPull = inputPull + 1
+
+func joinedInputFixture(t *testing.T, tasks ...map[string]any) testserver.TaskSettlementFixture {
+	t.Helper()
+	f := testserver.NewTaskSettlementFixture(t, tasks...)
+	holdInputPull(t, f, inputPull)
+	return f
+}
+
+func holdInputPull(t *testing.T, f testserver.TaskSettlementFixture, pull int) {
+	t.Helper()
+	f.ServeTaskPullIdentity(apitest.SettlementRepo, pull)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull)
+	apitest.SeedExec(t, f.Database, "complete the attribution of the fixture's heads",
+		`update pull_request_heads set attribution_complete = true where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key)
+}
+
+func passJoinedInputTasks(t *testing.T, f testserver.TaskSettlementFixture, tasks ...string) {
+	t.Helper()
+	for _, task := range tasks {
+		pull := apitest.SettlementPull
+		switch {
+		case strings.HasPrefix(task, "runner"):
+			pull = inputPull
+		case strings.HasPrefix(task, "api"):
+			pull = apiPull
+		}
+		_, pass := f.StartOn(t, task, apitest.SettlementRepo, pull, apitest.TaskWorkflowHead)
+		pass()
+	}
+}
+
+func readyGeneratedRoles(t *testing.T, f testserver.TaskSettlementFixture, authored ...string) []string {
+	t.Helper()
+	var ready []string
+	for _, slot := range generatedRoleSlots(f.Workflow(t), authored...) {
+		if slot.Ready {
+			ready = append(ready, slot.Role)
+		}
+	}
+	slices.Sort(ready)
+	return ready
+}
+
+// A join that attests its input checks that input itself, and the gate counts the join's pass as
+// the input's independent pass. Once the review of the join passes, the merger and the retro of the
+// join are ready. Control: the join that needs its input, whose review attests both.
+func TestTheMergeOfAJoinThatChecksItsInputStartsAfterTheReviewOfTheJoin(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		t.Run(edge, func(t *testing.T) {
+			t.Parallel()
+			review := map[string]any{"id": "join-review", "role": "reviewer", "attests": []string{"join"}}
+			if edge == "needs" {
+				review["attests"] = []string{"join", "runner"}
+			}
+			f := joinedInputFixture(t, map[string]any{"id": "runner", "role": "implementer", "merges": false},
+				map[string]any{"id": "join", "role": "joiner", "merges": true, edge: []string{"runner"}}, review)
+			authored := []string{"runner", "join", "join-review"}
+			passJoinedInputTasks(t, f, "runner", "join")
+			if ready := readyGeneratedRoles(t, f, authored...); len(ready) != 0 {
+				t.Fatalf("before the review of the join, the generated tasks %v are ready, want none", ready)
+			}
+			passJoinedInputTasks(t, f, "join-review")
+			if ready := readyGeneratedRoles(t, f, authored...); !slices.Equal(ready, []string{"merger", "retro"}) {
+				t.Fatalf("after the review of the join, the ready generated tasks are %v, want the merger and the retro", ready)
+			}
+		})
+	}
+}
+
+// After runner, its review, the join and the review of the join passed, a plan version adds accept,
+// which needs runner's review, and gives runner a new id through transfers or keeps its id. The
+// gate then asks for accept, which has not started, whether the join reaches runner by attests or
+// by needs.
+func TestAnAcceptanceAddedBesideARenameOfTheJoinsInputHoldsTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		for _, rename := range []bool{false, true} {
+			name := edge
+			if rename {
+				name += "_renamed"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				plan := func(runner string, accept bool) []map[string]any {
+					tasks := []map[string]any{
+						{"id": runner, "role": "implementer", "merges": false},
+						{"id": "runner-review", "role": "reviewer", "attests": []string{runner}},
+						{"id": "join", "role": "joiner", "merges": true, edge: []string{runner}},
+						{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
+					}
+					if accept {
+						tasks = append(tasks, map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}})
+					}
+					return tasks
+				}
+				f := joinedInputFixture(t, plan("runner", false)...)
+				passJoinedInputTasks(t, f, "runner", "runner-review", "join", "join-review")
+				gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+				accepted := func(when string) bool {
+					t.Helper()
+					result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+					if err != nil || !result.Read {
+						t.Fatalf("%s: the gate read %+v, err=%v", when, result, err)
+					}
+					return result.AcceptancePassed
+				}
+				if !accepted("before the version with accept") {
+					t.Fatal("before the version with accept, the gate asks for an acceptance, want none")
+				}
+				body := map[string]any{"source": "default", "generation": 2, "tasks": plan("runner", true)}
+				if rename {
+					body["tasks"] = plan("runner-new", true)
+					body["transfers"] = []map[string]string{{"task": "runner", "binding": "runner-new"}}
+				}
+				apitest.WantStatus(t, "select the version with accept", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
+				if accepted("with accept not started") {
+					t.Fatal("with accept not started, the gate says that the planned acceptance passed")
+				}
+			})
+		}
+	}
+}
+
+// After api, runner, the review of each, the join and the review of the join passed, a plan version
+// drops runner from the join. The join's result and its pull request still hold runner's work, so
+// the gate still asks for accept, which needs runner's review and has not started, whether the join
+// reached runner by attests or by needs.
+func TestAnAcceptanceOfWorkThatAPlanVersionDropsFromTheJoinStillHoldsTheMerge(t *testing.T) {
+	t.Parallel()
+	for _, edge := range []string{"attests", "needs"} {
+		t.Run(edge, func(t *testing.T) {
+			t.Parallel()
+			plan := func(inputs ...string) []map[string]any {
+				return []map[string]any{
+					{"id": "api", "role": "implementer", "merges": false},
+					{"id": "runner", "role": "implementer", "merges": false},
+					{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
+					{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
+					{"id": "join", "role": "joiner", "merges": true, edge: inputs},
+					{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
+					{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}},
+				}
+			}
+			f := joinedInputFixture(t, plan("api", "runner")...)
+			holdInputPull(t, f, apiPull)
+			passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
+			gate := apidelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			accepted := func(when string) bool {
+				t.Helper()
+				result, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
+				if err != nil || !result.Read {
+					t.Fatalf("%s: the gate read %+v, err=%v", when, result, err)
+				}
+				return result.AcceptancePassed
+			}
+			if accepted("before the version that drops runner") {
+				t.Fatal("before the version that drops runner, the gate says that accept passed")
+			}
+			body := map[string]any{"source": "default", "generation": 2, "tasks": plan("api")}
+			apitest.WantStatus(t, "select the version that drops runner from the join", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon, body), http.StatusOK)
+			if accepted("after the version that drops runner") {
+				t.Fatal("after the version that drops runner from the join, the gate says that accept passed, though the join's result holds runner's work")
+			}
+		})
+	}
+}
+
 func generatedRoleSlots(workflow workflowstore.TaskWorkflow, authored ...string) []workflowstore.TaskSlot {
 	var slots []workflowstore.TaskSlot
 	for _, slot := range workflow.Tasks {
