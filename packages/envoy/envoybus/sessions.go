@@ -144,7 +144,7 @@ func callDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint stri
 	if clock.Real().Sleep(ctx, unavailable.RetryAfter) != nil {
 		return answer, err
 	}
-	return askDispatch(ctx, s, endpoint, request, acts, limitPassed, decode, verdict)
+	return askDispatch(ctx, s, endpoint, request, acts, nil, decode, verdict)
 }
 
 func askDispatch[T any](ctx context.Context, s *DispatchSessions, endpoint string, request any, acts bool, limitPassed func() bool, decode func([]byte) (T, error), verdict func(T) error) (answer T, err error) {

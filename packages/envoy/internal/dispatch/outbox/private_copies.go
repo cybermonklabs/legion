@@ -2,7 +2,6 @@ package outbox
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -32,12 +31,11 @@ func askThenPublish(
 		refusal, err := deps.PrivateCopyRefusal(ctx, session, project)
 		switch {
 		case err != nil:
-			answer <- fmt.Errorf("%w: ask whether session %s may have the copy: %v", errors.Join(bus.ErrUnsent, ctx.Err()), session, err)
+			answer <- fmt.Errorf("%w: ask whether session %s may have the copy: %w", bus.ErrUnsent, session, err)
 		case refusal != "":
 			answer <- privateCopyRefused(refusal)
 		default:
-			*busAnswer = publishCopy(sender, subject, item)
-			answer <- <-*busAnswer
+			answer <- <-publishCopy(sender, subject, item)
 		}
 	}()
 	return answer
