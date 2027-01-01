@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A new question block in a document opens no question where the person it would wait on can't read the document's project. The block says why, and what to do: assign the issue to somebody who can read the project, or for a document of a project make such a person its default assignee, then edit the document again. The question opens then. A question that is open already stays as it is.
+time: 2027-01-01T18:30:00Z
+custom:
+  Issue: INFRA-10019

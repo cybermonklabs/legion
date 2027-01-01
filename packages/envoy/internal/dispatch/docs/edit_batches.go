@@ -60,6 +60,19 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 }
 
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	if edit := preloadedEditOf(ctx, artifactID); edit != nil && edit.overtakenByInstall() {
+		accesslog.EditOf(ctx).WorkedAgain(accesslog.EditNewSchema)
+	}
+	outcome, err := s.applyOps(ctx, artifactID, ops, actor, precondition)
+	if err == nil && actor.Kind == "session" {
+		if write := joinedLiveWrite(ctx, artifactID); write != nil {
+			write.keepsOpen = true
+		}
+	}
+	return outcome, err
+}
+
+func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {

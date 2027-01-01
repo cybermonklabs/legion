@@ -78,7 +78,7 @@ var CutChains = []struct {
 		{"SEEN-14", "SEEN-13", nil, nil},
 		{"SIDE-10", "SEEN-14", nil, nil},
 	}},
-	{"parents across a project one restricted reader may read and the other may not", []cutChainIssue{
+	{"parents across a project one reader may read and the other may not", []cutChainIssue{
 		{"SEEN-15", "", new(int16(2)), []string{CutChainA}},
 		{"WIDE-1", "SEEN-15", nil, nil},
 		{"SIDE-11", "WIDE-1", nil, nil},
@@ -87,7 +87,7 @@ var CutChains = []struct {
 		{"WIDE-2", "SEEN-16", nil, []string{CutChainB}},
 		{"SEEN-17", "WIDE-2", nil, nil},
 	}},
-	{"a cut root of one restricted reader below a cut root of the other", []cutChainIssue{
+	{"a cut root of one reader below a cut root of the other", []cutChainIssue{
 		{"HIDE-9", "", new(int16(1)), []string{CutChainB}},
 		{"WIDE-3", "HIDE-9", nil, nil},
 		{"SEEN-18", "WIDE-3", nil, nil},
