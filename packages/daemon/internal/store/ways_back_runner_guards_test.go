@@ -1059,9 +1059,9 @@ func TestTheRunnerSaysTheCommitRefusedOnlyWhereTheServerAnsweredItsCommit(t *tes
 }
 
 // lostRecord is the line that agent-infra's staging gate reads in the output of a run that exits 4,
-// to find the transaction to read with legiond ways-back --outcome: lost_record in
-// .github/scripts/staging-ways-back-gate.sh:578 of theorem-labs/agent-infra#27158, at
-// cbb75e1c971bfedb32da8003052eb645b695756a, which reads
+// to find the transaction to read with legiond ways-back --outcome: the variable lost_record in
+// .github/scripts/staging-ways-back-gate.sh of theorem-labs/agent-infra#27158 (line 590 at
+// 565aca44d91a7e1b7783c1d39c0d6a7e28bcc43d), which reads
 //
 //	lost_record="^the reply to the commit was lost, and the store could not say whether transaction ([0-9]+) committed: the store holds all of the run's writes or none of them\\. Before anything else runs on the store, run legiond ways-back --outcome ([0-9]+) with the same --config: it exits 0 where the run committed, 1 where it did not, and 4 while the store still cannot say\$"
 //
