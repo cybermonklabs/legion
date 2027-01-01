@@ -65,6 +65,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"DryRun":                 "the entries for a try, mounted as those of Cases are",
 		"Entries":                "the mounted entries of Cases and DryRun",
 		"SwitchReads":            "the fields that the switch takes from a request of the entry, which the mount stamps",
+		"WithholdsStoredSuccess": "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {

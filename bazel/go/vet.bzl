@@ -23,7 +23,7 @@ C/C++ toolchain, where rules_go compiles without cgo. So `vet_targets` fails the
 target whose `cdeps` apply on every platform; the Go rules of //bazel/go:defs.bzl leave them out
 where rules_go compiles without cgo.
 Supplemental vets read findings from their library and test archive inputs. Files declared only
-on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
+on a binary, such as the daemon's move fixture, are vetted when Bazel builds that binary.
 """
 
 load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")

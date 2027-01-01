@@ -98,16 +98,26 @@ func TestReportReceiptReadsUseBothIndexKeys(t *testing.T) {
 				t.Fatalf("legacy dependency basis = %v, %v, want an unchanged basis for %s", basis, err, receipt)
 			}
 		}},
-		{"issue blockers", "unchanged_accepted", func(t *testing.T, q store.Queryer) {
-			rows, err := q.Query(ctx, `
-				select target_delivery.integrations, target_delivery.qualified, target_delivery.owed
-				from issues target`+store.IssueBlockerDecisionJoin("target")+` where target.key = $1`, issue)
+		{"issue blockers", "accepted", func(t *testing.T, q store.Queryer) {
+			var body string
+			if err := pool.QueryRow(ctx, `select prosrc from pg_proc where oid = 'issue_blocker_deliveries(text[])'::regprocedure`).Scan(&body); err != nil {
+				t.Fatal(err)
+			}
+			_, statement, _ := strings.Cut(body, "return query")
+			statement, _, found := strings.Cut(statement, ";\nend")
+			if !found {
+				t.Fatalf("issue_blocker_deliveries returns no one statement:\n%s", body)
+			}
+			rows, err := q.Query(ctx, strings.ReplaceAll(statement, "any(blockers)", "any($1::text[])"), []string{issue})
 			if err != nil {
 				t.Fatal(err)
 			}
-			type deliveryCounts struct{ Integrations, Qualified, Owed int64 }
+			type deliveryCounts struct {
+				Blocker                       string
+				Integrations, Qualified, Owed int64
+			}
 			counts, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[deliveryCounts])
-			if err != nil || counts != (deliveryCounts{}) {
+			if err != nil || counts != (deliveryCounts{Blocker: issue}) {
 				t.Fatalf("planned delivery counts = %+v, %v, want all zero for unchanged work", counts, err)
 			}
 		}},
