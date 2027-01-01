@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -31,10 +32,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/projects": {Target: "/api/v1/projects", Statement: apitest.StatementOf(`\bcoalesce\(open_asks\.total\b`)},
 	"GET /api/v1/projects/{key}/artifacts": {Target: "/api/v1/projects/$project/artifacts",
 		Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+project_key\s*=\s*\$1\s+and\s+not\s+is_primary\b`)},
-	"GET /api/v1/projects/{key}/related": {
-		Target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
-		Statement: apitest.StatementOf(`\btext_lexemes\s+as\s*\(`),
-	},
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {Target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
 		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
 	"GET /api/v1/settings/architecture-sources":       {Target: "/api/v1/settings/architecture-sources", Statement: apitest.StatementOf(`\bfrom\s+architecture_sources\b`)},
@@ -127,8 +124,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+left\s+join\s+artifact_deletions\s+on\s+artifact_deletions\.artifact_id\s*=\s*artifacts\.id\s+where\s+ref_key\s*=\s*\$1\b`)},
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": {Target: "/api/v1/agents/$session/artifacts/$fileSlug/versions/1",
 		Statement: apitest.StatementOf(`\bselect\s+content,\s*mime,\s*sha256,\s*size\b.*?\bfrom\s+artifact_versions\b`)},
-	"GET /api/v1/broadcasts":             {Target: "/api/v1/broadcasts", Statement: apitest.StatementOf(`\bb\.id::text,\s*b\.author,\s*b\.body\b`)},
-	"GET /api/v1/broadcasts/{id}":        {Target: "/api/v1/broadcasts/$broadcast", Statement: apitest.StatementOf(`\bfrom\s+broadcasts\s+where\s+id\s*=\s*\$1\b`)},
 	"GET /api/v1/issues/{key}/asks":      {Target: "/api/v1/issues/$issue/asks?thread=1", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/decisions": {Target: "/api/v1/issues/$issue/decisions", Statement: apitest.StatementOf(`\bfrom\s+agreements\b`)},
 	"GET /api/v1/asks/open": {
@@ -318,7 +313,7 @@ func (w *DriveWorld) DriveRead(t *testing.T, name string, drive apitest.RowDrive
 func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive apitest.RowDrive, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
 	t.Helper()
 	target := w.Fill(t, path)
-	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
+	pattern := strings.TrimPrefix(cmp.Or(drive.Address, name), http.MethodGet+" ")
 	if !apitest.SendsItsRow(w.Rows, pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}

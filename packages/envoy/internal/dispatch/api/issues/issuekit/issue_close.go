@@ -191,8 +191,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		}
 	}
 	if len(open) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open,
-			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
+		reason := fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))
+		if refusals := workflow.MergeBindingRefusals(); len(refusals) != 0 {
+			reason += " " + strings.Join(refusals, " ")
+		}
+		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, reason: reason})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
 	var deliveryBlock *closeBlock
@@ -283,7 +286,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	}
 	var absent []string
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
@@ -765,7 +768,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	var merges []closeCheckMerge
 	seen := make(map[[2]string]bool)
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())

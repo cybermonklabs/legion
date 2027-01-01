@@ -335,7 +335,7 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 		Env: map[string]string{"ENVOY_URL": listener.URL},
 	})
 	process.waitHealthy(t)
-	if answer := process.send(t, http.MethodPost, "/api/v1/broadcasts",
+	if answer := process.send(t, http.MethodPost, "/api/v2/broadcasts",
 		`{"body":"Status before the deploy?","delivery":"btw","session_ids":["s1","s2","s3"]}`,
 		asKeyed(dispatchTestLogin, "press-1")); answer.status != http.StatusCreated {
 		t.Fatalf("broadcast: status %d, want 201", answer.status)

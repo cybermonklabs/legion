@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -181,7 +180,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	keptEventsHeld := len(keptEvents())
 	stale := apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": before.TextSHA256}, "alice")
-	if stale.Code != http.StatusConflict || apitest.DecodeBody[core.ErrorBodyForTest](t, stale).Code != "DECISION_CHANGED" {
+	if stale.Code != http.StatusConflict || apitest.DecodeBody[apitest.RefusalAnswer](t, stale).Code != "DECISION_CHANGED" {
 		t.Fatalf("a Keep of the sum d1 had before its words changed: status=%d body=%s, want 409 DECISION_CHANGED", stale.Code, stale.Body.String())
 	}
 	if len(keptEvents()) != keptEventsHeld || !row().same(kept) {
@@ -191,7 +190,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 
 	bearer := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256})
-	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
 		t.Fatalf("a session's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
 	}
 
@@ -207,7 +206,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	}
 	retired := apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.Id+"/blocks/d2/keep", map[string]any{"text_sha256": replaced.TextSHA256}, "alice")
-	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "TARGET_NOT_FOUND" {
+	if retired.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, retired).Code != "TARGET_NOT_FOUND" {
 		t.Fatalf("a Keep of the replaced d2: status=%d body=%s, want 404 TARGET_NOT_FOUND", retired.Code, retired.Body.String())
 	}
 }

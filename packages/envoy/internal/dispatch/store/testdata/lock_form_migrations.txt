@@ -184,3 +184,5 @@
 20270101183000_agreements.up.sql
 20270101183001_agreements_documents.up.sql
 20270101183002_agreements_decisions.up.sql
+20270101190416_merge_bot_marks_first_group_at.up.sql
+20270101190417_pull_request_heads_readiness_history_incomplete.up.sql

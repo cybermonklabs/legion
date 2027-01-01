@@ -87,39 +87,43 @@ func (n note) stays(servers, lacking []string) string {
 // wrongServers gives an entry of topology.LackingServers for each of servers, one whole set, that showed a
 // wrong message where another showed the right one. notes are all of that set's stores, since an entry keeps
 // its server from the lead of each of them. Where every server that answered would get an entry, none is
-// better than the others and a later run could ask none of them, so none gets one. unnamed are the servers
-// that showed a wrong message and get no entry.
+// better than the others and a later run could ask none of them, so none gets one. A server that alone showed
+// another note's message gets none either, since a repair would take its stores. unnamed are the servers that
+// showed a wrong message and get no entry.
 func wrongServers(notes []note, servers []string, now time.Time) (wrong []topology.LackingEntry, unnamed []string) {
 	isBetter := false
 	for _, server := range servers {
 		entry := topology.LackingEntry{By: topology.ByPerson, Since: now.UTC().Truncate(time.Second), Server: server}
-		var answered, isWrong bool
+		var answered, isWrong, holdsAlone bool
 		var found []string
 		for _, n := range notes {
 			answered = answered || n.answers[server] != signkey.Unknown
+			right := n.at(signkey.Right, servers)
+			holdsAlone = holdsAlone || len(right) == 1 && right[0] == server
 			if n.answers[server] != signkey.Wrong {
 				continue
 			}
 			isWrong = true
-			if right := n.at(signkey.Right, servers); len(right) != 0 {
+			if len(right) != 0 {
 				entry.Stores = withEach(entry.Stores, n.stream())
 				found = append(found, fmt.Sprintf("number %d of %s is right at %s", n.sign.Seq, n.stream(), strings.Join(right, ", ")))
 			}
 		}
 		switch {
-		case len(found) != 0:
+		case len(found) != 0 && !holdsAlone:
 			entry.Note = program + ": " + strings.Join(found, "; ")
 			wrong = append(wrong, entry)
 			continue
 		case isWrong:
 			unnamed = append(unnamed, server)
 		}
-		isBetter = isBetter || answered
+		isBetter = isBetter || answered && len(found) == 0
 	}
 	if !isBetter {
 		for _, entry := range wrong {
 			unnamed = append(unnamed, entry.Server)
 		}
+		slices.SortFunc(unnamed, func(a, b string) int { return slices.Index(servers, a) - slices.Index(servers, b) })
 		return nil, unnamed
 	}
 	return wrong, unnamed
