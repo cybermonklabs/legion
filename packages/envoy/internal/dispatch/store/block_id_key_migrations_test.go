@@ -91,6 +91,9 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 			t.Fatalf("write a %s anchor in a block of 3200 random hex characters: %v", table, err)
 		}
 	}
+	if _, err := store.Pool.Exec(ctx, "drop index asks_block_id_unique"); err != nil {
+		t.Fatalf("plant: drop the migrated block ID index: %v", err)
+	}
 	for _, id := range []string{"decision", compressible, incompressible} {
 		var found int
 		if err := store.Pool.QueryRow(ctx, `
