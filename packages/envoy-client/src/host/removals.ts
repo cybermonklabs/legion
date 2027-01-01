@@ -209,6 +209,7 @@ interface TopicWish {
   readonly left?: { readonly at: number; readonly goesAlong: boolean };
   readonly followedAt?: number;
   readonly asks?: readonly number[];
+  readonly lastOwnAskAt?: number;
   readonly isTakenOver?: true;
 }
 
@@ -325,12 +326,14 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         const wish = wishFor(topic);
         const { asked: askedBefore = 0, followed, removed, followedAt = at, asks = [] } = wish;
         const latest = followed > asked ? now() : at;
+        const lastOwnAskAt = asked > 0 ? Math.max(wish.lastOwnAskAt ?? 0, at) : wish.lastOwnAskAt;
         open.wishes.set(interestOf(topic), {
           followed: turn,
           asked: Math.max(askedBefore, asked),
           removed,
           followedAt: Math.max(Math.min(followedAt, latest), at),
           asks: [...asks.filter((ask) => ask <= latest), at].slice(-ASKS_KEPT),
+          ...(lastOwnAskAt === undefined ? {} : { lastOwnAskAt }),
         });
       }
     },
@@ -425,12 +428,13 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
           return left?.at ?? asks.find((at) => at > 0);
         },
         newest: (topic) => wishOf(topic)?.followedAt,
+        own: (topic) => wishOf(topic)?.lastOwnAskAt,
         goesAlong: (topic) => wishOf(topic)?.left?.goesAlong === true,
       };
     },
     forgetFollowTimes() {
       const { wishes } = open;
-      for (const [interest, { followedAt: _, asks: __, ...wish }] of wishes)
+      for (const [interest, { followedAt: _, asks: __, lastOwnAskAt: ___, ...wish }] of wishes)
         wishes.set(interest, wish);
     },
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,

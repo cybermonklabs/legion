@@ -400,7 +400,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (view === undefined) return
       const followed = topics()
       await current.registry.follow(followed, view)
-      await current.session.saveAsked(host.asked())
+      await current.session.saveAsked(host.asked(), host.lastAsks())
       settle(
         unsaved,
         marked.filter(({ topic, kind }) => kind === "follow" && followed.includes(topic)),

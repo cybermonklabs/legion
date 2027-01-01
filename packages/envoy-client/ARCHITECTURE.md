@@ -315,6 +315,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A removal by Dispatch can reach one process late, and then stand in the file behind the newer ask of the other one.
   Its line has the mark `byDispatch`, and the reader passes over its whole word on each topic that was asked for more than `FOLLOW_CLOCK_ALLOWANCE_MS` after it.
   The last ask is the newest one, also where the line of an older one stands after it, and it is forgotten where the topic leaves the list.
+  On the native path the list comes from Envoy and its line has no ask, so `saveAsked` writes the last ask of this process in a line of its own, which has the time of that ask (`asksSinceSaved`).
+  A topic that only Envoy's list named gets no such line, since a removal would lose against an ask that nobody made.
   In Claude Code and Codex the process that takes such a removal reads that ask with the saved list (`claimIn`), so it keeps the topic and the listener's row does too.
   In Oh My Pi that process cannot see it and takes the topic off the row, which then lacks it until the process that was asked registers again.
   A start gives each follow that last time too, so it judges a removal that still comes as the process did that was asked.

@@ -15,6 +15,7 @@ import { readEnvoyConfig } from "@legion/envoy-client/envoy-config"
 import { envoySettings, type PathServers, pathServers } from "@legion/envoy-client/envoy-settings"
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
 import { type PlacedWork, place } from "@legion/envoy-client/host/placed"
+import { hostRecord } from "@legion/envoy-client/host/records"
 import { wssServers } from "@legion/envoy-client/test/path-token"
 import { CaseService } from "@legion/envoy-client/test/role-service"
 import { Timeline } from "@legion/envoy-client/test/timeline"
@@ -26,6 +27,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import { createClaudeHostRecords } from "../src/claude-host-records"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
@@ -49,6 +51,7 @@ import {
   ELSEWHERE,
   Machine,
   MESSAGE,
+  PEOPLE,
   personMail,
   SESSION,
   sideAnswer,
@@ -343,7 +346,10 @@ function unsubscribeRequests({ dispatch }: Machine) {
   return { open, reports }
 }
 
-function removalNotice(): string {
+function removalNotice(
+  topics: readonly string[] = [ISSUE_MESSAGE_TOPIC],
+  askedAt = Date.now(),
+): string {
   const by = { kind: "user", id: "alice" }
   return agentMail("card-removal", {
     event_id: REMOVAL,
@@ -351,10 +357,10 @@ function removalNotice(): string {
     payload: JSON.stringify({
       issue_key: "CORE-1",
       type: "subscription.removed",
-      created_at: new Date().toISOString(),
+      created_at: new Date(askedAt).toISOString(),
       actor: by,
       notify: true,
-      payload: { session_id: SESSION, by, topics: [ISSUE_MESSAGE_TOPIC] },
+      payload: { session_id: SESSION, by, topics },
     }),
   })
 }
@@ -1162,6 +1168,58 @@ test("a removal by Dispatch from before another process followed the topic again
     isUnknownMail: told.some((text) => text.includes("unrecognised")),
     isFollowed: session.topics().includes(ISSUE_MESSAGE_TOPIC),
   }).toEqual({ isLeft: true, isUnknownMail: false, isFollowed: true })
+})
+
+async function machineFollowing(
+  named: string,
+  topics: readonly string[],
+  at: number,
+): Promise<Machine> {
+  const machine = await new Machine().create()
+  const records = createClaudeHostRecords({
+    binding: PEOPLE,
+    configDir: machine.configDir,
+    transcriptPath: machine.transcript(SESSION),
+  })
+  const native = { list: { topics, leavesOut: [], at: { ...LISTED_AT, listSeq: "1" } } }
+  const follows = { operation: "replace", topics, asked: [named], native } as const
+  await records.append(PEOPLE, [hostRecord(PEOPLE, "follow-change", follows, at)])
+  return machine
+}
+
+describe("a removal by Dispatch that comes late to one process, while the other one is asked for the topic on the native path", () => {
+  const WIDE = "notifications.dispatch.issue.CORE-1.>"
+  const BASE = "notifications.dispatch.issue.CORE-1"
+  const HOUR = 60 * 60_000
+
+  test.each([
+    { to: "the relay", how: "again", named: ISSUE_MESSAGE_TOPIC, isLeft: false },
+    { to: "the relay", how: "again", named: WIDE, isLeft: false },
+    { to: "the relay", how: "after it left it", named: WIDE, isLeft: true },
+    { to: "the native path", how: "again", named: ISSUE_MESSAGE_TOPIC, isLeft: false },
+    { to: "the native path", how: "after it left it", named: WIDE, isLeft: true },
+  ])("leaves $named, where it comes by $to and the topic was asked for $how", async (row) => {
+    const topics = row.named === WIDE ? [BASE, WIDE] : [row.named]
+    const machine = await machineFollowing(row.named, topics, Date.now() - 2 * HOUR)
+    const first = await startNative({ machine })
+    const path = CARD_PATHS.find(({ path }) => path === row.to)
+    const second = await path?.start(machine)
+    if (path === undefined || second === undefined) throw new Error("no such path")
+    await tool(second, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
+    if (row.isLeft) await tool(first, "envoy_unsubscribe", { topics: [row.named] })
+    await tool(first, "envoy_subscribe", { topics: [row.named] })
+    const removal = removalNotice([row.named], Date.now() - HOUR)
+    expect(await path.give(second, removal)()).toBe(path.shown)
+    for (const run of [second, first, second])
+      await tool(run, "envoy_subscribe", {
+        topics: [ISSUE_MESSAGE_TOPIC.replace("CORE-1", "CORE-3")],
+      })
+    expect(
+      [first, second].map(({ process }) =>
+        topics.filter((topic) => process.session.topics().includes(topic)),
+      ),
+    ).toEqual([topics, topics])
+  })
 })
 
 describe("a topic that one process is asked for while another one signs in", () => {

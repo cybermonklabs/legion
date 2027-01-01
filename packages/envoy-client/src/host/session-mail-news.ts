@@ -8,6 +8,7 @@ import type { SessionTopicGap } from "@legion/contracts/envoy-native";
 import type { LedgerState } from "../delivery-ledger";
 import type { ListAt, SessionGap, TopicChange } from "../native/session-news";
 import { taskSubagentOwner } from "../task-subagent-address";
+import type { LastAsks } from "./followed-topics";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
 import {
@@ -123,6 +124,25 @@ export function changeOfNames(
     { topics: [], asked: [...saved.asked] },
     { topics: [], asked: names.filter((topic) => topics.has(topic)) }
   );
+}
+
+export function asksSinceSaved(
+  view: RecordView,
+  asked: readonly string[],
+  askedAt: LastAsks["own"]
+): readonly { readonly at: number; readonly payload: FollowPayload }[] {
+  const { state, lastAskAt } = savedFollows(view);
+  const asks = new Map<number, string[]>();
+  for (const topic of state?.topics ?? []) {
+    const at = askedAt(topic);
+    if (at === undefined || at <= (lastAskAt.get(topic) ?? 0)) continue;
+    asks.set(at, [...(asks.get(at) ?? []), topic]);
+  }
+  return [...asks].flatMap(([at, topics]) => {
+    const names = asked.filter((topic) => topics.includes(topic));
+    const payload = followChange(undefined, { topics, asked: names });
+    return payload === undefined ? [] : [{ at, payload }];
+  });
 }
 
 function step(native: NativeSessionPayload, follows: FollowPayload | undefined): NativeStep {

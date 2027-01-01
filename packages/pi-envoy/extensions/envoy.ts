@@ -6288,7 +6288,7 @@ function installDelivery(
       bySubagents: [...new Set(bySubagents)].sort(),
       byRole: byRole.sort(),
     });
-    await session.saveAsked(followed.asked());
+    await session.saveAsked(followed.asked(), topicTurns.lastAsks());
   };
   const isOpening = (): boolean =>
     !vars.shuttingDown &&

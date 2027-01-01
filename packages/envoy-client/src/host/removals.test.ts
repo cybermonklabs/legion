@@ -1234,6 +1234,25 @@ test("a removed topic that the row holds again is named once, when no call from 
   expect(turns.isFollowedAgain(ISSUE, turn)).toBe(true);
 });
 
+test("a topic has the time of the last ask for it here, which a follow that nobody here asked for is not, until it is left or the session changes", () => {
+  const turns = createTopicTurns();
+  const own = () => turns.lastAsks().own(ISSUE);
+  const followed = (at: number, asked?: number) => {
+    turns.follow([ISSUE], at, asked);
+    return own();
+  };
+  const seen = [followed(300), followed(200, 1), followed(100, 2), followed(400)];
+  turns.remove([ISSUE]);
+  const left = own();
+  followed(500, turns.newest());
+  turns.forgetFollowTimes();
+  expect({ seen, left, forgotten: own() }).toEqual({
+    seen: [undefined, 200, 200, 200],
+    left: undefined,
+    forgotten: undefined,
+  });
+});
+
 test("a follow that waits for its turn stands over an older removal, is overtaken by a newer one, and leaves nothing behind", () => {
   const turns = createTopicTurns();
   turns.remove([ISSUE]);

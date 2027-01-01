@@ -5865,7 +5865,7 @@ describe("what a start gives back", () => {
       { topic, kind: "follow" },
       { topic: wide, kind: "follow" },
     ]);
-    await mail.saveAsked([topic, "notifications.team.alerts"]);
+    await mail.saveAsked([topic, "notifications.team.alerts"], NO_ASKS);
     expect((await saved()).state).toBeUndefined();
     expect((await saved()).asked).toEqual([topic]);
     const next = (await world.start()).mail;
@@ -5873,6 +5873,46 @@ describe("what a start gives back", () => {
     expect((await saved()).state).toMatchObject({ topics: [topic, wide], asked: [topic] });
     await handedOn(next, [{ topic, kind: "unfollow" }]);
     expect((await saved()).state).toEqual({ topics: [wide], unfollowed: [topic] });
+  });
+
+  test("an ask for a topic is saved with its own time where the records know only an earlier one, once the session has a list", async () => {
+    const [topic, wide, team] = ["CORE-2", "CORE-2.>", "CORE-3"].map(
+      (key) => `notifications.dispatch.issue.${key}`
+    ) as [string, string, string];
+    const world = new World();
+    const { mail } = await world.start();
+    const asks = new Map([
+      [topic, T0 - 2_000],
+      [wide, T0 - 2_000],
+      [team, T0 - 1_000],
+    ]);
+    const lastAsks = { ...NO_ASKS, own: (each: string) => asks.get(each) };
+    const saved = async () => {
+      const { state, lastAskAt } = savedFollows(await world.view());
+      return { state, asks: [topic, wide, team].map((each) => lastAskAt.get(each)) };
+    };
+    await handedOn(mail, [{ topic, kind: "follow" }]);
+    await mail.saveAsked([], lastAsks);
+    const unlisted = await saved();
+    await mail.host.save(news({ list: list(topic, wide) }));
+    await mail.saveAsked([wide], lastAsks);
+    const { writes } = world;
+    await mail.saveAsked([wide], lastAsks);
+    const first = await saved();
+    asks.set(wide, T0);
+    await mail.saveAsked([wide], lastAsks);
+    expect({ unlisted, first, isOnce: world.writes === writes + 1, last: await saved() }).toEqual({
+      unlisted: { state: undefined, asks: [undefined, undefined, undefined] },
+      first: {
+        state: { topics: [topic, wide], asked: [wide] },
+        asks: [T0 - 2_000, T0 - 2_000, undefined],
+      },
+      isOnce: true,
+      last: {
+        state: { topics: [topic, wide], asked: [wide] },
+        asks: [T0 - 2_000, T0, undefined],
+      },
+    });
   });
 
   test("a name that another process of the session saved stays, and an own one that the agent took back goes", async () => {
@@ -5885,12 +5925,12 @@ describe("what a start gives back", () => {
       { topic: alerts, kind: "follow" },
     ]);
     const asked = async () => savedFollows(await world.view()).asked;
-    await mail.saveAsked([deploys]);
-    await other.saveAsked([alerts]);
+    await mail.saveAsked([deploys], NO_ASKS);
+    await other.saveAsked([alerts], NO_ASKS);
     expect(await asked()).toEqual([deploys, alerts]);
-    await other.saveAsked([]);
+    await other.saveAsked([], NO_ASKS);
     expect(await asked()).toEqual([deploys]);
-    await (await world.start()).mail.saveAsked([]);
+    await (await world.start()).mail.saveAsked([], NO_ASKS);
     expect(await asked()).toEqual([]);
   });
 

@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { UnsubscribeRequest } from "@legion/envoy-client/dispatch-http";
 import { type FollowPayload, hostRecord } from "@legion/envoy-client/host/records";
+import { removalClaim } from "@legion/envoy-client/host/removals";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
@@ -22,7 +24,7 @@ import { inRow } from "../test/listener-stand-in";
 import { start, useNativePath } from "../test/native-rows";
 import { settlement, useRecordedRows } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
-import { followChangesIn, followsIn, removalsIn } from "../test/stored-records";
+import { followChangesIn, followsIn, lastAskIn, removalsIn } from "../test/stored-records";
 
 useRecordedRows();
 
@@ -34,6 +36,7 @@ const OTHER_ISSUE = "notifications.dispatch.issue.ACME.ACME-7";
 const OTHER_TOPIC = `${OTHER_ISSUE}.>`;
 const TEAM = "notifications.team.alpha";
 const EVENT = "dispatch-7";
+const HOUR = 60 * 60_000;
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
 const REGISTER = "/v1/interests/subscribe";
 const RELEASE = "/v1/interests/unsubscribe";
@@ -888,6 +891,43 @@ describe("a person's unsubscribe on the native path", () => {
         rowProbe(() => envoy.library.changes.length > 0)
       );
       expect(asksOf(envoy)).toEqual(UNFOLLOWS);
+    })
+  );
+
+  test(
+    "is judged by no time of a topic that only Envoy's list named, since nobody asked for that here",
+    inRow(async () => {
+      const { host, envoy } = await start("unsubscribe-listed");
+      await envoy.library.save({ list: { topics: FORMS, leavesOut: [], at: AT } });
+      await host.follow(TEAM);
+      const { rows } = host.journal();
+      expect(followsIn(rows)?.topics).toEqual(expect.arrayContaining(FORMS));
+      expect(FORMS.map((topic) => lastAskIn(rows, topic))).toEqual([undefined, undefined]);
+    })
+  );
+
+  test(
+    "that another process of the session saves late leaves a topic that the agent asked for again since",
+    inRow(async () => {
+      const { host } = await followingOnNative("unsubscribe-late", {});
+      const earlier: JournalRow[] = JSON.parse(
+        JSON.stringify((await killed(host)).rows),
+        (key, value: unknown) =>
+          key === "recordedAt" && typeof value === "number" ? value - 2 * HOUR : value
+      );
+      const journal = new ConfirmedJournal(earlier);
+      const { host: again } = await start("unsubscribe-late-again", undefined, {}, journal);
+      await again.follow(TOPIC);
+      const kept = await killed(again);
+      const binding = { sessionId: RECORDED_SESSION, journalId: RECORDED_SESSION };
+      const claim = removalClaim(
+        binding,
+        { eventId: EVENT, topics: FORMS, state: "taken-out" },
+        Date.now(),
+        Date.now() - HOUR
+      );
+      kept.append("custom", { customType: HOST_RECORD_ENTRY, data: { records: claim.records } });
+      expect(followsIn(kept.rows)?.topics).toEqual(expect.arrayContaining(FORMS));
     })
   );
 

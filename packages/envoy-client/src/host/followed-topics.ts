@@ -17,12 +17,14 @@ export function endedTopics(
 export interface LastAsks {
   at(topic: string): number | undefined;
   newest(topic: string): number | undefined;
+  own(topic: string): number | undefined;
   goesAlong(topic: string): boolean;
 }
 
 export const NO_ASKS: LastAsks = {
   at: () => undefined,
   newest: () => undefined,
+  own: () => undefined,
   goesAlong: () => false,
 };
 

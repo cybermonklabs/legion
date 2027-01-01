@@ -33,6 +33,7 @@ import {
   owedAnswer,
   sendDispatchAnswer,
 } from "./dispatch-answer";
+import type { LastAsks } from "./followed-topics";
 import { isOtherSessionsSubject, isOwnSubject } from "./follows";
 import { frameIdentity } from "./frame-identity";
 import {
@@ -86,6 +87,7 @@ import { type Removals, removalRequest } from "./removals";
 import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
+  asksSinceSaved,
   changedOnRelay,
   changeOfNames,
   lostProjectsNotice,
@@ -265,7 +267,7 @@ export interface OpenSessionMail {
     wanted: readonly Pick<TopicChange, "topic" | "kind">[],
     handOn: (changes: readonly TopicChange[]) => void
   ): Promise<{ readonly refused: readonly string[] }>;
-  saveAsked(asked: readonly string[]): Promise<void>;
+  saveAsked(asked: readonly string[], lastAsks: LastAsks): Promise<void>;
   releaseRole(role: RoleName): void;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
@@ -355,6 +357,7 @@ type NewRecord = {
   [Kind in HostRecordKind]: {
     readonly kind: Kind;
     readonly payload: HostRecordPayloads[Kind];
+    readonly at?: number;
   };
 }[HostRecordKind];
 type GapGiven = Extract<NewsGiven, { readonly kind: "gap" }>;
@@ -596,8 +599,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const append = async (...news: readonly NewRecord[]): Promise<void> => {
-    const saved = news.map(({ kind, payload }) =>
-      hostRecord(binding, kind, payload, now(), newId())
+    const saved = news.map(({ kind, payload, at = now() }) =>
+      hostRecord(binding, kind, payload, at, newId())
     );
     await ask(savesOnce(records, binding, saved));
   };
@@ -2209,8 +2212,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     options,
     removals,
     change,
-    saveAsked: (asked) =>
+    saveAsked: (asked, { own }) =>
       inOrder(async () => {
+        const asks = asksSinceSaved(await view(), asked, own);
+        if (asks.length > 0)
+          await append(...asks.map((ask) => ({ kind: "follow-change", ...ask }) as const));
         const payload = changeOfNames(await view(), asked, askedBefore);
         if (payload !== undefined) await append({ kind: "follow-change", payload });
         askedBefore = asked;
