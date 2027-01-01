@@ -5446,6 +5446,10 @@ The role service chooses the holder, so what Dispatch reads before a send decide
 An attempt names a session from an answer alone: the holder that the role service names, or else the holder that Dispatch had read.
 The second is so after a lost answer, since that session may have the post and may reply to it, and after a refusal that ends the attempt, such as `key_taken`.
 So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
+An attempt that is kept for a role that no live session holds records which component keeps it, in `deferred_by`: `role_service` where the role service answered `stored`, and `listener` where the listener kept the post (`SendOutcome.deferredBy`).
+The statement that settles the attempt queued writes it, and the attempt's receipt carries it.
+The role service keeps the post for 72 hours (`model.RoleServiceKeepFor`), and its notice of the copy's end names no keep time, so the outbox's settle of that end words the attempt's error by the attempt's `deferred_by` (`model.KeptDeliveryFailureBy`), and so does the API's settle that reads the end first (`keptDeliveryEnded`).
+An attempt that a build before this one kept records none, and the dashboard names no keep time for it.
 Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`), and the statement that records its first reply or report names it on the attempt (`answeredBy`).
 A call that records nothing names nobody, since a session that an attempt names may answer it for good.
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.

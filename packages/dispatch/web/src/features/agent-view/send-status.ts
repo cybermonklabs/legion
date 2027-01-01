@@ -5,8 +5,8 @@ import type { Message, MessageDelivery } from "../../api/types";
 import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
-  DEFERRED_FOR_ROLE_WINDOW_MS,
   deferredForRole,
+  deferredForRoleWindowMs,
   deliveryMode,
   unknownReadFact,
   unknownReadText,
@@ -51,8 +51,11 @@ function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWai
     latest.duplicate !== true &&
     latest.reply_id == null;
   if (latest.state !== "queued" && !acceptable) return undefined;
+  const keptFor = deferred
+    ? deferredForRoleWindowMs(latest.deferred_by)
+    : DELIVERY_DUPLICATE_WINDOW_MS;
   return {
-    end: opened + (deferred ? DEFERRED_FOR_ROLE_WINDOW_MS : DELIVERY_DUPLICATE_WINDOW_MS),
+    end: opened + keptFor,
     start: acceptable && !deferred ? opened + UNACCEPTED_LINE_AFTER_MS : undefined,
   };
 }

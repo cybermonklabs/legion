@@ -275,7 +275,7 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 			  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 			  and d.state = 'pending'
 			  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+			returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.deferred_by`,
 			intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 			in.attemptState, in.failure, intent.ID,
 		))
@@ -295,16 +295,16 @@ func (c *CommentRelay) settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle)
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
 		    session_id = coalesce($13::text, case when $10::boolean then $11::text else d.session_id end),
 		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end,
-		    kept_expiry_envelope_id = $14
+		    kept_expiry_envelope_id = $14, deferred_by = $15
 		from delivery_intents i
 		where i.id = $9 and i.state = 'pending'
 		  and d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		  and d.state = 'pending'
 		  and (d.claimed_at = $4 or d.claimed_at = i.claimed_at)
-		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at`,
+		returning d.comment_id::text, d.target, d.attempt, d.delivery, d.session_id, d.envelope_id, d.duplicate, d.state, d.error, d.resolve_error, d.reply_id::text, d.created_at, d.deferred_by`,
 		intent.PostID, intent.Target, in.claim.attempt, in.claim.claimedAt,
 		in.envelopeID, in.attemptState, in.failure, in.duplicate, intent.ID,
-		answered, sessionID, resolveError, keptSession, in.keptExpiryEnvelopeID,
+		answered, sessionID, resolveError, keptSession, in.keptExpiryEnvelopeID, in.deferredBy,
 	))
 	return c.settled(row, true), err
 }

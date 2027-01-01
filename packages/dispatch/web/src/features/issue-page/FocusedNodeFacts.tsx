@@ -1,5 +1,5 @@
 import type { Actor, CommentDelivery, MessageDelivery, UserState } from "@legion/contracts";
-import { sendNeverTried } from "@legion/contracts/dispatch-api-constants";
+import { type DeferredBy, sendNeverTried } from "@legion/contracts/dispatch-api-constants";
 import { CopyWordsButton, PaletteScope } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -252,6 +252,7 @@ interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly failure: string | null;
   readonly key: string;
+  readonly deferredBy: DeferredBy | undefined;
   readonly deferredFor: string | undefined;
   readonly reached: string | null;
   readonly recipient: AgentPart;
@@ -360,6 +361,7 @@ function ItemControls({
         error: row.error,
         failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.target}:${row.attempt}`,
+        deferredBy: row.deferred_by,
         deferredFor: deferredForRole(row.target, row.session_id) ? row.target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, comment?.deliveries ?? []),
@@ -381,6 +383,7 @@ function ItemControls({
         error: row.error,
         failure: row.error === null ? null : failedSendWords(row.error, row),
         key: `${row.message_id}:${index}`,
+        deferredBy: row.deferred_by,
         deferredFor: deferredForRole(target, row.session_id) ? target : undefined,
         neverTried: sendNeverTried(row),
         takenLater: takenLater(row, message?.deliveries ?? []),
@@ -504,7 +507,8 @@ function ItemControls({
                     <AgentParts
                       parts={queuedAttemptParts(
                         delivery.deferredFor ?? delivery.recipient,
-                        delivery.deferredFor !== undefined
+                        delivery.deferredFor !== undefined,
+                        delivery.deferredBy
                       )}
                     />
                   ) : delivery.duplicate === true ? (

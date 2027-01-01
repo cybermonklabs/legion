@@ -55,6 +55,7 @@ export function deliveryAttempts(
       error: attempt.error,
       firstTriedAt: attempt.first_tried_at,
       neverTried: sendNeverTried(attempt),
+      deferredBy: attempt.deferred_by,
       deferredForRole: state === "queued" && deferredForRole(target, attempt.session_id),
       state,
       stoppedAt: attempt.stopped_at,

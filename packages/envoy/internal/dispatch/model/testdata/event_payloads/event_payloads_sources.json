@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 98,
     "production_recordings": 249,
-    "additional_recordings": 189,
-    "total_recordings": 438
+    "additional_recordings": 191,
+    "total_recordings": 440
   },
   "copied_recordings": [
     {
@@ -2319,6 +2319,13 @@
       "source_symbol": "commentDeliveryReceipt"
     },
     {
+      "file": "comment.delivery-writer-deferred-by.json",
+      "event_type": "comment.delivery",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/comment_delivery.go",
+      "source_symbol": "commentDeliveryReceipt"
+    },
+    {
       "file": "comment.edited-writer-artifact.json",
       "event_type": "comment.edited",
       "construction": "manually_constructed_from_writer",
@@ -3113,6 +3120,13 @@
       "event_type": "message.delivery",
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/api/message_delivery.go",
+      "source_symbol": "messageDeliveryReceipt"
+    },
+    {
+      "file": "message.delivery-writer-deferred-by.json",
+      "event_type": "message.delivery",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/conversations/message_delivery.go",
       "source_symbol": "messageDeliveryReceipt"
     },
     {
@@ -4749,12 +4763,14 @@
       "files": [
         "comment.delivery-14706.json",
         "comment.delivery-91851.json",
+        "comment.delivery-writer-deferred-by.json",
         "comment.delivery-writer.json"
       ],
       "payload_members": [
         "ask_id",
         "attempt",
         "comment_id",
+        "deferred_by",
         "delivery",
         "duplicate",
         "error",
@@ -5401,10 +5417,12 @@
         "message.delivery-4502.json",
         "message.delivery-548216.json",
         "message.delivery-80.json",
+        "message.delivery-writer-deferred-by.json",
         "message.delivery-writer.json"
       ],
       "payload_members": [
         "attempt",
+        "deferred_by",
         "delivery",
         "duplicate",
         "error",
@@ -5889,7 +5907,7 @@
     }
   ],
   "construction_counts": {
-    "manually_constructed_from_writer": 169,
+    "manually_constructed_from_writer": 171,
     "retired_shape": 5,
     "manually_constructed_from_struct": 15
   }

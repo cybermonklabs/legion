@@ -102,6 +102,16 @@ func (outcome SendOutcome) answerLost() bool {
 	return outcome.answer != nil && outcome.answer.MayBeStored()
 }
 
+func (outcome SendOutcome) deferredBy() *string {
+	switch {
+	case !outcome.queued || outcome.failure != "" || outcome.destination != "role_kept":
+		return nil
+	case outcome.answer != nil:
+		return new(model.DeferredByRoleService)
+	}
+	return new(model.DeferredByListener)
+}
+
 func (outcome SendOutcome) takenByRoleService() bool {
 	return outcome.answer != nil && outcome.failure == ""
 }

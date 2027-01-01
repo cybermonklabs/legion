@@ -5,7 +5,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor, DispatchEvent } from "../../api/types";
-import { deferredForRole, deferredForRoleWait, queuedWait } from "../conversation/delivery";
+import { deferredForRole, deferredForRoleWaitBy, queuedWait } from "../conversation/delivery";
 import {
   blockInvalidDescription,
   checkStateSentence,
@@ -279,7 +279,7 @@ function describe(
       const to = deliveredTo(event.payload.session_id, undefined, event.payload.target);
       if (event.payload.state === "queued") {
         const wait = deferredForRole(event.payload.target, event.payload.session_id)
-          ? deferredForRoleWait
+          ? deferredForRoleWaitBy(event.payload.deferred_by)
           : queuedWait;
         return ["queued a comment mention for ", to, `. ${wait}`];
       }
@@ -366,7 +366,7 @@ function describe(
       const to = deliveredTo(event.payload.session_id, event.payload.title, event.payload.target);
       if (event.payload.state === "queued") {
         const wait = deferredForRole(event.payload.target, event.payload.session_id)
-          ? deferredForRoleWait
+          ? deferredForRoleWaitBy(event.payload.deferred_by)
           : queuedWait;
         return ["queued a message for ", to, `. ${wait}`];
       }
