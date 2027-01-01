@@ -458,7 +458,7 @@ const kept: Readonly<Record<string, Kept>> = {
   duty_holds: {
     class: "server",
     reason:
-      "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+      "a live process's leases: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go), and the lease of a read of GitHub, which nothing renews, is keyed by a repository whose random name no later scenario uses",
   },
   duty_lease_generations: {
     class: "server",

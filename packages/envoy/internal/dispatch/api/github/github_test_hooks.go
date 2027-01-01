@@ -92,12 +92,7 @@ func (s *Server) ageGitHubState(w http.ResponseWriter, r *http.Request) {
 		statement = `update github_pending_links set created_at = now() - ($2::double precision / 1000) * interval '1 second' where person = $1`
 		args = []any{input.Person, *age}
 	case "read_claim":
-		if input.Repository == "" {
-			invalid()
-			return
-		}
-		statement = `update github_read_claims set lease_until = now() where repository = $1`
-		args = []any{input.Repository}
+		statement = `update duty_holds set expires_at = now() where name like 'github-read:%'`
 	default:
 		invalid()
 		return

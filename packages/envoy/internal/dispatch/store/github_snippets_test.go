@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func githubAuthorityExec(t *testing.T, database *Store, sql string, args ...any) {
@@ -320,12 +322,15 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	if winners != 1 {
 		t.Fatalf("claim winners = %d, want 1", winners)
 	}
-	githubAuthorityExec(t, database, `update github_read_claims set lease_until = now() where read_key = 'file'`)
+	githubAuthorityExec(t, database, `update duty_holds set expires_at = now() where name = 'github-read:file'`)
+	publication := GitHubPublication{Files: []GitHubFile{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
+	if ok, err := cache.Publish(t.Context(), first, publication); err != nil || ok {
+		t.Fatalf("a claimant past its lease published: %v %v", ok, err)
+	}
 	second, won, err := cache.Claim(t.Context(), repo, "file")
 	if err != nil || !won {
 		t.Fatalf("replacement claim: %v %v", won, err)
 	}
-	publication := GitHubPublication{Files: []GitHubFile{{Commit: strings.Repeat("a", 40), Path: "main.go", Content: "new"}}}
 	if ok, err := cache.Publish(t.Context(), second, publication); err != nil || !ok {
 		t.Fatalf("winner publish: %v %v", ok, err)
 	}
@@ -336,6 +341,45 @@ func TestGitHubAuthorityReadClaimHasOneWinnerAndRejectsReplacementLoser(t *testi
 	file, held, err := cache.File(t.Context(), repo, publication.Files[0].Commit, "main.go")
 	if err != nil || !held || file.Content != "new" {
 		t.Fatalf("shared bytes overwritten: %+v %v %v", file, held, err)
+	}
+}
+
+func TestAGitHubReadWakesNoDutyStandby(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	cache := GitHubSnippets{Pool: database.Pool}
+	listener, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Release()
+	if _, err := listener.Exec(t.Context(), `listen `+duty.HoldReleasedChannel); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"released", "published"} {
+		claim, won, err := cache.Claim(t.Context(), "acme/widgets", key)
+		if err != nil || !won {
+			t.Fatalf("claim %s: %t %v", key, won, err)
+		}
+		if key == "released" {
+			err = cache.Release(t.Context(), claim)
+		} else {
+			_, err = cache.Publish(t.Context(), claim, GitHubPublication{})
+		}
+		if err != nil {
+			t.Fatalf("end the claim %s: %v", key, err)
+		}
+		if _, won, err := cache.Claim(t.Context(), "acme/widgets", key); err != nil || !won {
+			t.Fatalf("claim %s again: %t %v, want it free", key, won, err)
+		}
+	}
+	githubAuthorityExec(t, database, `select pg_notify($1, 'a-duty')`, duty.HoldReleasedChannel)
+	heard, err := listener.Conn().WaitForNotification(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heard.Payload != "a-duty" {
+		t.Errorf("a standby of a duty hears %q from a read of GitHub, want its own duty's release first", heard.Payload)
 	}
 }
 

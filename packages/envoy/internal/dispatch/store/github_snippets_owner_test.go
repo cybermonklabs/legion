@@ -12,7 +12,7 @@ import (
 )
 
 var gitHubSnippetTables = []string{
-	"github_connections", "github_read_claims", "github_reader_proofs", "github_repository_generations",
+	"github_connections", "duty_holds", "github_reader_proofs", "github_repository_generations",
 	"github_repository_visibility", "github_snippet_files", "github_snippet_refs",
 }
 
@@ -41,7 +41,7 @@ type gitHubSnippetRows struct{ claims, decisions, proofs, files, refs int }
 func countGitHubSnippetRows(t *testing.T, ctx context.Context, q Queryer) gitHubSnippetRows {
 	t.Helper()
 	var rows gitHubSnippetRows
-	if err := q.QueryRow(ctx, `select (select count(*) from github_read_claims), (select count(*) from github_repository_visibility),
+	if err := q.QueryRow(ctx, `select (select count(*) from duty_holds where name like 'github-read:%'), (select count(*) from github_repository_visibility),
 		(select count(*) from github_reader_proofs), (select count(*) from github_snippet_files), (select count(*) from github_snippet_refs)`).
 		Scan(&rows.claims, &rows.decisions, &rows.proofs, &rows.files, &rows.refs); err != nil {
 		t.Fatal(err)

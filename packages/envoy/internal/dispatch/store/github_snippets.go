@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 )
 
@@ -65,8 +66,9 @@ func (s GitHubSnippets) Authority(ctx context.Context, repository string, reader
 }
 
 type GitHubReadClaim struct {
-	Key, Repository, ID string
-	StartedAt           time.Time
+	Key, Repository string
+	ID              uuid.UUID
+	StartedAt       time.Time
 }
 
 func GitHubCacheKey(parts ...string) string {
@@ -77,16 +79,19 @@ func GitHubCacheKey(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func gitHubReadHold(key string) string { return "github-read:" + key }
+
 func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitHubReadClaim, bool, error) {
-	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.NewString()}
+	c := GitHubReadClaim{Key: key, Repository: repository, ID: uuid.New()}
 	err := AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
 		if err := execOn(ctx, q, `insert into github_repository_generations (repository) values ($1) on conflict do nothing`, repository); err != nil {
 			return err
 		}
-		return q.QueryRow(ctx, `insert into github_read_claims as c (read_key, repository, claimant, lease_until)
-			values ($1, $2, $3::uuid, clock_timestamp() + make_interval(secs => $4))
-			on conflict (read_key) do update set claimant = excluded.claimant, lease_until = excluded.lease_until
-			where c.lease_until <= clock_timestamp() returning clock_timestamp()`, key, repository, c.ID, gitHubSnippetClaimLease.Seconds()).Scan(&c.StartedAt)
+		return q.QueryRow(ctx, `insert into duty_holds as held (name, holder, expires_at)
+			values ($1, $2, clock_timestamp() + make_interval(secs => $3))
+			on conflict (name) do update set holder = excluded.holder, expires_at = excluded.expires_at
+			where held.expires_at <= clock_timestamp() returning clock_timestamp()`,
+			gitHubReadHold(key), c.ID, gitHubSnippetClaimLease.Seconds()).Scan(&c.StartedAt)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return c, false, nil
@@ -96,7 +101,7 @@ func (s GitHubSnippets) Claim(ctx context.Context, repository, key string) (GitH
 
 func (s GitHubSnippets) Release(ctx context.Context, c GitHubReadClaim) error {
 	return AsOwnerIn(ctx, s.Pool, OwnerClaimsGitHubSnippetRead, func(q Queryer) error {
-		return execOn(ctx, q, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID)
+		return execOn(ctx, q, `delete from duty_holds where name = $1 and holder = $2`, gitHubReadHold(c.Key), c.ID)
 	})
 }
 
@@ -166,13 +171,11 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 	defer tx.Rollback(ctx)
 	published := false
 	err = AsOwner(ctx, tx, OwnerPublishesGitHubSnippetRead, func(tx pgx.Tx) error {
-		var live bool
-		err := tx.QueryRow(ctx, `select lease_until > clock_timestamp() from github_read_claims
-			where read_key = $1 and claimant = $2::uuid for update`, c.Key, c.ID).Scan(&live)
-		if errors.Is(err, pgx.ErrNoRows) {
+		err := duty.CheckHolder(ctx, tx, gitHubReadHold(c.Key), c.ID, true)
+		if errors.Is(err, duty.ErrHoldLost) {
 			return nil
 		}
-		if err != nil || !live {
+		if err != nil {
 			return err
 		}
 		var generation int64
@@ -264,7 +267,7 @@ func (s GitHubSnippets) Publish(ctx context.Context, c GitHubReadClaim, result G
 				}
 			}
 		}
-		if _, err := tx.Exec(ctx, `delete from github_read_claims where read_key = $1 and claimant = $2::uuid`, c.Key, c.ID); err != nil {
+		if _, err := tx.Exec(ctx, `delete from duty_holds where name = $1 and holder = $2`, gitHubReadHold(c.Key), c.ID); err != nil {
 			return err
 		}
 		published = true

@@ -216,8 +216,10 @@ func readMayWrite(row, verb, table, statement string) bool {
 	case "github_rate_limits":
 		return true
 	case "github_repository_generations", "github_repository_visibility", "github_reader_proofs",
-		"github_read_claims", "github_snippet_files", "github_snippet_refs":
+		"github_snippet_files", "github_snippet_refs":
 		return true
+	case "duty_holds":
+		return row == "GET /api/v2/repositories/{owner}/{repo}/snippet"
 	case "doc_updates":
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
