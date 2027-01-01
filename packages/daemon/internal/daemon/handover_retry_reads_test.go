@@ -19,8 +19,6 @@ import (
 
 const handOverRetryRoot, handOverRetryChild = "LEGION-1301", "LEGION-1302"
 
-const handOverRetryReads, handOverRetryWebhookChecks = 3, 1
-
 type refusedOnce struct{ refused bool }
 
 func (h *refusedOnce) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
@@ -88,12 +86,12 @@ func TestAHandOverRetryAfterADispatchFailureTakesTheAnswersItsFirstAttemptRead(t
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("the third attempt: %v", err)
 	}
-	if got := reads(); got != handOverRetryReads {
-		t.Fatalf("the hand-over made %d GitHub reads by its third attempt, want %d", got, handOverRetryReads)
+	if got := reads(); got != 3 {
+		t.Errorf("the hand-over made %d GitHub reads by its third attempt, want 3: the retry reads none", got)
 	}
-	if got := webhookChecks(); got != handOverRetryWebhookChecks {
-		t.Fatalf("the hand-over asked Dispatch to check its webhook App on %s %d times by its third attempt, want %d: each check reads GitHub",
-			strangerRepo, got, handOverRetryWebhookChecks)
+	if got := webhookChecks(); got != 1 {
+		t.Errorf("the hand-over asked Dispatch to check its webhook App on %s %d times by its third attempt, want 1: each check reads GitHub, and the retry asks none",
+			strangerRepo, got)
 	}
 	if len(client.handOvers) != 2 {
 		t.Fatalf("hand-over writes %v, want the first attempt's and the third's", client.handOvers)
