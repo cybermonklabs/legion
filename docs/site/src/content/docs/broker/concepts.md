@@ -1438,8 +1438,12 @@ the broker then asks Dispatch again. When that happens while the broker decides,
 and when it happens a second time, it refuses as though Dispatch could not be reached. A live grant of
 a tagged secret is checked again on every release: once the project turns private and the session
 does not name it, or its person leaves the access list, the grant ends for good, and making the
-project public again does not bring it back. The airlock is held to the same rule: a connection of
-such a grant is refused, and a pod holding its values asks the broker again within ten minutes.
+project public again does not bring it back. A release can wait for its mint or for the database. One
+that took more than five seconds is checked again before it answers, and the broker then asks
+Dispatch again whether the person is held. If that check refuses it, no value leaves the broker, and
+what was minted is given back. The airlock is held to the same rule: each
+request of such a grant is refused, whatever values a pod still holds of it, and a call that is open
+ends within ten seconds of the loss.
 While Dispatch cannot be reached, or answers a project's visibility as neither `public` nor
 `private`, a tagged secret is neither granted nor released (`503 PROJECT_ACCESS_UNAVAILABLE`) and
 its grants stay live; a secret with no tag is served as before. A broker with no
@@ -1453,8 +1457,10 @@ its person can still see it, gets the secret only behind the airlock, and is den
 of every private project the credential names has listed in Dispatch, and refuses every other call
 `CHANNEL_NOT_ALLOWED` without calling Slack. The credential has no channel at all when an owner
 listed none, when its projects share none, when its person can no longer see one of them, or when
-Dispatch's answer carries no list. A pod holding the secret reads the owners' lists again within
-ten minutes.
+Dispatch's answer carries no list. A loss of access limits the secret's next request at once, and
+ends an open call that it no longer allows within ten seconds: when the credential's person loses a
+project or becomes a limited member, and when a project turns private. An owner's own change of the
+list reaches the proxy within 30 seconds.
 
 `LEGION_SLACK_BOT_TOKEN`, the Legion Slack app's bot token, posts only in Slack channels: Legion
 never sends a person a direct message. Behind the airlock, every grant of it, by its own name or as
@@ -2375,7 +2381,7 @@ All this keeps the name only for as long as its binding stands, which is until 9
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
@@ -2387,7 +2393,7 @@ holder by such a trade, not taken by the trader, unless Dispatch holds the perso
 deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
 takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
-lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
 everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
@@ -2743,7 +2749,7 @@ with what narrows it and how its credential goes in:
 | `elevenlabs` | an API key | swaps it in | `api.elevenlabs.io` | `xi-api-key` | 12 hours |
 | `anthropic` | an Anthropic organization's token by workload identity federation (`anthropic-federation`) | mints the token at Anthropic's token exchange and swaps it in; the kind's `allow` is `GET`, `POST` and `DELETE` under `/v1/organizations/` | `api.anthropic.com` | `Authorization` | 1 hour |
 | `evals` | a ClickHouse login's password | swaps it in, at a private destination | `transcript-store.<tailnet>.ts.net` | `X-ClickHouse-Key` | 12 hours |
-| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | 15 minutes |
+| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes |
 
 An `anthropic-federation` secret is minted as its type says ([Requests and grants](#requests-and-grants)):
 the broker reads the Google identity token of the account `BROKER_SERVICE_ACCOUNT_SECRETS` binds to
@@ -2888,7 +2894,8 @@ at start (`broker: the approve capability`, with the host and the grant digest, 
 A session on such a box trades the person's sign-in, asking for
 `requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`, and is answered a
 placeholder (`agent-secrets-placeholder-approve-…`) of a grant of that person and session that
-lasts 15 minutes, with the proxy's URL, its authority and the one host under `proxy`. Nobody
+lasts the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, with the proxy's URL, its
+authority and the one host under `proxy`. Nobody
 approves the grant: the sign-in is its authority, and revoking the sign-in ends it. Only a person's
 sign-in is granted the placeholder. The proxy mints a token for the grant on each broker pod, of
 the scope `approve` and the project scope person and bound to that pod's key, at the grant's first
@@ -3226,7 +3233,7 @@ after ten minutes the proxy reads its grant again and runs the release checks. T
 some refusals that a connection check does not, such as a person leaving a Google group in the
 secret's `requesters` tag. If the release checks refuse the grant, the proxy drops its values and
 refuses the request. A call the proxy already carries ends when its next watch check reads the
-refusal. The watch interval is 13 seconds.
+refusal. The watch interval is 4 seconds.
 
 The proxy reads the whole body of some requests before it sends them: an AWS request without a
 payload hash, a Limited Slack post, a post with the Legion Slack bot token, a GitHub GraphQL call,
@@ -3234,10 +3241,12 @@ the create of a GitHub event subscription, a GitHub call that an operation row c
 token request. After the body, it reads the grant's values again and sends the request with the
 values of that read. It refuses the request if the grant has expired (`407 GRANT_NOT_LIVE`), a
 refresh refuses the grant, the refresh no longer releases the request's slot
-(`403 NO_VALUE_RELEASED`), the refreshed channel list no longer allows the Slack post, or the
+(`403 NO_VALUE_RELEASED`), the channel list no longer allows the Slack post, or the
 refreshed values changed type or GitHub value, or added restrictions (`503 GRANT_UNREADABLE`, so the command
-can send the request again). AWS requests that supply a payload hash or `UNSIGNED-PAYLOAD` can still
-stream and are checked by the watch.
+can send the request again). Every request, also one without a body, is held to its grant once
+more directly before it leaves, where the last check of it is more than 4 seconds old, and to its
+person, where the request asked about them more than 5 seconds ago. AWS requests that supply a
+payload hash or `UNSIGNED-PAYLOAD` can still stream and are checked by the watch.
 
 Minted values without an expiry get the same ten-minute check, except for minted capabilities,
 which expire with their grants. A refresh reads the whole grant, so a grant that holds both
@@ -3299,17 +3308,16 @@ What the airlock does not stop is as much of the design as what it does:
 - Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
   its grant for itself, so the next request of a revoked grant is refused at once. A call still
   running at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose
-  answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
-  the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
-  calls of one grant share one read of the grant every 13 seconds, whatever their number, and each
-  call is checked against that read for its own name and slot. The 15 seconds hold where no slow
-  read already runs as the revocation commits, and while the read after it, and the end of the call,
-  finish within 2 seconds of that read's start: a slower read ends the call when it finishes, and a
-  read that fails ends no call, so a database failover cuts no call the proxy carries. A call
+  answers stream or a long poll, is ended with the grant within ten seconds rather than running to
+  the idle limit, and so is a tunnel or a plain forward to a host no kind of the grant binds. A call
+  whose service has not answered yet gets the `407` itself. On each pod the
+  calls of one grant share one read of the grant every 4 seconds, whatever their number, and each
+  call is checked against that read for its own name and slot. A read has 3 seconds. One that
+  fails ends no call, so a database failover cuts no call the proxy carries, and a call ends ten
+  minutes after the last read that answered. A call
   handled for another grant of its session is held to both grants
   ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
-  A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
-  of what bounds one. The first `407` of a request whose read took the grant's values out of a
+  The idle limit ends a tunnel too, whatever its grant does. The first `407` of a request whose read took the grant's values out of a
   pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
   same grant carries none.
 

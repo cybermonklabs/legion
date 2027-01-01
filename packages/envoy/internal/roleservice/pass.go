@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/rolelease"
 	"golang.org/x/sync/errgroup"
@@ -37,19 +38,28 @@ func (e *Engine) Run(ctx context.Context) {
 }
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
-// are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
-// the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
-// at the end: the pass was not whole then. An engine runs one pass at a time.
+// are 72 hours old, tells whoever can take the others, tells a holder of messages that ended unread, and
+// cleans up if no engine of the process did so within the hour. An error at one role stops nothing at another,
+// and is returned at the end: the pass was not whole then. An engine runs one pass at a time.
+//
+// It ends the old messages of a role that a listener serves too: they stay here when the group of the role goes
+// back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
+// lie on the other side too, and be read there.
+//
+// It makes the groups' records whole first, whoever serves the roles.
 func (e *Engine) Pass(ctx context.Context) error {
-	if err := e.passGroups(ctx); err != nil {
-		return err
+	wholeErr := e.stores.Groups.MakeWhole(ctx)
+	if wholeErr != nil {
+		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
+	}
+	groups, err := e.passGroups(ctx)
+	if err != nil {
+		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
-	standing, marksErr := e.standingMarks(ctx)
-	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
-	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
-		e.tidied = now
+	held, _, heldErr := e.heldLeases(ctx)
+	err = errors.Join(wholeErr, mailErr, heldErr, e.passGaps(ctx, groups, held))
+	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
 	}
 	if err == nil {
@@ -58,94 +68,100 @@ func (e *Engine) Pass(ctx context.Context) error {
 	return err
 }
 
-func (e *Engine) passGroups(ctx context.Context) error {
+func (e *Engine) passGroups(ctx context.Context) (Groups, error) {
 	var before time.Time
 	answer, err := twice(func() (Groups, error) {
 		before = e.now()
 		return e.stores.Groups.Read(ctx)
 	})
 	if err != nil {
-		return fmt.Errorf("read who serves the roles: %w", err)
+		return Groups{}, fmt.Errorf("read who serves the roles: %w", err)
 	}
 	apart := max(before.Sub(answer.StoreTime), answer.StoreTime.Sub(e.now()), 0)
 	e.signals.clock.Set(apart.Seconds())
 	e.signals.sideOf("small", answer.Small.Side)
 	e.signals.sideOf("rest", answer.Rest.Side)
-	if apart > ClockLimit {
-		return errClock
+	if apart > clockLimit {
+		return Groups{}, errClock
 	}
-	return nil
+	return answer, nil
 }
 
 type mailSight struct {
 	unreadable int
 	first      time.Time
-	suspended  bool
 	seen       time.Time
 }
 
 func (e *Engine) passMail(ctx context.Context) error {
-	boxes, err := twice(func() ([]rolemailbox.Mailbox, error) { return e.mail.Waiting(ctx, "") })
-	if err != nil {
-		return fmt.Errorf("list the waiting mail: %w", err)
-	}
-	for _, box := range boxes {
-		if box.Foreign > 0 {
-			e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+	var strays rolemailbox.Strays
+	boxes, listErr := twice(func() (boxes []rolemailbox.Mailbox, err error) {
+		boxes, strays, err = e.mail.All(ctx)
+		if strays.Foreign > 0 {
+			e.logger.ErrorContext(ctx, "messages that lie outside every mailbox are deleted", "messages", strays.Foreign)
 		}
-		for range box.Foreign {
+		for range strays.Foreign {
 			e.signals.Foreign()
 		}
-	}
-	unreadable := 0
-	boxes = slices.DeleteFunc(boxes, func(box rolemailbox.Mailbox) bool {
-		if box.Name == "" {
-			unreadable = box.Unreadable
+		for _, box := range boxes {
+			if box.Foreign > 0 {
+				e.logger.ErrorContext(ctx, "messages that are no copies are deleted from a mailbox", "mailbox", box.Name, "messages", box.Foreign)
+			}
+			for range box.Foreign {
+				e.signals.Foreign()
+			}
 		}
-		return box.Name == ""
+		return boxes, err
 	})
+	unreadable := strays.Unreadable
+	if unreadable > 0 {
+		e.logger.ErrorContext(ctx, "messages that lie outside every mailbox cannot be read, or are copies of another release", "messages", unreadable)
+	}
 	sights := make([]mailSight, len(boxes))
-	err = e.each(ctx, len(boxes), func(i int) error {
+	err := e.each(ctx, len(boxes), func(i int) error {
 		role, err := rolelease.RoleOfMailbox(string(boxes[i].Name))
 		if err != nil {
 			e.logger.ErrorContext(ctx, "a mailbox belongs to no role", "mailbox", boxes[i].Name, "error", err)
 			sights[i].unreadable = 1
 			return nil
 		}
-		return e.serve(ctx, role, func(ctx context.Context, group Group) (err error) {
+		return e.serveOn(ctx, role, func(ctx context.Context, group Group) (err error) {
 			sights[i], err = e.passMailbox(ctx, group, role, boxes[i])
 			return err
-		})
+		}, SideService, SideListener)
 	})
 	now := e.now()
-	var oldest, suspended, live time.Duration
+	var oldest, live time.Duration
 	for _, sight := range sights {
 		unreadable += sight.unreadable
 		if !sight.seen.IsZero() {
 			live = max(live, now.Sub(sight.seen))
 		}
-		if sight.first.IsZero() {
-			continue
-		}
-		oldest = max(oldest, now.Sub(sight.first))
-		if sight.suspended {
-			suspended = max(suspended, now.Sub(sight.first))
+		if !sight.first.IsZero() {
+			oldest = max(oldest, now.Sub(sight.first))
 		}
 	}
-	e.signals.unreadable.Set(float64(unreadable))
-	e.signals.oldest.Set(oldest.Seconds())
-	e.signals.suspended.Set(suspended.Seconds())
-	e.signals.live.Set(live.Seconds())
-	return err
+	set := (*metrics.FloatGauge).Set
+	if listErr != nil {
+		listErr = fmt.Errorf("list the waiting mail: %w", listErr)
+		set = (*metrics.FloatGauge).Raise
+	}
+	set(e.signals.unreadable, float64(unreadable))
+	set(e.signals.oldest, oldest.Seconds())
+	set(e.signals.live, live.Seconds())
+	return errors.Join(listErr, err)
 }
 
 func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Role, box rolemailbox.Mailbox) (mailSight, error) {
 	var expired error
 	var untold int
-	if box.Due {
+	ends := box.Due && group.StartedAt.IsZero()
+	if ends {
 		var ended int
-		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role))
+		ended, untold, expired = e.mail.Expire(ctx, box.Name, e.ender(role, group.Side))
 		e.signals.ended.Add(int64(ended), endedByAge)
+	}
+	if ends && group.Side != SideListener {
 		var err error
 		if box, err = e.mailboxOf(ctx, role); err != nil {
 			return mailSight{unreadable: untold}, errors.Join(expired, err)
@@ -154,6 +170,9 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	sight := mailSight{unreadable: max(box.Unreadable, untold)}
 	if sight.unreadable > 0 {
 		e.logger.ErrorContext(ctx, "copies of a role cannot be read", "role", role.Key(), "copies", sight.unreadable)
+	}
+	if group.Side == SideListener {
+		return sight, expired
 	}
 	mail, err := unread(box)
 	if err != nil || len(mail) == 0 {
@@ -165,18 +184,34 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 			sight.first = c.First
 		}
 	}
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err != nil {
 		return sight, errors.Join(expired, err)
 	}
 	held, public := f.Held(), e.public(ctx)
-	sight.suspended = held.Suspended == rolelease.Yes
 	for i, c := range box.Copies {
 		if (sight.seen.IsZero() || c.First.Before(sight.seen)) && held.LiveSees(mail[i].Mentions, public) == rolelease.Yes {
 			sight.seen = c.First
 		}
 	}
-	return sight, errors.Join(expired, e.nudge(ctx, f.Facts, mail))
+	return sight, errors.Join(expired, e.nudge(ctx, f, mail))
+}
+
+func (e *Engine) passGaps(ctx context.Context, groups Groups, held []rolelease.Lease) error {
+	now := e.now()
+	held = slices.DeleteFunc(slices.Clone(held), func(l rolelease.Lease) bool {
+		return l.Holder == nil || !rolelease.Facts{Lease: l, RestoredAt: groups.Of(l.Role).RestoredAt, Now: now}.HasNewGap()
+	})
+	return e.each(ctx, len(held), func(i int) error {
+		role := held[i].Role
+		return e.serve(ctx, role, func(ctx context.Context, group Group) error {
+			f, _, err := e.read(ctx, group, role)
+			if err != nil {
+				return err
+			}
+			return e.nudge(ctx, f, nil)
+		})
+	})
 }
 
 func (e *Engine) mailboxOf(ctx context.Context, role rolelease.Role) (rolemailbox.Mailbox, error) {
@@ -199,7 +234,11 @@ func unread(box rolemailbox.Mailbox) ([]rolelease.Unread, error) {
 }
 
 func (e *Engine) serve(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error) error {
-	ctx, end, group, err := e.begin(ctx, role, true)
+	return e.serveOn(ctx, role, do, SideService)
+}
+
+func (e *Engine) serveOn(ctx context.Context, role rolelease.Role, do func(ctx context.Context, group Group) error, sides ...Side) error {
+	ctx, end, group, err := e.beginOn(ctx, role, true, sides...)
 	switch {
 	case errors.Is(err, ErrListenerServes), errors.Is(err, errMoving):
 		return nil

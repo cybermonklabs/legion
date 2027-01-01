@@ -1276,7 +1276,9 @@ type Config struct {
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
+	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
+	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
@@ -3634,7 +3636,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
-		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
+		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 540, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
 		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},

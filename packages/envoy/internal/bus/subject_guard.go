@@ -210,6 +210,12 @@ func LeaderReturnedNoMessage(err error) bool {
 	if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, jetstream.ErrMsgNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
 		return true
 	}
+	return LeaderFailedToRead(err)
+}
+
+// LeaderFailedToRead reports whether err is the error of the leader's store (500 with err_code 10051) on the read of
+// a message. The message can be there, so one list without it can be the answer to another request.
+func LeaderFailedToRead(err error) bool {
 	var stored *nats.APIError
 	if errors.As(err, &stored) {
 		return stored.Code == http.StatusInternalServerError && stored.ErrorCode == streamReadFailed

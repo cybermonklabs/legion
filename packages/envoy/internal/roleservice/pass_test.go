@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -16,8 +18,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
+	"github.com/sjawhar/envoy/internal/rolemailbox/rolemailboxtest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -80,11 +84,6 @@ func (s *passScene) releases(role, session, mode string, epoch uint64) {
 	}
 }
 
-func (s *passScene) marks(session string) {
-	s.world.Gone(session, "p")
-	s.world.Mark(session, standing)
-}
-
 func randomID(text string) string {
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:16])
@@ -115,7 +114,7 @@ func (s *passScene) recordOf(role, id string, projects ...string) string {
 
 func (s *passScene) storesAs(subject, record string) string {
 	s.Helper()
-	header := map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(record))}
+	header := map[string]string{"Envoy-Role-Record": base64.StdEncoding.EncodeToString([]byte(record))}
 	body := `{"event_id":"e1","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
 	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
 		s.Fatal(err)
@@ -167,17 +166,6 @@ func record(t *testing.T, bucket roleservice.Bucket, key string) roleservice.Rec
 	return got
 }
 
-// A wake would start a second agent beside the suspended one.
-func TestAPassWakesNobodyForARoleThatOnlyAKeyKeeps(t *testing.T) {
-	s := newPassScene(t)
-	suspendedByKey(s)
-	s.stores("reviewer", "m1")
-	s.pass()
-	if stored := s.world.Notices(); len(stored) != 0 {
-		t.Errorf("%+v is stored, want no wake", stored)
-	}
-}
-
 func TestThePassesReadEachCopyOnce(t *testing.T) {
 	s := newPassScene(t)
 	s.world.Private("OTHER", rolelease.No)
@@ -208,6 +196,95 @@ func TestThePassesReadEachCopyOnce(t *testing.T) {
 	}
 	if _, third := pass(); first != copies-1 || second != 1 || third != 0 {
 		t.Errorf("three passes read %d, %d and %d copies, want the %d there, the new one, and none", first, second, third, copies-1)
+	}
+}
+
+func TestAPassOfAFullMailboxReadsNoMessageThatIsNotDue(t *testing.T) {
+	s := newPassScene(t)
+	const old, copies = 10, 20_000
+	var due []string
+	for i := range old {
+		due = append(due, s.stores("reviewer", fmt.Sprint("old", i)))
+	}
+	s.world.Pass(time.Hour)
+	for i := range copies - old {
+		s.stores("reviewer", fmt.Sprint("new", i))
+	}
+	var mu sync.Mutex
+	read := map[string]bool{}
+	engine := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Mail.Read" {
+			mu.Lock()
+			read[call.Key] = true
+			mu.Unlock()
+		}
+		return do()
+	}))
+	pass := func() {
+		clear(read)
+		if err := engine.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass()
+	s.claims("reviewer", "ses_a", native.RoleClaimModeSoft)
+	s.world.Pass(71*time.Hour + 30*time.Minute)
+	s.world.Seen("ses_a", "p")
+	pushes := len(s.world.Pushes())
+	pass()
+	slices.Sort(due)
+	if got := slices.Sorted(maps.Keys(read)); !slices.Equal(got, due) {
+		t.Errorf("the pass read %d messages, want the %d that are due", len(got), old)
+	}
+	told := len(notices(&scene{T: t, world: s.world}))
+	if left, pushed := s.waiting("reviewer"), len(s.world.Pushes())-pushes; left != copies-old || told != old || pushed != 2 {
+		t.Errorf("the pass left %d messages, told %d senders and gave %d pushes; want %d, %d, and one push for the mail and one for the messages that ended", left, told, pushed, copies-old, old)
+	}
+}
+
+func TestAPartOfTheMailWithoutALeaderStopsItsOwnRolesAlone(t *testing.T) {
+	s := newPassScene(t)
+	away := rolemailbox.Name(acme("stopped").Mailbox())
+	for _, role := range []string{"reviewer", "stopped"} {
+		s.stores(role, "old")
+	}
+	s.world.Pass(time.Hour)
+	s.pass()
+	whole := s.signal(wholePassSeries)
+	s.world.Pass(71 * time.Hour)
+	s.world.Mail.StopLeader(true, away)
+	if err := s.engine.Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot list a part of the mail is whole")
+	}
+	s.wants(wholePassSeries, whole)
+	s.wants(oldestSeries, 3600)
+	s.stores("reviewer", "young")
+	s.world.Pass(2 * time.Hour)
+	if err := s.engine.Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot list a part of the mail is whole")
+	}
+	s.wants(oldestSeries, 7200)
+	send := func(role string) rolelease.SendAnswer {
+		got, err := s.engine.Send(t.Context(), sender, roleservice.SendRequest{
+			Role: role, Project: "ACME", ID: "new", Origin: "envoy.roles.v1.send.session.ses_sender.c", Mode: rolelease.ModeOrdinary,
+			Envelope: envelopeOf(t, func(item *contracts.Envelope) { item.DedupeKey = "new" }),
+		})
+		if err != nil && !errors.Is(err, rolemailbox.ErrTryAgain) {
+			t.Errorf("a send to %s: %v", role, err)
+		}
+		return got
+	}
+	if got := send("reviewer"); got.Result != rolelease.SendStored || s.waiting("reviewer") != 2 || s.stored(senderNotice, "reviewer") != 1 {
+		t.Errorf("with another part away the send = %+v, %d copies wait and %d senders are told; want it stored beside the young one, and the old one ended and told", got, s.waiting("reviewer"), s.stored(senderNotice, "reviewer"))
+	}
+	if got := send("stopped"); got.EventID != "" {
+		t.Errorf("a send into the part that is away = %+v", got)
+	}
+	s.claims("stopped", "ses_a", native.RoleClaimModeSoft)
+	s.world.Mail.StopLeader(false, away)
+	s.pass()
+	if s.waiting("stopped") != 0 || s.stored(senderNotice, "stopped") != 1 {
+		t.Errorf("once the part is back %d copies wait and %d senders are told, want none and one", s.waiting("stopped"), s.stored(senderNotice, "stopped"))
 	}
 }
 
@@ -265,7 +342,6 @@ func TestAMessageWhoseSenderCannotBeToldStaysAndStopsNoPush(t *testing.T) {
 func busy(t *testing.T) (*passScene, []work) {
 	s := newPassScene(t)
 	var all []work
-	epochs := map[string]uint64{}
 	for i := range 3 {
 		mail, released := fmt.Sprint("mail", i), fmt.Sprint("released", i)
 		s.stores(mail, "old")
@@ -277,15 +353,6 @@ func busy(t *testing.T) (*passScene, []work) {
 	s.world.Pass(72 * time.Hour)
 	for i := range 3 {
 		s.stores(fmt.Sprint("mail", i), "young")
-		role, session := fmt.Sprint("suspended", i), fmt.Sprint("ses_s", i)
-		epochs[role] = s.claims(role, session, native.RoleClaimModeSoft)
-		s.marks(session)
-		all = append(all, work{role, func() bool { return record(t, &s.world.Links, "suspended.ACME."+role).Found }})
-	}
-	suspend(t, s.world, agent("ses_s0"), "suspended0", epochs["suspended0"])
-	lease := record(t, &s.world.Leases, "ACME.suspended0")
-	if landed, err := s.world.Leases.Delete(t.Context(), "ACME.suspended0", lease.Revision); err != nil || !landed {
-		t.Fatalf("lose a lease: %t (%v)", landed, err)
 	}
 	return s, all
 }
@@ -329,6 +396,9 @@ func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 			if roles := left(all); len(roles) > 1 {
 				t.Errorf("%s leaves the work of %v (Pass = %v)", what, roles, err)
 			}
+			if call.Name == "Groups.MakeWhole" && (err == nil || left(all) != nil) {
+				t.Errorf("%s: Pass = %v, and it leaves the work of %v, want an error and no work left", what, err, left(all))
+			}
 			s.world.Pass(time.Hour)
 			if err := engine.Pass(t.Context()); err != nil || left(all) != nil {
 				t.Errorf("the pass after %s = %v, and leaves the work of %v", what, err, left(all))
@@ -364,17 +434,40 @@ func TestMailThatCannotBeReadIsCountedAndStopsNothing(t *testing.T) {
 	s.wants(unreadableSeries, 3)
 }
 
-func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
-	const barrier = "notifications.envoy.mailbox.role.hold.barrier"
-	s := plainScene(t)
-	if err := s.world.Mail.Put(t.Context(), barrier, nil, []byte("hold")); err != nil {
-		t.Fatal(err)
+func TestMailThatCannotBeReadIsCountedWhicheverSideServes(t *testing.T) {
+	for name, side := range map[string]roleservice.Side{"the service": roleservice.SideService, "a listener": roleservice.SideListener} {
+		t.Run(name, func(t *testing.T) {
+			s := newPassScene(t)
+			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
+			s.world.Mail.Break(s.stores("reviewer", "broken"), true)
+			s.stores("reviewer", "m1")
+			for _, waiting := range []int{2, 1} {
+				s.log.Reset()
+				s.pass()
+				s.wants(unreadableSeries, 1)
+				if !strings.Contains(s.log.String(), "ACME.reviewer") {
+					t.Errorf("no error names the role:\n%s", &s.log)
+				}
+				if left := s.waiting("reviewer"); left != waiting {
+					t.Errorf("%d copies are left, want %d", left, waiting)
+				}
+				s.world.Pass(72 * time.Hour)
+			}
+		})
 	}
+}
+
+func TestAPassLeavesTheOperatorsBarrierAlone(t *testing.T) {
+	const stray = "notifications.agent.ses_1"
+	barrier := rolemailboxtest.Barrier(1)
+	s := plainScene(t)
+	s.world.Mail.Aim(barrier)
+	s.world.Mail.Aim(stray)
 	if err := s.engine.Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if left, err := s.world.Mail.Subjects(t.Context(), ""); err != nil || !slices.Equal(left, []string{barrier}) {
-		t.Errorf("after a pass the mailboxes' stream holds %q (%v), want the barrier", left, err)
+	if left := s.world.Mail.Stored(); !slices.Equal(left, []string{barrier}) {
+		t.Errorf("after a pass the mailboxes' streams hold %q, want the barrier", left)
 	}
 }
 

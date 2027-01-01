@@ -4,10 +4,10 @@
 # must fail: TestTheRoleServicesStorageWorksAcrossTheAccounts/containment/mail
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -126,7 +126,7 @@
+@@ -143,7 +143,7 @@
  		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
  		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
- 		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+ 		family(levelFourRoleBarrier, writerHeldOperator, writerStoreOperator),
 -		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 +		family(native.RoleMailboxPrefix+"*.hold.barrier", writerRoleStorage, writerHeldOperator, writerStoreOperator),
  		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),

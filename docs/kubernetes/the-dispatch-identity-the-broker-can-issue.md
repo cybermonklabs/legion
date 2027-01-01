@@ -5,7 +5,7 @@ It takes six kinds of subject token, each under its own `subject_token_type`:
 a pod's projected Kubernetes service-account token, minted for the exchange's own audience (`SubjectTokenTypeKubernetes`), a GitHub Actions workflow run's token (`SubjectTokenTypeGitHub`), a machine's Google identity token (`SubjectTokenTypeGoogle`), a person's own Google identity token, carried with the machine's as the actor token (`SubjectTokenTypePerson`, with `ActorTokenTypeMachine`), a machine login's own access token (`SubjectTokenTypeAccessToken`), and the workload token of an OIDC issuer that `BROKER_OIDC_ISSUERS` lists (`SubjectTokenTypeJWT`).
 
 The exchange answers with an opaque Dispatch access token, bound to the key the request's DPoP proof names (`exchangeGrant`, `packages/envoy/internal/cipher/oauth/exchange.go`), or, for a trade that asks for `read` and sends a second proof in the `DPoP-Holder` header, to the key that proof names.
-The token lives at most `BROKER_ACCESS_TOKEN_SECONDS`, 900 seconds by default (`packages/envoy/internal/cipher/config/config.go`).
+The token lives at most `BROKER_ACCESS_TOKEN_SECONDS`, 540 seconds by default (`packages/envoy/internal/cipher/config/config.go`).
 A token whose trade asked for `read` lives no longer than its subject token, nor than the launcher credential it names.
 The broker writes and reads a token's claims through one typed declaration, `Claims` in `packages/envoy/internal/cipher/oauthwire/claims.go`: `projects` is a list there and is stored as its keys joined by one space (`JoinProjects`), the empty string for none, and a broker release that reads the stored claims reads a row an earlier or a later release stored.
 An issued token carries these claims, among others:
@@ -343,7 +343,7 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   A trade that does not ask for the word is not refused for this.
 
   The word stands until its token ends, and a sign-in at the hub takes it as the token has it.
-  The token ends when Dispatch tells the broker that the person became a restricted member, else when it expires, at the latest `BROKER_ACCESS_TOKEN_SECONDS` after its trade (900 seconds by default).
+  The token ends when Dispatch tells the broker that the person became a restricted member, else when it expires, at the latest `BROKER_ACCESS_TOKEN_SECONDS` after its trade (540 seconds by default).
   This is also so for a machine that writes with a person's enrolled key.
   Where `BROKER_NATS_SERVER_NAMES` is set, the connections of a token that Dispatch's message ends go within ten seconds; elsewhere each stays until its login ends, ten minutes at most.
 

@@ -33,7 +33,7 @@ import (
 
 func instance(pattern string) string {
 	if pattern == native.RoleMailboxPrefix+">" {
-		pattern = native.RoleMailboxPrefix + "*.*.*"
+		pattern = topology.RoleMailStream(0).Prefix() + "*.*.*"
 	}
 	tokens := strings.Split(pattern, ".")
 	for i, token := range tokens {

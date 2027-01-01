@@ -143,12 +143,13 @@ func runRoleService(t *testing.T, logs *logtest.Buffer, calls, stores func() (*n
 	}
 	shifts := &server.Shifts{
 		Calls: calls, Stores: stores, Open: rolestore.Open,
+		Hub:  func(context.Context, *natsgo.Conn) error { return nil },
 		Left: func(context.Context, *natsgo.Conn) (time.Duration, error) { return time.Hour, nil },
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	ended := make(chan error, 1)
 	go func() {
-		ended <- server.RunOn(ctx, listener, shifts, slog.New(slog.NewJSONHandler(logs, nil)))
+		ended <- server.RunOn(ctx, listener, shifts, func() {}, slog.New(slog.NewJSONHandler(logs, nil)))
 	}()
 	end = sync.OnceFunc(func() {
 		stop()
