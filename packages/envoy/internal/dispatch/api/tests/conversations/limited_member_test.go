@@ -4,15 +4,18 @@ package conversations_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *testing.T) {
@@ -188,6 +191,149 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 				}
 				if state == model.DeliveryStateFailed {
 					t.Errorf("the attempt failed: %s", failure)
+				}
+			})
+		}
+	}
+}
+
+func TestALimitedMembersWordsReachNoAgentOutsideTheirProject(t *testing.T) {
+	t.Parallel()
+	const guest, project, holder = "bob@example.com", "TEST", "s1"
+	sessions := []string{holder, "s2"}
+	type sends = func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender
+	for _, way := range []struct {
+		name     string
+		byPerson bool
+		sends    sends
+	}{
+		{"at sign-in", true, func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender {
+			return func(method, path string, body any) *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, method, path, body, guest)
+			}
+		}},
+		{"by a token of their own", false, func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender {
+			minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+				map[string]any{"name": "bob's machine", "scopes": []string{model.ScopePerson}, "projects": []string{project}}, guest)
+			token := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "bob makes a token", minted, http.StatusCreated)).Token
+			return func(method, path string, body any) *httptest.ResponseRecorder {
+				body.(map[string]any)["actor"] = apitest.NamedSession("bobs-agent")
+				return apitest.AgentRequest(t, rig.Handler, method, path, body, token)
+			}
+		}},
+		{"through their agent", false, func(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Sender {
+			return rig.AgentOf(t, guest, project)
+		}},
+	} {
+		for at, inside := range sessions {
+			outside := sessions[1-at]
+			t.Run(way.name+", and "+inside+" works in the project", func(t *testing.T) {
+				t.Parallel()
+				envoy, listener := apitest.NewMentionListener(t)
+				published := &apitest.RecordingOutboxPublisher{}
+				rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+					EnvoyURL: envoy.URL, EnvoyTimeout: apitest.PastAnyRun, OutboxPublisher: published, Relay: true,
+				})
+				issue := apitest.CreateInteractionIssue(t, rig.Handler, project, "Rebuild the quay", "before").Key
+				machine := apitest.MintPersonalToken(t, rig.Handler, "alice", "alice's machine", []string{}).Token
+				asks, assigned := map[string]string{}, map[string]string{}
+				for _, session := range sessions {
+					assigned[session] = apitest.CreatedIssue(t, "an issue for "+session, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+						map[string]any{"project": project, "title": "An issue for " + session, "force": true}, "alice")).Key
+					asked := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+						map[string]any{"question": "Which quay?", "actor": apitest.NamedSession(session)}, machine)
+					asks[session] = apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, session+" asks", asked, http.StatusCreated)).ID
+				}
+				testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+				for session, named := range map[string]string{inside: "{OTHER,TEST}", outside: "{OTHER}"} {
+					apitest.SeedExec(t, rig.Database, "the projects that the logins of "+session+" named", `
+						insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])
+						on conflict (id) do update set target_project_keys = excluded.target_project_keys`, session, named)
+				}
+				send := way.sends(t, rig)
+				created := func(path string, body map[string]any) string {
+					t.Helper()
+					return apitest.DecodeBody[struct{ ID string }](t, apitest.WantStatus(t, "POST "+path, send(http.MethodPost, path, body), http.StatusCreated)).ID
+				}
+				steer := func(target string) []map[string]any {
+					return []map[string]any{{"target": target, "delivery": "steer"}}
+				}
+				comments, messages := "/api/v1/issues/"+issue+"/comments", "/api/v1/issues/"+issue+"/messages"
+				addressed := map[string]string{"role-mention": holder}
+				apitest.WantStatus(t, "mention the role", send(http.MethodPost, comments,
+					map[string]any{"body": "Please look: role-mention.", "mentions": steer("role:reviewer")}), http.StatusCreated)
+				for _, session := range sessions {
+					for _, write := range []struct {
+						what string
+						send func(words string) *httptest.ResponseRecorder
+					}{
+						{"mention", func(words string) *httptest.ResponseRecorder {
+							return send(http.MethodPost, comments, map[string]any{"body": words, "mentions": steer("session:" + session)})
+						}},
+						{"message", func(words string) *httptest.ResponseRecorder {
+							return send(http.MethodPost, messages, map[string]any{"body": words, "target": "session:" + session, "delivery": "steer"})
+						}},
+						{"private-word", func(words string) *httptest.ResponseRecorder {
+							return send(http.MethodPost, "/api/v1/agents/"+session+"/messages", map[string]any{"body": words, "delivery": "steer"})
+						}},
+						{"edit", func(words string) *httptest.ResponseRecorder {
+							comment := created(comments, map[string]any{"body": "Soon."})
+							return send(http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": words + " [it](dispatch://agent/" + session + ")"})
+						}},
+						{"assignment", func(words string) *httptest.ResponseRecorder {
+							return send(http.MethodPatch, "/api/v1/issues/"+assigned[session], map[string]any{"title": words, "route": "session:" + session})
+						}},
+						{"comment-under-its-question", func(words string) *httptest.ResponseRecorder {
+							return send(http.MethodPost, comments, map[string]any{"body": words, "ask_id": asks[session]})
+						}},
+						{"answer", func(words string) *httptest.ResponseRecorder {
+							return send(http.MethodPost, "/api/v1/asks/"+asks[session]+"/answer", map[string]any{"text": words, "selected": []string{}, "expected_edited_at": nil})
+						}},
+					} {
+						words := write.what + "-for-" + session
+						response := write.send("Please look: " + words + ".")
+						addressed[words] = session
+						if response.Code >= http.StatusMultipleChoices {
+							t.Errorf("%s: %d %s, want it taken", words, response.Code, response.Body.String())
+						}
+					}
+				}
+				testwait.Until(t, "every event and every delivery to leave", func() (int, bool) {
+					owed := apitest.CountRows(t, rig.Database, `select (select count(*) from event_delivery where published_at is null)
+						+ (select count(*) from delivery_intents where state = 'pending')`)
+					return int(owed), owed == 0
+				})
+
+				left := listener.Sent()
+				published.Mu.Lock()
+				for _, item := range published.Items {
+					sent := apitest.MentionListenerSend{Role: item.Topic, Payload: item.Payload}
+					if session, direct := strings.CutPrefix(item.Topic, contracts.LegacyAgentSubject("")); direct {
+						sent.Session, sent.Role = session, ""
+					}
+					left = append(left, sent)
+				}
+				published.Mu.Unlock()
+				for _, queued := range publishedBy(t, rig.Deps) {
+					left = append(left, apitest.MentionListenerSend{Session: strings.TrimPrefix(queued.Topic, contracts.LegacyAgentSubject("")), Payload: queued.Payload})
+				}
+				for words, session := range addressed {
+					reached := false
+					for _, sent := range left {
+						if !strings.Contains(sent.Body+sent.Payload, words) {
+							continue
+						}
+						if !strings.Contains(sent.Payload, `"protected_projects":["login:`+project+`"]`) {
+							t.Errorf("the words of the %s left for %s %s without the project that a login of their reader has to name: %s", words, sent.Session, sent.Role, sent.Payload)
+						}
+						if sent.Session == outside && sent.Role == "" {
+							t.Errorf("the words of the %s went to %s: %s", words, outside, sent.Payload)
+						}
+						reached = reached || sent.Session == inside
+					}
+					if owed := session == inside && (way.byPerson || !strings.HasPrefix(words, "assignment")); owed && !reached {
+						t.Errorf("the words of the %s did not reach %s", words, inside)
+					}
 				}
 			})
 		}

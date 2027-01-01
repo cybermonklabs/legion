@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -113,7 +114,14 @@ func TestTheTakeAnswersTheSameAtBothItsAddresses(t *testing.T) {
 		return callers.send(t, http.MethodPost, http.MethodPost, caller, apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, task)), "")
 	}
 	const one = "/tasks/one/take"
+	before := rig.Snapshot(t)
+	revision := rig.Revision(t, "one")
+	stale := callers.send(t, http.MethodPost, http.MethodPost, callers.daemon,
+		apitest.TakeTaskBody(team, uuid.NewString(), revision+1), "")
 	callers.requireSame(t,
+		issueTarget{rig.Issue.Key, one, one, []addressedRequest{
+			{"the issue's daemon, with a different readiness revision", http.StatusConflict, apicode.RunReportConflict.Name(), stale},
+		}},
 		issueTarget{rig.Issue.Key, "/tasks/absent/take", "/tasks/absent/take", []addressedRequest{
 			{"the issue's daemon, of a task that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), take(callers.daemon, "two")},
 		}},
@@ -121,10 +129,16 @@ func TestTheTakeAnswersTheSameAtBothItsAddresses(t *testing.T) {
 			{"the daemon, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), take(callers.daemon, "two")},
 		}},
 	)
+	if after := rig.Snapshot(t); !reflect.DeepEqual(after, before) {
+		t.Fatalf("refused takes changed the workflow: before %+v, after %+v", before, after)
+	}
 	const two = "/tasks/two/take"
 	public, internal := "/api/v2/issues/"+rig.Issue.Key, "/api/internal/issues/"+rig.Issue.Key
 	callers.requireWrittenOnce(t, "the take at the public address", public+one, internal+one, take(callers.daemon, "one"))
 	callers.requireWrittenOnce(t, "the take at the internal address", internal+two, public+two, take(callers.daemon, "two"))
+	if after := rig.Snapshot(t); len(after.Attempts) != 2 {
+		t.Fatalf("two authorized takes left %d attempts, want two", len(after.Attempts))
+	}
 }
 
 func TestTheLaunchIsConfirmedTheSameAtBothItsAddresses(t *testing.T) {
@@ -173,7 +187,8 @@ func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	f := testserver.NewPeopleReviewFixture(t)
 	callers := newIssueCallers(t, f.Tour, f.Issue, f.Daemon)
 	ask := f.Open(t)
-	body := map[string]any{"ask_id": ask.ID, "ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq}
+	revision := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq
+	body := map[string]any{"ask_id": ask.ID, "ask_revision": revision}
 	declare := func(caller testserver.TourCaller, body map[string]any, key string) func(string) *http.Request {
 		return callers.send(t, http.MethodPut, http.MethodPut, caller, body, key)
 	}
@@ -181,17 +196,30 @@ func TestAWaitIsDeclaredTheSameAtBothItsAddresses(t *testing.T) {
 	internal := func(id string) string { return "/waits/" + id }
 	stored := uuid.NewString()
 	noAsk := apitest.WithFields(body, map[string]any{"ask_id": uuid.NewString()})
+	wrongRevision := apitest.WithFields(body, map[string]any{"ask_revision": revision + 1})
+	waitCount := func() int64 {
+		t.Helper()
+		return apitest.CountRows(t, f.Tour.Database, `select count(*) from workflow_people_waits where issue_key = $1`, f.Issue.Key)
+	}
+	before := waitCount()
 	callers.requireSame(t,
 		issueTarget{f.Issue.Key, public(stored), internal(stored), []addressedRequest{
 			{"the architect, of an ask that does not exist", http.StatusNotFound, apicode.AskNotFound.Name(), declare(f.Architect, noAsk, "")},
+			{"the architect, at a revision the open ask does not hold", http.StatusConflict, apicode.AskEdited.Name(), declare(f.Architect, wrongRevision, "")},
 		}},
 		issueTarget{missingIssueBeside(f.Issue.Key), public(stored), internal(stored), []addressedRequest{
 			{"the architect, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), declare(f.Architect, body, "")},
 		}},
 	)
+	if after := waitCount(); after != before {
+		t.Fatalf("refused waits changed the stored count from %d to %d", before, after)
+	}
 
 	atPublic, atInternal := "/api/v2/issues/"+f.Issue.Key+public(stored), "/api/internal/issues/"+f.Issue.Key+internal(stored)
 	callers.requireWrittenOnce(t, "the wait at the internal address", atInternal, atPublic, declare(f.Architect, body, ""))
+	if after := waitCount(); after != before+1 {
+		t.Fatalf("the valid declaration and its repeat left %d waits, want %d", after, before+1)
+	}
 	key := uuid.NewString()
 	first := apitest.WantStatus(t, "declare the wait under a key at the internal address", f.Tour.Serve(declare(f.Architect, body, key)(atInternal)), http.StatusOK)
 	callers.requireRepeated(t, "the repeat at the public address", first, declare(f.Architect, body, key)(atPublic))
@@ -402,18 +430,41 @@ func TestAReportIsRefusedTheSameAtBothItsAddresses(t *testing.T) {
 		return callers.send(t, http.MethodPut, http.MethodPost, caller, submission, key)
 	}
 	at, absent := "/runs/"+attempt+"/reports", "/runs/"+uuid.NewString()+"/reports"
+	before := rig.Snapshot(t)
+	type reportCounts struct{ receipts, events int64 }
+	storedReports := func() reportCounts {
+		t.Helper()
+		return reportCounts{
+			receipts: apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, rig.Issue.Key),
+			events:   apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, rig.Issue.Key),
+		}
+	}
+	beforeReports := storedReports()
 	callers.requireSame(t,
 		issueTarget{rig.Issue.Key, at, at, []addressedRequest{
 			{"the worker without a key", http.StatusBadRequest, apicode.KeyInvalid.Name(), submit(worker, "")},
-			{"the worker, and its repeat", http.StatusOK, "", submit(worker, uuid.NewString())},
 		}},
 		issueTarget{rig.Issue.Key, absent, absent, []addressedRequest{
-			{"the worker, of a run that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), submit(worker, uuid.NewString())},
+			{"the worker, of a run that does not exist", http.StatusNotFound, apicode.RunReportMissing.Name(), func(path string) *http.Request {
+				return submit(worker, uuid.NewString())(path)
+			}},
 		}},
 		issueTarget{missingIssueBeside(rig.Issue.Key), at, at, []addressedRequest{
 			{"the worker, of an issue that does not exist", http.StatusForbidden, apicode.ProjectScope.Name(), submit(worker, uuid.NewString())},
 		}},
 	)
+	if after := rig.Snapshot(t); !reflect.DeepEqual(after, before) {
+		t.Fatalf("refused reports changed the workflow: before %+v, after %+v", before, after)
+	}
+	if after := storedReports(); after != beforeReports {
+		t.Fatalf("refused reports changed stored receipts or accepted events: before %+v, after %+v", beforeReports, after)
+	}
+	callers.requireSame(t, issueTarget{rig.Issue.Key, at, at, []addressedRequest{
+		{"the worker, reporting on the bound run, and its repeat", http.StatusOK, "", submit(worker, uuid.NewString())},
+	}})
+	if after := storedReports(); after.receipts != beforeReports.receipts+1 || after.events != beforeReports.events+1 {
+		t.Fatalf("the bound report and its repeat should add one receipt and event: before %+v, after %+v", beforeReports, after)
+	}
 }
 
 // TestAReportRefusedBetweenTheLookUpAndTheClaimOfItsRepeatKeepsThatRefusal sends one report twice under one key. The

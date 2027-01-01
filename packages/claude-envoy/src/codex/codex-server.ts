@@ -372,6 +372,12 @@ const SESSION_COMMAND: DispatchToolCommand = {
   signIn: null,
 }
 
+const LEGION_AGENT_COMMAND: DispatchToolCommand = {
+  ...SESSION_COMMAND,
+  signIn:
+    "signs its request to the Legion daemon with the key of a process that Legion started, and an agent that Legion started runs it in its shell",
+}
+
 const API_WRITE_REASON =
   "it can send a write whose body names another session as actor; use the named dispatch command for writes, or omit --method to send a GET"
 const JOB_RESULT_REASON =
@@ -426,6 +432,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   issue: SESSION_COMMAND,
   "issue blocker add": SESSION_COMMAND,
   "issue blocker remove": SESSION_COMMAND,
+  "issue close": LEGION_AGENT_COMMAND,
   "issue-update": SESSION_COMMAND,
   issues: SESSION_COMMAND,
   limits: SESSION_COMMAND,
@@ -444,6 +451,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "open-asks": SESSION_COMMAND,
   "parent-approve": SESSION_COMMAND,
   "plan-approve": SESSION_COMMAND,
+  "plan register": LEGION_AGENT_COMMAND,
   plans: SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
@@ -480,6 +488,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
     ...SESSION_COMMAND,
     noExtraArgs: true,
   },
+  "task take": LEGION_AGENT_COMMAND,
   steps: SESSION_COMMAND,
   suggest: SESSION_COMMAND,
   unfollow: SESSION_COMMAND,
@@ -511,9 +520,11 @@ function toolSubcommand(args: readonly string[]): {
     const length = Math.min(group.length, args.length)
     return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
   }
-  if (args[0] === "task" && args.length >= 2 && args[1] === "start") {
-    return { subcommand: "task start", rest: args.slice(2) }
-  }
+  const pair = Object.keys(DISPATCH_TOOL_COMMANDS).find((name) => {
+    const words = name.split(" ")
+    return words.length === 2 && words.every((word, index) => args[index] === word)
+  })
+  if (pair !== undefined) return { subcommand: pair, rest: args.slice(2) }
   return { subcommand: args.slice(0, 1).join(" "), rest: args.slice(1) }
 }
 

@@ -238,9 +238,6 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		}
 	})
 	titles, err := decodeInboxTitles(page.Titles)
-	if err == nil {
-		err = s.keepSeenTitles(ctx, s.Database(), titles)
-	}
 	if err != nil {
 		return MeInbox{}, err
 	}
