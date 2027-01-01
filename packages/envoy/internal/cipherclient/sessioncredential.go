@@ -264,6 +264,9 @@ func (t *sessionCredentialTransport) RoundTrip(r *http.Request) (*http.Response,
 	}
 	_ = resp.Body.Close()
 	resp, _, err = t.send(retry)
+	if err != nil {
+		err = errors.New("the credential could not be renewed")
+	}
 	return resp, err
 }
 
