@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -102,6 +103,7 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	session, err := s.Deps.Envoy.LiveMoveRegistration(ctx, actor.ID)
 	stop()
 	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+		accesslog.ClosedByClient(w, err)
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
 		return
 	}

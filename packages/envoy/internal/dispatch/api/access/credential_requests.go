@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -287,8 +288,10 @@ func (s *Server) WriteBrokerUnanswered(w http.ResponseWriter, r *http.Request, e
 		core.WriteError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}
-	name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
-	s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
+	if !accesslog.ClosedByClient(w, err) {
+		name, status, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.AgentSecretsUnavailable)
+		s.Log().WarnContext(r.Context(), "dispatch: the secrets broker did not answer", core.RefusalConversionFields(r, err, name, status)...)
+	}
 	core.WriteError(w, r, apicode.AgentSecretsUnavailable, BrokerUnreachableMessage)
 }
 

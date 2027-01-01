@@ -784,8 +784,8 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
-		return model.Actor{}, false, Errorf(apicode.OIDCIssuerUnavailable,
-			"the service-account token issuer cannot be reached; try again in a minute")
+		return model.Actor{}, false, DependencyRefusal(r.Context(), err, Errorf(apicode.OIDCIssuerUnavailable,
+			"the service-account token issuer cannot be reached; try again in a minute"), nil)
 	}
 	if err != nil {
 		reason := oidc.Reason(err)
@@ -1036,6 +1036,7 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // reads as the sign-in issuer's.
 func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
+		accesslog.ClosedByClient(w, err)
 		code, message := identity.Refusal(err)
 		WriteError(w, r, code, message)
 		return
