@@ -422,26 +422,26 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 }
 
 func deliveryModeVerdict(sessionID string, entry session.SessionEntry, payload string) forwardVerdict {
-	return deliveryModeVerdictFor(sessionID, entry.Title, entry.Capabilities, true, payload)
+	return deliveryModeVerdictFor(sessionID, entry.Capabilities, true, payload)
 }
 
 func recordDeliveryModeVerdict(sessionID string, record session.KnownSession, payload string) forwardVerdict {
-	return deliveryModeVerdictFor(sessionID, record.Title, record.Capabilities, len(record.Capabilities) > 0, payload)
+	return deliveryModeVerdictFor(sessionID, record.Capabilities, len(record.Capabilities) > 0, payload)
 }
 
-func deliveryModeVerdictFor(sessionID, title string, capabilities []string, advertised bool, payload string) forwardVerdict {
+func deliveryModeVerdictFor(sessionID string, capabilities []string, advertised bool, payload string) forwardVerdict {
 	mode, err := native.DeliveryMode(payload)
 	switch {
 	case err != nil:
 		return forwardVerdict{
 			kind:    forwardModeUnreadable,
-			refusal: fmt.Sprintf("session %s (%s) sent a delivery mode that cannot be read unambiguously", sessionID, title),
+			refusal: fmt.Sprintf("session %s sent a delivery mode that cannot be read unambiguously", sessionID),
 		}
 	case advertised && mode != "" && !slices.Contains(capabilities, mode):
 		return forwardVerdict{
 			kind:    forwardModeUnadvertised,
 			mode:    mode,
-			refusal: fmt.Sprintf("session %s (%s) does not advertise %s", sessionID, title, mode),
+			refusal: fmt.Sprintf("session %s does not advertise %s", sessionID, mode),
 		}
 	}
 	return forwardVerdict{kind: forwardAllowed}
@@ -671,8 +671,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		hold := d.privateProjects.holdOf(r)
 		sought, err := d.sought(hold, recipientSession, found, foundState, err)
-		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-			record.refuseBusUnavailable(w, err)
+		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
+			record.refuseBusUnavailable(w, unread)
 			return
 		}
 		if aliasTarget && err != nil {
@@ -1497,6 +1497,12 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		if query.IncludeUnresponsive && scope == nil && hold.mayHide() && d.known.Refilling() {
+			// A registered session needs no record and an unknown one does, so answering each by what it needs
+			// would tell this caller that a session it may not see is registered.
+			writeListRefilling(w)
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
@@ -1831,6 +1837,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		case errors.Is(err, bus.ErrRefused):
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
+			if scope == nil && asked && sought.recordErr != nil {
+				writeBusUnavailable(w, sought.recordErr)
+				return
+			}
 			stopped := includes(include, sessionStateStopped)
 			recordFirst := scope == nil && asked && !hold.mayHide()
 			if recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, stopped) {

@@ -355,7 +355,15 @@ issue=$(jq -er .key "$work/answer") || fail "the issue create answered no key: $
 jq -n --arg content "$document" '{name: "stored-formats.md", content: $content}' >"$work/upload.json"
 call POST "/api/v1/issues/$issue/artifacts" "$work/upload.json" 201
 artifact=$(jq -er .artifact.id "$work/answer") || fail "the upload answered no artifact id: $(head -c 4000 -- "$work/answer")"
-jq -n --arg content "$replacement" '{name: "stored-formats.md", content: $content}' >"$work/replacement.json"
+precondition=null
+if grep -rqsF --include='*.go' --exclude='*_test.go' -e '"PRECONDITION_REQUIRED"' -- "$envoy/internal/dispatch/api"; then
+  call GET "/api/v1/artifacts/$artifact/text" '' 200
+  precondition=$(jq -ce '{document: (.token | strings | select(. != ""))}' "$work/answer") ||
+    fail "the text of $artifact answered no token: $(head -c 4000 -- "$work/answer")"
+fi
+jq -n --arg content "$replacement" --argjson precondition "$precondition" \
+  '{name: "stored-formats.md", content: $content} + if $precondition == null then {} else {precondition: $precondition} end' \
+  >"$work/replacement.json"
 call POST "/api/v1/issues/$issue/artifacts" "$work/replacement.json" 200 201
 replaced=$(jq -er .artifact.id "$work/answer") || fail "the replacement answered no artifact id: $(head -c 4000 -- "$work/answer")"
 [[ "$replaced" == "$artifact" ]] || fail "the replacement wrote artifact $replaced, not a version of $artifact."
