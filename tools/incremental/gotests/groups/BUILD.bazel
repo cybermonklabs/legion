@@ -8,7 +8,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/groups",
     visibility = ["//visibility:public"],
-    deps = ["//tools/incremental/gotests/testkeys/analysis"],
+    deps = [
+        "//tools/incremental/gotests/flags",
+        "//tools/incremental/gotests/testkeys/analysis",
+    ],
 )
 
 go_test(
@@ -18,6 +21,7 @@ go_test(
         "groups_test.go",
         "order_test.go",
         "start_test.go",
+        "told_test.go",
     ],
     tools = ["go_sdk"],  # keep
     deps = [

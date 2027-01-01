@@ -6,8 +6,10 @@ go_library(
         "decls.go",
         "flags.go",
         "read.go",
+        "told.go",
     ],
     embedsrcs = [  # keep
+        "told.go.txt",
         "//tools/incremental/gotests/flags/legionran:calls_linux_amd64.go",
         "//tools/incremental/gotests/flags/legionran:calls_linux_arm64.go",
         "//tools/incremental/gotests/flags/legionran:ran.go",

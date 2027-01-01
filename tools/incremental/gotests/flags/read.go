@@ -8,24 +8,32 @@ import (
 	"slices"
 )
 
-// ErrNothing says that no declaration of a package with flags ran, or that nothing could be written.
+// ErrNothing says that no process of the program began, or that nothing could be written.
 var ErrNothing = errors.New("no process left a record")
 
 // Read gives the declarations that ran in the processes of the program that wrote into dir, which are one process and those that its
-// tests started from the same program. Those without a flag are always among them, because nothing says that they did not run.
+// tests started from the same program, and the places that they were told of. Declarations without a flag are always among the first,
+// because nothing says that they did not run.
 //
 // It refuses a record that may lack something. A caller has to look for what it knows to have run, such as the tests: a process that
 // could not write into dir left nothing at all.
-func (t *Tables) Read(dir string) ([]string, error) {
+func (t *Tables) Read(dir string) (*Said, error) {
+	if t.Deaf != "" {
+		return nil, fmt.Errorf("nobody hears which lines the program is told: %s", t.Deaf)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) == 0 {
-		return nil, ErrNothing
+	said := &Said{}
+	if said.Told, said.Anything, err = told(dir); err != nil {
+		return nil, err
 	}
 	ran := slices.Clone(t.Unmarked)
 	for _, e := range entries {
+		if e.Name() == toldFile {
+			continue
+		}
 		name := filepath.Join(dir, e.Name())
 		ids, ok := t.IDs[e.Name()]
 		if !ok {
@@ -52,5 +60,6 @@ func (t *Tables) Read(dir string) ([]string, error) {
 		}
 	}
 	slices.Sort(ran)
-	return slices.Compact(ran), nil
+	said.Ran = slices.Compact(ran)
+	return said, nil
 }

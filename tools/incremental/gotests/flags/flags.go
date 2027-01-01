@@ -4,6 +4,9 @@
 // with it one in a file that the process has mapped, so a process that is killed has said everything that it ran. The copies stand
 // in an overlay for the go command, and every line keeps its number. Nothing is asked of the program beyond that: no order of its
 // tests, no goroutine, no hook in the testing package.
+//
+// Go's runtime has a copy too. A program can ask in which line its code stands and how a function is called, and the runtime is the one
+// place that all such questions come to, also those of other modules. There it is written down what the program was told (told.go.txt).
 package flags
 
 import (
@@ -51,6 +54,8 @@ type Tables struct {
 	Unmarked []string            `json:"unmarked"`
 	// Starters are the declarations that can start another program: nobody here hears what that one uses.
 	Starters []string `json:"starters"`
+	// Deaf says why nobody hears which lines the program was told, where this Go has another runtime than the plug-in knows.
+	Deaf string `json:"deaf,omitempty"`
 }
 
 // group is one set of files that are always compiled together, with the variable that holds their bytes.
@@ -138,6 +143,11 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 	}
 	slices.Sort(tables.Unmarked)
 	slices.Sort(tables.Starters)
+	if made, err := hears(filepath.Join(out, "runtime"), b); err != nil {
+		tables.Deaf = err.Error()
+	} else {
+		maps.Copy(replace, made)
+	}
 	overlay = filepath.Join(out, overlayFile)
 	for name, v := range map[string]any{overlay: map[string]any{"Replace": replace}, filepath.Join(out, tablesFile): tables} {
 		data, err := json.Marshal(v)

@@ -108,40 +108,49 @@ func each[T any](all map[string]T, do func(name string, one T)) {
 	wg.Wait()
 }
 
+// seer gives a function that builds a program, runs its one test in a process, and gives the program, the record and what the test said.
+func seer(t *testing.T, dir, store, name string) func(map[string]string) (*groups.Program, *groups.Record, string) {
+	w := &startWorld{dir: filepath.Join(dir, strings.ReplaceAll(name, " ", "-"), "c"), store: store}
+	return func(files map[string]string) (*groups.Program, *groups.Record, string) {
+		if files["go.mod"] == "" {
+			files["go.mod"] = "module example.com/c\n\ngo 1.26\n"
+		}
+		if files["c_test.go"] == "" {
+			files["c_test.go"] = "package c\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestSays(t *testing.T) { fmt.Println(\"says\", Says()) }\n"
+		}
+		if err := w.write(files); err != nil {
+			t.Errorf("%s: %v", name, err)
+			return nil, nil, ""
+		}
+		p, tables, program, err := w.build()
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return nil, nil, ""
+		}
+		says, at, err := w.sees(program, "TestSays")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return nil, nil, ""
+		}
+		ran, err := tables.Read(at)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			return nil, nil, ""
+		}
+		r, err := p.Record([]string{"TestSays"}, ran)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		return p, r, says
+	}
+}
+
 func TestAProcessThatSeesAnotherStartRunsAgain(t *testing.T) {
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOFLAGS", "-mod=mod")
 	dir, store := t.TempDir(), t.TempDir()
 	each(startCases, func(name string, c startCase) {
-		w := &startWorld{dir: filepath.Join(dir, strings.ReplaceAll(name, " ", "-"), "c"), store: store}
-		see := func(files map[string]string) (*groups.Program, *groups.Record, string) {
-			files["go.mod"] = "module example.com/c\n\ngo 1.26\n"
-			files["c_test.go"] = "package c\n\nimport (\n\t\"fmt\"\n\t\"testing\"\n)\n\nfunc TestSays(t *testing.T) { fmt.Println(\"says\", Says()) }\n"
-			if err := w.write(files); err != nil {
-				t.Errorf("%s: %v", name, err)
-				return nil, nil, ""
-			}
-			p, tables, program, err := w.build()
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-				return nil, nil, ""
-			}
-			says, at, err := w.sees(program, "TestSays")
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-				return nil, nil, ""
-			}
-			ran, err := tables.Read(at)
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-				return nil, nil, ""
-			}
-			r, err := p.Record([]string{"TestSays"}, ran)
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-			}
-			return p, r, says
-		}
+		see := seer(t, dir, store, name)
 		was, record, before := see(c.before)
 		now, _, after := see(c.after)
 		if was == nil || now == nil || record == nil {

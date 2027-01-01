@@ -8,14 +8,18 @@
 package groups
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"maps"
+	"path"
 	"slices"
+	"strconv"
 	"strings"
 
+	"github.com/sjawhar/legion/tools/incremental/gotests/flags"
 	"github.com/sjawhar/legion/tools/incremental/gotests/testkeys/analysis"
 )
 
@@ -39,8 +43,20 @@ type Program struct {
 	Start, StartByUse string
 	// Code says of each declaration what it is to a process that ran it.
 	Code map[string]string
+	// Places says of each declaration where it stands, and Numbers which number the compiler gives to the functions in it that have no name.
+	// Both count only for a process that was told of them.
+	Places, Numbers map[string]string
 	// Tests are the functions that run for the name of a test. More than one package of a program can have a test of one name.
 	Tests map[string][]string
+	// at are the declarations in each file by the names that a process can be told of it, and begins those that run before the first test.
+	at     map[string][]span
+	begins []string
+}
+
+// span is what a declaration takes of a file.
+type span struct {
+	from, to int
+	id       string
 }
 
 // Record is what one process ran.
@@ -50,11 +66,15 @@ type Record struct {
 	Start      string              `json:"start"`
 	StartByUse string              `json:"start_by_use"`
 	Ran        map[string]string   `json:"ran"`
+	// Places and Numbers are those that the process was told.
+	Places  map[string]string `json:"places,omitempty"`
+	Numbers map[string]string `json:"numbers,omitempty"`
 }
 
 // Of makes a Program of the analysis of its source and of the packages that start in the built one, in their order (Started).
 func Of(b *analysis.Binary, started []string) (*Program, error) {
 	p := &Program{Unknown: b.Unknown, Build: b.Build, Code: make(map[string]string, len(b.Uses)), Tests: map[string][]string{}}
+	p.stand(b)
 	runs, at := map[string]bool{}, make(map[string]int32, len(b.Uses))
 	for i, u := range b.Uses {
 		p.Code[u.ID], at[u.ID] = u.Code, int32(i)
@@ -92,6 +112,7 @@ func Of(b *analysis.Binary, started []string) (*Program, error) {
 		if !slices.ContainsFunc(decls, func(id string) bool { return b.Uses[at[id]].Starts }) && p.Unknown == "" {
 			p.Unknown = "the built program runs start-up code of " + path + ", and its source seems to have none"
 		}
+		p.begins = append(p.begins, decls...)
 		for _, id := range decls {
 			if !runs[id] {
 				if b.Uses[at[id]].Starts {
@@ -151,26 +172,116 @@ func (r reach) add(i int32) {
 	}
 }
 
-// Record makes the record of a process that ran these tests, and in which the declarations ran were executed. rests are the
+// stand finds where each declaration stands. A program knows a file by its path, or, built with -trimpath, by the path of its package.
+func (p *Program) stand(b *analysis.Binary) {
+	p.Places, p.Numbers, p.at = make(map[string]string, len(b.Uses)), map[string]string{}, map[string][]span{}
+	dirs := map[string]string{}
+	for _, one := range b.Packages {
+		if one.Own {
+			dirs[one.Path] = one.Dir
+		}
+	}
+	names := map[string][]string{}
+	for _, u := range b.Uses {
+		if u.Place == nil {
+			continue
+		}
+		p.Places[u.ID] = u.Place.Key()
+		if u.Place.Number > 0 {
+			p.Numbers[u.ID] = strconv.Itoa(u.Place.Number)
+		}
+		if names[u.Place.File] == nil {
+			names[u.Place.File] = namesOf(u.Place.File, dirs)
+		}
+		for _, name := range names[u.Place.File] {
+			p.at[name] = append(p.at[name], span{u.Place.From, u.Place.To, u.ID})
+		}
+	}
+	for _, all := range p.at {
+		slices.SortFunc(all, func(x, y span) int { return cmp.Or(x.from-y.from, x.to-y.to, strings.Compare(x.id, y.id)) })
+	}
+}
+
+// namesOf gives the names of a file of our own, which the analysis names by the path of its package. A //line directive can name one with its
+// whole path, or one in a directory below.
+func namesOf(file string, dirs map[string]string) []string {
+	if path.IsAbs(file) {
+		return []string{file}
+	}
+	for at := path.Dir(file); at != "." && at != "/"; at = path.Dir(at) {
+		if dir, ok := dirs[at]; ok {
+			rest := strings.TrimPrefix(file, at)
+			// The package of the tests from outside stands in the directory of the one that they test.
+			return []string{file, strings.TrimSuffix(at, "_test") + rest, dir + rest}
+		}
+	}
+	return []string{file}
+}
+
+// hear notes of which declarations the process was told. What it was told of other modules is fixed by their versions.
+func (p *Program) hear(r *Record, said *flags.Said) {
+	place := func(id string) {
+		if at, ok := p.Places[id]; ok {
+			r.Places[id] = at
+		}
+	}
+	anything := said.Anything != ""
+	for _, at := range said.Told {
+		all, own := p.at[at.File]
+		if !own {
+			continue
+		}
+		found := false
+		for _, one := range all {
+			if one.from > at.Line {
+				break
+			}
+			if one.to < at.Line {
+				continue
+			}
+			found = true
+			if at.Name {
+				r.Numbers[one.id] = p.Numbers[one.id]
+			} else {
+				place(one.id)
+			}
+		}
+		anything = anything || !found
+	}
+	if anything {
+		for id := range r.Ran {
+			place(id)
+		}
+		for _, id := range p.begins {
+			place(id)
+		}
+	}
+}
+
+// Record makes the record of a process that ran these tests, and of what it says that it ran and was told. rests are the
 // records of processes that made something which this one used, such as a database that it copied: what they ran counts here too.
-func (p *Program) Record(tests, ran []string, rests ...*Record) (*Record, error) {
+func (p *Program) Record(tests []string, said *flags.Said, rests ...*Record) (*Record, error) {
 	if p.Unknown != "" {
 		return nil, fmt.Errorf("a run of this program gives no record: %s", p.Unknown)
 	}
-	r := &Record{Tests: map[string][]string{}, Build: p.Build, Start: p.Start, StartByUse: p.StartByUse, Ran: map[string]string{}}
+	r := &Record{Tests: map[string][]string{}, Build: p.Build, Start: p.Start, StartByUse: p.StartByUse, Ran: map[string]string{},
+		Places: map[string]string{}, Numbers: map[string]string{}}
 	for _, other := range rests {
 		if other.Build != r.Build || other.Start != r.Start {
 			return nil, fmt.Errorf("the record that this one rests on is of another program")
 		}
 		maps.Copy(r.Ran, other.Ran)
+		maps.Copy(r.Places, other.Places)
+		maps.Copy(r.Numbers, other.Numbers)
 	}
-	for _, id := range ran {
+	for _, id := range said.Ran {
 		code, ok := p.Code[id]
 		if !ok {
 			return nil, fmt.Errorf("%s ran, and the analysis of the program does not know it", id)
 		}
 		r.Ran[id] = code
 	}
+	p.hear(r, said)
 	for _, test := range tests {
 		roots := p.Tests[test]
 		if len(roots) == 0 {
@@ -206,6 +317,16 @@ func (r *Record) Holds(now *Program, rule Rule) (bool, string) {
 			return false, id + " ran, and it is gone"
 		} else if code != r.Ran[id] {
 			return false, id + " ran, and it is another code"
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(r.Places)) {
+		if now.Places[id] != r.Places[id] {
+			return false, "the process was told where " + id + " stands, and it stands elsewhere"
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(r.Numbers)) {
+		if now.Numbers[id] != r.Numbers[id] {
+			return false, "the process was told the name of a function in " + id + ", and it has another one"
 		}
 	}
 	return true, ""

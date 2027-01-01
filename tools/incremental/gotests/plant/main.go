@@ -408,7 +408,7 @@ func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many,
 	one := func(i int, tests []string) (*process, []string, error) {
 		for range 3 {
 			dir := filepath.Join(b.work, "ran", fmt.Sprint(i))
-			if err := errors.Join(os.RemoveAll(dir), os.MkdirAll(dir, 0o755)); err != nil {
+			if err := errors.Join(os.RemoveAll(dir), os.MkdirAll(dir, 0o755), flags.Ready(dir)); err != nil {
 				return nil, nil, err
 			}
 			began := time.Now()
@@ -710,7 +710,7 @@ func (b *bench) keeps(now *groups.Program, uses []analysis.Use, local map[string
 		out[today][i], _ = p.record.Holds(now, groups.Rule{})
 		out[byUse][i], _ = p.record.Holds(now, groups.Rule{StartByUse: true})
 		blind := *p.record
-		blind.Ran = nil
+		blind.Ran, blind.Places, blind.Numbers = nil, nil, nil
 		out[noRan][i], _ = blind.Holds(now, groups.Rule{StartByUse: true})
 		out[noMention][i] = p.record.Build == now.Build && p.record.StartByUse == now.StartByUse
 		for id, was := range p.local {

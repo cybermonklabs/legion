@@ -690,7 +690,7 @@ func (w *startWorld) build() (*groups.Program, *flags.Tables, string, error) {
 // sees runs one test in a process of its own and gives what it printed, and where its flags went.
 func (w *startWorld) sees(program, test string) (says, ran string, err error) {
 	ran, err = os.MkdirTemp(filepath.Dir(w.dir), "ran")
-	if err != nil {
+	if err = errors.Join(err, flags.Ready(ran)); err != nil {
 		return "", "", err
 	}
 	cmd := exec.Command(program, "-test.run=^"+test+"$")

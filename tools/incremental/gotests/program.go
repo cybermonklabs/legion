@@ -304,13 +304,16 @@ func (p *plugin) standsIn(ctx context.Context, name string) full {
 }
 
 // The kinds of keys under which a program's table says something: the program itself as a file, what a declaration is made of, which functions
-// run for the name of a test, what runs before the first test, and how the program is built.
+// run for the name of a test, what runs before the first test, how the program is built, where a declaration stands, and which number the
+// compiler gives to the functions without a name in it. The last two are for processes that were told of them.
 const (
-	keyFile  = 0
-	keyCode  = 1
-	keyTest  = 2
-	keyStart = 3
-	keyBuild = 4
+	keyFile   = 0
+	keyCode   = 1
+	keyTest   = 2
+	keyStart  = 3
+	keyBuild  = 4
+	keyPlace  = 5
+	keyNumber = 6
 )
 
 // What starts is under two numbers: as the processes of tests see it, and all of it. They differ only where a start-up variable counts for its
@@ -346,6 +349,12 @@ func table(p *groups.Program, file string, byUse bool) string {
 	for id, code := range p.Code {
 		k := key{keyCode, numberOf(id)}
 		all[k] = append(all[k], id+" "+code)
+	}
+	for kind, of := range map[int]map[string]string{keyPlace: p.Places, keyNumber: p.Numbers} {
+		for id, says := range of {
+			k := key{kind, numberOf(id)}
+			all[k] = append(all[k], id+" "+says)
+		}
 	}
 	for test, runs := range p.Tests {
 		k := key{keyTest, numberOf(test)}
@@ -416,7 +425,7 @@ func differ(then, now side) (any, error) {
 // keysOf writes keys as the engine reads them: each group stands for every pair of one of its kinds and one of its names.
 func keysOf(all map[int][]uint64) [][2][]uint64 {
 	out := [][2][]uint64{}
-	for _, kind := range []int{keyFile, keyCode, keyTest, keyStart, keyBuild} {
+	for _, kind := range []int{keyFile, keyCode, keyTest, keyStart, keyBuild, keyPlace, keyNumber} {
 		if numbers := all[kind]; len(numbers) > 0 {
 			slices.Sort(numbers)
 			out = append(out, [2][]uint64{{uint64(kind)}, slices.Compact(numbers)})

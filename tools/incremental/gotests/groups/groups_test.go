@@ -133,11 +133,21 @@ func load(t *testing.T, dir string, o analysis.Options) (*analysis.Binary, *grou
 	return b, p
 }
 
+// ready makes a directory for what a process says.
+func ready(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := flags.Ready(dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // record runs these tests in one process of the program with flags, and gives its record.
 func record(t *testing.T, dir string, b *analysis.Binary, p *groups.Program, race bool, tests ...string) *groups.Record {
 	t.Helper()
 	program, tables := build(t, dir, b, race)
-	ran := t.TempDir()
+	ran := ready(t)
 	cmd := exec.Command(program, "-test.run=^("+strings.Join(tests, "|")+")$")
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -273,7 +283,7 @@ func TestRace(t *testing.T) {
 	b, _ := load(t, dir, analysis.Options{Race: true})
 	program, _ := build(t, dir, b, true)
 	cmd := exec.Command(program)
-	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+t.TempDir())
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ready(t))
 	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "DATA RACE") {
 		t.Fatalf("no race: %v\n%s", err, out)
 	}
@@ -285,7 +295,7 @@ func TestAKilledProcessHasSaidWhatItRan(t *testing.T) {
 	write(t, dir, "m_test.go", "package m\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHangs(t *testing.T) { Gone(); println(\"ran\"); time.Sleep(time.Hour) }\n")
 	b, _ := load(t, dir, analysis.Options{})
 	program, tables := build(t, dir, b, false)
-	ran := t.TempDir()
+	ran := ready(t)
 	cmd := exec.Command(program)
 	cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
 	said, err := cmd.StderrPipe()
@@ -306,7 +316,7 @@ func TestAKilledProcessHasSaidWhatItRan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(all, "example.com/m.Gone") {
+	if !slices.Contains(all.Ran, "example.com/m.Gone") {
 		t.Errorf("the process says that it ran %v", all)
 	}
 }
@@ -355,7 +365,7 @@ func TestForgetsItsVariables(t *testing.T) {
 	b, _ := load(t, dir, analysis.Options{})
 	program, tables := build(t, dir, b, false)
 	for test, whole := range map[string]bool{"TestUsesAllFiles": false, "TestStartsItself": true, "TestForgetsItsVariables": true} {
-		ran := t.TempDir()
+		ran := ready(t)
 		cmd := exec.Command(program, "-test.run=^"+test+"$")
 		cmd.Dir, cmd.Env = dir, append(os.Environ(), flags.DirVariable+"="+ran)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -365,11 +375,11 @@ func TestForgetsItsVariables(t *testing.T) {
 		if (err == nil) != whole {
 			t.Errorf("%s: %v", test, err)
 		}
-		if whole && !slices.Contains(all, "example.com/m/low.Small") {
+		if whole && !slices.Contains(all.Ran, "example.com/m/low.Small") {
 			t.Errorf("%s ran %v", test, all)
 		}
 	}
-	if all, err := tables.Read(t.TempDir()); err == nil {
+	if all, err := tables.Read(ready(t)); err == nil {
 		t.Errorf("no process ran, and the record holds %v", all)
 	}
 }

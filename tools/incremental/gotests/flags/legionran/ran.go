@@ -9,6 +9,8 @@
 // orders, and so hide a race of the program. So there is none. Whatever two goroutines can do here at once, they do in the same way
 // with the same values, and each can go on with what it did itself.
 //
+// It is compiled as a part of the program's own module, so it says nothing that Go 1.17 does not know: unsafe.Add came with that one.
+//
 // It imports nothing that has start-up code. Every own package imports it, and would otherwise start only after that code, so the packages
 // could start in another order than in the program that go test builds. That is why it makes its system calls itself.
 package legionran
@@ -109,7 +111,7 @@ func call(number, a, b, c, d, e, f uintptr) (r uintptr, ok bool) {
 //go:norace
 func opened(name string, how uintptr) (fd uintptr, ok bool) {
 	path := make([]byte, len(name)+1)
-	for i := range len(name) {
+	for i := 0; i < len(name); i++ {
 		path[i] = name[i]
 	}
 	held = unsafe.Pointer(&path[0])
@@ -156,7 +158,7 @@ func directory() string {
 	if len(dir) >= len(place) {
 		dir = ""
 	}
-	for i := range len(dir) {
+	for i := 0; i < len(dir); i++ {
 		place[i] = dir[i]
 	}
 	place[len(dir)] = '\n'

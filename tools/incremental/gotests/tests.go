@@ -176,7 +176,7 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 	}
 	defer removeAll(said)
 	log, flagged := filepath.Join(said, "log"), filepath.Join(said, "ran")
-	if err := os.Mkdir(flagged, 0o755); err != nil {
+	if err := errors.Join(os.Mkdir(flagged, 0o755), flags.Ready(flagged)); err != nil {
 		return err
 	}
 	quoted := make([]string, len(w.tests))
@@ -291,6 +291,12 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, log, fla
 		for id := range record.Ran {
 			keys[keyCode] = append(keys[keyCode], numberOf(id))
 		}
+		for id := range record.Places {
+			keys[keyPlace] = append(keys[keyPlace], numberOf(id))
+		}
+		for id := range record.Numbers {
+			keys[keyNumber] = append(keys[keyNumber], numberOf(id))
+		}
 		for _, test := range w.tests {
 			keys[keyTest] = append(keys[keyTest], numberOf(test))
 		}
@@ -312,15 +318,12 @@ func (p *plugin) record(ctx context.Context, b *binary, w work, r *ran, log, fla
 
 // whatRan is the record of a process, or says why there is none that holds all that it used.
 func (p *plugin) whatRan(b *binary, w work, flagged string) (*groups.Record, error) {
-	ran, err := b.tables.Read(flagged)
-	if w.kind == aStart && errors.Is(err, flags.ErrNothing) {
-		err = nil // the program has no function of its own that runs before the first test
-	}
+	said, err := b.tables.Read(flagged)
 	if err != nil {
 		return nil, err
 	}
 	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
-	record, err := b.code.Record(w.tests, ran)
+	record, err := b.code.Record(w.tests, said)
 	if err != nil {
 		return nil, err
 	}
@@ -332,11 +335,17 @@ func (p *plugin) whatRan(b *binary, w work, flagged string) (*groups.Record, err
 	return record, nil
 }
 
-// saysOf is a digest of all that a process ran, with what it is made of.
+// saysOf is a digest of all that a process ran, with what it is made of, and of what it was told.
 func saysOf(r *groups.Record) string {
 	var all []string
 	for id, code := range r.Ran {
 		all = append(all, id+" "+code)
+	}
+	for id, at := range r.Places {
+		all = append(all, "the place of "+id+" "+at)
+	}
+	for id, number := range r.Numbers {
+		all = append(all, "the number of "+id+" "+number)
 	}
 	slices.Sort(all)
 	return digest(all...)
