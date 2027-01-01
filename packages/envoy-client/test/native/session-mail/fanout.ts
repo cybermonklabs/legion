@@ -26,8 +26,6 @@ import type { Delivery, Entry, FanoutRow, LogEntry, Message } from "./types";
 
 const bytes = new TextEncoder();
 
-/** @internal Topics are not copied for a replaced session, and its direct mail goes to the one that reads for it. */
-
 interface FanoutLoss {
   readonly last_lost_log_seq?: bigint;
   readonly reason: string;
@@ -177,6 +175,7 @@ export class Fanout {
     return entry;
   }
 
+  /** @internal Topics are not copied for a replaced session, and its direct mail goes to the one that reads for it. */
   copy(session: string, message: Message): Entry | undefined {
     const row = this.ledger.state.fanout.rows.get(session);
     const isWanted =
