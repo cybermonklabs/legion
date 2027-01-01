@@ -102,7 +102,7 @@ func TestAShortCardKeepsItsLeaseWhileItWorks(t *testing.T) {
 			var live, leased bool
 			var ending int
 			if err := db.Pool.QueryRow(t.Context(), `
-				select r.ends_at > now(), r.ends_at <= now() + make_interval(secs => $2), coalesce(`+graphstore.RunEndingSQL("r.id")+`, 0)
+				select coalesce(r.lease_ends_at, r.ends_at) > now(), coalesce(r.lease_ends_at, r.ends_at) <= now() + make_interval(secs => $2), coalesce(`+graphstore.RunEndingSQL("r.id")+`, 0)
 				from going_requests r where r.id = $1::uuid`, run.ID, lease.Seconds()).Scan(&live, &leased, &ending); err != nil {
 				t.Fatalf("read the card's lease: %v", err)
 			}

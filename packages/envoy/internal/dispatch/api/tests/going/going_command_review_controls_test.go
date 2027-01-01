@@ -1255,7 +1255,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	ending, expiry, verifies := expiringSessionCookie(t, f.AliceCookie, 3*time.Second)
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < coalesce((select lease.lease_ends_at from going_requests lease where")
+		return strings.Contains(data.SQL, "select author, now() < (select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease")
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

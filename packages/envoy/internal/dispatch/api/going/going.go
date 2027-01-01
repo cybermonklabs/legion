@@ -29,8 +29,8 @@ import (
 var goingRequestColumns = `id, author, project, words, created_at, ` + goingLeaseEnd("going_request_facts.id") + ` as ends_at`
 
 func goingLeaseEnd(request string) string {
-	return `coalesce((select lease.lease_ends_at from going_requests lease where lease.id = (` + request + `)::uuid),
-		(select node.ends_at from going_request_facts node where node.id = (` + request + `)::text))`
+	return `(select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease
+		join going_request_facts node on node.id = lease.id::text where lease.id = (` + request + `)::uuid)`
 }
 
 const goingEventColumns = `sequence, name, data`
