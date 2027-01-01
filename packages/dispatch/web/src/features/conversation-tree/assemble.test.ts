@@ -748,12 +748,33 @@ test("a row's first line is its first sentence in the first block of its words, 
   );
 });
 
+test("a first line longer than its room is cut at a word, with an ellipsis and no mark before it", () => {
+  const tree = assembleTree([]);
+  expect(
+    firstLineIn(
+      tree,
+      worded(
+        "Each note of the release names the issue it closes, and the notes ship on the release day."
+      )
+    )
+  ).toBe("Each note of the release names the issue it closes, and the notes ship on the…");
+  expect(
+    firstLineIn(
+      tree,
+      worded(
+        "Each note of the release names the issue it closes, and every note ships on the release day."
+      ),
+      60
+    )
+  ).toBe("Each note of the release names the issue it closes, and…");
+});
+
 test("the map's words are a root's first sentence to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {
   const words = (tree: ReturnType<typeof assembleTree>) =>
     new Map(treeMap(tree, true, READER.id).map((entry) => [entry.id, entry.words]));
   const full = words(assembleTree(sampleNodes()));
   expect(full.get(Q1)).toBe(
-    "Where should a requirement stand in the tree: under the answer that caused it,…"
+    "Where should a requirement stand in the tree: under the answer that caused it…"
   );
   expect(full.get(ANSWER)).toBe("Under the answer.");
   for (const text of ["", null]) {
@@ -864,6 +885,20 @@ test("the map and a row's first line read a link to another row of the tree as t
   ).toBe("See dispatch://requirement/0d1e2f3a-4b5c-4d6e-8f70-81920a3b4c5d.");
 });
 
+test("the map and a row's first line write an issue their words cite by its key alone, not by its address", () => {
+  const postText = "dispatch://OTHER-12 sets the release day: do the notes ship on that day too?";
+  const nodes = sampleNodes().map((node) =>
+    node.id === IDS.post ? { ...node, text: postText, text_tree: displayTree(postText) } : node
+  );
+  const tree = assembleTree(nodes);
+  expect(treeMap(tree, true, READER.id).find((entry) => entry.id === POST)?.words).toBe(
+    "OTHER-12 sets the release day: do the notes ship on that day too?"
+  );
+  expect(firstLineIn(tree, worded("Per [ ](dispatch://OTHER-12), the notes ship."))).toBe(
+    "Per OTHER-12, the notes ship."
+  );
+});
+
 test("a row that cites a very long row very often has a name of its room", () => {
   const long = "x".repeat(1_000_000);
   const often = `dispatch://requirement/${IDS.r2} `.repeat(2_200);
@@ -872,7 +907,7 @@ test("a row that cites a very long row very often has a name of its room", () =>
   );
   const tree = assembleTree(nodes);
   expect(firstLineIn(tree, worded(often))).toBe(`${"x".repeat(79)}…`);
-  expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe(`At ${"x".repeat(36)}…`);
+  expect(firstLineIn(tree, worded(`At ${often}`), 40)).toBe("At…");
 });
 
 test("times that differ below a millisecond keep their order: a post made just before the answer stands above it", () => {
