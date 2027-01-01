@@ -109,9 +109,9 @@ func (rule *entryRule) checkRead(entry session.SessionEntry, err error) error {
 	return rule.check(entry)
 }
 
-func entryOwnedBy(ctx context.Context, sessions *session.SessionRegistry, sessionID, principal, key string) bool {
+func entryOwnedBy(ctx context.Context, sessions *session.SessionRegistry, sessionID, _, key string) bool {
 	entry, _, err := sessions.ReadEntry(ctx, sessionID)
-	return err == nil && entry.OwnerFor(principal, key) == session.OwnerCaller
+	return err == nil && entry.NamesKey(key)
 }
 
 type mailAuthorizationKey struct{}
