@@ -21,7 +21,18 @@ const (
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
-	return bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, ask) })
+	var answer error
+	value, err := bus.AskLeader(ctx, func(ctx context.Context) (T, error) {
+		value, err := untilAnswered(ctx, ask)
+		if err != nil && !bus.BucketMissing(err) && !Silent(err) {
+			answer = err
+		}
+		return value, err
+	})
+	if answer != nil && Silent(err) {
+		err = fmt.Errorf("%w, though %w: %w", err, errAnswered, answer)
+	}
+	return value, err
 }
 
 func untilAnswered[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {

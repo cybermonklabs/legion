@@ -14,8 +14,9 @@ import (
 )
 
 // HasOtherStores says whether the hub has a store of the role service beside the two that say who serves a
-// role. A hub that has one has a role service, whatever became of those two. The login needs the right to ask
-// STREAM.INFO of each stream of natsgrant.RoleServiceStores.
+// role. A hub that has one has a role service, whatever became of those two. Where nobody can say, the error is Silent
+// only if no stream gave any other answer than that it is missing. The login needs the right to ask STREAM.INFO of each
+// stream of natsgrant.RoleServiceStores.
 func HasOtherStores(ctx context.Context, conn *nats.Conn) (bool, error) {
 	others := slices.DeleteFunc(slices.Clone(natsgrant.RoleServiceStores()), func(stream string) bool {
 		return slices.Contains(groupBuckets[:], stream[len("KV_"):])
@@ -36,8 +37,10 @@ func HasOtherStores(ctx context.Context, conn *nats.Conn) (bool, error) {
 	if slices.Contains(said, nil) {
 		return true, nil
 	}
-	if i := slices.IndexFunc(said, func(err error) bool { return !bus.BucketMissing(err) }); i >= 0 {
-		return false, fmt.Errorf("ask whether the hub has a role service: %w", said[i])
+	unclear := slices.DeleteFunc(said, bus.BucketMissing)
+	if len(unclear) == 0 {
+		return false, nil
 	}
-	return false, nil
+	answer := slices.IndexFunc(unclear, func(err error) bool { return !Silent(err) })
+	return false, fmt.Errorf("ask whether the hub has a role service: %w", unclear[max(0, answer)])
 }

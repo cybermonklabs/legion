@@ -1,15 +1,20 @@
 package rolestore_test
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolestore"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -27,5 +32,120 @@ func TestALookAtAHubWithoutARoleServiceWritesNoErrorLine(t *testing.T) {
 	}
 	if got := lines.APIErrors(t); len(got) != 0 {
 		t.Errorf("one look wrote %d error lines: %v", len(got), got)
+	}
+}
+
+func TestOnlyThreeThingsAreSilence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"the time ran out", context.DeadlineExceeded, true},
+		{"the client's time ran out", nats.ErrTimeout, true},
+		{"no meta leader", &nats.APIError{Code: 503, ErrorCode: 10008}, true},
+		{"no meta leader, in the newer client", &jetstream.APIError{Code: 503, ErrorCode: 10008}, true},
+		{"the connection is being made again", bus.ErrReconnecting, true},
+		{"the question went down with the connection", bus.ErrRequestLostWithConnection, true},
+		{"the connection is closed", nats.ErrConnectionClosed, true},
+		{"the connection names no server", bus.ErrNoServerVersion, true},
+		{"no error", nil, false},
+		{"the caller left", context.Canceled, false},
+		{"no responders", nats.ErrNoResponders, false},
+		{"a refusal", bus.ErrPublishDenied, false},
+		{"another server than the leader", bus.ErrNotFromLeader, false},
+		{"no leader that answers", bus.ErrNoLeaderAnswered, false},
+		{"an offline stream", &jetstream.APIError{Code: 500, ErrorCode: 10118}, false},
+		{"a missing stream", nats.ErrStreamNotFound, false},
+		{"records that are not written yet", rolestore.ErrGroupsUnwritten, false},
+		{"an error that nobody has thought of", errors.New("the moon is in the way"), false},
+		{"no responders, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, nats.ErrNoResponders), false},
+		{"a refusal, and then the end of the time", fmt.Errorf("%w: %w", bus.ErrPublishDenied, context.DeadlineExceeded), false},
+		{"an offline stream, and then the end of the time", fmt.Errorf("%w: %w", context.DeadlineExceeded, &jetstream.APIError{Code: 500, ErrorCode: 10118}), false},
+	} {
+		err := row.err
+		if err != nil {
+			err = fmt.Errorf("read a store: %w", err)
+		}
+		if got := rolestore.Silent(err); got != row.want {
+			t.Errorf("%s is silence: %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
+func TestAnAnswerBeforeTheEndOfTheTimeIsNoSilence(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]error{
+		"a server that is not the leader": bus.ErrNotFromLeader,
+		"an answer that nobody can read":  &jetstream.APIError{Code: 503, ErrorCode: 10008},
+	} {
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 300*time.Millisecond)
+		asked := 0
+		_, err := rolestore.AtLeader(ctx, func(ctx context.Context) (int, error) {
+			if asked++; asked == 1 {
+				return 0, answer
+			}
+			<-ctx.Done()
+			return 0, ctx.Err()
+		})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) || rolestore.Silent(err) != rolestore.Silent(answer) {
+			t.Errorf("%s: after it and the end of the time the read says %v, which is silence: %t, want %t", name, err, rolestore.Silent(err), rolestore.Silent(answer))
+		}
+	}
+}
+
+func TestAStoreThatIsThereIsNotSilentWhateverItsRecordSays(t *testing.T) {
+	t.Parallel()
+	server, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	infos := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleGroupsBucket)
+	records := testnats.StartUnansweredRelayOn(t, infos.URL(), "$JS.API.STREAM.MSG.GET.KV_"+bus.RoleGroupsBucket)
+	conn := testnats.Connect(t, records.URL())
+	first := func() error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 300*time.Millisecond)
+		defer cancel()
+		read, err := rolestore.NewGroupReader(func() *nats.Conn { return conn }).ReadGroup(ctx, bus.RoleGroupSmall)
+		if err == nil || !bus.BucketMissing(read.Stores[1].Why) {
+			t.Fatalf("UNKNOWN: the read gives %+v, %v, want a first store without a record and no second one", read, err)
+		}
+		return read.Stores[0].Why
+	}
+	infos.Arm(1 << 30)
+	if why := first(); !rolestore.Silent(why) {
+		t.Errorf("a store that nobody knows of says %v, want silence", why)
+	}
+	infos.Arm(0)
+	rolestoretest.Make(t, &testnats.Cluster{Servers: []*testnats.Server{server}}, testnats.Connect(t, url), rolestoretest.Configs()["KV_"+bus.RoleGroupsBucket])
+	records.Arm(1 << 30)
+	if why := first(); rolestore.Silent(why) || !errors.Is(why, context.DeadlineExceeded) {
+		t.Errorf("a store that is there and does not give its record says %v, want an answer that ran out of time", why)
+	}
+}
+
+func TestOneOtherStoreWithNobodyBehindItIsHeardBesideASilentOne(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	silent := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+bus.RoleLeasesBucket)
+	deaf := testnats.StartUnansweredRelayOn(t, silent.URL(), "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3")
+	conn := testnats.Connect(t, deaf.URL())
+	silent.Arm(1 << 30)
+	asks := func() error {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 300*time.Millisecond)
+		defer cancel()
+		others, err := rolestore.HasOtherStores(ctx, conn)
+		if others || err == nil {
+			t.Fatalf("UNKNOWN: the hub says %t, %v, want that nobody can say", others, err)
+		}
+		return err
+	}
+	if err := asks(); !rolestore.Silent(err) {
+		t.Errorf("one silent store beside missing ones says %v, want silence", err)
+	}
+	deaf.Misdirect(0, 1<<30, "test.nobody-listens-here")
+	if err := asks(); rolestore.Silent(err) || !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("a store with no responders beside a silent one says %v, want no responders", err)
 	}
 }

@@ -204,6 +204,9 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	if err == nil {
 		read.at, err = s.clock(ctx, bucket)
 	}
+	if err != nil && bucket != nil && !bus.BucketMissing(err) {
+		err = fmt.Errorf("%w for this store, and then: %w", errAnswered, err)
+	}
 	if errors.Is(err, ErrGroupsUnwritten) {
 		clear(read.records)
 	}

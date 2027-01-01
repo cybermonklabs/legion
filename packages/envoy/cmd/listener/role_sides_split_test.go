@@ -55,8 +55,6 @@ func startSplitHub(t *testing.T, services ...string) *splitHub {
 	return startSplitHubWithout(t, func(string) bool { return false }, services...)
 }
 
-// startSplitHubWithout leaves out each service import whose subject the caller names, as a server does that still
-// runs on an import file from before those subjects.
 func startSplitHubWithout(t *testing.T, missing func(subject string) bool, services ...string) *splitHub {
 	t.Helper()
 	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
