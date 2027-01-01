@@ -836,19 +836,12 @@ function threadOpening(
   }
   if (ask.data !== undefined) {
     const { ask: root, ...thread } = ask.data;
+    const at = newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at;
     return placed(
       issue,
       { id, issueKey: root.issue_key, thread: root.id },
-      () =>
-        issueThreadRow(issue, {
-          kind: "ask",
-          row: {
-            ...root,
-            last_activity_at: newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at,
-            thread,
-          },
-        }),
-      { ask: root, kind: "ask" }
+      () => issueThreadRow(issue, { kind: "ask", row: { ...root, last_activity_at: at, thread } }),
+      { ask: askReadRow(issue, ask.data, at), kind: "ask" }
     );
   }
   const reads = [ask, comment, message, handoff];
