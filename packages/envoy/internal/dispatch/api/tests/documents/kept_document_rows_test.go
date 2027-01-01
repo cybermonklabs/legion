@@ -110,7 +110,7 @@ func roomBus(t *testing.T) (connect func(server string) roombus.Transport) {
 				t.Errorf("close the room bus connection of %s: %v", server, err)
 			}
 		})
-		testwait.Eventually(t, server+" to connect to the room bus", rooms.Connected)
+		testwait.Eventually(t, server+" to connect to the room bus", func() bool { return rooms.Connection() == envoybus.RoomConnected })
 		return roombus.Over(rooms)
 	}
 }
