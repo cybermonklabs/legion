@@ -121,10 +121,13 @@ const DispatchSectionSchema = z.strictObject({
   token: z.string().optional(),
 });
 
+const natsUrlsSchema = z.array(z.string().trim().min(1, "must not be empty"));
+
 const EnvoySectionSchema = z.strictObject({
   enabled: z.boolean().optional(),
   url: httpUrlSchema.optional(),
-  natsUrls: z.array(z.string().trim().min(1, "must not be empty")).optional(),
+  natsUrls: natsUrlsSchema.optional(),
+  nativeNatsUrls: natsUrlsSchema.optional(),
   token: z.string().optional(),
   natsSeed: z.string().optional(),
   natsAuth: z.string().optional(),
