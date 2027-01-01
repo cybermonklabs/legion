@@ -106,6 +106,45 @@ func TestEventWaitOnACIKindWithCopiesOff(t *testing.T) {
 	})
 }
 
+// Like the checks wait (TestCIWaitReportsADeniedConsumerGrant), a ci wait through a NATS grant that lacks the CI copy
+// consumer's create, as Dispatch's does, answers 503 event_wait_unavailable once NATS refuses that create; the listener's
+// grant reads the copy.
+func TestEventWaitReportsADeniedCopyConsumerGrant(t *testing.T) {
+	t.Parallel()
+	server, adminURL, deniedURL, _, allowedURL := grantedHub(t)
+	admin := setupPublishTestClientOn(t, adminURL)
+	addEventWaitCopyStreams(t, admin.JS())
+	since := time.Now()
+	eventWaitGitHub(t, admin, true)(t, 1, checkRunDelivery("lint", 10))
+	for _, tc := range []struct {
+		name, url string
+		denied    bool
+	}{
+		{"listener grant", allowedURL, false},
+		{"Dispatch grant", deniedURL, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := bus.Connect([]string{tc.url}, heldClient(t, bus.WithReplicas(1))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			reply := serveEventWait(eventWaitMux(client), eventWaitPath(eventWaitCopySubject, since, "2s", "match", "check_run.name=lint"))
+			if !tc.denied {
+				requireCheckRunCopy(t, reply, 10)
+				return
+			}
+			const want = `{"code":"event_wait_unavailable","error":"event subscription unavailable"}`
+			if reply.Code != http.StatusServiceUnavailable || strings.TrimSpace(reply.Body.String()) != want {
+				t.Errorf("HTTP %d %s, want 503 %s", reply.Code, reply.Body, want)
+			}
+			testwait.Eventually(t, "NATS to deny creation of this consumer", func() bool {
+				return strings.Contains(strings.Join(violations(server.Log()), "\n"), "$JS.API.CONSUMER.CREATE."+cievidence.CopiesStream+".event-wait-")
+			})
+		})
+	}
+}
+
 // A wait whose start lies before a copy the stream has removed is refused with 410; one that starts after it is answered.
 func TestEventWaitRefusesAStartBeforeTheCopiesTheStreamRemoved(t *testing.T) {
 	t.Parallel()
