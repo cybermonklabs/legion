@@ -6,6 +6,7 @@ import {
   createIssue,
   createProject,
   createProjectDocument,
+  dismissInbox,
   getIssue,
   patchIssue,
 } from "./api";
@@ -16,10 +17,13 @@ import {
   holdReadMarks,
   replyRowId,
   seedAgentThread,
+  seedAskThread,
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
+import { asUser } from "./users";
 
 interface Seeded {
   readonly ask: string;
@@ -146,6 +150,7 @@ test("the status keeps each row's height and its one line, between the priority 
             return found;
           };
           const middleOf = (at: DOMRect): number => at.top + at.height / 2;
+          const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
           const status = part("[data-inbox-row-status]");
           const box = status.getBoundingClientRect();
           const glyph = part("[data-status-glyph]").getBoundingClientRect();
@@ -157,18 +162,71 @@ test("the status keeps each row's height and its one line, between the priority 
           status.style.display = "";
           return {
             added: height - without,
-            beforeKey: box.right <= key.left,
+            toKey: Math.round(((key.left - box.right) * 16) / rem),
             offKeyMiddle: Math.round(middleOf(glyph) - middleOf(key)),
             besidePriority: box.left >= priority.right && middleOf(box) < priority.bottom,
           };
         });
         expect.soft(drawn, at).toEqual({
           added: 0,
-          beforeKey: true,
+          toKey: 4,
           offKeyMiddle: 0,
         });
         if (font === 16) expect.soft(besidePriority, `${at}, beside the priority`).toBe(true);
       }
     }
+  }
+});
+
+// SLOW(>=2s): an answered question, its thread dismissed, and one load of Done.
+test("in Done the status of an answered question stands directly before the issue's key, after how it was answered", async ({
+  page,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ priority: 1, project: "CORE", title: "Mirror rollout" });
+  await patchIssue(issue.key, { status: "testing" });
+  const ask = await seedAskThread(issue.key, "Ship the mirror tonight?", "Shipping it now.");
+  const { dismissed } = await dismissInbox({
+    dismiss_through: new Date().toISOString(),
+    issue: issue.key,
+  });
+  expect(dismissed).toBe(1);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/?show=done");
+  const id = replyRowId(ask);
+  await expectStatus(page, id, issue.key, "testing", "Testing");
+  const drawn = await row(page, id).evaluate((element) =>
+    ["[data-done-handled]", "[data-inbox-row-status]", "a > span"].map((selector) => {
+      const found = element.querySelector(`[data-inbox-row-context] ${selector}`);
+      if (found === null) throw new Error(`the row draws no ${selector}`);
+      const { left, right } = found.getBoundingClientRect();
+      return { left, right };
+    })
+  );
+  const [handled, status, key] = drawn;
+  expect(Math.round((status?.left ?? 0) - (handled?.right ?? 0)), "after Answered").toBe(8);
+  expect(Math.round((key?.left ?? 0) - (status?.right ?? 0)), "before the key").toBe(4);
+});
+
+// SLOW(>=2s): one load of the Inbox on a touch screen.
+test("on a phone the copy button's 44 px press lies over neither the issue's cut title nor Dismiss", async ({
+  browser,
+}) => {
+  const seeded = await seed();
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    const copy = row(page, seeded.thread)
+      .locator("[data-inbox-row-actions]")
+      .getByRole("button", { name: /^Copy/ });
+    await expect(copy).toBeVisible();
+    await expectClearPresses(copy, "in a thread's row at 390 px");
+  } finally {
+    await context.close();
   }
 });
