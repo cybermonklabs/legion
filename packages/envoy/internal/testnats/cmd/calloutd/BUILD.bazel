@@ -41,7 +41,9 @@ go_test(
             "path": "$(rlocationpath :calloutd)",
         }],
     })},  # keep
-    deps = ["//packages/envoy/cipherfake"] + select({
+    deps = [
+        "//packages/envoy/cipherfake",
+    ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
