@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -77,4 +80,186 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 			})
 		}
 	}
+}
+
+func (m boundMergerFixture) recordMergerEnd(t *testing.T, at time.Time) {
+	t.Helper()
+	apitest.WantStatus(t, "the daemon records the end of the merger's launch 1", m.Call(t, http.MethodPut,
+		"/runs/"+m.merger+"/launches/1/execution", m.Daemon, report.LaunchExecution{
+			TeamRun: m.Team, BindingID: m.binding, EndedAt: &at,
+		}), http.StatusOK)
+}
+
+// TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops imports a converted plan on the
+// settlement pull request at TaskWorkflowHead, with the converted merger's launch 1 live there
+// (heldConvertedMerger). The merger reports a pass with no merge commit, which Dispatch accepts
+// from a converted merger, while its worker can still write to the branch. The required check
+// "CI / Startup" that fails after the pass starts no separate fix of the producer's work. The hold
+// ends when the worker stops: the daemon cancels launch 1, closes the merger's task and opens it
+// with the end proof of launch 1, or records the end of launch 1. A pass that comes after the
+// recorded end ends the hold too. Then the held failure starts its one fix, and a repeated record
+// of the same end starts no other.
+func TestAConvertedMergersPassHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
+	t.Parallel()
+	const passAfterEnd = "the pass comes after the recorded end"
+	for _, end := range []string{"the launch is cancelled", "the task is released", "the end of the launch is recorded", passAfterEnd} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			m, _ := heldConvertedMerger(t, nil)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			pass := func() {
+				t.Helper()
+				m.ReportFor(t, m.merger, m.binding, m.mergerWorker, report.Facts{Summary: "The converted merger finished its work.",
+					Commit: apitest.TaskWorkflowHead, PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}})
+			}
+			if end != passAfterEnd {
+				pass()
+			}
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			switch end {
+			case "the launch is cancelled":
+				apitest.WantStatus(t, "the daemon cancels the converted merger's launch 1", m.Call(t, http.MethodDelete,
+					"/runs/"+m.merger+"/launches/1?cancel=true", m.Daemon, nil), http.StatusOK)
+			case "the task is released":
+				m.closeAndOpenTask(t)
+			case "the end of the launch is recorded":
+				m.recordMergerEnd(t, at)
+			case passAfterEnd:
+				m.recordMergerEnd(t, at)
+				m.requireHeldFailure(t)
+				pass()
+			}
+			m.requireOneFixStarted(t)
+			if end == "the end of the launch is recorded" {
+				m.recordMergerEnd(t, at)
+				m.requireOneFixStarted(t)
+			}
+		})
+	}
+}
+
+// TestACancelledConvertedMergerHoldsTheWorkUntilItsWorkerStops imports a converted plan on the
+// settlement pull request at TaskWorkflowHead with the converted merger's launch 1 live there, and
+// fails the required check "CI / Startup" at that head while the merger holds the producer's work.
+// A new plan keeps the work and cancels the converted merger. A plan write does not stop a
+// worker, so the cancelled merger holds the work until the daemon records the end of launch 1.
+// When the end was recorded first, the cancel ends the hold. Either way the held failure then
+// starts its one fix.
+func TestACancelledConvertedMergerHoldsTheWorkUntilItsWorkerStops(t *testing.T) {
+	t.Parallel()
+	const cancelFirst = "cancelled, then its end is recorded"
+	for _, order := range []string{cancelFirst, "its end is recorded, then cancelled"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			m, task := heldConvertedMerger(t, nil)
+			at := time.Now().UTC().Truncate(time.Microsecond)
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			cancel := func() {
+				t.Helper()
+				apitest.WantStatus(t, "a new plan keeps the work and cancels the converted merger", m.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), m.Daemon,
+					map[string]any{"source": "default", "generation": 1,
+						"tasks":         []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
+						"cancellations": []map[string]string{{"task": task, "reason": "The plan no longer merges through this merger."}},
+					}), http.StatusOK)
+				if slot := apitest.TaskSlotIn(t, m.Workflow(t), task); !slot.Cancelled {
+					t.Fatalf("UNKNOWN: the plan did not cancel the converted merger: %+v", slot)
+				}
+			}
+			if order == cancelFirst {
+				cancel()
+				m.requireHeldFailure(t)
+				m.recordMergerEnd(t, at)
+			} else {
+				m.recordMergerEnd(t, at)
+				m.requireHeldFailure(t)
+				cancel()
+			}
+			m.requireOneFixStarted(t)
+		})
+	}
+}
+
+// TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts launches a generated merger on the
+// settlement pull request at TaskWorkflowHead, and a tester that needs the merged work and runs
+// beside the merger. The required check "CI / Startup" fails while the merger holds the work, so
+// no fix starts and the tester hears of none. When the merger's release starts the fix (the daemon
+// retires the launch, or closes the merger's task and opens it with the end proof of launch 1),
+// the tester is told once which CI fix of the work is active, as a fix that the CI result starts
+// at once tells it.
+func TestARunningDependentHearsOfTheFixThatAMergersReleaseStarts(t *testing.T) {
+	t.Parallel()
+	for _, end := range []string{"the launch is retired", "the task is released"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+			m := takeUnconfirmedMergerAt(t, apitest.TaskWorkflowHead, "", map[string]any{"id": "tester", "role": "tester", "needs": []string{"work"}})
+			m.binding = m.ConfirmAt(t, m.merger, m.mergerWorker, apitest.TaskWorkflowHead)
+			tester := m.Take(t, "tester", m.Team)
+			worker := m.Worker(t, "session-held-dependent")
+			m.ConfirmAt(t, tester, worker, apitest.TaskWorkflowHead)
+			fixNotices := func() []string {
+				t.Helper()
+				rows, err := m.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+					m.Issue.Key, "session:"+worker.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var bodies []string
+				for rows.Next() {
+					var body string
+					if err := rows.Scan(&body); err != nil {
+						t.Fatal(err)
+					}
+					if strings.Contains(body, "only its agent pushes to the input's branch until it reports") {
+						bodies = append(bodies, body)
+					}
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return bodies
+			}
+			m.publish("no", "fail", "failure")
+			m.requireHeldFailure(t)
+			if held := fixNotices(); len(held) != 0 {
+				t.Fatalf("the tester heard of a CI fix while the merger held the work: %q", held)
+			}
+			switch end {
+			case "the launch is retired":
+				apitest.WantStatus(t, "the daemon retires the merger's launch 1", m.Call(t, http.MethodDelete,
+					"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+			case "the task is released":
+				m.closeAndOpenTask(t)
+			}
+			m.requireOneFixStarted(t)
+			fix := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt
+			if told := fixNotices(); len(told) != 1 || !strings.Contains(told[0], "on check `startup`") || !strings.Contains(told[0], "attempt `"+fix+"`") {
+				t.Fatalf("the running tester was not told once which CI fix of work is active (attempt %s): %q", fix, told)
+			}
+		})
+	}
+}
+
+// TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen launches a generated merger
+// on the settlement pull request at TaskWorkflowHead and fails the required check "CI / Startup"
+// there while the merger holds the work. The parent's architect then cancels the issue, and the
+// daemon retires the merger's launch while the issue is closed. A closed issue starts no fix. A
+// person reopens the issue with no new check result: the failure the merger held then starts its
+// one fix.
+func TestAMergerRetiredWhileItsIssueIsClosedReleasesTheFailureAtTheReopen(t *testing.T) {
+	t.Parallel()
+	m := newBoundMergerFixture(t)
+	_, cancel, reopen := cancelThroughParent(t, m.TaskWorkflowRig, "in_progress")
+	m.publish("no", "fail", "failure")
+	m.requireHeldFailure(t)
+	cancel()
+	apitest.WantStatus(t, "the daemon retires the merger's launch 1 while the issue is closed", m.Call(t, http.MethodDelete,
+		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	if closed := m.Workflow(t); len(closed.CIFailures) != 0 {
+		t.Fatalf("the closed issue started a fix: %+v", closed.CIFailures)
+	}
+	reopen()
+	m.requireOneFixStarted(t)
 }

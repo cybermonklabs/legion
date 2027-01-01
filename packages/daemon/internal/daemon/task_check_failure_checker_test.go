@@ -115,8 +115,10 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // holds keep the evidence order, as the daemon's launch record and Envoy's holder show; work that a merging tester
 // needs but does not attest keeps its implementer; delegated work that names no merge choice is delivered by the
 // reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once; and
-// only a merger with a session on this pull request holds the notice back, also after a release closed its task or
-// the end of its launch was recorded, until Dispatch retires that launch.
+// a merger holds the notice back only while it has a session on this pull request and merges work that Dispatch names,
+// or its slot serves a task: also after a release closed its task, and after the end of its launch was recorded until
+// Dispatch retires that launch. A merger whose pass stands, or whose task a plan cancelled, stops holding at that
+// recorded end, and a merger that returned the work holds nothing.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
@@ -280,15 +282,37 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 	})
 	t.Run("a merger with a session on this pull request", func(t *testing.T) {
 		merger := func(onPull int, session string, retired bool) dispatch.WorkflowSnapshot {
-			return dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{{ID: "merger", Current: true,
+			return dispatch.WorkflowSnapshot{Attempts: []dispatch.WorkflowAttempt{{ID: "merger", Current: true, MergedWork: "work",
 				Definition: dispatch.WorkflowTask{ID: "merger", Role: "merger"},
 				Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: session, Retired: retired,
 					Placement: &report.Placement{Repository: liveRepo, PullRequest: onPull}}}}}}
 		}
+		planned := merger(reloadFailurePull, "session-merger", false)
+		planned.Attempts[0].MergedWork = ""
+		plannedClosed := merger(reloadFailurePull, "session-merger", false)
+		plannedClosed.Attempts[0].MergedWork, plannedClosed.Attempts[0].Current = "", false
+		serves, generatedKey := "work", "generated/merger/1/work"
+		generated := merger(reloadFailurePull, "session-merger", false)
+		generated.Attempts[0].MergedWork, generated.Attempts[0].TaskKey = "", generatedKey
+		generated.Tasks = []dispatch.WorkflowTaskSlot{{ID: generatedKey, Key: generatedKey, Role: "merger", Serves: &serves}}
 		closed := merger(reloadFailurePull, "session-merger", false)
 		closed.Attempts[0].Current = false
 		ended := merger(reloadFailurePull, "session-merger", false)
 		ended.Attempts[0].Launches[0].EndedAt = new(time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC))
+		passed := merger(reloadFailurePull, "session-merger", false)
+		passed.Attempts[0].Report = &report.Receipt{Facts: report.Facts{Summary: "The converted merger finished its work."}}
+		endedAt := time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC)
+		passedEnded := merger(reloadFailurePull, "session-merger", false)
+		passedEnded.Attempts[0].Report = passed.Attempts[0].Report
+		passedEnded.Attempts[0].Launches[0].EndedAt = &endedAt
+		returned := merger(reloadFailurePull, "session-merger", false)
+		returned.Attempts[0].Report = &report.Receipt{Facts: report.Facts{Summary: "The required check failed.", Verdict: "fail"}}
+		cancelled := merger(reloadFailurePull, "session-merger", false)
+		cancelled.Attempts[0].TaskKey = "converted-merger"
+		cancelled.Tasks = []dispatch.WorkflowTaskSlot{{ID: "converted-merger", Key: "converted-merger", Role: "merger", Cancelled: true}}
+		cancelledEnded := merger(reloadFailurePull, "session-merger", false)
+		cancelledEnded.Attempts[0].TaskKey, cancelledEnded.Tasks = "converted-merger", cancelled.Tasks
+		cancelledEnded.Attempts[0].Launches[0].ScopeEndedAt = &endedAt
 		for _, c := range []struct {
 			name    string
 			snap    dispatch.WorkflowSnapshot
@@ -301,6 +325,14 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{"with no placement", merger(0, "session-merger", false), true},
 			{"whose task a release closed while its launch is live", closed, true},
 			{"whose launch has a recorded end and is not retired", ended, true},
+			{"whose passing report stands while its launch is live", passed, true},
+			{"whose passing report stands and whose launch has a recorded end", passedEnded, false},
+			{"that returned the work with a failing report", returned, false},
+			{"whose task a plan cancelled while its launch is live", cancelled, true},
+			{"whose task a plan cancelled and whose scope has a recorded end", cancelledEnded, false},
+			{"that a plan names, whose work Dispatch does not hold", planned, false},
+			{"that a plan names, whose task a release closed", plannedClosed, false},
+			{"whose slot serves a task, from a Dispatch that names no merged work", generated, true},
 		} {
 			if taskMergeOrRetroRuns(c.snap, pull) != c.holding {
 				t.Errorf("a merger %s holds the notice %t, want %t", c.name, !c.holding, c.holding)

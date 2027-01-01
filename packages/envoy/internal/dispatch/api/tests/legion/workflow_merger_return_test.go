@@ -46,11 +46,11 @@ func newBoundMergerFixtureAt(t *testing.T, launchHead, base string) boundMergerF
 	return m
 }
 
-func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerFixture {
+func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string, tasks ...map[string]any) boundMergerFixture {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "work", "role": "implementer", "merges": true},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	f := testserver.NewTaskSettlementFixture(t, append([]map[string]any{
+		{"id": "work", "role": "implementer", "merges": true},
+		{"id": "review", "role": "reviewer", "attests": []string{"work"}}}, tasks...)...)
 	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
 	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
 		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
