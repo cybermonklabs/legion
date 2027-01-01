@@ -464,12 +464,12 @@ Three servers on the same machine had 900,000 copies of 900 sessions, with a tex
 
 All four steps come before the first real agent moves to this service, and in this order:
 
-1. The auth service, at a release that gives `catchup-store` the consumer `catchup-old-mail` and `catchup-answer` the subject of the questions that are handed on. Then the hub's [`loginLevel`](../../infra/docs/nats-hub.md#the-login-level) at 8, since below it an auth service of an earlier release can still answer the topology step and refuse it the consumer.
+1. Each auth service of the hub, at a release that lets the topology step make the consumer `catchup-old-mail` and `catchup-store` read with it, and that gives `catchup-answer` the subject of the questions that are handed on. These rights come from the release and not from the hub's [`loginLevel`](../../infra/docs/nats-hub.md#the-login-level). One of an earlier release that still answers refuses the topology step the consumer. Level 8 makes sure that none can answer, and a hub at a lower level needs no raise for this.
 2. The topology step, with the row of `ENVOY_MAILBOXES` that declares `catchup-old-mail`.
 3. The memory limit of the pod, and `GOMEMLIMIT`, as the [measurement](#memory-for-old-mail) says.
 4. `ENVOY_CATCHUP_OLD_MAIL_GIB`, in each replica.
 
-With [two sets of NATS servers](#two-sets-of-nats-servers), the level and the consumer of steps 1 and 2 are those of the mail's servers.
+With [two sets of NATS servers](#two-sets-of-nats-servers), the auth services of step 1 and the consumer of step 2 are those of the mail's servers.
 
 Until the last step no replica asks for the consumer, so its absence raises no alert.
 Only a session that needs old mail counts as `reader_silent` then, and it hears when to ask again.
