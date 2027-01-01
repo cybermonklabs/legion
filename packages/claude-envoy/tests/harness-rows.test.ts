@@ -379,6 +379,55 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
+  test.each([
+    ["a topic that it followed already", true],
+    ["a new topic", false],
+  ] as const)(
+    "the agent is shown a person's removal that ends its follow of %s, after the answer to that follow",
+    async (_what, isFollowed) => {
+      const sessionID = `ses_rows_told_${isFollowed}`
+      const topic = "notifications.dispatch.issue.INFRA-36"
+      const label = "rows-told-removal"
+      const listener = createListenerModel()
+      const { scheduler, start } = scheduledClaude(listener, { seed: 69, product })
+      const claude = start("p1", { offset: 1_000 })
+      const notifier = new FakeNotifier()
+      const session = await started(scheduler, claude, scratchState(), sessionID, { notifier })
+      const shown = () =>
+        notifier.notifications.filter((notification) =>
+          JSON.stringify(notification).includes(label),
+        ).length
+      try {
+        if (isFollowed) await acted(scheduler, claude, "follow", () => session.follow([topic]))
+        await scheduler.advance(60_000)
+        const removalAt = claude.process.now()
+        await scheduler.advance(1_000)
+        const { added, already } = await acted(scheduler, claude, "follow-again", () =>
+          session.follow([topic]),
+        )
+        const shownAtAnswer = shown()
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(claude, sessionID, label, removalAt, [topic]),
+        )
+        await takeFrame(scheduler, claude)
+        await scheduler.settle()
+        expect({
+          answer: [added, already, shownAtAnswer],
+          followed: session.topics().includes(topic),
+          row: listener.row(sessionID)?.topics.includes(topic),
+          shown: shown(),
+        }).toEqual({
+          answer: isFollowed ? [[], [topic], 0] : [[topic], [], 0],
+          followed: false,
+          row: false,
+          shown: 1,
+        })
+      } finally {
+        await stopped(scheduler, claude, session)
+      }
+    },
+  )
+
   test("a person's removal ends a topic that the agent followed again before it, though the clock was set back before that follow", async () => {
     const sessionID = "ses_rows_clock_back"
     const topic = "notifications.dispatch.issue.INFRA-35"

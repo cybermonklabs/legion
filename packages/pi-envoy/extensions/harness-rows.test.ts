@@ -3178,6 +3178,79 @@ describe("a topic that is asked for again after a person asked to remove it", ()
       await scheduler.settled("p2's shutdown", second.shutdown());
     }
   });
+
+  test.each([
+    ["came before the follow and waited for the session's start", "waits"],
+    ["came after a follow of a topic that it followed already", "already"],
+    ["came after a follow of a new topic", "added"],
+  ] as const)(
+    "the agent is shown the removal after the answer to a follow that it ends, where the removal %s",
+    async (_what, when) => {
+      const sessionID = `ses_rows_told_${when}`;
+      const label = "rows-told-removal";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 177 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const first = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      await acted(scheduler, first, "follow", () =>
+        first.tool("envoy_subscribe", { topics: [when === "added" ? `${topic}0` : topic] })
+      );
+      processes.kill(first.process);
+      await scheduler.advance(60_000);
+      const opening = listener.holdNext(({ op }) => op === "read", "before-apply");
+      const { host, started } = await booted(processes, processes.start("p2", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      await opening.reached;
+      const shown = () =>
+        host.fixture.deliveries.filter((delivery) => JSON.stringify(delivery).includes(label))
+          .length;
+      const removalAt = host.process.now();
+      const remove = async () => {
+        await scheduler.inject("p2:removal", () =>
+          dispatchRemoval(host, label, 9, removalAt, [topic])
+        );
+        await takeEveryFrame(scheduler, host);
+      };
+      const start = async () => {
+        opening.release();
+        await scheduler.settled("p2's session start", started);
+      };
+      try {
+        if (when === "waits") await remove();
+        else await start();
+        await scheduler.advance(1_000);
+        const { pending } = await act(scheduler, host, "follow-again", () =>
+          host
+            .tool("envoy_subscribe", { topics: [topic] })
+            .then(({ details }) => ({ details, shown: shown() }))
+        );
+        if (when === "waits") await start();
+        const answer = await scheduler.settled("p2's follow", pending);
+        if (when !== "waits") await remove();
+        await scheduler.settle();
+        const followed = await scheduler.settled("p2's followed topics", host.followed());
+        expect({
+          answer: [answer.details.added, answer.details.already, answer.shown],
+          followed: followed.includes(topic),
+          row: registered(listener, sessionID, topic),
+          shown: shown(),
+        }).toEqual({
+          answer: when === "already" ? [[], [topic], 0] : [[topic], [], 0],
+          followed: false,
+          row: false,
+          shown: 1,
+        });
+      } finally {
+        await scheduler.settled("p2's shutdown", host.shutdown());
+      }
+    }
+  );
 });
 
 describe("a follow after a move to another session and back", () => {
