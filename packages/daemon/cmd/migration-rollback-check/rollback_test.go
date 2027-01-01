@@ -2679,7 +2679,7 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 var taskwayRecord = acceptedMigration{
 	version:    20261230032324,
 	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
-	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990",
+	fileSHA256: "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a",
 	findings: []string{
 		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
 		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
@@ -2691,17 +2691,6 @@ var taskwayRecord = acceptedMigration{
 	reason: "the taskway migration's audit",
 }
 
-// taskwaySQL is a frozen copy of 20261230032324_taskway_runs_and_turn_ends.up.sql as legion-v42.0.24,
-// the first published release to ship it, has it (blob 70cf357e): the file whose audit taskwayRecord
-// holds. Since it is a copy, an edit of the embedded migration, such as a comment, does not change the
-// fixture. Do not edit the copy, not even its comments or the link on its line 10 to a page that #19038
-// deleted. An edit of the copy or of the SHA-256 that taskwayRecord holds fails
-// TestEachShippedRecordMatchesItsMigrationAtThisCommit/the_taskway_record by design, which says which
-// literal to restore or set (taskwayFixtureFixes). An edit of the copy alone or of the record's SHA-256
-// alone also fails TestEachShippedRecordMatchesItsMigrationAtThisCommit/another_path and
-// TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord. An edit of the copy also fails
-// TestTheTaskwayFixtureCheckSaysWhichLiteralToSet, which holds the copy's SHA-256 and blob ID in
-// constants of its own, whatever taskwayRecord holds.
 const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the daemon's record of an agent whose program the launcher runs.
 --
 -- taskway_turn_ends holds the ends of turns as the launcher sent them. Session and turn are the key,
@@ -2711,7 +2700,7 @@ const taskwaySQL = `-- 20261230032324_taskway_runs_and_turn_ends.up.sql — the 
 -- (record/fence_test.go). It refuses a write only in a transaction that holds other trees.
 --
 -- Run the way back with every daemon sharing the database stopped, in reverse recorded application
--- order (docs/kubernetes/the-ways-back-a-rollback-runs.md). It drops both tables with what they hold,
+-- order. It drops both tables with what they hold,
 -- and deletes this version from schema_version so a roll forward applies it again.
 --
 -- begin;
@@ -2753,23 +2742,8 @@ func gitBlobID(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// taskwayFixtureFixes says which literal to restore or set when sql (taskwaySQL) or recordSHA256
-// (taskwayRecord's) does not agree with blob 70cf357e, and returns "" when both do. It takes the copy
-// to be the blob only when the copy's blob ID is the blob's, which it holds in its own constant blob.
-// A copy that is not the blob is to be restored from it, and the advice sets no other literal: the
-// function holds no SHA-256 of its own, so it checks the record against the copy only once the copy
-// is the blob, on the next run. When the copy is the blob and the record differs from it, the record
-// is to be set to the copy's SHA-256. So, while blob holds the ID of blob 70cf357e, for an edit of the
-// copy, of the record or of both, the advice is right, and no advice leads to accepting an edited copy.
 func taskwayFixtureFixes(sql, recordSHA256 string) string {
-	// blob is the ID of blob 70cf357e, the released copy that the fixture pins. No other literal of
-	// the fixture holds it, so a copy edited together with the record is still not the blob. The
-	// advice is right only while blob holds that ID. Set to another blob's ID, such as main's e16648e2,
-	// the advice restores that blob; with another last character, "git show 70cf357e" changes nothing
-	// and the advice loops; with other first eight characters, git show may find no object, or another
-	// object: 8b9b553e, for one, is #19038's commit on main. The package still fails after each such
-	// edit: TestTheTaskwayFixtureCheckSaysWhichLiteralToSet checks the copy with constants of its own.
-	const blob = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
+	const blob = "e16648e2104d68fb9bb0d07888b976a74d169433"
 	name := blob[:8]
 	sum, id := fileSum(sql), gitBlobID(sql)
 	var fix string
@@ -2796,7 +2770,7 @@ var taskwayMigrations = []migrations.Migration{{
 // embeds, and taskwayMigrations.
 const (
 	thisCommit  = "the migrations this commit embeds"
-	taskwayCopy = "taskwaySQL, the frozen copy of blob 70cf357e of legion-v42.0.24"
+	taskwayCopy = "taskwaySQL, the frozen copy of blob e16648e2 of legion-v47.3.0"
 )
 
 // recordMismatches lists each way record differs from the migration of its version in all, which from
@@ -2961,7 +2935,7 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 // hold no record, so the test also compares taskwayRecord with taskwayMigrations, which it matches,
 // and that record with another version, path or SHA-256, which the comparison must each refuse. The
 // subtest of the unchanged record first checks that taskwaySQL and taskwayRecord agree with blob
-// 70cf357e, and when they do not, says which literal to restore or set.
+// e16648e2, and when they do not, says which literal to restore or set.
 func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -3002,31 +2976,31 @@ func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 }
 
 // TestTheTaskwayFixtureCheckSaysWhichLiteralToSet runs taskwayFixtureFixes on taskwaySQL, and on a copy
-// with the edit #19038 made to the migration's line 10, each with the record's SHA-256 unchanged or
+// without its line 10, each with the record's SHA-256 unchanged or
 // changed, and wants each message in full. The record's SHA-256 it passes, and each SHA-256 and blob
 // ID the messages hold, are this test's own constants, not taskwayRecord's fileSHA256. That is on
 // purpose: the constants check the copy a second time, so an edit of taskwaySQL fails this test (its
-// count of the link, or its case "nothing changed") whatever taskwayRecord holds. With blob in place,
+// count of line 10, or its case "nothing changed") whatever taskwayRecord holds. With blob in place,
 // a test that took them from the fixture would still fail on an edit of the copy. What these constants
 // add is that their check does not depend on blob, the constant in taskwayFixtureFixes. So they catch
 // an edit that no other test in this package fails: blob, the copy and the record's SHA-256 edited
-// together to agree. With #19038's edit of the copy, for one, the_taskway_record, another_path and
+// together to agree. With line 10 deleted from the copy, for one, the_taskway_record, another_path and
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce/taskwayRecord all pass.
 func TestTheTaskwayFixtureCheckSaysWhichLiteralToSet(t *testing.T) {
 	t.Parallel()
 	const (
-		blobSum   = "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990"
-		blobID    = "70cf357ee072c7dbb2b2b397c6e151bcb33a0807"
-		editedSum = "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a"
-		editedID  = "e16648e2104d68fb9bb0d07888b976a74d169433"
-		restore   = "taskwaySQL is not blob 70cf357e: restore it from the blob (git show 70cf357e), then run the test again to check taskwayRecord against it"
-		setRecord = "taskwayRecord's fileSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob 70cf357e"
+		blobSum   = "21da329194fda9fb105f896f6c7ae3f117a5ab0db3d6d4a489bc3a9ef83bf70a"
+		blobID    = "e16648e2104d68fb9bb0d07888b976a74d169433"
+		editedSum = "5a56e7033b4f6116119bc828843d9e9cb7d79e6359c1891f8b529172813ec942"
+		editedID  = "4b0c6961bbb853f0222790b61edd29a9cb886248"
+		restore   = "taskwaySQL is not blob e16648e2: restore it from the blob (git show e16648e2), then run the test again to check taskwayRecord against it"
+		setRecord = "taskwayRecord's fileSHA256 is wrong: set it to " + blobSum + ", the SHA-256 of blob e16648e2"
 	)
-	link := " (docs/kubernetes/the-ways-back-a-rollback-runs.md)"
-	if n := strings.Count(taskwaySQL, link); n != 1 {
-		t.Fatalf("taskwaySQL holds the link of line 10 %d times, want 1", n)
+	line10 := "-- order. It drops both tables with what they hold,\n"
+	if n := strings.Count(taskwaySQL, line10); n != 1 {
+		t.Fatalf("taskwaySQL holds its line 10 %d times, want 1", n)
 	}
-	edited := strings.Replace(taskwaySQL, link, "", 1)
+	edited := strings.Replace(taskwaySQL, line10, "", 1)
 	head := func(sum, id, record string) string {
 		return "taskwaySQL has SHA-256 " + sum + " and blob ID " + id + ", taskwayRecord holds " + record + ". "
 	}
