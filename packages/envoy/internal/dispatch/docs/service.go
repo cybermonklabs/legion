@@ -683,7 +683,12 @@ func New(deps Deps) *Service {
 
 	service.srv = newRoomServer(srv)
 	service.srv.beforeClose = service.removeLocalAwareness
-	service.srv.afterClose = func(room string) { service.hooks.countRoomClose(room) }
+	service.srv.afterClose = func(room string) {
+		if probeOwnIssueChange.Swap(false) {
+			time.Sleep(probeGap)
+		}
+		service.hooks.countRoomClose(room)
+	}
 	service.srv.afterUse = service.closeOverLimit
 	if err := srv.AttachRelay(service.awarenessRelay); err != nil {
 		panic(fmt.Sprintf("dispatch: attach the document awareness relay: %v", err))
@@ -2117,11 +2122,31 @@ func (s *Service) setRoomIssueOpen(ctx context.Context, room string, read issueR
 	if !change.closesRoom() {
 		return
 	}
+	if !notified {
+		s.probeEndSockets(room)
+	}
 	s.closeRoomForIssue(ctx, room, load)
 	change.cancel()
 	if !notified {
 		s.hooks.countRecheckedIssueClose(room)
 	}
+}
+
+const probeGap = 1500 * time.Millisecond
+
+var probeOwnIssueChange atomic.Bool
+
+func (s *Service) probeEndSockets(room string) {
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return
+	}
+	instance.unstoredMu.Lock()
+	for admission := range instance.delivery.sockets {
+		admission.closeForStore(errIssueAdmissionRevoked)
+	}
+	instance.unstoredMu.Unlock()
+	time.Sleep(probeGap)
 }
 
 func (s *Service) awaitSettlement(ctx context.Context, room string) {

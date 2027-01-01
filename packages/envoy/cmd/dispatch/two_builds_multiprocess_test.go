@@ -176,6 +176,24 @@ func (r *roomsInStep) open(t *testing.T, side int, id, scope string) *roomProofB
 	return openRoomProofBrowser(t, r.sides[side].process, id, dispatchTestLogin, "?"+r.page.query.Encode(), r.page.token, scope)
 }
 
+func (r *roomsInStep) issueChangeHandled(t *testing.T, count func(docs.RoomCounters) int64) (await func(what string)) {
+	t.Helper()
+	processes := []*dispatchProcess{r.builds.previous(), r.builds.current()}
+	before := make([]int64, len(processes))
+	for index, process := range processes {
+		before[index] = count(processRoomCounters(t, process, r.artifactID))
+	}
+	return func(what string) {
+		t.Helper()
+		for index, process := range processes {
+			testwait.Until(t, "the "+r.builds.buildName(process)+" to have closed its room for the "+what, func() (string, bool) {
+				handled := count(processRoomCounters(t, process, r.artifactID))
+				return fmt.Sprintf("handled=%d before=%d", handled, before[index]), handled > before[index]
+			})
+		}
+	}
+}
+
 func (r *roomsInStep) requireEachStoredOnce(t *testing.T, when string) {
 	t.Helper()
 	stored := storedDocumentText(t, r.builds, r.artifactID)
@@ -352,16 +370,13 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	processes := []*dispatchProcess{previous, current}
 	setStatus := func(side int, status, what string) {
 		t.Helper()
-		writer, other := processes[side], processes[1-side]
-		wakes := processRoomCounters(t, other, artifactID).NotifiedIssueCloses
+		writer := processes[side]
+		awaitHandled := rooms.issueChangeHandled(t, func(counters docs.RoomCounters) int64 { return counters.NotifiedIssueCloses })
 		writer.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"`+status+`"}`, http.StatusOK)
 		committed := time.Now()
 		requireRoomEndedBy(t, older.ended, committed, 2*time.Second, what+" by "+builds.buildName(writer))
 		requireRoomEndedBy(t, newer.ended, committed, 2*time.Second, what+" by "+builds.buildName(writer))
-		testwait.Until(t, "the "+builds.buildName(other)+" to finish the wake of the "+what, func() (string, bool) {
-			handled := processRoomCounters(t, other, artifactID).NotifiedIssueCloses
-			return fmt.Sprintf("issue wakes=%d before=%d", handled, wakes), handled > wakes
-		})
+		awaitHandled(what + " by " + builds.buildName(writer))
 	}
 	for side := range processes {
 		setStatus(side, "done", "close")
@@ -465,24 +480,26 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 		}
 		roomProofRequireOpen(t, signal.idle)
 	}
-	changeIssueBySQL := func(status string, closed bool) time.Time {
+	changeIssueBySQL := func(status string, closed bool) (reopenOnceBothEnd func(scope string)) {
 		t.Helper()
+		awaitHandled := rooms.issueChangeHandled(t, func(counters docs.RoomCounters) int64 { return counters.RecheckedIssueCloses })
 		if _, err := builds.database.Pool.Exec(testwait.Context(t), `update issues set status = $2, closed_at = case when $3 then now() else null end where key = $1`, issue, status, closed); err != nil {
 			t.Fatalf("change issue state by SQL alone: %v", err)
 		}
-		return time.Now()
-	}
-	requireBothEnd := func(committed time.Time, scope string) {
-		t.Helper()
-		requireRoomEndedBy(t, older.ended, committed, 15*time.Second, "SQL-only issue state at the previous build")
-		requireRoomEndedBy(t, newer.ended, committed, 15*time.Second, "SQL-only issue state at the current build")
-		older, newer = rooms.open(t, 0, artifactID, scope), rooms.open(t, 1, artifactID, scope)
+		committed := time.Now()
+		return func(scope string) {
+			t.Helper()
+			requireRoomEndedBy(t, older.ended, committed, 15*time.Second, "SQL-only issue state at the previous build")
+			requireRoomEndedBy(t, newer.ended, committed, 15*time.Second, "SQL-only issue state at the current build")
+			awaitHandled("SQL-only change to " + status)
+			older, newer = rooms.open(t, 0, artifactID, scope), rooms.open(t, 1, artifactID, scope)
+		}
 	}
 	faults.RereadOff = false
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, faults)
 	}
-	closed := changeIssueBySQL("done", true)
+	reopenOnceClosed := changeIssueBySQL("done", true)
 	for _, signal := range lost {
 		signal.idle.contains(t, signal.marker)
 		after := testwait.Until(t, builds.buildName(signal.receiver)+" to record its reread of the lost HTTP write", func() (docs.RoomCounters, bool) {
@@ -501,11 +518,11 @@ func TestTwoBuildsRereadALostSignalAndAnIssueChangedBySQLAlone(t *testing.T) {
 				builds.buildName(signal.receiver), signal.before, after)
 		}
 	}
-	requireBothEnd(closed, "readonly")
+	reopenOnceClosed("readonly")
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, processRoomFaults{})
 	}
-	requireBothEnd(changeIssueBySQL("todo", false), "read-write")
+	changeIssueBySQL("todo", false)("read-write")
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, processRoomFaults{RereadOff: true})
 	}

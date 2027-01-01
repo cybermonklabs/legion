@@ -22,6 +22,9 @@ type RoomSignals struct {
 // commit has returned. It never blocks.
 func (s *Service) PublishRoomSignals(sent RoomSignals) {
 	for _, signal := range sent.signals {
+		if signal.Change == roombus.ChangeIssue {
+			probeOwnIssueChange.Store(true)
+		}
 		if signal.Change == roombus.ChangeHead {
 			s.headCommitted(signal.Room, signal.Generation, int64(signal.Head))
 		} else {
