@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -186,16 +188,34 @@ func hiddenRowsKeyedWrites() []hiddenRowsKeyedWrite {
 	}
 }
 
+func hiddenMeaningPhase(t *testing.T, phase string, started time.Time) time.Time {
+	t.Helper()
+	end := time.Now()
+	t.Logf("HIDDEN MEANING template phase=%s start=%d end=%d", phase, started.UnixNano(), end.UnixNano())
+	return end
+}
+
 func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
+			started := time.Now()
 			options := hiddenRowsServerOptions(t, database)
 			options.SearchItemsWorkerRuns = false
 			handler, deps, served, stop := testserver.NewStoppableTestServer(t, options)
 			defer stop()
-			writeHiddenRowsBase(t, handler, database, deps, served)
+			hiddenMeaningPhase(t, "start-server", started)
+			var httpWall time.Duration
+			requests := 0
+			traced := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				at := time.Now()
+				handler.ServeHTTP(w, r)
+				httpWall += time.Since(at)
+				requests++
+			})
+			writeHiddenRowsBase(t, traced, database, deps, served)
+			t.Logf("HIDDEN MEANING template HTTP requests=%d wall_ns=%d", requests, httpWall.Nanoseconds())
 			return nil
 		},
 	}
@@ -208,9 +228,12 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 		Key:  "the hidden-rows base with its meaning vector fill done and graphs built",
 		From: &base,
 		Fill: func(_ context.Context, database *store.Store) error {
+			started := time.Now()
 			apitest.SeedExec(t, database, "the meaning vector fill done",
 				`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			started = hiddenMeaningPhase(t, "mark-vector-fill-done", started)
 			graphs(t, database)
+			hiddenMeaningPhase(t, "graph-build", started)
 			return nil
 		},
 	}
@@ -218,6 +241,7 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 
 func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) {
 	t.Helper()
+	started := time.Now()
 	host := apitest.CreateInteractionIssue(t, handler, "HOME", hiddenRowsHostTitle, "").Key
 	apitest.CreateSearchIssue(t, handler, "HOME", hiddenRowsIssueTitle, "")
 	for _, body := range []string{hiddenRowsCommentA, hiddenRowsCommentB, hiddenRowsCommentC, hiddenRowsDeletedComment} {
@@ -243,13 +267,17 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	apitest.NewDuplicateVocabulary(t, handler, "LIKE", (core.DuplicateNudgeScoreForTest+core.DuplicateRefuseScoreForTest)/2)
 
+	started = hiddenMeaningPhase(t, "base-writes", started)
 	testserver.SeedMember(t, database, deps, hiddenRowsReader, "full", "")
 	testserver.SeedMember(t, database, deps, hiddenRowsScopedReader, "full", "PRIV")
 	testserver.SeedMember(t, database, deps, hiddenRowsRestrictedReader, "restricted", "HOME")
 	testserver.SeedMember(t, database, deps, hiddenRowsRestrictedReader, "restricted", "SIDE")
+	started = hiddenMeaningPhase(t, "seed-members", started)
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
+	started = hiddenMeaningPhase(t, "initial-settle", started)
 	apitest.ProcessAllPending(t, database, hiddenRowsEmbedder{})
+	started = hiddenMeaningPhase(t, "initial-embedding", started)
 
 	targets := hiddenRowsBase{host: host, document: document}
 	for _, write := range hiddenRowsKeyedWrites() {
@@ -258,11 +286,15 @@ func writeHiddenRowsBase(t *testing.T, handler http.Handler, database *store.Sto
 			t.Fatalf("the base's %s: status=%d body=%s, want %d", write.name, response.Code, response.Body.String(), write.status)
 		}
 	}
+	started = hiddenMeaningPhase(t, "keyed-writes", started)
 	testserver.AwaitBackgroundWrites(t, served)
 	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, document)
 	testserver.WindowOwedOwners(t, deps)
+	started = hiddenMeaningPhase(t, "final-settle", started)
 	apitest.ProcessAllPending(t, database, hiddenRowsEmbedder{})
+	started = hiddenMeaningPhase(t, "final-embedding", started)
 	apitest.DrainSearchItems(t, context.Background(), database)
+	hiddenMeaningPhase(t, "search-items-drain", started)
 }
 
 type hiddenRowsBase struct {
@@ -340,6 +372,7 @@ type hiddenTwinWorld struct {
 	labels   map[string]string
 	cut      asof.Cut
 	meaning  hiddenRowsMeaningMode
+	sql      *hiddenMeaningSQLProfile
 	itemsMu  sync.Mutex
 	walked   map[string]bool
 	read     map[string]bool
@@ -352,11 +385,22 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	if meaning != hiddenRowsArmsOff {
 		filled = hiddenRowsVectorBaseFilled(t)
 	}
-	return newHiddenTwinWorldOn(t, side, meaning, storetest.OpenFilled(t, filled), lists)
+	started := time.Now()
+	database := storetest.OpenFilled(t, filled)
+	if t.Name() == hiddenMeaningTest {
+		t.Logf("HIDDEN MEANING %s open-filled start=%d end=%d", side, started.UnixNano(), time.Now().UnixNano())
+	}
+	return newHiddenTwinWorldOn(t, side, meaning, database, lists)
 }
 
 func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMode, database *store.Store, lists core.SearchKeywordListsForTest) *hiddenTwinWorld {
 	t.Helper()
+	var sql *hiddenMeaningSQLProfile
+	if t.Name() == hiddenMeaningTest {
+		sql = &hiddenMeaningSQLProfile{}
+		database.Pool = storetest.Traced(t, database.Pool, hiddenMeaningSQLTracer{}, nil)
+		t.Cleanup(func() { sql.report(t, side) })
+	}
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
@@ -368,7 +412,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	w := &hiddenTwinWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
-		labels: map[string]string{}, meaning: meaning, lists: lists, walked: map[string]bool{}, read: map[string]bool{},
+		labels: map[string]string{}, meaning: meaning, sql: sql, lists: lists, walked: map[string]bool{}, read: map[string]bool{},
 	}
 	if meaning != hiddenRowsArmsOff {
 		core.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
@@ -698,10 +742,154 @@ func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 	})
 }
 
+const hiddenMeaningTest = "TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopped"
+
+type hiddenMeaningSQLProfile struct {
+	mu       sync.Mutex
+	requests []*hiddenMeaningRequest
+}
+
+type hiddenMeaningRequest struct {
+	Phase   string
+	Target  string
+	Reader  string
+	WallNS  int64
+	Calls   []hiddenMeaningSQLCall
+	started time.Time
+	mu      sync.Mutex
+}
+
+type hiddenMeaningSQLCall struct {
+	Group   string
+	StartNS int64
+	EndNS   int64
+}
+
+type hiddenMeaningRequestKey struct{}
+type hiddenMeaningSQLStartKey struct{}
+
+type hiddenMeaningSQLStart struct {
+	request *hiddenMeaningRequest
+	group   string
+	at      time.Time
+}
+
+type hiddenMeaningSQLTracer struct{}
+
+func hiddenMeaningSQLGroup(query string) string {
+	query = strings.TrimSpace(query)
+	switch {
+	case strings.HasPrefix(query, "with q as not materialized (") && strings.Contains(query, "p.passage_score is null"):
+		return "present-result-page"
+	case strings.HasPrefix(query, "with bm25_probe as materialized ("):
+		return "keyword-bm25"
+	case strings.HasPrefix(query, "with author_issue as materialized ("):
+		return "keyword-author"
+	case strings.HasPrefix(query, "select set_config"):
+		return "set-config"
+	case strings.Contains(query, "meaning_item") && (strings.HasPrefix(query, "savepoint") || strings.HasPrefix(query, "rollback to") || strings.HasPrefix(query, "release")):
+		return "meaning-item-savepoint"
+	case strings.HasPrefix(query, "/* meaning ") || strings.Contains(query, "meaning_vectors") || strings.Contains(query, "meaning_walk"):
+		return "meaning-statement"
+	case query == "begin" || query == "commit" || query == "rollback":
+		return "transaction-control"
+	default:
+		return "other-sql"
+	}
+}
+
+func hiddenMeaningStart(ctx context.Context, query string, batch bool) context.Context {
+	request, ok := ctx.Value(hiddenMeaningRequestKey{}).(*hiddenMeaningRequest)
+	if !ok {
+		return ctx
+	}
+	group := hiddenMeaningSQLGroup(query)
+	if batch && group == "other-sql" {
+		group = "other-batch"
+	}
+	return context.WithValue(ctx, hiddenMeaningSQLStartKey{}, hiddenMeaningSQLStart{request, group, time.Now()})
+}
+
+func hiddenMeaningEnd(ctx context.Context) {
+	end := time.Now()
+	start, ok := ctx.Value(hiddenMeaningSQLStartKey{}).(hiddenMeaningSQLStart)
+	if !ok {
+		return
+	}
+	request := start.request
+	call := hiddenMeaningSQLCall{start.group, start.at.Sub(request.started).Nanoseconds(), end.Sub(request.started).Nanoseconds()}
+	request.mu.Lock()
+	request.Calls = append(request.Calls, call)
+	request.mu.Unlock()
+}
+
+func (hiddenMeaningSQLTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return hiddenMeaningStart(ctx, data.SQL, false)
+}
+
+func (hiddenMeaningSQLTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	hiddenMeaningEnd(ctx)
+}
+
+func (hiddenMeaningSQLTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch == nil || len(data.Batch.QueuedQueries) == 0 {
+		return ctx
+	}
+	return hiddenMeaningStart(ctx, data.Batch.QueuedQueries[0].SQL, true)
+}
+
+func (hiddenMeaningSQLTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (hiddenMeaningSQLTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	hiddenMeaningEnd(ctx)
+}
+
+func (p *hiddenMeaningSQLProfile) report(t *testing.T, side string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.requests) != 50 {
+		t.Errorf("HIDDEN MEANING %s: traced %d of 50 requests", side, len(p.requests))
+		return
+	}
+	out := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "hidden-full-"+side+".jsonl")
+	file, err := os.Create(out)
+	if err != nil {
+		t.Errorf("create meaning trace: %v", err)
+		return
+	}
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close meaning trace: %v", err)
+		}
+	}()
+	encoder := json.NewEncoder(file)
+	for _, request := range p.requests {
+		request.mu.Lock()
+		err := encoder.Encode(request)
+		request.mu.Unlock()
+		if err != nil {
+			t.Errorf("write meaning trace: %v", err)
+			return
+		}
+	}
+}
+
 func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target + " as " + login
-	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
+	handler := w.handler
+	if w.sql != nil {
+		trace := &hiddenMeaningRequest{Phase: t.Name(), Target: target, Reader: login}
+		handler = http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+			trace.started = time.Now()
+			w.handler.ServeHTTP(response, request.WithContext(context.WithValue(request.Context(), hiddenMeaningRequestKey{}, trace)))
+			trace.WallNS = time.Since(trace.started).Nanoseconds()
+			w.sql.mu.Lock()
+			w.sql.requests = append(w.sql.requests, trace)
+			w.sql.mu.Unlock()
+		})
+	}
+	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login), http.StatusOK)
 	var results []displaymodel.SearchResult
 	var total, reachable int
 	var capped bool
