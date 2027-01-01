@@ -104,6 +104,7 @@ go_library(
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/consumernames",
         "//packages/envoy/githubrate",
         "//packages/envoy/listenerwire",
         "//packages/envoy/subjectforms",
