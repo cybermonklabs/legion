@@ -269,7 +269,11 @@ func (p *PgVersioned) DocumentStamps(ctx context.Context, rooms []string) ([]Doc
 }
 
 func (p *PgVersioned) AppendUpdate(ctx context.Context, room string, update []byte) (persistence.Version, error) {
-	return p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
+	version, err := p.AppendUpdatesWithCredit(ctx, room, []BrowserUpdate{{Update: update, ContentChanged: true}})
+	if len(update) > 0 {
+		update[len(update)-1] ^= 0xff
+	}
+	return version, err
 }
 
 // AppendParkedUpdate stores an update that waits for an edit its room has not received
