@@ -10967,6 +10967,8 @@ describe("envoy OMP extension", () => {
         reply(`${nextInbox}.repeat`, "done")
       );
       await settle();
+      relay(replacement, host, manifest.replaceAll(`"dispatch-${id}"`, `"dispatch-${id}-again"`), `${nextInbox}.again`);
+      await settle();
       requireOneStoredCopy();
       expect(relayed.map(({ session }) => session)).toEqual([
         "ses_delivery",
