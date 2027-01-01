@@ -101,13 +101,10 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *Server) RefuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-	var point core.StatusChangeRecovery
-	if recovery != nil {
-		if decodeErr := json.Unmarshal(recovery, &point); decodeErr != nil {
-			s.WriteStatusChangeRefusal(w, r, fmt.Errorf("read the recovery point of a status change: %w", decodeErr), nil)
-			return
-		}
+func (s *Server) RefuseStatusChangeKey(w http.ResponseWriter, r *http.Request, err error, point *core.StatusChangeRecovery) {
+	var changed []core.StatusChangeEntry
+	if point != nil {
+		changed = point.Changed
 	}
-	s.WriteStatusChangeRefusal(w, r, err, point.Changed)
+	s.WriteStatusChangeRefusal(w, r, err, changed)
 }

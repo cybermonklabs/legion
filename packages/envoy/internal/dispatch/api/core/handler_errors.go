@@ -604,6 +604,7 @@ func init() {
 		(*Server).WriteUploadNoTokenError,
 		(*Server).WriteRoundTrip,
 		(*Server).RefuseKeyed,
+		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		AskKit.Refuse,
 		AskKit.LogUnread,
 		RefusalConversionFields,

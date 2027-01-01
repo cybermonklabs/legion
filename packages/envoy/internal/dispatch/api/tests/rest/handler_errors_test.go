@@ -353,6 +353,9 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 				if got := attributes["route"].String(); got != sent.pattern {
 					t.Errorf("the line's route is %q, want %q", got, sent.pattern)
 				}
+				if site, _, _ := strings.Cut(t.Name(), "/"); strings.HasPrefix(sent.forward, "keyed") && !strings.Contains(attributes["site"].String(), site) {
+					t.Errorf("the line's site is %q, want the handler in %s", attributes["site"], site)
+				}
 			}
 			if failed != 1 {
 				t.Errorf("the log has %d handler-failed lines, want one", failed)

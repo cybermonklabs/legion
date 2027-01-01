@@ -27,7 +27,7 @@ type RecoveryHandle[T RecoveryPoint] struct{}
 type RecoverableWrite[T RecoveryPoint] struct {
 	Write       func(http.ResponseWriter, *http.Request, RecoveryHandle[T])           `json:"-" dispatch:"private"`
 	Replay      func(http.ResponseWriter, *http.Request, T, []byte)                   `json:"-" dispatch:"private"`
-	Refuse      func(http.ResponseWriter, *http.Request, error, json.RawMessage)      `json:"-" dispatch:"private"`
+	Refuse      func(http.ResponseWriter, *http.Request, error, *T)                   `json:"-" dispatch:"private"`
 	BeforeClaim func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
 	KeepsAnswer bool                                                                  `json:"-" dispatch:"private"`
 	Resumes     bool                                                                  `json:"-" dispatch:"private"`
@@ -40,7 +40,10 @@ type RecoveryRoute struct {
 
 func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 	var handle RecoveryHandle[T]
-	keyed := KeyedRoute{Resumes: route.Resumes, Refuse: route.Refuse, ReplayBeforeClaim: route.BeforeClaim}
+	keyed := KeyedRoute{Resumes: route.Resumes, ReplayBeforeClaim: route.BeforeClaim}
+	if route.Refuse != nil {
+		keyed.Refuse = route.refuseKeyed
+	}
 	keyed.Replay = func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
 		if held.Recovery == nil || route.KeepsAnswer && stored != nil {
 			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
@@ -69,12 +72,31 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 	}
 }
 
+func (route RecoverableWrite[T]) refuseKeyed(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
+	point, unread := RecoveryHandle[T]{}.stored(recovery)
+	if unread != nil {
+		err = unread
+	}
+	route.Refuse(w, r, err, point)
+}
+
 func (RecoveryHandle[T]) decode(recovery json.RawMessage) (T, error) {
 	var point, none T
 	if err := json.Unmarshal(recovery, &point); err != nil {
 		return none, fmt.Errorf("read a recovery point: %w", err)
 	}
 	return point, nil
+}
+
+func (handle RecoveryHandle[T]) stored(recovery json.RawMessage) (*T, error) {
+	if recovery == nil {
+		return nil, nil
+	}
+	point, err := handle.decode(recovery)
+	if err != nil {
+		return nil, err
+	}
+	return &point, nil
 }
 
 func (RecoveryHandle[T]) args(ctx context.Context, point T) (args []any, keyed bool, err error) {
@@ -176,14 +198,7 @@ func (point StatusChangePoint) Resumed(ctx context.Context, s *Server) (*StatusC
 	if err != nil {
 		return nil, fmt.Errorf("read the recovery point of a status change: %w", err)
 	}
-	if recovery == nil {
-		return nil, nil
-	}
-	resumed, err := point.decode(recovery)
-	if err != nil {
-		return nil, err
-	}
-	return &resumed, nil
+	return point.stored(recovery)
 }
 
 func (StatusChangePoint) Finish(ctx context.Context, tx pgx.Tx, issue model.Issue) error {

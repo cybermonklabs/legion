@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	apiMoveContext "context"
-	"encoding/json"
 	"net/http"
 	apiMoveHttp "net/http"
 	apiMoveTime "time"
@@ -221,7 +220,7 @@ var ServerRefuseKeyedForTest = (*server).RefuseKeyed
 
 var ServerRefuseOwnerlessCommentAfterDecoderForTest = (*server).refuseOwnerlessCommentAfterDecoder
 
-var ServerRefuseStatusChangeKeyForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 error, arg3 json.RawMessage) {
+var ServerRefuseStatusChangeKeyForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request, arg2 error, arg3 *apiMoveCore.StatusChangeRecovery) {
 	(&apiissues.Server{Server: apiMoveServer.Server}).RefuseStatusChangeKey(arg0, arg1, arg2, arg3)
 }
 
