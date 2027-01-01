@@ -1,0 +1,597 @@
+import {
+  type IssueRow,
+  type IssueRows,
+  issueRowsVersion,
+  type Role,
+} from "../../../shared/issue-rows";
+import type { CommentText } from "./comments";
+import type { IssueRecord } from "./dispatch";
+import { type PullRecord, splitPull } from "./github";
+import { changeOf, type Deploy } from "./installs";
+import type { MilestoneNotes } from "./notes";
+import type { PlanTask } from "./plan";
+
+const hour = 3_600_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+
+const failed = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"]);
+/** Suites that did not run: they mark no time. */
+const notRun = new Set(["SKIPPED", "STALE", "NEUTRAL"]);
+
+/** A pull request as the rows name it: `#6145`, with the repository only when it is not legion. */
+export function pullLabel(id: string): string {
+  const match = /^([\w.-]+)\/([\w.-]+)#(\d+)$/.exec(id);
+  if (!match) return id;
+  return match[2] === "legion" ? `#${match[3]}` : `${match[2]}#${match[3]}`;
+}
+
+export type RowsInput = {
+  root: string;
+  now: number;
+  /**
+   * Each session's spans from its own messages, where those were read. A session with none shows
+   * spans of its Dispatch records.
+   */
+  sessionSpans?: ReadonlyMap<string, readonly TranscriptSpan[]>;
+  /** True when the sessions read list each subagent under its own key. */
+  subagents?: boolean;
+  issues: ReadonlyMap<string, IssueRecord>;
+  pulls: ReadonlyMap<string, PullRecord>;
+  /** The comments of the tree's issues; null when none was read. */
+  texts: readonly CommentText[] | null;
+  tasks: readonly PlanTask[];
+  milestones: MilestoneNotes | null;
+  /** Production deploys; null when they were not read. */
+  deploys: readonly Deploy[] | null;
+  sessionLink: (session: { id: string; host: string | null; issue: string }) => string;
+  /** What the read could not read, and why. */
+  unknowns?: readonly { what: string; reason: string }[];
+};
+
+/** An agent session's id as Dispatch records it; a service (such as a daemon) has another form. */
+const sessionId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The role a Legion session's title names (`Legion implementer · KEY`), in the chart's words. An
+ * architect's title names no role of the list.
+ */
+const roleWords: Record<string, Role> = {
+  planner: "plan",
+  implementer: "implement",
+  tester: "test",
+  reviewer: "review",
+  acceptor: "accept",
+  accepter: "accept",
+  merger: "merge",
+};
+const legionTitle = /^Legion ([\w-]+) · ([A-Z][A-Z0-9]*-\d+)/;
+
+type Votes = Map<string, number>;
+const vote = (votes: Votes, key: string, count = 1) =>
+  votes.set(key, (votes.get(key) ?? 0) + count);
+/** The keys with the most votes, in name order. */
+const leaders = (votes: Votes) => {
+  const most = Math.max(...votes.values());
+  return [...votes]
+    .filter(([, count]) => count === most)
+    .map(([key]) => key)
+    .sort();
+};
+
+/**
+ * What a record names, most specific first: plan tasks, issues under the root, milestones. The
+ * parent it gives is the first that names any.
+ */
+type Names = { tasks: Votes; issues: Votes; milestones: Votes };
+const names = (): Names => ({ tasks: new Map(), issues: new Map(), milestones: new Map() });
+const addNames = (into: Names, from: Names) => {
+  for (const tier of ["tasks", "issues", "milestones"] as const)
+    for (const [key, count] of from[tier]) vote(into[tier], key, count);
+};
+/** The parents a record's names give, tied first; empty when it names none. */
+const named = (held: Names) =>
+  held.tasks.size > 0
+    ? leaders(held.tasks)
+    : held.issues.size > 0
+      ? leaders(held.issues)
+      : held.milestones.size > 0
+        ? leaders(held.milestones)
+        : [];
+const parentOf = (held: Names) => named(held)[0] ?? null;
+
+type Timed = { at: number; names: Names };
+type Segment = { from: number; to: number; names: Names };
+
+/**
+ * A session's Dispatch records as spans: records in time order join the span before them until
+ * one names another parent than that span's; each span runs from its first record to its last.
+ * A record that names nothing joins the span it falls in.
+ */
+export function recordSegments(records: readonly Timed[], now: number): Segment[] {
+  const segments: Segment[] = [];
+  let current: Segment | null = null;
+  for (const record of [...records].filter((item) => item.at <= now).sort((a, b) => a.at - b.at)) {
+    const held = current ? parentOf(current.names) : null;
+    const these = named(record.names);
+    if (current && held !== null && these.length > 0 && !these.includes(held)) {
+      segments.push(current);
+      current = null;
+    }
+    current ??= { from: record.at, to: record.at, names: names() };
+    addNames(current.names, record.names);
+    current.to = record.at;
+  }
+  if (current) segments.push(current);
+  return segments;
+}
+
+/**
+ * The rows of one issue's tree for its chart, and what they leave out. Each span of an agent
+ * session takes its parent from the records in it: the task whose pull requests, branches or
+ * issues they touched most (each record on an issue, claim of an issue, and pull request a
+ * comment names counts once; a pull request or issue that several tasks name goes to the one
+ * that names the fewest, and splits over ties); with none,
+ * the issue under the root they touched most; then the milestone whose change they named most.
+ * Where its records name none, a Legion title's issue does; else the parent is null.
+ */
+export function issueRows(input: RowsInput): IssueRows {
+  const { root, now, issues, pulls, texts, tasks, milestones, deploys } = input;
+  const rootRecord = issues.get(root);
+  const treeIssues = [...issues.values()];
+
+  // What each task, issue and milestone owns.
+  const tasksOfPull = new Map<string, Set<string>>();
+  const tasksOfIssue = new Map<string, Set<string>>();
+  const add = (map: Map<string, Set<string>>, id: string, key: string) => {
+    const held = map.get(id) ?? new Set();
+    held.add(key);
+    map.set(id, held);
+  };
+  const byBranch = new Map<string, string[]>();
+  for (const [id, record] of pulls) {
+    const branch = record.node?.headRefName;
+    if (branch) byBranch.set(branch, [...(byBranch.get(branch) ?? []), id]);
+  }
+  for (const task of tasks) {
+    for (const id of task.pulls) add(tasksOfPull, id, task.key);
+    for (const branch of task.branches)
+      for (const id of byBranch.get(branch) ?? []) add(tasksOfPull, id, task.key);
+    for (const key of task.issues)
+      if (key !== root && issues.has(key)) add(tasksOfIssue, key, task.key);
+  }
+  // An issue under the root is the task's too when it named one of the task's pull requests.
+  const issueOfPull = new Map<string, string>();
+  for (const record of treeIssues)
+    if (record.key !== root)
+      for (const link of record.pulls) {
+        if (!issueOfPull.has(link.id)) issueOfPull.set(link.id, record.key);
+        for (const task of tasksOfPull.get(link.id) ?? []) add(tasksOfIssue, record.key, task);
+      }
+  // A pull request or issue several tasks name belongs to the one that names the fewest: a task
+  // that names much of the tree does not take what a narrower task names.
+  const size = new Map<string, number>();
+  for (const held of [...tasksOfPull.values(), ...tasksOfIssue.values()])
+    for (const key of held) size.set(key, (size.get(key) ?? 0) + 1);
+  const owners = (held: ReadonlySet<string> | undefined) => {
+    if (!held || held.size === 0) return [];
+    const least = Math.min(...[...held].map((key) => size.get(key) ?? 0));
+    return [...held].filter((key) => (size.get(key) ?? 0) === least).sort();
+  };
+  const milestoneOfPull = new Map<string, string>();
+  for (const item of milestones?.items ?? []) {
+    if (!item.ref) continue;
+    const change = changeOf(item.ref.href);
+    if (change && "pull" in change)
+      milestoneOfPull.set(`${change.repository}#${change.pull}`, item.id);
+  }
+  const parentOfPull = (id: string) =>
+    owners(tasksOfPull.get(id))[0] ?? issueOfPull.get(id) ?? milestoneOfPull.get(id) ?? null;
+
+  // What a record names.
+  const share = (votes: Votes, keys: readonly string[], count: number) => {
+    for (const key of keys) vote(votes, key, count / keys.length);
+  };
+  const onIssue = (key: string, count: number, into = names()) => {
+    share(into.tasks, owners(tasksOfIssue.get(key)), count);
+    if (key !== root && issues.has(key)) vote(into.issues, key, count);
+    return into;
+  };
+  const onPull = (id: string, into: Names) => {
+    share(into.tasks, owners(tasksOfPull.get(id)), 1);
+    const issue = issueOfPull.get(id);
+    if (issue) vote(into.issues, issue, 1);
+    const milestone = milestoneOfPull.get(id);
+    if (milestone) vote(into.milestones, milestone, 1);
+  };
+
+  // Each session's records.
+  type Session = { records: Timed[]; wrote: Votes; host: string | null; title: string | null };
+  const sessions = new Map<string, Session>();
+  const sessionOf = (id: string) => {
+    let held = sessions.get(id);
+    if (!held) {
+      held = { records: [], wrote: new Map(), host: null, title: null };
+      sessions.set(id, held);
+    }
+    return held;
+  };
+  for (const record of treeIssues) {
+    for (const { id, times } of record.sessions) {
+      const session = sessionOf(id);
+      for (const at of times) session.records.push({ at, names: onIssue(record.key, 1) });
+      vote(session.wrote, record.key, times.length);
+    }
+    for (const claim of record.claims)
+      sessionOf(claim.session).records.push({
+        at: claim.from,
+        names: onIssue(record.key, 1),
+      });
+    for (const artifact of record.artifacts ?? []) {
+      if (!artifact.by) continue;
+      const session = sessionOf(artifact.by.session);
+      session.host ??= artifact.by.host;
+      session.title ??= artifact.by.title;
+    }
+  }
+  for (const text of texts ?? []) {
+    if (text.byKind !== "session") continue;
+    const held = onIssue(text.issue, 1);
+    for (const id of text.pulls) onPull(id, held);
+    sessionOf(text.by).records.push({ at: text.at, names: held });
+  }
+
+  const rows: IssueRow[] = [];
+  const counts = { untied: 0, recordSpans: 0, untiedRecordSpans: 0, transcriptSpans: 0 };
+  const active = { all: 0, untied: 0 };
+  const services: string[] = [];
+  const segmentsOf = new Map<string, { from: number; to: number; parent: string | null }[]>();
+  for (const [id, session] of [...sessions].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (!session.records.some((record) => record.at <= now)) continue;
+    if (!sessionId.test(id)) {
+      services.push(id);
+      continue;
+    }
+    // Where no record of a span names a parent, a Legion title's issue does.
+    const title = legionTitle.exec(session.title ?? "");
+    const fallback = title ? parentOf(onIssue(title[2] as string, 1)) : null;
+    const segments = recordSegments(session.records, now).map((segment) => ({
+      from: segment.from,
+      to: segment.to,
+      parent: parentOf(segment.names) ?? fallback,
+    }));
+    segmentsOf.set(id, segments);
+    const own = input.sessionSpans?.get(id);
+    const spans = own
+      ? own.map((span) => {
+          const from = Date.parse(span.from);
+          const to = span.to === null ? now : Date.parse(span.to);
+          const inside = names();
+          for (const record of session.records)
+            if (record.at >= from && record.at <= to) addNames(inside, record.names);
+          const parent =
+            parentOf(inside) ??
+            segments.find((segment) => segment.from <= from && from <= segment.to)?.parent ??
+            fallback;
+          if (span.state === "active") {
+            active.all += to - from;
+            if (parent === null) active.untied += to - from;
+          }
+          return { ...span, parent, basis: "transcript" as const };
+        })
+      : segments.map((segment) => ({
+          from: iso(segment.from),
+          to: iso(segment.to),
+          state: "unknown" as const,
+          parent: segment.parent,
+          basis: "record" as const,
+        }));
+    if (own) counts.transcriptSpans += spans.length;
+    else {
+      counts.recordSpans += spans.length;
+      counts.untiedRecordSpans += spans.filter((span) => span.parent === null).length;
+    }
+    if (spans.every((span) => span.parent === null)) counts.untied += 1;
+    rows.push({
+      kind: "agent",
+      key: id,
+      label: session.title,
+      link: input.sessionLink({
+        id,
+        host: session.host,
+        issue: leaders(session.wrote)[0] ?? root,
+      }),
+      role: roleWords[title?.[1] ?? ""] ?? "unknown",
+      spans,
+    });
+  }
+
+  // The checks of each pull request an issue of the tree named: one span per attempt.
+  const linked = [...new Set(treeIssues.flatMap((record) => record.pulls.map((link) => link.id)))];
+  const unread: string[] = [];
+  let reran = 0;
+  for (const id of linked.sort()) {
+    const record = pulls.get(id);
+    if (!record?.node) {
+      unread.push(id);
+      continue;
+    }
+    const spans = checkSpans(record);
+    if (spans.length === 0) continue;
+    reran += spans.filter((span) => span.reran).length;
+    const parent = parentOfPull(id);
+    const { owner, name, number } = splitPull(id);
+    rows.push({
+      kind: "ci",
+      key: `ci:${id}`,
+      label: `${pullLabel(id)} checks`,
+      link: `https://github.com/${owner}/${name}/pull/${number}/checks`,
+      repo: `${owner}/${name}`,
+      number,
+      spans: spans.map((span) => ({ ...span, parent })),
+    });
+  }
+
+  // Documents: each at its first version, under the parent of its writer's span at that time,
+  // else of the issue it is on.
+  for (const record of treeIssues)
+    for (const artifact of record.artifacts ?? []) {
+      const writer = artifact.by
+        ? segmentsOf
+            .get(artifact.by.session)
+            ?.find((segment) => segment.from <= artifact.at && artifact.at <= segment.to)?.parent
+        : null;
+      const parent =
+        writer ??
+        (record.key === root ? null : (owners(tasksOfIssue.get(record.key))[0] ?? record.key));
+      rows.push({
+        kind: "document",
+        key: `${record.key}/${artifact.slug}`,
+        label: artifact.title,
+        link: artifact.ref.href,
+        spans: [{ from: iso(artifact.at), to: iso(artifact.at), state: "written", parent }],
+      });
+    }
+
+  // Production deploys while the issue was open.
+  const from = rootRecord?.createdAt ?? Number.NEGATIVE_INFINITY;
+  for (const deploy of (deploys ?? []).filter((item) => item.at >= from && item.at <= now))
+    rows.push({
+      kind: "deploy",
+      key: `${deploy.program}@${deploy.commit.slice(0, 12)}@${iso(deploy.at)}`,
+      label: `${deploy.program} ${deploy.commit.slice(0, 8)}`,
+      link: deploy.href,
+      spans: [{ from: iso(deploy.at), to: iso(deploy.at), state: "installed", parent: null }],
+    });
+
+  // The label of each parent that is not a task of the current plan.
+  const current = new Set(tasks.filter((task) => task.current).map((task) => task.key));
+  const planned = new Set(tasks.map((task) => task.key));
+  const parents: Record<string, string> = {};
+  for (const row of rows)
+    for (const span of row.spans) {
+      const key = span.parent;
+      if (key === null || current.has(key) || key in parents) continue;
+      const milestone = milestones?.items.find((item) => item.id === key);
+      parents[key] = planned.has(key)
+        ? `${key}, a task of an earlier version of the plan`
+        : milestone
+          ? `${key}: ${milestone.name}`
+          : `${key}: ${issues.get(key)?.title ?? "not read"}`;
+    }
+
+  const round = (ms: number) => Math.round((ms / hour) * 10) / 10;
+  const agents = rows.filter((row) => row.kind === "agent");
+  const unspanned = agents.filter((row) => !input.sessionSpans?.has(row.key)).length;
+  const roleless = agents.filter((row) => row.role === "unknown").length;
+  const missing = [
+    {
+      what: "Pull request rows",
+      reason: "Not sent: the tracker draws them from its own records.",
+    },
+    ...(input.subagents
+      ? []
+      : [
+          {
+            what: "Subagents",
+            reason: "Subagents are not listed as their own keys, so the agent count is low.",
+          },
+        ]),
+    ...(roleless > 0
+      ? [
+          {
+            what: `The role of ${roleless} agent sessions`,
+            reason:
+              "A role shows only where a Legion session's title names one of plan, implement, test, review, accept or merge; an architect's title names none of them. The others say unknown.",
+          },
+        ]
+      : []),
+    ...(unspanned > 0
+      ? [
+          {
+            what: `When ${unspanned} agent sessions were active or idle, and their hours`,
+            reason:
+              "Their own messages were not read. Their spans come from their Dispatch records (basis record): each shows that the session was there, from its first to its last record that names the same parent, not how long it worked.",
+          },
+        ]
+      : []),
+    ...(services.length > 0
+      ? [
+          {
+            what: `${services.length} services that wrote records`,
+            reason: `Not agent sessions, so no row: ${services.slice(0, 5).join(", ")}.`,
+          },
+        ]
+      : []),
+    ...(reran > 0
+      ? [
+          {
+            what: `When the first attempt ended on ${reran} pushes whose checks ran again`,
+            reason:
+              "Their attempts were not read: each such span ends at the other checks' last result, or at its start, and says reran: true.",
+          },
+        ]
+      : []),
+    ...(unread.length > 0
+      ? [
+          {
+            what: `The checks of ${unread.length} linked pull requests`,
+            reason: `Their records were not read: ${unread.slice(0, 5).join(", ")}${unread.length > 5 ? ", and more" : ""}.`,
+          },
+        ]
+      : []),
+    ...(texts === null
+      ? [
+          {
+            what: "Comments",
+            reason: "No comment was read, so no comment ties a session to a task.",
+          },
+        ]
+      : []),
+    ...(counts.untied > 0
+      ? [
+          {
+            what: `The parent of ${counts.untied} agent sessions`,
+            reason: `No record in their spans names a task's pull request, branch or issue, an issue under ${root}, or a milestone's change, and no Legion title names one: every span's parent is null.`,
+          },
+        ]
+      : []),
+    {
+      what: "Later versions of documents",
+      reason: "A document shows at its first version only.",
+    },
+    ...(deploys === null
+      ? [{ what: "Production deploys", reason: "The deploy records were not read." }]
+      : [
+          {
+            what: "The parent of a deploy",
+            reason: "Not set: which task each build carries is not read.",
+          },
+        ]),
+    ...(input.unknowns ?? []),
+  ];
+  return {
+    version: issueRowsVersion,
+    issue: root,
+    as_of: iso(now),
+    rows,
+    parents,
+    attribution: {
+      agent_sessions: agents.length,
+      unattributed_sessions: counts.untied,
+      record_spans: counts.recordSpans,
+      unattributed_record_spans: counts.untiedRecordSpans,
+      transcript_spans: counts.transcriptSpans,
+      ...(counts.transcriptSpans > 0
+        ? { active_hours: round(active.all), unattributed_active_hours: round(active.untied) }
+        : {}),
+      rule: `Each span's parent comes from the session's records in it: the plan task whose pull requests, branches or issues they touched most (each record on an issue, claim of an issue and pull request a comment names counts 1; a pull request or issue that several tasks name goes to the task that names the fewest, split over ties); with none, the issue under ${root} they touched most; then the milestone whose change they named most. Where they name none, the issue a Legion session title names; else null. A record span runs from the first to the last record that names the same parent. Hours come only from transcript spans and sum each session's active spans, so sessions at work at once add up.`,
+    },
+    missing,
+  };
+}
+
+/** A span of a session's own messages. */
+export type TranscriptSpan = { from: string; to: string | null; state: "active" | "idle" };
+export type CheckSpan = {
+  from: string;
+  to: string | null;
+  state: "pass" | "fail" | "cancelled" | "unknown";
+  attempt: number;
+  reran?: true;
+};
+
+/** The state of one run of a check: how a suite or an attempt ended, in capitals. */
+const stateOf = (conclusion: string): CheckSpan["state"] =>
+  failed.has(conclusion) ? "fail" : conclusion === "CANCELLED" ? "cancelled" : "pass";
+
+/** One suite's run in a push's first attempt; `end` and `state` are null when not known. */
+type FirstRun = {
+  from: number;
+  end: number | null;
+  done: boolean;
+  state: CheckSpan["state"] | null;
+};
+
+/**
+ * One span per attempt of a push's checks. Attempt 1 is every suite's first run: from the first
+ * start to the last end; failed when any failed, else unknown while one runs (only an open pull
+ * request's suite can still run), else cancelled when any was, else passed. Each later attempt of
+ * a workflow run again on the push is a span of its own, when its attempts were read. When they
+ * were not, that suite gives attempt 1 its start only, and the span says `reran`.
+ */
+export function checkSpans(record: PullRecord): CheckSpan[] {
+  const node = record.node;
+  if (!node) return [];
+  const open = node.state === "OPEN";
+  const spans: CheckSpan[] = [];
+  for (const item of node.commits.nodes) {
+    const suites = (item?.commit.checkSuites?.nodes ?? []).filter(
+      (suite): suite is NonNullable<typeof suite> =>
+        suite !== null &&
+        (suite.status === "COMPLETED"
+          ? !notRun.has(suite.conclusion ?? "")
+          : open && suite.status === "IN_PROGRESS")
+    );
+    if (suites.length === 0) continue;
+    let reran = false;
+    const first: FirstRun[] = suites.map((suite) => {
+      const run = suite.workflowRun;
+      if (!run || run.runAttempt <= 1)
+        return {
+          from: Date.parse(suite.createdAt),
+          end: Date.parse(suite.updatedAt),
+          done: suite.status === "COMPLETED",
+          state: suite.status === "COMPLETED" ? stateOf(suite.conclusion ?? "") : null,
+        };
+      const read = record.attempts?.[String(run.databaseId)];
+      if (!read || !("attempts" in read) || read.attempts.length !== run.runAttempt) {
+        reran = true;
+        return { from: Date.parse(suite.createdAt), end: null, done: true, state: null };
+      }
+      const runs = read.attempts.map((attempt) => {
+        const done = attempt.status === "completed" && attempt.conclusion !== null;
+        return {
+          from: Date.parse(attempt.startedAt),
+          end: Date.parse(attempt.updatedAt),
+          done,
+          state: done ? stateOf((attempt.conclusion ?? "").toUpperCase()) : null,
+        };
+      });
+      runs.slice(1).forEach((attempt, index) => {
+        if (!attempt.done && !open) return;
+        spans.push({
+          from: iso(attempt.from),
+          to: attempt.done ? iso(attempt.end) : null,
+          state: attempt.state ?? "unknown",
+          attempt: index + 2,
+        });
+      });
+      return runs[0] as FirstRun;
+    });
+    const from = Math.min(...first.map((run) => run.from));
+    const ends = first.flatMap((run) => (run.end === null ? [] : [run.end]));
+    const running = first.some((run) => !run.done);
+    const states = first.flatMap((run) => (run.state === null ? [] : [run.state]));
+    const state = states.includes("fail")
+      ? "fail"
+      : running || states.length === 0
+        ? "unknown"
+        : states.includes("cancelled")
+          ? "cancelled"
+          : "pass";
+    spans.push({
+      from: iso(from),
+      to: running && state !== "fail" ? null : iso(ends.length > 0 ? Math.max(...ends) : from),
+      state,
+      attempt: 1,
+      ...(reran ? { reran: true as const } : {}),
+    });
+  }
+  return spans
+    .map((span) => ({
+      ...span,
+      from: iso(Date.parse(span.from)),
+      to: span.to && iso(Date.parse(span.to)),
+    }))
+    .sort((a, b) => Date.parse(a.from) - Date.parse(b.from) || a.attempt - b.attempt);
+}

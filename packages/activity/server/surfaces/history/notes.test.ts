@@ -1,56 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { causesOf, hoursOf, milestonesOf, noteLink, noteSource, readNotes } from "./notes";
+import { milestonesOf, noteLink, noteSource, readNotes } from "./notes";
 
 const origin = "https://dispatch.example.test";
-
-const causesFile = {
-  issue: "DEMO-1",
-  as_of: "2026-01-20T06:00:00Z",
-  first_due: "2026-01-10T23:59:00Z",
-  first_due_basis: "Given by the session that checked the plan, not by the issue's own agent.",
-  first_due_ref: { label: "The first date", url: "dispatch://DEMO-1/comment/c-1" },
-  overdue_hours: 222,
-  lead: "Changes waited on each other, then the release failed.",
-  notes: ["Other work ran beside each period."],
-  periods: [
-    {
-      cause: "merge",
-      title: "Changes that could only merge together",
-      from: "2026-01-10T23:59:00Z",
-      to: "2026-01-15T00:00:00Z",
-      hours: 96,
-      text: "Twelve branches changed the same part.",
-      refs: [{ label: "Status", url: "dispatch://DEMO-1/comment/c-2" }],
-    },
-    {
-      cause: "release",
-      title: "Releasing it",
-      from: "2026-01-15T00:00:00Z",
-      to: "2026-01-17T00:00:00Z",
-      hours: 48,
-      text: "The install failed.",
-      refs: [{ label: "Release", url: "https://github.com/acme/app/releases/tag/v1" }],
-    },
-    {
-      cause: "rewrite",
-      title: "Replacing the design",
-      from: "2026-01-17T00:00:00Z",
-      to: "2026-01-18T12:00:00Z",
-      hours: 36,
-      text: "The owner chose a new design.",
-      refs: [{ label: "Decision", url: "dispatch://DEMO-1/ask/a-1" }],
-    },
-    {
-      cause: "release",
-      title: "Proving that it can close a real issue",
-      from: "2026-01-18T12:00:00Z",
-      to: "2026-01-20T06:00:00Z",
-      hours: 42,
-      text: "A test closed one issue.",
-      refs: [],
-    },
-  ],
-};
 
 const milestonesFile = {
   issue: "DEMO-1",
@@ -155,156 +106,51 @@ describe("noteLink", () => {
 });
 
 describe("readNotes", () => {
-  test("reads the latest version of each file for the issue's key", async () => {
-    const dispatch = fakeDispatch({
-      "why-causes-demo-1-json": [{ wrong: true }, causesFile],
-      "why-demo-1-json": [milestonesFile],
-    });
+  // Fails if an older version is read, or the issue's key does not fill the name.
+  test("reads the latest version of the milestone file for the issue's key", async () => {
+    const dispatch = fakeDispatch({ "why-demo-1-json": [{ wrong: true }, milestonesFile] });
     const notes = await readNotes(
       "DEMO-1",
       dispatch.read,
-      {
-        causes: { issue: "NOTES-1", slug: "why-causes-{key}-json" },
-        milestones: { issue: "NOTES-1", slug: "why-{key}-json" },
-      },
+      { issue: "NOTES-1", slug: "why-{key}-json" },
       origin
     );
-    expect(notes.unknowns.map((item) => item.what)).toEqual(["Agent working hours"]);
-    expect(notes.causes?.note.overdue_hours).toBe(222);
-    expect(notes.causes?.source).toEqual({
-      label: "NOTES-1 why-causes-demo-1-json v2",
-      href: `${origin}/issues/NOTES-1/artifacts/why-causes-demo-1-json`,
+    expect(notes.unknowns).toEqual([]);
+    expect(notes.milestones?.source).toEqual({
+      label: "NOTES-1 why-demo-1-json v2",
+      href: `${origin}/issues/NOTES-1/artifacts/why-demo-1-json`,
     });
-    expect(dispatch.paths).toContain(
-      "/api/v1/issues/NOTES-1/artifacts/why-causes-demo-1-json/versions/2"
-    );
+    expect(dispatch.paths).toContain("/api/v1/issues/NOTES-1/artifacts/why-demo-1-json/versions/2");
     expect(notes.milestones?.note.milestones.length).toBe(2);
   });
 
+  // Fails if a file not set up, missing or of the wrong form reads as no milestones.
   test("a file not set up, missing or of the wrong form is unknown with its reason", async () => {
-    const dispatch = fakeDispatch({ "why-causes-demo-1-json": [{ wrong: true }] });
-    const notes = await readNotes("DEMO-1", dispatch.read, {
-      causes: { issue: "NOTES-1", slug: "why-causes-{key}-json" },
-      milestones: null,
-    });
-    expect([notes.causes, notes.milestones]).toEqual([null, null]);
-    expect(notes.unknowns.map((item) => item.what)).toEqual([
-      "Why it is late (milestone history)",
-      "Milestones and promised dates",
-      "Agent working hours",
-    ]);
-    expect(notes.unknowns[0]?.reason).toStartWith(
-      "Dispatch did not return why-causes-demo-1-json:"
-    );
-    expect(notes.unknowns[1]?.reason).toBe("No milestone history is set up for this page.");
-  });
-});
-
-describe("agent hours", () => {
-  const measured = {
-    "DEMO-1": {
-      as_of: "2026-01-09T10:00:00+00:00",
-      unit: "One agent-hour is one agent working for one hour.",
-      totals: { agent_hours: 1234.4, shared_hours: 5678.6, tied_share: 0.333 },
-      overdue_periods: [
-        { title: "Merging", share_of_time_with_an_agent_working: 0.5 },
-        { title: "Releasing", share_of_time_with_an_agent_working: 0.875 },
-      ],
-    },
-  };
-  const sources = {
-    causes: null,
-    milestones: null,
-    hours: { issue: "NOTES-1", slug: "agent-hours-json" },
-  };
-
-  test("the line says the hours, the share of each period past a promised date with an agent working, and the share tied to a milestone", async () => {
-    const notes = await readNotes(
+    const wrong = await readNotes(
       "DEMO-1",
-      fakeDispatch({ "agent-hours-json": [measured] }).read,
-      sources,
-      origin
+      fakeDispatch({ "why-demo-1-json": [{ wrong: true }] }).read,
+      { issue: "NOTES-1", slug: "why-{key}-json" }
     );
-    expect(notes.unknowns.map((item) => item.what)).not.toContain("Agent working hours");
-    if (!notes.hours) throw new Error("The hours file was not read.");
-    expect(hoursOf(notes.hours)).toEqual({
-      line: "Agents worked 1,234 hours on this issue, and 5,679 more in sessions that also worked on other issues. At least one agent was working during 50%, 87.5% of the 2 periods past a promised date. 33.3% of the hours can be tied to a milestone.",
-      unit: "One agent-hour is one agent working for one hour.",
-      asOf: "2026-01-09T10:00:00.000Z",
-      source: {
-        label: "NOTES-1 agent-hours-json v1",
-        href: `${origin}/issues/NOTES-1/artifacts/agent-hours-json`,
-      },
-    });
-  });
-
-  test("a measurement that cannot be read, or that has no entry for the issue, is unknown with the reason", async () => {
-    const missing = await readNotes("DEMO-1", fakeDispatch({}).read, sources);
-    expect(missing.hours).toBeNull();
-    expect(
-      missing.unknowns.find((item) => item.what === "Agent working hours")?.reason
-    ).toStartWith("Dispatch did not return agent-hours-json:");
-    const other = await readNotes(
-      "DEMO-2",
-      fakeDispatch({ "agent-hours-json": [measured] }).read,
-      sources
-    );
-    expect(other.hours).toBeNull();
-    expect(other.unknowns.find((item) => item.what === "Agent working hours")?.reason).toBe(
-      "Not read: NOTES-1 agent-hours-json v1 has no measurement of DEMO-2."
-    );
-  });
-});
-
-describe("causesOf", () => {
-  const source = { label: "file", href: `${origin}/issues/NOTES-1/artifacts/file` };
-
-  test("the sentence splits the time past the first date by cause, largest first, one cause's periods together", () => {
-    const causes = causesOf({ note: causesFile, source }, origin);
-    expect(causes.sentence).toBe(
-      "9.3 days past the first date given for the whole issue: 4 on changes that could only merge together, 3.8 on releasing it and proving that it can close a real issue, 1.5 on replacing the design."
-    );
-    expect(causes.periods.map((period) => [period.cause, period.hours])).toEqual([
-      ["merge", 96],
-      ["release", 48],
-      ["rewrite", 36],
-      ["release", 42],
+    expect(wrong.milestones).toBeNull();
+    expect(wrong.unknowns[0]?.what).toBe("Milestones traced by hand");
+    expect(wrong.unknowns[0]?.reason).toStartWith("Dispatch did not return why-demo-1-json:");
+    const unset = await readNotes("DEMO-1", fakeDispatch({}).read, null);
+    expect(unset.unknowns).toEqual([
+      { what: "Milestones traced by hand", reason: "No milestone file is set up." },
     ]);
-  });
-
-  test("the first date keeps who gave it, and every link opens the record", () => {
-    const causes = causesOf({ note: causesFile, source }, origin);
-    expect([causes.firstDue, causes.firstDueBasis]).toEqual([
-      "2026-01-10T23:59:00.000Z",
-      causesFile.first_due_basis,
-    ]);
-    expect(causes.firstDueRef.href).toBe(`${origin}/issues/DEMO-1/comments/c-1`);
-    expect(causes.periods[2]?.refs[0]?.href).toBe(`${origin}/issues/DEMO-1/asks/a-1`);
-    expect(causes.periods[1]?.refs[0]?.href).toBe("https://github.com/acme/app/releases/tag/v1");
-    expect([causes.asOf, causes.lead]).toEqual(["2026-01-20T06:00:00.000Z", causesFile.lead]);
   });
 });
 
 describe("milestonesOf", () => {
-  test("each milestone has its own promised dates in time order; dates for the whole issue are apart", () => {
+  test("each milestone keeps its done record and its link; the dates promised for it are not read onto the page", () => {
     const source = { label: "file", href: `${origin}/issues/NOTES-1/artifacts/file` };
     const milestones = milestonesOf({ note: milestonesFile, source }, origin);
-    expect(
-      milestones.items.map((item) => [
-        item.id,
-        item.doneAt,
-        item.promises.map((p) => p.promisedFor),
-      ])
-    ).toEqual([
-      ["m1", "2026-01-12T00:00:00.000Z", ["2026-01-08T00:00:00.000Z"]],
-      ["m2", null, []],
-    ]);
-    expect(milestones.whole.map((item) => [item.milestone, item.promisedFor])).toEqual([
-      ["whole", "2026-01-10T23:59:00.000Z"],
-      ["m2", "2026-01-16T00:00:00.000Z"],
+    expect(milestones.items.map((item) => [item.id, item.doneAt])).toEqual([
+      ["m1", "2026-01-12T00:00:00.000Z"],
+      ["m2", null],
     ]);
     expect(milestones.items[0]?.ref?.href).toBe(`${origin}/issues/DEMO-1/comments/c-3`);
-    expect(milestones.whole[0]?.ref.href).toBe(`${origin}/issues/DEMO-1/comments/c-5`);
+    expect(JSON.stringify(milestones)).not.toMatch(/promis|2026-01-08|2026-01-10T23|2026-01-16/);
   });
 
   test("a milestone starts at its own start record; the issue itself counts only for the first milestone", () => {

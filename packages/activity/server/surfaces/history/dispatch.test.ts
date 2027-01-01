@@ -250,6 +250,67 @@ describe("issueRecord", () => {
     });
   });
 
+  // Fails if a document's writer is not its first version's agent session, or a person's version
+  // names a session.
+  test("each document with its title, its first version's time, writer session and link, oldest first; one with no version is left out", () => {
+    const record = issueRecord(
+      issue({
+        artifacts: [
+          {
+            id: "spec-id",
+            slug: "spec",
+            name: "spec.md",
+            versions: [
+              { number: 2, created_at: t(3), authors: [agent] },
+              { number: 1, created_at: t(1), authors: [person] },
+            ],
+          },
+          {
+            id: "report-id",
+            slug: "farm-report-md",
+            name: "farm-report.md",
+            versions: [{ number: 1, created_at: t(5), authors: [agent] }],
+          },
+          // A read that leaves out the title: the document is named by its slug.
+          {
+            id: "old-id",
+            slug: "old-md",
+            versions: [{ number: 1, created_at: t(2), authors: [] }],
+          },
+          { id: "empty-id", slug: "empty-md", name: "empty.md", versions: [] },
+        ],
+      }),
+      [],
+      origin
+    );
+    expect(record.artifacts).toEqual([
+      {
+        slug: "spec",
+        title: "spec.md",
+        at: ms(1),
+        ref: { label: "DEMO-1 spec.md", href: `${origin}/issues/DEMO-1/artifacts/spec` },
+        by: null,
+      },
+      {
+        slug: "old-md",
+        title: "old-md",
+        at: ms(2),
+        ref: { label: "DEMO-1 old-md", href: `${origin}/issues/DEMO-1/artifacts/old-md` },
+        by: null,
+      },
+      {
+        slug: "farm-report-md",
+        title: "farm-report.md",
+        at: ms(5),
+        ref: {
+          label: "DEMO-1 farm-report.md",
+          href: `${origin}/issues/DEMO-1/artifacts/farm-report-md`,
+        },
+        by: { session: "s-1", host: null, title: null },
+      },
+    ]);
+  });
+
   test("a person's approvals and change requests of the spec or plan are marks; agent plan reviews are not", () => {
     const record = issueRecord(
       issue(),

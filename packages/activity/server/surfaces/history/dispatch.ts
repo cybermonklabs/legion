@@ -6,7 +6,13 @@ import { dispatchLink } from "../overview/checkin/links";
 import type { Ref } from "./partition";
 
 /** `proxy` names the agent that acted for the person (its session or key), when the record says so. */
-type Actor = { kind: string; id: string; proxy?: string };
+type Actor = {
+  kind: string;
+  id: string;
+  proxy?: string;
+  /** Where an agent session ran: its host and its title, when the record says so. */
+  origin?: { host?: string; session_title?: string };
+};
 export type RawEvent = {
   seq: number;
   type: string;
@@ -27,9 +33,13 @@ export type RawIssue = {
   external_links: { url: string; kind: string }[];
   pull_request: { repo: string; number: number } | null;
   children: { key: string }[];
+  /** The repository whose pull requests a bare `#n` on the issue names, `owner/repo`. */
+  resolved_repo?: string | null;
   artifacts: {
     id: string;
     slug: string;
+    /** The document's title as Dispatch shows it; a read that leaves it out names it by its slug. */
+    name?: string;
     versions: { number: number; created_at: string; authors: Actor[] }[];
   }[];
 };
@@ -110,6 +120,19 @@ export type IssueRecord = {
    * record that added it here. An issue created under this one joined when it was created.
    */
   childJoins?: { key: string; at: number }[];
+  /**
+   * The issue's documents, each with its title and its first version's time, oldest first, and
+   * the agent session that wrote that version (with its host and title when the record says).
+   */
+  artifacts?: {
+    slug: string;
+    title: string;
+    at: number;
+    ref: Ref;
+    by?: { session: string; host: string | null; title: string | null } | null;
+  }[];
+  /** The repository whose pull requests a bare `#n` on the issue names, `owner/repo`, if known. */
+  repository?: string | null;
   /** The agent sessions that wrote to the issue, each with the times of its events. */
   sessions: { id: string; times: number[] }[];
   /** When each session held the issue: from its claim until it released it, or still. */
@@ -251,6 +274,30 @@ export function issueRecord(
         });
     }
   }
+  const artifacts: NonNullable<IssueRecord["artifacts"]> = [];
+  for (const artifact of issue.artifacts) {
+    const first = artifact.versions.reduce<(typeof artifact.versions)[number] | null>(
+      (held, version) => (held === null || version.number < held.number ? version : held),
+      null
+    );
+    if (!first) continue;
+    const title = artifact.name || artifact.slug;
+    const writer = first.authors.find((author) => author.kind === "session");
+    artifacts.push({
+      slug: artifact.slug,
+      title,
+      at: time(first.created_at),
+      ref: { label: `${key} ${title}`, href: dispatchLink(origin, key, "artifact", artifact.slug) },
+      by: writer
+        ? {
+            session: writer.id,
+            host: writer.origin?.host ?? null,
+            title: writer.origin?.session_title ?? null,
+          }
+        : null,
+    });
+  }
+  artifacts.sort((a, b) => a.at - b.at);
 
   const approvals: IssueRecord["approvals"] = [];
   const comments: IssueRecord["comments"] = [];
@@ -386,6 +433,8 @@ export function issueRecord(
       return { id, linkedAt: links[0]?.from ?? null, links };
     }),
     children: issue.children.map((child) => child.key),
+    artifacts,
+    repository: issue.resolved_repo ?? null,
     childJoins,
     sessions: [...sessions].map(([id, times]) => ({ id, times })),
     claims,

@@ -16,7 +16,13 @@ export const actionsApp = "github-actions";
  */
 const suitesFirst = 20;
 const suitesAgain = 100;
-const suiteFields = "totalCount nodes { createdAt updatedAt status conclusion app { slug } }";
+/**
+ * Each check suite's times and outcome, its app, and its Actions workflow run: the workflow's
+ * name, the run's id, and how many times it ran on the commit (a re-run is a new attempt of the
+ * same run, in the same check suite). A suite of another app has no workflow run (null).
+ */
+const suiteFields =
+  "totalCount nodes { createdAt updatedAt status conclusion app { slug } workflowRun { databaseId runAttempt workflow { name } } }";
 const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: ${suitesFirst}) { ${suiteFields} } } }`;
 const timelineTypes = `itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_REVIEW, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
 const timelineFields = `pageInfo { hasNextPage endCursor }
@@ -123,12 +129,23 @@ export function splitPull(id: string) {
   return { owner: match[1] as string, name: match[2] as string, number: Number(match[3]) };
 }
 
-type Suite = {
+/** One check suite of a push, as GitHub's GraphQL API gives it. */
+export type Suite = {
   createdAt: string;
   updatedAt: string;
   status: string;
   conclusion: string | null;
   app: { slug: string } | null;
+  /**
+   * Its Actions workflow run: the run's id, how many times it ran on this commit (each re-run is
+   * a new attempt of this run, in this same suite) and its workflow's name. Null for a suite of
+   * another app, which has no workflow run; absent in a record read before it was asked for.
+   */
+  workflowRun?: {
+    databaseId: number;
+    runAttempt: number;
+    workflow: { name: string } | null;
+  } | null;
 };
 /**
  * A push's check suites. `totalCount` is absent in a record read when only the first 20 suites
@@ -141,6 +158,17 @@ export type Suites = { totalCount?: number; nodes: (Suite | null)[] | null } | n
 export function suitesOf(commit: { checkSuites: Suites }): Suite[] | null {
   const nodes = commit.checkSuites?.nodes;
   return nodes?.every((item) => item !== null) ? (nodes as Suite[]) : null;
+}
+
+/**
+ * The check's name: its Actions workflow's name. A suite of another app has no workflow run, so
+ * its app's slug names it. Null when the record was read before names were asked for, and for an
+ * Actions suite with no workflow run or workflow: its app's slug would name every workflow alike.
+ */
+export function suiteName(suite: Suite): string | null {
+  if (suite.workflowRun === undefined) return null;
+  if (suite.workflowRun !== null) return suite.workflowRun.workflow?.name ?? null;
+  return suite.app && suite.app.slug !== actionsApp ? suite.app.slug : null;
 }
 
 /**
@@ -212,6 +240,28 @@ export type CheckRun = {
  */
 export type PushRuns = { readAt: string; runs: CheckRun[] } | { readAt: string; error: string };
 
+/**
+ * One attempt of an Actions workflow run, as GitHub's REST API gives it: from when it started
+ * (queue time included) to its last update, and how it ended.
+ */
+export type RunAttempt = {
+  attempt: number;
+  startedAt: string;
+  updatedAt: string;
+  /** `queued`, `in_progress`, `completed` and the like. */
+  status: string;
+  /** `success`, `failure` and the like; null until it completes. */
+  conclusion: string | null;
+};
+
+/**
+ * Every attempt of one workflow run, oldest first, read at `readAt`; or, when GitHub did not
+ * return them, its words.
+ */
+export type RunAttempts =
+  | { readAt: string; attempts: RunAttempt[] }
+  | { readAt: string; error: string };
+
 export type PullRecord = {
   id: string;
   /** GitHub's answer, or null with `error` when GitHub did not return the pull request. */
@@ -235,6 +285,11 @@ export type PullRecord = {
   pushTimes?:
     | { readAt: string; times: string[]; complete: boolean }
     | { readAt: string; error: string };
+  /**
+   * By workflow run id: every attempt of each Actions workflow run that ran more than once on its
+   * commit. Its check suite shows only the last attempt, from the first one's start.
+   */
+  attempts?: Record<string, RunAttempts>;
 };
 
 export function parsePull(id: string, node: unknown, error: string | null = null): PullRecord {
@@ -379,6 +434,29 @@ export function pushesToRead(pull: PullRecord, now: number): string[] {
         .every((item) => time(item.updatedAt) <= time(read.readAt));
     return current ? [] : [commit.oid];
   });
+}
+
+/**
+ * The Actions workflow runs whose attempts to read: each run of a push that ran more than once on
+ * its commit, unless every one of its attempts was read, each done. `count` is how many attempts
+ * GitHub lists for it.
+ */
+export function attemptsToRead(pull: PullRecord): { run: number; count: number }[] {
+  const node = pull.node;
+  if (!node) return [];
+  return node.commits.nodes.flatMap(({ commit }) =>
+    (commit.checkSuites?.nodes ?? []).flatMap((item) => {
+      const run = item?.workflowRun;
+      if (!run || run.runAttempt <= 1) return [];
+      const read = pull.attempts?.[String(run.databaseId)];
+      const current =
+        read !== undefined &&
+        "attempts" in read &&
+        read.attempts.length === run.runAttempt &&
+        read.attempts.every((attempt) => attempt.status === "completed");
+      return current ? [] : [{ run: run.databaseId, count: run.runAttempt }];
+    })
+  );
 }
 
 /**

@@ -1,12 +1,20 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { until } from "@legion/test-fixtures/wait";
+import { span, until } from "@legion/test-fixtures/wait";
 import {
   type DispatchGet,
   dispatchCli,
@@ -115,13 +123,18 @@ function fakeDispatch(records: Map<string, unknown>) {
   return { get, asked, issueReads, eventReads };
 }
 
-/** A check suite as GitHub's GraphQL API gives it. */
+/** A check suite as GitHub's GraphQL API gives it; `workflowRun` is absent in an older record. */
 type SuiteOnGitHub = {
   createdAt: string;
   updatedAt: string;
   status: string;
   conclusion: string | null;
   app: { slug: string };
+  workflowRun?: {
+    databaseId: number;
+    runAttempt: number;
+    workflow: { name: string } | null;
+  } | null;
 };
 
 type Page = {
@@ -1110,13 +1123,20 @@ describe("readTree: pull requests", () => {
   });
 });
 
-/** A GitHub Actions check suite from `from` to `to` (ISO times). */
-const actionsSuite = (from: string, to: string, conclusion = "SUCCESS"): SuiteOnGitHub => ({
+let runIds = 0;
+/** A GitHub Actions check suite from `from` to `to` (ISO times), of a workflow run of its own. */
+const actionsSuite = (
+  from: string,
+  to: string,
+  conclusion = "SUCCESS",
+  { name = "CI", runAttempt = 1 } = {}
+): SuiteOnGitHub => ({
   createdAt: from,
   updatedAt: to,
   status: "COMPLETED",
   conclusion,
   app: { slug: "github-actions" },
+  workflowRun: { databaseId: ++runIds, runAttempt, workflow: { name } },
 });
 
 /** A pull request whose pushes, oldest first, carry these check suites; it ends at minute 5000. */
@@ -1171,12 +1191,41 @@ function wireRun(
   };
 }
 
+/** An attempt of a workflow run as GitHub's REST API sends it. */
+type AttemptOnGitHub = {
+  run_attempt: number;
+  status: string;
+  conclusion: string | null;
+  created_at: string;
+  run_started_at: string;
+  updated_at: string;
+};
+
+/** Attempt `number` of a workflow run, from `from` to `to` (ISO times), ended `conclusion`. */
+const wireAttempt = (
+  number: number,
+  from: string,
+  to: string,
+  conclusion = "failure"
+): AttemptOnGitHub => ({
+  run_attempt: number,
+  status: "completed",
+  conclusion,
+  created_at: from,
+  run_started_at: from,
+  updated_at: to,
+});
+
 /**
- * A GitHub REST reader over the check runs of each commit, a hundred a page; a commit whose
- * answer is an Error throws it. Each call yields once before it answers, so calls started
- * together overlap; `most` is the most calls at once.
+ * A GitHub REST reader over the check runs of each commit, a hundred a page, and over the
+ * attempts of each workflow run (by run id); a commit or run whose answer is an Error throws it.
+ * Each call yields once before it answers, so calls started together overlap; `most` is the most
+ * calls at once.
  */
-function fakeRest(runs: Record<string, RunOnGitHub[] | Error>) {
+function fakeRest(
+  runs: Record<string, RunOnGitHub[] | Error>,
+  attempts: Record<string, AttemptOnGitHub[] | Error> = {}
+) {
   const calls: { path: string; owner: string }[] = [];
   let going = 0;
   let most = 0;
@@ -1186,6 +1235,15 @@ function fakeRest(runs: Record<string, RunOnGitHub[] | Error>) {
     most = Math.max(most, going);
     try {
       await Promise.resolve();
+      const rerun = /^repos\/[\w.-]+\/[\w.-]+\/actions\/runs\/(\d+)\/attempts\/(\d+)$/.exec(path);
+      if (rerun) {
+        const answer = attempts[rerun[1] as string];
+        if (answer === undefined) throw new Error(`No run ${rerun[1]}`);
+        if (answer instanceof Error) throw answer;
+        const found = answer.find((item) => item.run_attempt === Number(rerun[2]));
+        if (!found) throw new Error(`HTTP 404: Not Found`);
+        return found;
+      }
       const match =
         /^repos\/[\w.-]+\/[\w.-]+\/commits\/([\w-]+)\/check-runs\?per_page=100&filter=all(?:&page=(\d+))?$/.exec(
           path
@@ -1707,6 +1765,165 @@ describe("readTree: check runs of long CI suites", () => {
   });
 });
 
+describe("readTree: check suite names and re-run attempts", () => {
+  const pullPath = (cache: string, id: string) =>
+    join(cache, `pull-${id.replace(/[^\w.-]/g, "_")}.json`);
+
+  test("a merged pull request cached before the names of its check suites were asked for is read again once, so no suite goes without its name", async () => {
+    const id = "example-org/example-repo#101";
+    const records = world({ "EX-1": { pulls: [id] } });
+    const other = {
+      ...actionsSuite(iso(0), iso(5)),
+      app: { slug: "legion-envoy" },
+      workflowRun: null,
+    };
+    const onGitHub = {
+      [id]: pullWithSuites({
+        n1: [actionsSuite(iso(0), iso(5), "SUCCESS", { name: "Full CI" }), other],
+      }),
+    };
+    const cache = cacheDir();
+    const read = async () => {
+      const github = fakeGitHub(onGitHub);
+      const result = await readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: github.graphql,
+        rest: noRest,
+        cacheDir: cache,
+      });
+      return { result, asked: github.batches.flatMap((call) => call.ids) };
+    };
+    expect((await read()).asked).toEqual([id]);
+    // Named suites, another app's with no workflow run among them, come from the cache.
+    expect((await read()).asked).toEqual([]);
+
+    // Make the cached record one written before names were asked for.
+    const saved = JSON.parse(await readFile(pullPath(cache, id), "utf8"));
+    const suites = saved.node.commits.nodes[0].commit.checkSuites.nodes;
+    expect(suites.map((item: SuiteOnGitHub) => item.workflowRun?.workflow ?? null)).toEqual([
+      { name: "Full CI" },
+      null,
+    ]);
+    for (const item of suites) delete item.workflowRun;
+    await writeFile(pullPath(cache, id), JSON.stringify(saved));
+    const again = await read();
+    expect(again.asked).toEqual([id]);
+    const named = again.result.pulls.get(id)?.node?.commits.nodes[0]?.commit.checkSuites?.nodes;
+    expect(named?.map((item) => item?.workflowRun?.workflow ?? null)).toEqual([
+      { name: "Full CI" },
+      null,
+    ]);
+    expect((await read()).asked).toEqual([]);
+  });
+
+  test("a workflow run again on its commit has every attempt read, one by one, and kept; a read GitHub did not answer keeps its words and is asked again", async () => {
+    const merged = "example-org/example-repo#102";
+    const open = "example-org/example-repo#103";
+    const records = world({ "EX-1": { pulls: [merged, open] } });
+    const rerunOf = actionsSuite(iso(0), iso(30), "SUCCESS", { runAttempt: 2 });
+    const rerunOpen = actionsSuite(iso(0), iso(30), "FAILURE", { runAttempt: 2 });
+    const [first, second] = [rerunOf, rerunOpen].map((item) =>
+      String(item.workflowRun?.databaseId)
+    ) as [string, string];
+    const onGitHub = {
+      [merged]: pullWithSuites({ r1: [rerunOf, actionsSuite(iso(0), iso(5))] }),
+      [open]: pullWithSuites({ r2: [rerunOpen] }, "OPEN"),
+    };
+    const cache = cacheDir();
+    const read = async (
+      attempts: Record<string, AttemptOnGitHub[] | Error>,
+      maxAttempts?: number
+    ) => {
+      const rest = fakeRest({}, attempts);
+      const result = await readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: fakeGitHub(onGitHub).graphql,
+        rest: rest.rest,
+        cacheDir: cache,
+        ...(maxAttempts === undefined ? {} : { maxAttempts }),
+      });
+      return { result, calls: rest.calls.map((call) => call.path).sort() };
+    };
+    const path = (run: string, attempt: number) =>
+      `repos/example-org/example-repo/actions/runs/${run}/attempts/${attempt}`;
+    const secondAnswers = [wireAttempt(1, iso(0), iso(12)), wireAttempt(2, iso(22), iso(30))];
+    const answers = {
+      [first]: [wireAttempt(1, iso(0), iso(10)), wireAttempt(2, iso(20), iso(30), "success")],
+      [second]: secondAnswers,
+    };
+
+    // A run with more attempts than the read takes is not read, and says so.
+    const capped = await read(answers, 1);
+    expect(capped.calls).toEqual([]);
+    expect(capped.result.pulls.get(merged)?.attempts).toEqual({
+      [first]: {
+        readAt: expect.any(String),
+        error: "GitHub lists 2 attempts of this run; the page reads at most 1.",
+      },
+    });
+
+    const down = await read({
+      [first]: new Error("HTTP 502: Bad Gateway\nmore words"),
+      [second]: secondAnswers,
+    });
+    expect(down.calls).toEqual([path(first, 1), path(second, 1), path(second, 2)].sort());
+    expect(down.result.pulls.get(merged)?.attempts?.[first]).toEqual({
+      readAt: expect.any(String),
+      error: "HTTP 502: Bad Gateway",
+    });
+    expect(down.result.pulls.get(open)?.attempts?.[second]).toEqual({
+      readAt: expect.any(String),
+      attempts: [
+        {
+          attempt: 1,
+          startedAt: iso(0),
+          updatedAt: iso(12),
+          status: "completed",
+          conclusion: "failure",
+        },
+        {
+          attempt: 2,
+          startedAt: iso(22),
+          updatedAt: iso(30),
+          status: "completed",
+          conclusion: "failure",
+        },
+      ],
+    });
+
+    // The failed read is asked again; the open pull request, read again, keeps its attempts.
+    const up = await read(answers);
+    expect(up.calls).toEqual([path(first, 1), path(first, 2)]);
+    expect(up.result.pulls.get(merged)?.attempts?.[first]).toEqual({
+      readAt: expect.any(String),
+      attempts: [
+        {
+          attempt: 1,
+          startedAt: iso(0),
+          updatedAt: iso(10),
+          status: "completed",
+          conclusion: "failure",
+        },
+        {
+          attempt: 2,
+          startedAt: iso(20),
+          updatedAt: iso(30),
+          status: "completed",
+          conclusion: "success",
+        },
+      ],
+    });
+    expect(up.result.pulls.get(open)?.attempts?.[second]).toMatchObject({
+      attempts: [{ attempt: 1 }, { attempt: 2 }],
+    });
+
+    const settled = await read({});
+    expect(settled.calls).toEqual([]);
+    const saved = JSON.parse(await readFile(pullPath(cache, merged), "utf8")) as PullRecord;
+    expect(saved.attempts?.[first]).toMatchObject({ attempts: [{ attempt: 1 }, { attempt: 2 }] });
+  });
+});
+
 describe("githubRestCli", () => {
   const bin = join(scratch, "bin");
   mkdirSync(bin, { recursive: true });
@@ -1757,28 +1974,49 @@ describe("githubRestCli", () => {
 
   test("at most 4 GitHub commands run at once, across GraphQL and REST readers and reads", async () => {
     const log = join(scratch, "gh-turns.log");
+    const gate = join(scratch, "gh-turns.gate");
+    rmSync(gate, { force: true });
+    expect(Bun.spawnSync(["mkfifo", gate]).exitCode).toBe(0);
+    // Each command waits for a line from the gate through a shell builtin, so it starts no
+    // process but its shell, and none ends before the test opens the gate.
     const slow = join(bin, "gh-slow");
     writeFileSync(
       slow,
-      `#!/bin/sh\necho start >> "${log}"\nsleep 0.3\necho end >> "${log}"\nprintf '{"ok":true}\\n'\n`,
+      `#!/bin/sh\necho start >> "${log}"\nread line <> "${gate}"\necho end >> "${log}"\nprintf '{"ok":true}\\n'\n`,
       { mode: 0o755 }
     );
-    const rest = githubRestCli(slow);
-    const graphql = githubCli(slow);
-    await Promise.all([
-      ...Array.from({ length: 6 }, (_, index) =>
-        rest(`repos/example-org/app/pulls/${index}`, "example-org")
-      ),
-      ...Array.from({ length: 4 }, () => graphql("query { viewer { login } }", "example-team")),
-    ]);
+    const lines = async () => (await readFile(log, "utf8").catch(() => "")).trim().split("\n");
+    const started = async () => (await lines()).filter((line) => line === "start").length;
+    // The test holds the gate open too, so lines written before a command reads them stay there.
+    const hold = openSync(gate, "r+");
+    try {
+      const rest = githubRestCli(slow);
+      const graphql = githubCli(slow);
+      const asked = Date.now();
+      const calls = Promise.all([
+        ...Array.from({ length: 3 }, (_, index) =>
+          rest(`repos/example-org/app/pulls/${index}`, "example-org")
+        ),
+        ...Array.from({ length: 3 }, () => graphql("query { viewer { login } }", "example-team")),
+      ]);
+      await until("four commands to start", async () => (await started()) >= 4);
+      // A command past the limit would have started with the first four: wait as long again.
+      const took = Date.now() - asked;
+      await span(Math.max(100, took), "a fifth command past the limit would start by now");
+      expect(await started()).toBe(4);
+      writeSync(hold, "go\n".repeat(6));
+      await calls;
+    } finally {
+      closeSync(hold);
+    }
     let running = 0;
     let most = 0;
-    const lines = (await readFile(log, "utf8")).trim().split("\n");
-    for (const line of lines) {
+    const seen = await lines();
+    for (const line of seen) {
       running += line === "start" ? 1 : -1;
       most = Math.max(most, running);
     }
-    expect(lines).toHaveLength(20);
+    expect(seen).toHaveLength(12);
     expect(most).toBe(4);
   });
 });

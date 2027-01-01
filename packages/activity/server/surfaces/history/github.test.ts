@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  attemptsToRead,
   type CheckRun,
   commitsQuery,
   type PullRecord,
@@ -10,6 +11,8 @@ import {
   pullWaits,
   pullWork,
   pushesToRead,
+  type Suite,
+  suiteName,
   suitesCut,
   suitesQuery,
   withEarlierCommits,
@@ -18,18 +21,21 @@ import {
 const t = (minute: number) => new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
 const ms = (minute: number) => Date.UTC(2026, 0, 1, 0, minute);
 
+/** A check suite; an Actions one is of workflow run 1 of workflow "CI", another app's has none. */
 function suite(
   created: number,
   updated: number,
   conclusion: string | null,
   slug = "github-actions"
-) {
+): Suite {
   return {
     createdAt: t(created),
     updatedAt: t(updated),
     status: conclusion === null ? "IN_PROGRESS" : "COMPLETED",
     conclusion,
     app: { slug },
+    workflowRun:
+      slug === "github-actions" ? { databaseId: 1, runAttempt: 1, workflow: { name: "CI" } } : null,
   };
 }
 
@@ -66,12 +72,19 @@ describe("pullQuery", () => {
     expect(query).toContain('p1: repository(owner: "acme", name: "lib") { pullRequest(number: 12)');
   });
 
-  test("asks for the first 20 check suites of each push and how many GitHub lists", () => {
+  test("asks for the first 20 check suites of each push, how many GitHub lists, and each one's workflow run", () => {
     const { query } = pullQuery(["acme/app#7"]);
     expect(query).toContain("checkSuites(first: 20) { totalCount nodes {");
     expect(commitsQuery("acme/app#7", "CURSOR")).toContain(
       "checkSuites(first: 20) { totalCount nodes {"
     );
+    const named = "workflowRun { databaseId runAttempt workflow { name } } } }";
+    for (const asked of [
+      query,
+      commitsQuery("acme/app#7", "CURSOR"),
+      suitesQuery("acme/app#7", ["a1"]).query,
+    ])
+      expect(asked).toContain(named);
   });
 
   test("asks again for the first hundred check suites of named pushes of one pull request, each under its own alias", () => {
@@ -83,6 +96,71 @@ describe("pullQuery", () => {
     expect(query).toContain(
       'c1: object(oid: "b2") { ... on Commit { checkSuites(first: 100) { totalCount nodes {'
     );
+  });
+});
+
+describe("suite names and re-run attempts", () => {
+  test("a suite is named by its workflow; another app's suite by its app; an Actions suite with no workflow, or one read before names, has none", () => {
+    const run = (name: string | null) => ({
+      databaseId: 5,
+      runAttempt: 1,
+      workflow: name === null ? null : { name },
+    });
+    expect(suiteName({ ...suite(0, 1, "SUCCESS"), workflowRun: run("Full CI") })).toBe("Full CI");
+    expect(suiteName(suite(0, 1, "SUCCESS", "legion-envoy"))).toBe("legion-envoy");
+    expect(suiteName({ ...suite(0, 1, "SUCCESS"), workflowRun: null })).toBeNull();
+    expect(suiteName({ ...suite(0, 1, "SUCCESS"), workflowRun: run(null) })).toBeNull();
+    const { workflowRun: _, ...older } = suite(0, 1, "SUCCESS", "legion-envoy");
+    expect(suiteName(older)).toBeNull();
+  });
+
+  test("a workflow run that ran more than once on its commit has its attempts read, until every one is read and done", () => {
+    const rerun = (databaseId: number, runAttempt: number) => ({
+      ...suite(0, 30, "SUCCESS"),
+      workflowRun: { databaseId, runAttempt, workflow: { name: "CI" } },
+    });
+    const attempt = (number: number, status = "completed") => ({
+      attempt: number,
+      startedAt: t(number * 10),
+      updatedAt: t(number * 10 + 5),
+      status,
+      conclusion: status === "completed" ? "failure" : null,
+    });
+    const record = (attempts: PullRecord["attempts"]) => ({
+      ...pull({
+        commits: {
+          totalCount: 2,
+          nodes: [commit("a1", [rerun(11, 2), rerun(12, 1)]), commit("b2", [rerun(13, 3)])],
+        },
+      }),
+      attempts,
+    });
+    expect(attemptsToRead(record(undefined))).toEqual([
+      { run: 11, count: 2 },
+      { run: 13, count: 3 },
+    ]);
+    const readAt = t(60);
+    expect(
+      attemptsToRead(
+        record({
+          "11": { readAt, attempts: [attempt(1), attempt(2)] },
+          // Read before its third attempt.
+          "13": { readAt, attempts: [attempt(1), attempt(2)] },
+        })
+      )
+    ).toEqual([{ run: 13, count: 3 }]);
+    expect(
+      attemptsToRead(
+        record({
+          // An attempt still going, and attempts GitHub did not return.
+          "11": { readAt, attempts: [attempt(1), attempt(2, "in_progress")] },
+          "13": { readAt, error: "HTTP 502" },
+        })
+      )
+    ).toEqual([
+      { run: 11, count: 2 },
+      { run: 13, count: 3 },
+    ]);
   });
 });
 

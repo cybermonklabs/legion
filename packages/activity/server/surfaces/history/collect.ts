@@ -6,7 +6,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { History } from "../../../shared/history";
 import {
   type IssueRecord,
   issueRecord,
@@ -17,6 +16,7 @@ import {
 } from "./dispatch";
 import {
   actionsApp,
+  attemptsToRead,
   type CheckRun,
   commitsQuery,
   type PullRecord,
@@ -26,6 +26,8 @@ import {
   pullQuery,
   pushesToRead,
   pushTimesToRead,
+  type RunAttempt,
+  type RunAttempts,
   type Suites,
   splitPull,
   suitesCut,
@@ -60,10 +62,6 @@ export type TreeRecords = {
   issues: Map<string, IssueRecord>;
   pulls: Map<string, PullRecord>;
   unknowns: { what: string; reason: string }[];
-  /** Why the issue is late and its milestones, from a milestone history read with the records. */
-  causes?: History["causes"];
-  milestones?: History["milestones"];
-  hours?: History["hours"];
 };
 
 export type ReadOptions = {
@@ -91,6 +89,13 @@ export type ReadOptions = {
   maxCheckRunPages?: number;
   /** The most pages of a hundred Actions runs read for one branch's push times. */
   maxRunPages?: number;
+  /** The most attempts read for one Actions workflow run that ran more than once on its commit. */
+  maxAttempts?: number;
+  /**
+   * Takes every pull request record in the cache as read, whatever it lacks, and asks GitHub only
+   * for those not in it: a read of saved records.
+   */
+  savedPulls?: boolean;
   onProgress?: (words: string) => void;
   /** Ends the read: once it aborts, the read throws its reason and starts no new read. */
   signal?: AbortSignal;
@@ -130,13 +135,19 @@ function trimIssue(raw: Record<string, unknown>): RawIssue {
       ? { repo: issue.pull_request.repo, number: issue.pull_request.number }
       : null,
     children: (issue.children ?? []).map(({ key }) => ({ key })),
+    resolved_repo: issue.resolved_repo ?? null,
     artifacts: (issue.artifacts ?? []).map((artifact) => ({
       id: artifact.id,
       slug: artifact.slug,
+      ...(artifact.name === undefined ? {} : { name: artifact.name }),
       versions: (artifact.versions ?? []).map((version) => ({
         number: version.number,
         created_at: version.created_at,
-        authors: (version.authors ?? []).map(({ kind, id }) => ({ kind, id })),
+        authors: (version.authors ?? []).map(({ kind, id, origin }) => ({
+          kind,
+          id,
+          ...(origin ? { origin: { host: origin.host, session_title: origin.session_title } } : {}),
+        })),
       })),
     })),
   };
@@ -278,6 +289,57 @@ async function readCheckRuns(
   }
 }
 
+/** An attempt of a workflow run as GitHub's REST API sends it. */
+type WireAttempt = {
+  run_attempt?: unknown;
+  status?: unknown;
+  conclusion?: unknown;
+  created_at?: unknown;
+  run_started_at?: unknown;
+  updated_at?: unknown;
+};
+
+/**
+ * Attempts 1 to `count` of one Actions workflow run, one read each, in order. An attempt starts at
+ * its `run_started_at` (GitHub's `created_at` when that is absent). It throws when GitHub's answer
+ * is not that attempt, or when the run has more than `maxAttempts` attempts.
+ */
+async function readAttempts(
+  rest: GitHubRest,
+  owner: string,
+  repo: string,
+  run: number,
+  count: number,
+  maxAttempts: number
+): Promise<RunAttempt[]> {
+  if (count > maxAttempts)
+    throw new Error(
+      `GitHub lists ${count} attempts of this run; the page reads at most ${maxAttempts}.`
+    );
+  const attempts: RunAttempt[] = [];
+  for (let attempt = 1; attempt <= count; attempt++) {
+    const answer = (await rest(
+      `repos/${owner}/${repo}/actions/runs/${run}/attempts/${attempt}`,
+      owner
+    )) as WireAttempt | null;
+    const startedAt = answer?.run_started_at ?? answer?.created_at;
+    if (
+      answer?.run_attempt !== attempt ||
+      typeof startedAt !== "string" ||
+      typeof answer.updated_at !== "string"
+    )
+      throw new Error(`GitHub's answer holds no attempt ${attempt} of this run.`);
+    attempts.push({
+      attempt,
+      startedAt,
+      updatedAt: answer.updated_at,
+      status: typeof answer.status === "string" ? answer.status : "",
+      conclusion: typeof answer.conclusion === "string" ? answer.conclusion : null,
+    });
+  }
+  return attempts;
+}
+
 /**
  * The push times of a branch: the time of the first Actions run of each commit pushed to it, a
  * hundred runs a page, newest first, at most `maxPages` pages. `complete` is false when GitHub
@@ -332,6 +394,8 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     maxTimelinePages = 10,
     maxCheckRunPages = 5,
     maxRunPages = 10,
+    maxAttempts = 10,
+    savedPulls = false,
     onProgress,
     signal,
   } = options;
@@ -434,26 +498,33 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   const cachedRuns = new Map<string, NonNullable<PullRecord["checkRuns"]>>();
   // The push times a cached record holds, kept when the pull request is read again.
   const cachedPushTimes = new Map<string, NonNullable<PullRecord["pushTimes"]>>();
+  // The attempts of workflow runs a cached record holds, kept when the pull request is read again.
+  const cachedAttempts = new Map<string, NonNullable<PullRecord["attempts"]>>();
   // Pull requests to write to the cache once their check runs are read.
   const toCache = new Set<string>();
   const fromCache = new Set<string>();
   for (const id of ids) {
     const cached = await readJson<PullRecord>(join(cacheDir, `pull-${safe(id)}.json`));
     // A record read before the author, its branch, the kind of each reviewer (person or bot), the
-    // cursor of its later events, or every check suite of a push (only 20 were asked for) was asked
-    // for is read again once.
+    // cursor of its later events, every check suite of a push (only 20 were asked for), or the
+    // name of each check suite (its workflow run) was asked for is read again once, so no suite
+    // of an older record goes without its name.
     const timeline = cached?.node?.timelineItems;
     if (
-      cached?.node &&
-      cached.node.state === "MERGED" &&
-      cached.node.author !== undefined &&
-      cached.node.headRefName !== undefined &&
-      !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
-      !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined) &&
-      !cached.node.commits.nodes.some(
-        ({ commit }) =>
-          commit.checkSuites?.totalCount === undefined && suitesCut(commit.checkSuites)
-      )
+      (savedPulls && cached?.node) ||
+      (cached?.node &&
+        cached.node.state === "MERGED" &&
+        cached.node.author !== undefined &&
+        cached.node.headRefName !== undefined &&
+        !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
+        !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined) &&
+        !cached.node.commits.nodes.some(
+          ({ commit }) =>
+            (commit.checkSuites?.totalCount === undefined && suitesCut(commit.checkSuites)) ||
+            commit.checkSuites?.nodes?.some(
+              (item) => item !== null && item.workflowRun === undefined
+            )
+        ))
     ) {
       pulls.set(id, cached);
       fromCache.add(id);
@@ -461,6 +532,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       toRead.push(id);
       if (cached?.checkRuns) cachedRuns.set(id, cached.checkRuns);
       if (cached?.pushTimes) cachedPushTimes.set(id, cached.pushTimes);
+      if (cached?.attempts) cachedAttempts.set(id, cached.attempts);
     }
   }
   let readPulls = 0;
@@ -618,6 +690,20 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       }
       const pushTimes = cachedPushTimes.get(id);
       if (record.node && pushTimes) record = { ...record, pushTimes };
+      const attempts = cachedAttempts.get(id);
+      if (record.node && attempts) {
+        const runIds = new Set(
+          record.node.commits.nodes.flatMap(({ commit }) =>
+            (commit.checkSuites?.nodes ?? []).flatMap((item) =>
+              item?.workflowRun ? [String(item.workflowRun.databaseId)] : []
+            )
+          )
+        );
+        record = {
+          ...record,
+          attempts: Object.fromEntries(Object.entries(attempts).filter(([run]) => runIds.has(run))),
+        };
+      }
       pulls.set(id, record);
       if (record.node && answered && Object.keys(suitesErrors).length === 0) toCache.add(id);
     }
@@ -681,6 +767,33 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     onProgress?.(
       `Read the push times of ${readBranches} of ${branches.length} branches of ${root}`
     );
+  });
+
+  // Attempts, over REST, of each Actions workflow run that ran more than once on its commit, at
+  // most four runs at once: a re-run keeps the run's one check suite, which then shows only the
+  // last attempt, so the attempts before it (and how each ended) are read one by one. The cache
+  // keeps them, so a later read asks only for a run with a newer attempt, or one still going. A
+  // read GitHub did not answer keeps GitHub's words.
+  const reruns = [...pulls.values()].flatMap((record) =>
+    attemptsToRead(record).map((item) => ({ id: record.id, ...item }))
+  );
+  let readReruns = 0;
+  await pool(reruns, 4, async ({ id, run, count }) => {
+    const { owner, name } = splitPull(id);
+    const readAt = new Date().toISOString();
+    let entry: RunAttempts;
+    try {
+      entry = { readAt, attempts: await readAttempts(rest, owner, name, run, count, maxAttempts) };
+    } catch (cause) {
+      signal?.throwIfAborted();
+      const words = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+      entry = { readAt, error: words || "GitHub gave no answer." };
+    }
+    const record = pulls.get(id) as PullRecord;
+    pulls.set(id, { ...record, attempts: { ...record.attempts, [String(run)]: entry } });
+    if (fromCache.has(id)) toCache.add(id);
+    readReruns += 1;
+    onProgress?.(`Read the attempts of ${readReruns} of ${reruns.length} re-run checks of ${root}`);
   });
   for (const id of toCache)
     await writeJson(join(cacheDir, `pull-${safe(id)}.json`), pulls.get(id) as PullRecord);
