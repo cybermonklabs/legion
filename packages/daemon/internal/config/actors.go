@@ -342,10 +342,11 @@ func readActorTokenRoutes(value *yaml.Node) (ActorTokenRoutes, error) {
 		if *route.target, err = requiredHTTPSOrigin(fields[route.name], key); err != nil {
 			return routes, err
 		}
-		if other, taken := seen[*route.target]; taken {
-			return routes, fmt.Errorf("%s names %s, which %s names too: the gateway puts one audience's token into the requests to one origin", key, *route.target, other)
+		endpoint := originEndpoint(*route.target)
+		if other, taken := seen[endpoint]; taken {
+			return routes, fmt.Errorf("%s names %s, which %s names too: the gateway puts one audience's token into the requests to one host and port", key, *route.target, other)
 		}
-		seen[*route.target] = key
+		seen[endpoint] = key
 	}
 	return routes, nil
 }
@@ -429,14 +430,20 @@ func (a *Actors) checkHosts() error {
 			inspected[host] = key
 		}
 	}
+	routes := map[string]string{}
 	for _, route := range []struct{ name, origin string }{
 		{"launcher", a.TokenRoutes.Launcher}, {"model_gateway", a.TokenRoutes.ModelGateway}, {"cipher", a.TokenRoutes.Cipher},
 	} {
 		u, _ := url.Parse(route.origin)
 		inspect(u.Hostname(), actorsRoutesKey+"."+route.name)
+		routes[originEndpoint(route.origin)] = actorsRoutesKey + "." + route.name
 	}
 	for _, endpoint := range a.Egress.Inspected() {
 		inspect(endpoint.Host, actorsEgressKey)
+		at := net.JoinHostPort(endpoint.Host, strconv.Itoa(endpoint.Port))
+		if route, taken := routes[at]; taken {
+			return fmt.Errorf("%s names %s, which %s names too: the gateway would put that route's token into every request to it", actorsEgressKey, at, route)
+		}
 	}
 	for _, host := range slices.Sorted(maps.Keys(inspected)) {
 		if passed[host] {
@@ -465,6 +472,15 @@ func requiredHTTPSOrigin(value *yaml.Node, key string) (string, error) {
 		return "", refused
 	}
 	return raw, nil
+}
+
+func originEndpoint(origin string) string {
+	u, _ := url.Parse(origin)
+	port := u.Port()
+	if port == "" {
+		port = strconv.Itoa(actorTLSPort)
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 func parseActorEndpoint(raw, key string) (ActorEndpoint, error) {

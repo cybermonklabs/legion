@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"reflect"
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -28,12 +29,17 @@ const (
 // an inspected HTTPS rule for each Google API and build and grade endpoint.
 func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	var rules []substrate.Rule
-	seen := map[string]bool{}
+	seen := map[string]substrate.Rule{}
+	var conflict error
 	add := func(rule substrate.Rule) {
 		key := fmt.Sprint(rule.Kind, rule.Hostnames, rule.Ports)
-		if !seen[key] {
-			seen[key] = true
+		earlier, taken := seen[key]
+		switch {
+		case !taken:
+			seen[key] = rule
 			rules = append(rules, rule)
+		case !reflect.DeepEqual(earlier.Headers, rule.Headers) && conflict == nil:
+			conflict = fmt.Errorf("actor egress: two rules for %v port %v put different credentials into the requests", rule.Hostnames, rule.Ports)
 		}
 	}
 	passthrough := func(host string, port int) {
@@ -60,6 +66,9 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	}
 	for _, endpoint := range cfg.Egress.Inspected() {
 		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)}})
+	}
+	if conflict != nil {
+		return nil, conflict
 	}
 	if len(rules) > maxRules {
 		return nil, fmt.Errorf("actor egress: %d rules, over Agent Substrate's %d", len(rules), maxRules)
