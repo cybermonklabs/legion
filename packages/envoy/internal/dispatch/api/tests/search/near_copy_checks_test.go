@@ -541,13 +541,13 @@ func TestNearCopyChecksLeaveOutTheComparisonsOfQuestions(t *testing.T) {
 		}
 	}
 
-	rows, err := database.Pool.Query(t.Context(), `select `+core.NearCopyCheckColumns+`, spec from near_copy_checks where project_key = 'TEST' order by created_at, id`)
+	rows, err := database.Pool.Query(t.Context(), `select `+graphkit.NearCopyCheckColumns+`, spec from near_copy_checks where project_key = 'TEST' order by created_at, id`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	listedBefore, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.NearCopyCheck, error) {
 		var check model.NearCopyCheck
-		return check, core.ScanNearCopyCheck(row, &check)
+		return check, graphkit.ScanNearCopyCheck(row, &check)
 	})
 	if err != nil || len(listedBefore) != 3 {
 		t.Errorf("the list of the release before, which knows no kind, reads %d checks and %v, want all 3", len(listedBefore), err)
