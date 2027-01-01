@@ -57,7 +57,7 @@ func (e *Engine) architectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 	if weighed, err := e.architectWeighed(ctx, tx, *root); err != nil || !weighed {
 		return false, err
 	}
-	if lifted && root.StoppedBy != "" {
+	if false && lifted && root.StoppedBy != "" {
 		return false, nil
 	}
 	entries, err := e.store.ArchitectEntries(ctx, tx, []string{root.Key})
