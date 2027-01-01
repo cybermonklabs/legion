@@ -286,7 +286,9 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 
 // IntendPush records the intent of push n of staging id, numbered from 1 and the one after the
 // newest push, after, under the staging's tester's prefix. A stale intent answers false with no
-// error in transition, before its number is checked.
+// error in transition, before its number is checked. So does an intent after the staging's
+// verdict, and a second run after a final cause of the push it follows: under the staging's row
+// lock, a second run and the finalization of that push's interim cause exclude each other.
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
 		if push.N != after+1 {
@@ -294,14 +296,23 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 		}
 		var sha *string
 		var tester string
-		if err := tx.QueryRow(ctx, `select sha,tester from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester); err != nil {
+		var judged bool
+		if err := tx.QueryRow(ctx, `select sha,tester,verdict is not null from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &tester, &judged); err != nil {
 			return false, err
 		}
 		if push.Ref != conflicts.StagingRef(mergebot.StagingRefPrefix(tester), id.String(), push.N) {
 			return false, errors.New("staging push has another number or ref")
 		}
-		if sha == nil {
+		if sha == nil || judged {
 			return false, nil
+		}
+		if push.Reason == mergebot.PushSecondRun {
+			var final bool
+			if err := tx.QueryRow(ctx, `select exists(select 1 from merge_bot_build_journal where repo=$1 and staging=$2 and push=$3
+				and kind='evidence' and job='' and payload ? 'Cause' and payload->'Cause'->>'Unknown' is distinct from $4)`,
+				repo, id, push.NamedOf, mergebot.BuildCausePendingSecondRun).Scan(&final); err != nil || final {
+				return false, err
+			}
 		}
 		if push.Reason == mergebot.PushRetry || push.HasRetry {
 			return false, errors.New("the merge bot does not start keyed retries")

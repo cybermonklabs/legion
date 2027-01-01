@@ -194,7 +194,9 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
 }
 
 // RecordBuildCause returns the first final cause of an accepted failed run, as the journal keeps
-// it, or its interim cause until a worker finalizes it using the pinned base.
+// it, or its interim cause until a worker finalizes it using the pinned base. It refuses to finalize
+// an interim cause with mergebot.ErrBuildCauseSuperseded once a later push of the staging exists,
+// under the staging's row lock, which IntendPush holds when it records a second run.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -226,6 +228,17 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 		}
 		if !e.FinalizesCause || cause.Unknown != mergebot.BuildCausePendingSecondRun {
 			return cause, nil
+		}
+		if _, err := tx.Exec(ctx, `select 1 from merge_bot_stagings where repo=$1 and id=$2 for update`, e.Repo, e.Staging); err != nil {
+			return mergebot.Cause{}, err
+		}
+		var later bool
+		if err := tx.QueryRow(ctx, `select exists(select 1 from merge_bot_staging_pushes where repo=$1 and staging=$2 and n>$3)`,
+			e.Repo, e.Staging, e.Push).Scan(&later); err != nil {
+			return mergebot.Cause{}, err
+		}
+		if later {
+			return mergebot.Cause{}, mergebot.ErrBuildCauseSuperseded
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return mergebot.Cause{}, err

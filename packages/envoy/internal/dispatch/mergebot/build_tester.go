@@ -845,6 +845,8 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 			t.log().Warn("dispatch: merge bot: the base builds of a first run's cause stayed unreadable or changed; the staging stalls",
 				"repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
 			return b.endRun(ctx, s, GroupResult{Push: push, At: dbNow, Stalled: pinnedBaseStall})
+		} else if errors.Is(err, ErrBuildCauseSuperseded) {
+			return true, nil
 		} else if err != nil {
 			return false, err
 		}
