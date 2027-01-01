@@ -2895,6 +2895,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
 		}
+		if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits: its issue left the tree the launch names", err,
+				"generation", m.claim.Generation, "tree", m.claim.Tree, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
 		if errors.Is(err, ErrLaunchWaits) {
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe
