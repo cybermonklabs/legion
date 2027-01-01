@@ -27,6 +27,8 @@ export interface AskLead {
 
 const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
 
+const LEFT_CLIP = `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none]`;
+
 const SEPARATOR = "-ml-2 mr-1 w-1 shrink-0 text-center";
 
 const LINE_WORDS = "leading-6 my-[calc((var(--copy-box)_-_1.5rem)/2)]";
@@ -70,10 +72,7 @@ const LED = {
     NARROW_LABEL,
     "@min-[32rem]/ask-body:absolute @min-[32rem]/ask-body:top-0 @min-[32rem]/ask-body:right-0 @min-[32rem]/ask-body:min-h-0"
   ),
-  left: linePart(
-    "contents",
-    `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] @min-[32rem]/ask-body:flow-root`
-  ),
+  left: linePart("contents", `${LEFT_CLIP} @min-[32rem]/ask-body:flow-root`),
   room: linePart("hidden", "@min-[32rem]/ask-body:flex"),
 } as const satisfies Record<string, LinePart>;
 
@@ -86,7 +85,7 @@ const UNLED = {
   labelDot: linePart("hidden", "@min-[32rem]/ask-body:contents"),
   left: linePart(
     LED.left[0],
-    `${CLIPPED_START} @max-[32rem]/ask-body:[clip-path:none] @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
+    `${LEFT_CLIP} @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
   ),
 } as const satisfies Record<string, LinePart>;
 
@@ -143,6 +142,12 @@ export function CardAskHeader({
   const { author } = ask;
   const session = author.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);
+  const badge =
+    rewrite === undefined ? null : (
+      <span className={`${BADGE_BOX} empty:hidden`}>
+        <RewriteBadge {...rewrite} />
+      </span>
+    );
   const leads = lead !== undefined;
   const fit = useCardLineFit({ badged: rewrite !== undefined, led: leads, whole: !tooltips });
   const lines = leads ? LED : UNLED;
@@ -251,30 +256,18 @@ export function CardAskHeader({
                 className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
               >
                 <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
-                {tooltips ? (
-                  <Timestamp
-                    at={ask.created_at}
-                    className="shrink-0"
-                    elementTiming={firstScreen.elementtiming}
-                    shortUnder="ask-body"
-                  />
-                ) : (
-                  <Timestamp
-                    at={ask.created_at}
-                    className={LINE_WORDS}
-                    elementTiming={firstScreen.elementtiming}
-                  />
-                )}
-                {rewrite === undefined ? null : tooltips ? (
-                  <span className={`${BADGE_BOX} empty:hidden`}>
-                    <RewriteBadge {...rewrite} />
-                  </span>
+                <Timestamp
+                  at={ask.created_at}
+                  className={tooltips ? "shrink-0" : LINE_WORDS}
+                  elementTiming={firstScreen.elementtiming}
+                  shortUnder={tooltips ? "ask-body" : undefined}
+                />
+                {badge === null || tooltips ? (
+                  badge
                 ) : (
                   <span className={BADGE_ROOM}>
                     <RewriteBadgeSizes box={BADGE_BOX} ref={fit.parts.sizes} />
-                    <span className={`${BADGE_BOX} empty:hidden`}>
-                      <RewriteBadge {...rewrite} />
-                    </span>
+                    {badge}
                   </span>
                 )}
               </span>
