@@ -1348,7 +1348,7 @@ test("a row that names where its value came from shows the record and the words 
   }
 });
 
-test("after the run a write whose route has no Undo says it was sent and not undone", async () => {
+test("after the run a sent message says Sent, plainly, and not that it was not undone before any Undo", async () => {
   const bar = openBar();
   const done = [
     { ...comment, state: "done" as const },
@@ -1363,7 +1363,11 @@ test("after the run a write whose route has no Undo says it was sent and not und
       undoable: true,
     });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect(planRowElement(1).textContent).toContain("Sent, not undone");
+    expect(planRowElement(1).querySelector("[data-plan-lasting]")?.textContent).toBe("Sent");
+    expect(
+      planRowElement(1).querySelector("[data-plan-lasting]")?.getAttribute("data-plan-lasting")
+    ).toBe("plain");
+    expect(planRowElement(1).textContent).not.toContain("not undone");
     expect(planRowElement(0).textContent).not.toContain("not undone");
     expect(within(planFoot()).getByRole("button", { name: "Undo" })).toBeTruthy();
   } finally {
