@@ -135,7 +135,7 @@ function Rows({ land }: { land?: (row: () => void) => void }) {
   );
 }
 
-const blurredAsItGoes = (control: HTMLElement) => () => control.blur();
+const blurredAsItGoes = (control: HTMLElement | null) => () => control?.blur();
 
 async function pressShowMore(rows: ReactNode): Promise<void> {
   await arrives();

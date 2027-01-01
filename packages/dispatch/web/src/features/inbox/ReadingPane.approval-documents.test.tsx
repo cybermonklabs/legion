@@ -10,7 +10,10 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
+import {
+  pressEachControlAtItsOwnPlace,
+  waitOutTheSecondOfANewVersion,
+} from "../../__tests__/press-places";
 import { keptBeforeReload } from "../../__tests__/reloaded-write";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
@@ -52,6 +55,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+pressEachControlAtItsOwnPlace();
 installInboxApiMocks();
 installInboxIssueAskReads("CORE-1");
 
