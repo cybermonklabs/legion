@@ -137,6 +137,10 @@ type Supervisor struct {
 	// so Close can wait for them rather than leaving writes behind it.
 	bookkeeping sync.WaitGroup
 
+	// Hold leaves for reading from snapshot through the last descriptor use.
+	// Retirement takes the write lock before mu and retains it through detachment.
+	leaves sync.RWMutex
+
 	mu sync.Mutex
 	// asked binds a drain id to the challenge it was first asked with, so a differing tuple
 	// under that id is refused while the drain is still pending, not only once it has settled.
@@ -632,10 +636,15 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	// leaf goes only once nothing is left in it: a call that returns while leaving a process
 	// behind keeps its leaf, so KillCalls still ends it and callsEnded still reads it. Dropping
 	// it on the child's exit alone would make the drain report ended while that process ran.
+	s.mu.Lock()
+	at.state, at.child, at.leaf = StateStarted, child, leaf
 	s.bookkeeping.Add(1)
+	s.mu.Unlock()
 	go func() {
 		defer s.bookkeeping.Done()
 		s.recordExit(id, cmd)
+		s.leaves.Lock()
+		defer s.leaves.Unlock()
 		s.mu.Lock()
 		at, held := s.attempts[id]
 		var candidate *Instance
@@ -656,9 +665,6 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 		}
 		s.mu.Unlock()
 	}()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	at.state, at.child, at.leaf = StateStarted, child, leaf
 	return child, nil
 }
 

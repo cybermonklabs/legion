@@ -50,6 +50,8 @@ func (s *Supervisor) Sealed() bool {
 // still alive, no descendant of one remains, and every call leaf reads empty. It says nothing
 // about the instance as a whole, which still holds the reaper.
 func (s *Supervisor) callsEnded() (bool, error) {
+	s.leaves.RLock()
+	defer s.leaves.RUnlock()
 	s.mu.Lock()
 	if !s.sealed {
 		s.mu.Unlock()

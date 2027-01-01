@@ -60,11 +60,10 @@ func retireCallLeaf(leaf *Instance) (bool, error) {
 		return false, nil
 	}
 	path := leaf.Path()
-	closeErr := leaf.Close()
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, errors.Join(closeErr, fmt.Errorf("reaper: remove the call's cgroup %s: %w", path, err))
+		return false, fmt.Errorf("reaper: remove the call's cgroup %s: %w", path, err)
 	}
-	return true, closeErr
+	return true, leaf.Close()
 }
 
 // KillCalls ends every process in this generation's call leaves, one leaf at a time. It never
@@ -72,6 +71,8 @@ func retireCallLeaf(leaf *Instance) (bool, error) {
 // ended by it. A reaper that killed the tree it sits in could not report afterwards, and the
 // evidence would die with the witness.
 func (s *Supervisor) KillCalls() error {
+	s.leaves.RLock()
+	defer s.leaves.RUnlock()
 	s.mu.Lock()
 	leaves := make([]*Instance, 0, len(s.attempts))
 	for _, at := range s.attempts {
