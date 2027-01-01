@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "agentrun",
     srcs = [
+        "admission.go",
         "clients.go",
         "controller.go",
         "edges.go",
@@ -43,6 +44,7 @@ go_test(
     name = "agentrun_test",
     size = "small",
     srcs = [
+        "admission_test.go",
         "cancel_test.go",
         "clients_test.go",
         "controller_test.go",
@@ -54,12 +56,16 @@ go_test(
         "kill_test.go",
         "last_try_test.go",
         "late_test.go",
+        "live_ids_test.go",
         "live_test.go",
         "lost_test.go",
         "messages_test.go",
         "new_try_count_test.go",
+        "newworkspace_test.go",
         "order_test.go",
+        "part_test.go",
         "proof_test.go",
+        "refused_beside_test.go",
         "refused_test.go",
         "restart_test.go",
         "rig_test.go",
@@ -71,6 +77,7 @@ go_test(
         "turn_test.go",
         "unread_test.go",
         "unsent_test.go",
+        "waits_test.go",
         "writers_test.go",
     ],
     data = [

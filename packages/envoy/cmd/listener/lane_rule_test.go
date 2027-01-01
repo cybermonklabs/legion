@@ -525,7 +525,7 @@ func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	captureLaneSubjects(t, rig.harness.client.JS())
 	return rig
 }

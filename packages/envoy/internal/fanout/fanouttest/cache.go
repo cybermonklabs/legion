@@ -242,13 +242,13 @@ func (r *Rig) ownStreams(ctx context.Context) ([]map[string]ownStream, error) {
 		servers[i] = map[string]ownStream{}
 		for _, account := range has.Accounts {
 			for _, stream := range account.Streams {
-				if slices.Contains(rigStreams, stream.Name) {
+				if slices.Contains(r.stands(), stream.Name) {
 					servers[i][stream.Name] = stream.ownStream
 				}
 			}
 		}
-		if len(servers[i]) != len(rigStreams) {
-			return nil, fmt.Errorf("%s names %d of the rig's %d streams", memberName(i), len(servers[i]), len(rigStreams))
+		if want := len(r.stands()); len(servers[i]) != want {
+			return nil, fmt.Errorf("%s names %d of the rig's %d streams", r.member(i), len(servers[i]), want)
 		}
 	}
 	return servers, nil
@@ -268,7 +268,7 @@ func (r *Rig) awaitHeld(ctx context.Context, last map[string]uint64) error {
 		for i, streams := range servers {
 			for stream, want := range last {
 				if has := streams[stream].State.LastSeq; has < want {
-					behind = fmt.Sprintf("%s holds %s up to %d, not %d", memberName(i), stream, has, want)
+					behind = fmt.Sprintf("%s holds %s up to %d, not %d", r.member(i), stream, has, want)
 				}
 			}
 		}
@@ -328,7 +328,7 @@ func (r *Rig) ReadCache(ctx context.Context, newest int64, filled *Filled) (Cach
 		return reading, err
 	}
 	for i, of := range files {
-		for _, stream := range rigStreams {
+		for _, stream := range r.stands() {
 			s := StreamCache{Stream: stream, Blocks: len(of[stream].Blocks), RaftBlocks: len(of[stream].Raft)}
 			for at, b := range of[stream].Blocks {
 				s.Bytes, s.LargestBlock = s.Bytes+b.Bytes, max(s.LargestBlock, b.Bytes)
@@ -374,7 +374,7 @@ func (r *Rig) ReadMailboxBlocks(ctx context.Context, server string) (*MailboxBlo
 		return nil, err
 	}
 	for i, of := range files {
-		if memberName(i) != server {
+		if r.member(i) != server {
 			continue
 		}
 		for _, b := range of[native.MailboxStream].Blocks {

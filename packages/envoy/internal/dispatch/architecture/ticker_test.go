@@ -136,7 +136,7 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -527,11 +527,14 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
-		name:      "a source whose file read GitHub answers 422",
-		arrange:   func(fake *fakeSource) { fake.blobStatus = http.StatusUnprocessableEntity },
-		causeHas:  []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
-		kind:      githubreads.Refused,
-		lastError: true,
+		name: "a source whose file read GitHub answers 422",
+		arrange: func(fake *fakeSource) {
+			fake.blobStatus, fake.files = http.StatusUnprocessableEntity, map[string]string{"zebra-plan.md": "# Zebra\n"}
+		},
+		causeHas:     []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
+		kind:         githubreads.Refused,
+		lastError:    true,
+		lastErrorHas: "/zebra-plan.md)",
 	}, {
 		name:      "a source whose directory GitHub answers 404 for",
 		arrange:   func(fake *fakeSource) { fake.treeStatus = http.StatusNotFound },
@@ -598,6 +601,9 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 				if !strings.Contains(got[0].failure.Cause, text) {
 					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
+			}
+			if cause := strings.ReplaceAll(got[0].failure.Cause, "blob-zebra-plan.md", "{sha}"); strings.Contains(cause, "zebra") {
+				t.Errorf("the recorded cause %q, which goes to the log, names the file", cause)
 			}
 		})
 	}

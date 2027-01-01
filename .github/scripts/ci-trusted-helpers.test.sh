@@ -151,8 +151,8 @@ if missing:
 if commands[-6] != "(" or commands[-6:] != foreground[-6:]:
     sys.exit("The background inventory must end as the foreground step does, in the subshell that runs the inventory")
 # Build and test gets the processors first: before its inventory starts, the background step runs
-# inventory-priority.sh, which lowers the step's priority and gives normal priority back while at least
-# half of the inventory's time limit remains. The foreground step runs alone and keeps its priority.
+# inventory-priority.sh, which may lower the step's priority for a window of at most half of the
+# inventory's time limit; it changes none now. The foreground step runs alone and keeps its priority.
 lowers = [m for line in beside[:early_exit]
           if (m := re.fullmatch(r'bash "\$GITHUB_WORKSPACE/\.github/scripts/inventory-priority\.sh" \$\$ (\d+) \|\| echo \'.*\'', line))]
 # 150 s: in the probes of pull request 19757 a longer window made the inventory the job's last step.
@@ -418,8 +418,8 @@ check "the background step runs it last" "$(is "$(<"$work/beside/last-step")" 'C
 check "the background step removes its checkout" \
   "$(is "$(git -C "$work/beside/root/.worktrees/source" worktree list --porcelain | grep -c '^worktree ')" 1)"
 tested_tree_kept beside
-check "without sudo the background step keeps normal priority" \
-  "$(contains "$(<"$work/beside/output")" 'The test inventory keeps normal priority: it needs sudo')"
+check "without sudo the background step keeps the priority of its step" \
+  "$(contains "$(<"$work/beside/output")" 'The test inventory keeps the priority of its step.')"
 check "without sudo it changes no priority" "$(is "$(grep -c '^priority: ' "$work/beside/output" || true)" 0)"
 
 echo "case: beside Build and test on a runner with sudo"
@@ -427,27 +427,18 @@ run_job beside-sudo 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_
   ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid "PATH=$work/priority/sudo:$PATH"
 check "the job passes" "$(is "$(<"$work/beside-sudo/status")" 0)"
 check "the inventory runs once" "$(is "$(inventories beside-sudo)" 1)"
-line_of() { grep -n -m 1 -E -- "$2" "$work/$1/output" | cut -d: -f1 || true; }
-cpu=$(line_of beside-sudo '^priority: renice --priority 19 -p [0-9]+ \(the step shell\)$')
-disk=$(line_of beside-sudo '^priority: ionice -c 2 -n 7 -p [0-9]+ \(the step shell\)$')
-inventory=$(line_of beside-sudo "^$ran\$")
-check "the step lowers its own CPU and disk priority before its inventory starts" \
-  "$(is "$([[ -n $cpu && -n $disk && -n $inventory && $cpu -lt $inventory && $disk -lt $inventory ]] && echo before)" before)"
+check "with sudo it changes no priority either" "$(is "$(grep -c '^priority: ' "$work/beside-sudo/output" || true)" 0)"
+check "and says so" "$(contains "$(<"$work/beside-sudo/output")" 'The test inventory keeps the priority of its step.')"
 tested_tree_kept beside-sudo
 
-echo "case: inventory-priority.sh gives back only what it lowered in its step, at the earlier priority, while the step runs"
-# Stand-ins that record each call: sudo runs its command; renice and ionice fail for a thread that has
-# ended, and ionice -p prints the step's earlier disk priority; ps answers from the case's files, so the
-# case does not depend on the priority the test runs at. Real processes carry GITHUB_ACTION, which the
-# helper reads from /proc.
+echo "case: inventory-priority.sh changes no priority, also after its window"
+# Stand-ins that record each call; sudo runs its command, as on a runner with sudo.
 export PRIORITY_DIR=$work/priority
 mkdir -p "$PRIORITY_DIR/record"
 for tool in renice ionice; do
   cat > "$PRIORITY_DIR/record/$tool" << 'EOF'
 #!/usr/bin/env bash
 printf '%s %s\n' "${0##*/}" "$*" >> "$PRIORITY_DIR/calls"
-if [[ $* == "-p "* ]]; then cat "$PRIORITY_DIR/disk"; fi
-[[ " $* " != *" ${PRIORITY_GONE:-none} "* ]]
 EOF
 done
 cat > "$PRIORITY_DIR/record/sudo" << 'EOF'
@@ -456,63 +447,17 @@ printf 'sudo %s\n' "$*" >> "$PRIORITY_DIR/calls"
 [[ $1 == -n ]] && shift
 exec "$@"
 EOF
-cat > "$PRIORITY_DIR/record/ps" << 'EOF'
-#!/usr/bin/env bash
-printf 'ps %s\n' "$*" >> "$PRIORITY_DIR/calls"
-case "$*" in
-  "-o ni= -p "*) cat "$PRIORITY_DIR/nice" ;;
-  "-u $UID -o pid=") awk '{ print $1 }' "$PRIORITY_DIR/threads" | sort -u ;;
-  "-L -o lwp=,ni= -p "*) awk -v want=",${*: -1}," 'index(want, "," $1 ",") { print $2, $3 }' "$PRIORITY_DIR/threads" ;;
-esac
-EOF
 chmod +x "$PRIORITY_DIR/record/"*
-large=$(printf 'line\n%.0s' {1..20000})
-priority_case() { # <window> <seconds until the step shell ends, or empty> <the step's nice value>
-  : > "$PRIORITY_DIR/calls"
-  echo "$3" > "$PRIORITY_DIR/nice"
-  echo 'best-effort: prio 4' > "$PRIORITY_DIR/disk"
-  GITHUB_ACTION=beside sleep 30 & step=$!
-  # A large environment with newlines in its values, and another step's process that holds the step's
-  # marker inside a value, not as an entry.
-  GITHUB_ACTION=beside LARGE1="$large" LARGE2="$large" LARGE3="$large" LARGE4="$large" LARGE5="$large" LARGE6="$large" \
-    sleep 30 & inventory=$!
-  GITHUB_ACTION=build NOTE=$'before\nGITHUB_ACTION=beside\nafter' sleep 30 & other=$!
-  sleep 0 & gone=$!
-  wait "$gone" || true
-  # pid, thread, nice: the ended thread comes first, and the ended process has no /proc entry.
-  printf '%s %s 19\n' "$step" "$step" "$inventory" "$gone" "$inventory" "$inventory" "$inventory" "${inventory}1" \
-    "$other" "$other" "$other" "${other}1" "$gone" "$gone" > "$PRIORITY_DIR/threads"
-  echo "$inventory ${inventory}2 0" >> "$PRIORITY_DIR/threads"
-  GITHUB_ACTION=beside PRIORITY_GONE=$gone PATH="$PRIORITY_DIR/record:$PATH" \
-    bash "$script_dir/inventory-priority.sh" "$step" "$1" > "$PRIORITY_DIR/out"
-  if [[ -n $2 ]]; then sleep "$2"; kill "$step"; wait "$step" 2> /dev/null || true; fi
-  # The watcher is a copy of the helper's shell; wait until it has ended, at most 30 s.
-  for ((waited = 0; waited < 150; waited++)); do
-    pgrep -f -- "$script_dir/inventory-priority.sh" > /dev/null || break
-    sleep 0.2
-  done
-  kill "$step" "$inventory" "$other" 2> /dev/null || true
-  wait "$step" "$inventory" "$other" 2> /dev/null || true
-  restored=$(awk 'found; /^sudo -n bash / { found = 1 }' "$PRIORITY_DIR/calls")
-}
-priority_case 1 '' 5
-check "after its window it gives a lowered worker thread the step's earlier CPU priority" \
-  "$(is "$(grep -m 1 -cx -- "renice --priority 5 -p ${inventory}1" <<< "$restored")" 1)"
-check "and its earlier disk priority, after a thread that has ended fails first" \
-  "$(is "$(grep -m 1 -cx -- "ionice -c 2 -n 4 -p ${inventory}1" <<< "$restored")" 1)"
-check "the step shell gets its earlier priority back too" \
-  "$(is "$(grep -m 1 -cx -- "renice --priority 5 -p $step" <<< "$restored")" 1)"
-check "it leaves alone another step's threads at nice 19 and a thread at normal priority" \
-  "$(is "$(grep -cwE -- "$other|${other}1|${inventory}2" <<< "$restored")" 0)"
-check "it reads the threads of its step's processes only" \
-  "$(is "$(grep -m 1 -cE "^ps -L -o lwp=,ni= -p ($step,$inventory|$inventory,$step)\$" "$PRIORITY_DIR/calls")" 1)"
-check "it lowered that step shell first" "$(is "$(grep -cx "renice --priority 19 -p $step" "$PRIORITY_DIR/calls")" 1)"
-priority_case 3 1 5
-check "after its step shell ends it gives no priority back" "$(is "$restored" '')"
-priority_case 1 '' 19
-check "a step already at nice 19 keeps its priority" \
-  "$(is "$(grep -cE '^(sudo|renice|ionice -c)' "$PRIORITY_DIR/calls")" 0)"
-check "and says so" "$(contains "$(< "$PRIORITY_DIR/out")" 'already runs at nice 19')"
+: > "$PRIORITY_DIR/calls"
+GITHUB_ACTION=beside sleep 30 & step=$!
+GITHUB_ACTION=beside PATH="$PRIORITY_DIR/record:$PATH" bash "$script_dir/inventory-priority.sh" "$step" 1 > "$PRIORITY_DIR/out"
+# A helper that gave priority back would do so after its 1 s window.
+sleep 3
+kill "$step" 2> /dev/null || true
+wait "$step" 2> /dev/null || true
+check "it calls no sudo, renice or ionice" "$(is "$(wc -l < "$PRIORITY_DIR/calls")" 0)"
+check "it leaves no process behind" "$(is "$(pgrep -fc -- "$script_dir/inventory-priority.sh" || true)" 0)"
+check "and says so" "$(contains "$(< "$PRIORITY_DIR/out")" 'The test inventory keeps the priority of its step.')"
 
 for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   echo "case: a pull request with package tests, an OIDC token for false only, and $given"

@@ -56,19 +56,22 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	if cfg.Tokens == nil {
 		return nil, errors.New("rerank: azure needs a token source")
 	}
+	path := strings.TrimRight(endpoint.Path, "/")
 	target := *endpoint
-	target.Path = strings.TrimRight(endpoint.Path, "/") + azureRerankRoute
+	target.Path = path + azureRerankRoute
 	target.RawPath = ""
 	return &AzureClient{
 		endpoint:   cfg.Endpoint,
 		url:        target.String(),
-		identity:   embed.PlaceAzure + ":" + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
+		identity:   embed.PlaceAzure + ":" + strings.ToLower(endpoint.Host) + path + "/" + cfg.Deployment,
 		deployment: cfg.Deployment,
 		tokens:     cfg.Tokens,
 		http:       redirects.Refused(cmp.Or(cfg.HTTPClient, http.DefaultClient)),
 	}, nil
 }
 
+// Identity is "azure:<endpoint host><endpoint path>/<deployment>", the path with no last slash: two
+// endpoints that differ only in path can serve two models, so each gives a pipeline version of its own.
 func (c *AzureClient) Identity() string { return c.identity }
 
 type azureRerankRequest struct {
@@ -88,50 +91,76 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 	if len(inputs) == 0 {
 		return []int{}, nil
 	}
-	documents := make([]string, len(inputs))
+	documents := make([]string, 0, 2*len(inputs))
+	owners := make([]int, 0, 2*len(inputs))
 	for i, in := range inputs {
-		documents[i] = document(in)
+		documents, owners = append(documents, document(in, in.Text)), append(owners, i)
+		if in.Passage != "" {
+			documents, owners = append(documents, document(in, in.Passage)), append(owners, i)
+		}
 	}
-	body, err := json.Marshal(azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(inputs)})
+	body, err := json.Marshal(azureRerankRequest{Model: c.deployment, Query: query, Documents: documents, TopN: len(documents)})
 	if err != nil {
-		return nil, fmt.Errorf("rerank: encode request: %w", err)
+		return nil, failure(FailureRequest, fmt.Errorf("rerank: encode request: %w", err))
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure build request: %w", err)
+		return nil, failure(FailureRequest, fmt.Errorf("rerank: azure build request: %w", err))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	token, err := c.tokens.Token(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure sign-in: %w", err)
+		return nil, failure(FailureSignIn, fmt.Errorf("rerank: azure sign-in: %w", err))
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	response, err := c.http.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url))
+		return nil, failure(FailureTransport, fmt.Errorf("rerank: azure rerank: %w", redact.CauseAt(err, c.endpoint, c.url)))
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, azureDrainLimit))
 		response.Body.Close()
 	}()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("rerank: azure rerank: HTTP %s", response.Status)
+		return nil, &Error{Kind: FailureHTTP, Status: response.StatusCode, err: fmt.Errorf("rerank: azure rerank: HTTP %d", response.StatusCode)}
 	}
 	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
-	err = json.NewDecoder(limited).Decode(&decoded)
+	decoder := json.NewDecoder(limited)
+	err = decoder.Decode(&decoded)
+	if err == nil {
+		if _, next := decoder.Token(); next != io.EOF {
+			err = errors.New("bytes after the answer's JSON value")
+		}
+	}
 	if limited.N == 0 {
-		return nil, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit)
+		return nil, failure(FailureTooLarge, fmt.Errorf("rerank: azure answered more than %d bytes", azureResponseBodyLimit))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("rerank: azure decode response: %w", err)
+		return nil, failure(FailureDecode, fmt.Errorf("rerank: azure decode response: %w", err))
 	}
-	return azureOrder(decoded, len(inputs))
+	order, err := azureOrder(decoded, len(documents))
+	if err != nil {
+		return nil, failure(FailureAnswer, err)
+	}
+	return ownerOrder(order, owners, len(inputs)), nil
+}
+
+func ownerOrder(order, owners []int, n int) []int {
+	placed := make([]bool, n)
+	ranked := make([]int, 0, n)
+	for _, index := range order {
+		if owner := owners[index]; !placed[owner] {
+			placed[owner] = true
+			ranked = append(ranked, owner)
+		}
+	}
+	return ranked
 }
 
 func azureOrder(decoded azureRerankResponse, n int) ([]int, error) {
-	if decoded.Results == nil {
+	if len(decoded.Results) == 0 {
 		return nil, errors.New("rerank: azure answered no results")
 	}
 	order := make([]int, 0, n)

@@ -14,6 +14,14 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
+    name = "dispatch_build_test_test",
+    size = "small",
+    src = "dispatch-build-test.test.sh",
+    data = ["dispatch-build-test.sh"],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "scoped_daemon_proof_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -245,6 +253,7 @@ filegroup(
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/contractshape:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
@@ -279,7 +288,7 @@ exports_files(
     ],
 )
 
-_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+_AIRLOCK_MUTANTS_APPLY_PARTS = 8
 
 # keep
 [
@@ -947,11 +956,12 @@ filegroup(
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
         visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+            ["//packages/dispatch:__pkg__"] if build in ("earlier_page", "previous") else []
         ),
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),
+        ("earlier_page", "EARLIER_PAGE_COMMIT"),
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
@@ -961,6 +971,14 @@ dispatch_release_build(
     name = "issue_create_producer",
     recipe = dispatch_release_recipe("dispatch_issue_create_source"),
     source = "@dispatch_issue_create_source//:release",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+dispatch_release_build(
+    name = "dispatch_recipient_order_previous",
+    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
+    source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 

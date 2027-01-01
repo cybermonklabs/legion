@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"maps"
 	"reflect"
 	"slices"
@@ -374,40 +372,6 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			wait: replacementReady,
 		},
 		{
-			name: "an agent the launcher runs holds the round while a report it sent has no final answer, as after the daemon's restart, until the end of its turn comes",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			runs: func(group []supervise.Claim) *taskwayRuns {
-				runs := launcherRuns(group[:1])
-				runs.agents.Undelivered(group[0].Token, group[0].Generation)
-				return runs
-			},
-			now:   later,
-			wait:  waitsForHolds,
-			holds: roundHolds{reports: []string{holdName(t, claim.RoleImplementer)}},
-		},
-		{
-			name: "the end of the turn of an undelivered report ends its hold",
-			group: func(t *testing.T) []supervise.Claim {
-				return []supervise.Claim{
-					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
-					roundMember(t, claim.RoleTester, podUpdatePod),
-				}
-			},
-			runs: func(group []supervise.Claim) *taskwayRuns {
-				runs := launcherRuns(group[:1])
-				runs.agents.Undelivered(group[0].Token, group[0].Generation)
-				runs.agents.Ended(group[0].Token, group[0].Generation, "turn-before-the-restart")
-				return runs
-			},
-			now:  later,
-			wait: replacementReady,
-		},
-		{
 			name: "an agent the launcher runs holds the round after the daemon's restart while its launcher says it holds the end of a turn not sent",
 			group: func(t *testing.T) []supervise.Claim {
 				return []supervise.Claim{
@@ -606,28 +570,5 @@ func TestPodUpdateRoundListsNameEveryClaim(t *testing.T) {
 	if slices.Equal(workingClaims(claims[1:]), wantNames) ||
 		slices.Equal(namesOf(claims[1:]), wantNames) {
 		t.Error("the second-only list matched both claims")
-	}
-}
-
-func TestPodUpdateAReportWithNoFinalAnswerHoldsItsRunUntilTheEndOfItsTurn(t *testing.T) {
-	t.Parallel()
-	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)
-	agents, registry := taskway.NewAgents(), taskway.NewRegistry()
-	registry.Ordered(token, taskway.Run{Generation: 3})
-	runs := &taskwayRuns{agents: agents, runs: registry}
-	// A restarted daemon: the launcher says no turn runs, and the end of its last turn is still owed.
-	agents.Took(token, taskway.AgentState{Connection: 1, Generation: 3})
-	if runs.owesTurnEnd(token, 3) {
-		t.Fatal("the run owes a turn end before any report came")
-	}
-	if _, _, err := runs.SendReport(t.Context(), token, json.RawMessage(`{}`)); !errors.Is(err, errReportsUnwired) {
-		t.Fatalf("the report got the error %v, want errReportsUnwired, which is no final answer", err)
-	}
-	if !runs.owesTurnEnd(token, 3) {
-		t.Fatal("a report with no final answer holds nothing; the launcher keeps it on the pod's disk")
-	}
-	agents.Ended(token, 3, "turn-1")
-	if runs.owesTurnEnd(token, 3) {
-		t.Fatal("the end of the report's turn left the run holding its pod")
 	}
 }

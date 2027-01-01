@@ -59,6 +59,7 @@ import (
 // issue's count of moves (check_states_issue_moves) read with the pull requests, before any read
 // of GitHub.
 func (g *GateReader) returnUncarriedTaskHeads(ctx context.Context, issue string) (retry bool, waits []checkStateBaseWait, err error) {
+	ctx = g.S.Deps.WorkflowContext(ctx)
 	type candidate struct {
 		repo, window, head, base, branch string
 		number                           int

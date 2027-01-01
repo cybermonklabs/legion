@@ -107,7 +107,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	stop := func(by sightCaller, response *httptest.ResponseRecorder, twin string) {
 		if run := sightMadeID(response); run != "" {
 			w.try(by, "", sightWrite{step: "an own run stopped", method: put, pattern: runs + "/{id}/state", path: runs + "/" + run + "/state", twin: twin,
-				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}})
+				body: map[string]any{"state": "stopped"}, headers: trees, sent: []string{cited}, again: true})
 		}
 	}
 	stop(unlisted, send(unlisted, "a run that cites a hidden issue", post, runs, runs, map[string]any{"words": "Look at dispatch://" + cited + ".", "context": about(visible, apitest.SightSeen)}, false), "")
@@ -160,6 +160,7 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		if at < len(past.tokens) && past.tokens[at] != "" {
 			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
 			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
+			ask("an own earlier token that lists HIDDEN revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+past.tokens[at], nil)
 		}
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)

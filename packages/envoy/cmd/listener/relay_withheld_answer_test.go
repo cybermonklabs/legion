@@ -46,7 +46,7 @@ func TestAWithheldAnswerMarkedByOneHeaderCountsARefusalAndSendsNoReceipt(t *test
 			const role, key = "withheld-mark", "legion-outbox:33"
 			rig := newEdgeOutcomeRig(t)
 			rig.relays.nakDelay = 20 * time.Millisecond
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 			session := startSessionStandIn(t, rig.url, row.holder, nil)
 			rig.register(t, row.holder)
 			rig.awaitStarted(t, row.holder)
@@ -99,7 +99,7 @@ func TestAReceivedMarkedWithheldAloneCountsAsAReceipt(t *testing.T) {
 	t.Parallel()
 	const holder, role, key = "ses_withheld_mark_received", "withheld-mark", "legion-outbox:33"
 	rig := newEdgeOutcomeRig(t)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	rig.awaitStarted(t, holder)
@@ -150,7 +150,7 @@ func TestAWithheldMarkCountsOnlyOnTheEdgesReplyFamily(t *testing.T) {
 				user := newSessionUser(t, "ses_mark_authority_")
 				rig, answers := newGrantedOutcomeRig(t, user, family.edge)
 				rig.relays.nakDelay = 20 * time.Millisecond
-				rig.relays.setOwned(true)
+				rig.relays.setOwned(endlessTerm())
 				r := &markedRig{outcomeRig: rig, session: startSessionStandInOn(t, answers, user.id, nil), sessionID: user.id}
 				rig.register(t, user.id)
 				rig.awaitStarted(t, user.id)

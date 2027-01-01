@@ -110,7 +110,8 @@ const (
 	DropBeforeBorder = "before_border"
 	// DropNoBorder is a daemon instruction while no border of instructions is set.
 	DropNoBorder = "no_border"
-	// DropUnreadable is a message whose envelope no copy can be built from.
+	// DropUnreadable is a message whose envelope no copy can be built from, or whose list of protecting
+	// projects cannot be read, so that no copy could say who may see it.
 	DropUnreadable = "unreadable"
 )
 

@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
@@ -336,6 +337,18 @@ func openAPIReach(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect
 			openAPIReach(arm, into, carried)
 		}
 	}
+}
+
+var typesReached sync.Map
+
+func typesReachedFrom(body reflect.Type) map[reflect.Type]bool {
+	if known, held := typesReached.Load(body); held {
+		return known.(map[reflect.Type]bool)
+	}
+	reached := map[reflect.Type]bool{}
+	openAPIReach(body, reached, nil)
+	typesReached.Store(body, reached)
+	return reached
 }
 
 func openAPIReachFields(t reflect.Type, into map[reflect.Type]bool, carried *[]reflect.Type) {
@@ -919,6 +932,9 @@ func RefusalCodes(p core.Policy, facts RouteFacts) map[string]any {
 func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
 		routeOwnRefusalCodes(p, facts)...)
+	if facts.Method == http.MethodGet {
+		codes = append(codes, apicode.RequestTimeout)
+	}
 	if !p.CallerIntrospection {
 		if !p.ApproveOnly || len(facts.ApproveStates) > 0 {
 			codes = append(codes, apicode.ApproveOnlyToken)
@@ -1006,9 +1022,9 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	switch facts.Body {
 	case core.BodyJSON, core.BodyStateUnion, core.BodyKindUnion:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable)
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	case core.BodyUpload:
-		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable,
+		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy,
 			apicode.InvalidBody, apicode.CapExceededTooLarge)
 	}
 	switch facts.Body {
@@ -1025,7 +1041,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	if facts.Keyed {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
-			apicode.RequestBodyUnreadable)
+			apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	}
 	if facts.Problem {
 		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})

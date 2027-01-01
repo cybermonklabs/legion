@@ -46,10 +46,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 200 the fold of its stored by-session set, one session per role, %s, and %s. A body that "+
 			"names expected_revision is always a write. Its unchanged-set "+
 			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
-			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
-			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
-			"writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold "+
-			"that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the "+
+			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers; so a "+
+			"body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, "+
+			"works_step true or a session the fold hides. It writes nothing only when the whole set and the "+
 			"publisher proof match. A proved publication of the same set records the daemon's proof. "+
 			"A body without holders, a "+
 			"session that "+
@@ -63,7 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: issueRoleHolders{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},

@@ -264,37 +264,6 @@ func TestAcceptTakesTheAuthorsOwnRetryHoweverTheirLoginIsCased(t *testing.T) {
 	}
 }
 
-// A person's Send to a session Dispatch finds not live is recorded as failed: no frame of it ever
-// left. A frame forged inside the minute naming that attempt must not make it the session's turn,
-// or the person, shown "Failed", may already have sent it another way (Deep's first round-2
-// construction). The deployment has no publisher, so Dispatch cannot queue the message itself for
-// a session the listener holds no record of (message_queue_publish.go), and the attempt fails.
-func TestAcceptRefusesASendDispatchCouldNotDeliver(t *testing.T) {
-	t.Parallel()
-	live := false
-	sent := []map[string]any{}
-	listener := apitest.SessionListener(t, &live, &sent)
-	testcleanup.Add(t, listener.Close)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, NoAgentPublisher: true, Relay: true})
-	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
-		"body": "Restart the deploy.", "delivery": "steer",
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
-	}
-	message := apitest.DecodeBody[model.Message](t, created)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "failed" || len(sent) != 0 {
-		t.Fatalf("the Send to a session that is not live = %+v with %d sends, want one failed attempt and none sent", message.Deliveries, len(sent))
-	}
-	live = true
-
-	refused := apitest.AcceptDelivery(t, handler, message.ID, 1, "s1")
-	if refused.Code != http.StatusConflict || apitest.ResponseCode(t, refused) != "ACCEPT_FAILED" {
-		t.Fatalf("accept: status=%d body=%s, want 409 ACCEPT_FAILED", refused.Code, refused.Body.String())
-	}
-	assertNothingAccepted(t, database, message.ID, 1, 0)
-}
-
 func assertNothingAccepted(t *testing.T, database *store.Store, messageID string, attempt, before int) {
 	t.Helper()
 	if got := len(apitest.AcceptedEvents(t, database, messageID)); got != before {

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -45,9 +45,9 @@ func (s *Server) HiddenDocumentAnswer(route core.ApiRoute, of core.ProjectPathFo
 	return apiaccess.MarkedByID(handler, missing)
 }
 
-func (s *Server) seenDocumentSocket(socket apiMoveDocuments.DocumentSocket) http.HandlerFunc {
+func (s *Server) seenDocumentSocket(socket documents.DocumentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		reader, judged := r.Context().Value(apiMoveDocuments.DocumentSocketReaderKey{}).(apiMoveDocuments.DocumentSocketReader)
+		reader, judged := r.Context().Value(documents.DocumentSocketReaderKey{}).(documents.DocumentSocketReader)
 		if !judged {
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
