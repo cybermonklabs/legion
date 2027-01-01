@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -32,7 +31,9 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 var filledRest = flag.Duration("filled-rest", time.Second, "how long a play on filled stores rests after its filling; above two minutes the servers must read old blocks from the disk")
@@ -57,15 +58,11 @@ func listedMessage(t *testing.T, at time.Duration) string {
 		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 7, Time: stagedFrom.Add(at), Subject: subject, Source: "agent", DataBytes: 600, To: []int32{0}}})
 }
 
-func ownLoopback() string {
-	return fmt.Sprintf("127.%d.%d.%d", 1+rand.IntN(254), rand.IntN(256), 1+rand.IntN(254))
-}
-
 func losesItsFirstPort(t *testing.T, server string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "nats-server")
 	script := fmt.Sprintf("#!/bin/sh\ncase \"$2\" in */start1/*) echo 'listen: address already in use'; exit 1;; esac\nexec '%s' \"$@\"\n", server)
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -83,7 +80,7 @@ func newPlay(t *testing.T, losing ...int) *livePlay {
 		if slices.Contains(losing, i) {
 			server = losesItsFirstPort(t, server)
 		}
-		member := fanouttest.NewMember(fanouttest.MemberConfig{Server: server, Host: ownLoopback(), Word: p.cfg.Word, Dir: p.dirs[i]})
+		member := fanouttest.NewMember(fanouttest.MemberConfig{Server: server, Host: testport.LoopbackIP().String(), Word: p.cfg.Word, Dir: p.dirs[i]})
 		var client atomic.Pointer[string]
 		host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -392,9 +389,9 @@ func TestARunPlaysNothingOnceTheClocksAreTooFarApart(t *testing.T) {
 	}
 	rec := p.run(t)
 	_, apart, told := strings.Cut(rec.Result.Ended, "nothing is played: the machines' clocks can differ by ")
-	apart, _, _ = strings.Cut(apart, " ms")
+	apart, limit, _ := strings.Cut(apart, " ms, over ")
 	differ, err := strconv.ParseFloat(apart, 64)
-	if r := rec.Result; !r.NotPlayed || rec.Loaded != nil || !told || err != nil || differ < 2000 {
-		t.Fatalf("the clocks moved apart before the first message: ended with %q, played nothing: %v; want no play", r.Ended, r.NotPlayed)
+	if r := rec.Result; !r.NotPlayed || rec.Loaded != nil || !told || err != nil || differ < 2000 || !strings.HasPrefix(limit, p.cfg.Steady.Clocks.String()) {
+		t.Fatalf("the clocks moved apart before the first message: ended with %q, played nothing: %v; want no play, over the run's own limit of %s", r.Ended, r.NotPlayed, p.cfg.Steady.Clocks)
 	}
 }

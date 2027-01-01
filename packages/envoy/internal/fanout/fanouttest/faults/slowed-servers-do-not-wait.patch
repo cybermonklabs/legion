@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/hold_linux.go b/packages/envoy/internal/fanout/fanouttest/hold_linux.go
+--- a/packages/envoy/internal/fanout/fanouttest/hold_linux.go
++++ b/packages/envoy/internal/fanout/fanouttest/hold_linux.go
+@@ -95,7 +95,7 @@
+ 			return
+ 		}
+ 		held.Go(func() {
+-			time.Sleep(time.Duration(h.wait.Load()))
++			time.Sleep(0 * time.Duration(h.wait.Load()))
+ 			answer := heldAnswer{id: call.id, flags: letItRun}
+ 			_, _, _ = unix.Syscall(unix.SYS_IOCTL, uintptr(listener), answerHeldCall, uintptr(unsafe.Pointer(&answer)))
+ 		})

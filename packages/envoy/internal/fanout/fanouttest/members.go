@@ -398,7 +398,7 @@ func (r *Rig) WatchUse(ctx context.Context) (stop func() ([]PlaceUse, error), er
 // WatchDisks reads what each server's disk does at each whole second, and times a write and its sync on it
 // ten times a second, until the stop that it returns.
 func (r *Rig) WatchDisks(ctx context.Context) (stop func() ([]DiskUse, error), err error) {
-	if err := r.askEach(ctx, askWatch, memberAsk{Of: ofDisk}, nil); err != nil {
+	if err := r.askEachOf(ctx, askWatch, r.askHeld(memberAsk{Of: ofDisk}), nil); err != nil {
 		return nil, err
 	}
 	return func() ([]DiskUse, error) {

@@ -12,7 +12,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -30,29 +29,6 @@ func (p *livePlay) ofManyMessages(t *testing.T) {
 	p.cfg.Replay = stagedDay(t, []string{"a"}, records...)
 }
 
-func awaitLogged(ctx context.Context, urls []string, seq uint64) error {
-	conn, err := nats.Connect(strings.Join(urls, ","))
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	js, err := conn.JetStream()
-	if err != nil {
-		return err
-	}
-	for {
-		info, err := js.StreamInfo(bus.Stream, nats.MaxWait(time.Second))
-		if err == nil && info.State.LastSeq >= seq {
-			return nil
-		}
-		select {
-		case <-time.After(50 * time.Millisecond):
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-}
-
 func TestARunThatASignalStopsKeepsItsWholeRecord(t *testing.T) {
 	t.Parallel()
 	p := newPlay(t)
@@ -61,7 +37,7 @@ func TestARunThatASignalStopsKeepsItsWholeRecord(t *testing.T) {
 	defer end(nil)
 	p.before = func(_ context.Context, plan fanouttest.ReplicaConfig) error {
 		go func() {
-			if awaitLogged(ctx, plan.URLs, plan.TimesFrom+50) == nil {
+			if fanouttest.AwaitPlaces(ctx, plan.URLs, plan.TimesFrom+50) == nil {
 				end(Signal{Name: "terminated", At: time.Now()})
 			}
 		}()
