@@ -1971,6 +1971,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener ends a mark on the record by what the bucket's leader holds, since its own copy can be behind the listener that wrote the mark.
   A message that is still stored is sent, not told: where the server has removed a session's consumer and no resume record of the stream says what the session has read, the next consumer starts no later than the oldest stored message that the record names as owed.
   The bucket's leader says what that is, and where it does not answer, no consumer is made, since a consumer never sends what lies before its start.
+  The walk records nothing for a session once the record of its move permits the delete of the old consumer, since the new side delivers its mail and nothing on the old side says what it has read.
+  Until then the move can still go back to the old side with the old consumer's place, so the walk counts the session's mail as before.
   One listener walks the stream for every session, and the walk's place and its lease hold the server's time, so a listener whose own clock is wrong neither passes mail early nor takes the walk from another.
 
 - A relay that sends a frame again on the same delivery, as after a pause, names the sending in `Envoy-Relay-Sending`, from 2 on, and an edge socket's withheld answer names the sending that it withheld, so a late one about an earlier sending settles nothing, while the session's own `done` counts for every sending.

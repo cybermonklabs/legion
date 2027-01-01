@@ -27,15 +27,18 @@ const (
 // Answer is what the listener goes by for one act. Unread says that Side comes from the proof that the
 // session never moved, and not from a record. NoPlace says that the last move ended on the old side and
 // that nobody knows the session's place. Delete says that the session's open record permits the delete
-// of the old consumer. Word says that the session's program has itself named another path, which the other
-// listeners do not hear. Lack says what is missing where Side is NotKnown.
+// of the old consumer. HandedOver says so too, and also that the last move ended on the new side: the
+// listener then has no consumer that tells what the session has read, and the move cannot go back. Word
+// says that the session's program has itself named another path, which the other listeners do not hear.
+// Lack says what is missing where Side is NotKnown.
 type Answer struct {
-	Side    Side
-	Unread  bool
-	NoPlace bool
-	Delete  bool
-	Word    bool
-	Lack    Lack
+	Side       Side
+	Unread     bool
+	NoPlace    bool
+	Delete     bool
+	HandedOver bool
+	Word       bool
+	Lack       Lack
 }
 
 // Options are what New makes a Records with. API reads the bucket of the records (bus.TransferReads).
@@ -163,12 +166,13 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		delete(r.sessions, sessionID)
 	}
 	return Answer{
-		Side:    side,
-		Lack:    lack,
-		Unread:  side == Old && read.Found != NoRecord && read.Found != Recorded,
-		NoPlace: side == Old && read.Found == Recorded && !read.Kept,
-		Delete:  read.Delete,
-		Word:    side == NotOld && held.elsewhere,
+		Side:       side,
+		Lack:       lack,
+		Unread:     side == Old && read.Found != NoRecord && read.Found != Recorded,
+		NoPlace:    side == Old && read.Found == Recorded && !read.Kept,
+		Delete:     read.Delete,
+		HandedOver: read.Delete || read.Found == Recorded && !read.Open && read.Change == native.SideNative,
+		Word:       side == NotOld && held.elsewhere,
 	}
 }
 

@@ -73,6 +73,14 @@ func (m *sessionDelivery) lastSide(sessionID string, told *sessionpath.Told) ses
 	return m.paths.Last(sessionID, told)
 }
 
+func (m *sessionDelivery) refreshSide(ctx context.Context, sessionID string) {
+	m.askSide(ctx, sessionID, nil)
+}
+
+func (m *sessionDelivery) hasMoved(sessionID string) bool {
+	return m.lastSide(sessionID, nil).HandedOver
+}
+
 func (m *sessionDelivery) lookAtMoves() *sessionpath.Look {
 	if m.paths == nil {
 		return nil

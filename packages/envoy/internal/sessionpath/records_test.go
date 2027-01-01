@@ -23,7 +23,8 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	}
 	old, notOld := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Side: sessionpath.NotOld}
 	unread, saysUnknown := sessionpath.Answer{Lack: sessionpath.LacksRead}, sessionpath.Answer{Lack: sessionpath.LacksSide}
-	noPlace, deleted := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}, sessionpath.Answer{Side: sessionpath.NotOld, Delete: true}
+	noPlace := sessionpath.Answer{Side: sessionpath.Old, NoPlace: true}
+	newSide, deleted := sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true}, sessionpath.Answer{Side: sessionpath.NotOld, HandedOver: true, Delete: true}
 	for sessionID, row := range map[string]struct {
 		put  func(sessionID string)
 		want sessionpath.Answer
@@ -34,7 +35,7 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 		"ses_on_its_way":        {put(went(native.SideNative, morning)), notOld},
 		"ses_on_its_way_back":   {put(went(native.SideLegacy, morning)), notOld},
 		"ses_delete":            {put(deletes), deleted},
-		"ses_new_side":          {put(closed, went(native.SideNative, morning)), notOld},
+		"ses_new_side":          {put(closed, went(native.SideNative, morning)), newSide},
 		"ses_back":              {put(closed, went(native.SideLegacy, morning), kept), old},
 		"ses_back_no_place":     {put(closed, went(native.SideLegacy, morning)), noPlace},
 		"ses_given_up":          {put(closed, kept), old},

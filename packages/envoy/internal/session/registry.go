@@ -91,10 +91,7 @@ type SessionEntry struct {
 	// had none, before it sets BrokerToken there: the AdmissionToken of that registration. It counts
 	// only while it equals AdmissionToken, since a listener of an earlier build copies a field that it
 	// does not know into the entry of the next registration.
-	KeylessAdmission string `json:"keyless_admission,omitempty"`
-	// ElsewhereAdmission is the AdmissionToken of the registration since which the session's program
-	// has named another path than the listener's. It counts only while it equals AdmissionToken, for the
-	// reason that KeylessAdmission does.
+	KeylessAdmission   string           `json:"keyless_admission,omitempty"`
 	ElsewhereAdmission string           `json:"elsewhere_admission,omitempty"`
 	RepositoryGap      string           `json:"repository_gap,omitempty"`
 	ToldResumeGap      *ToldResumePoint `json:"told_resume_gap,omitempty"`
@@ -1598,7 +1595,8 @@ func readEntryFromLeader(ctx context.Context, kv bus.KeyValue, sessionID string)
 }
 
 // ServedElsewhere reports whether the session's program has named another path than the listener's since
-// the registration that wrote the entry.
+// the registration that wrote the entry. An older build copies a mark that it does not know into the entry
+// of the next registration, so the mark counts only for the registration that it names.
 func (e SessionEntry) ServedElsewhere() bool {
 	return e.AdmissionToken != "" && e.ElsewhereAdmission == e.AdmissionToken
 }
