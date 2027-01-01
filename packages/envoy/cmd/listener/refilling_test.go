@@ -738,8 +738,9 @@ func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *tes
 		{"serves again after the first look", false, true},
 	} {
 		for what, path := range map[string]string{
-			"the list": "/v1/sessions?include=unresponsive&ids=%s",
-			"the read": "/v1/registry/%s?include=unresponsive",
+			"the list":      "/v1/sessions?include=unresponsive&ids=%s",
+			"the read":      "/v1/registry/%s?include=unresponsive",
+			"the interests": "/v1/interests/%s",
 		} {
 			answer := func(sessionID string) string {
 				turn(copyOf.first, copyOf.then)
