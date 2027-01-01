@@ -121,7 +121,7 @@ func (w *workflowRuntime) declaredWaitStands(ctx context.Context, launches []sto
 	}
 	var read []string
 	for _, launch := range launches {
-		if slices.Contains(read, launch.Issue) {
+		if len(read) > 0 {
 			continue
 		}
 		read = append(read, launch.Issue)
