@@ -25,7 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -345,9 +346,9 @@ func TestASnippetReadRefreshesAnExpiredTokenAndKeepsTheConnection(t *testing.T) 
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PRIVATE")
 	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-	apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey), "alice", principal, githuboauth.User{ID: 10, Login: "alice"},
+	githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), principal, githuboauth.User{ID: 10, Login: "alice"},
 		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
-	apitest.SeedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+	githubrows.ExpireAccessToken(t, rig.database.Pool, principal.Issuer, principal.Subject)
 	connection := func() (state string, generation int64) {
 		t.Helper()
 		if err := rig.database.Pool.QueryRow(t.Context(), `select state, token_generation from github_connections`).Scan(&state, &generation); err != nil {
@@ -468,7 +469,7 @@ func TestGitHubSnippetHeldResultCannotRestoreInvalidation(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `select visibility from github_repository_visibility`).Scan(&visibility); err != nil {
 		t.Fatal(err)
 	}
-	if visibility == string(githubauthority.Public) {
+	if visibility == string(dispatchgithub.Public) {
 		t.Fatal("late read restored PUBLIC authority")
 	}
 }
@@ -560,12 +561,12 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 			hold := "*"
 			if row.operation == "refresh_token" {
 				principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
-				apitest.LinkGitHub(t, store.NewGitHubConnections(rig.database.Pool, apitest.TestSigningKey), "alice", principal,
+				githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), principal,
 					githuboauth.User{ID: 10, Login: "alice"}, githuboauth.Tokens{
 						AccessToken: "ghu_expired", RefreshToken: "ghr_first",
 						AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun,
 					})
-				apitest.SeedExec(t, rig.database, "expired access token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+				githubrows.ExpireAccessToken(t, rig.database.Pool, principal.Issuer, principal.Subject)
 				rig.github.mu.Lock()
 				rig.github.refreshRefused = row.fail
 				rig.github.mu.Unlock()
