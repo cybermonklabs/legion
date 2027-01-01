@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:unsubscribe-requests",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.SessionIDMalformedRefusal, unsubscribeRequestMissingRefusal,
-			unsubscribeRequestNotTheSessionRefusal,
+			core.NamedSessionNotTheSessionRefusal,
 		},
 	}
 })

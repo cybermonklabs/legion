@@ -74,6 +74,7 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 }
 
 var stepsSentByAToken = []string{
+	"PATCH /api/v2/agents/{session_id}",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",

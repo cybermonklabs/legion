@@ -101,6 +101,7 @@ var callerWholeMounts = []string{
 	// They admit the session that the request names, on its own token, and no other caller.
 	"POST /api/v1/agents/{session_id}/artifacts",
 	"POST /api/v2/agents/{session_id}/artifacts",
+	"PATCH /api/v2/agents/{session_id}",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text",

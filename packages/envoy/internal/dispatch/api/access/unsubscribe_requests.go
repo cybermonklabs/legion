@@ -24,9 +24,6 @@ var (
 	unsubscribeRequestMissingRefusal = apicode.Refusal{
 		Condition: apicode.UnsubscribeRequestMissing, Code: apicode.UnsubscribeRequestNotFound,
 	}
-	unsubscribeRequestNotTheSessionRefusal = apicode.Refusal{
-		Condition: apicode.UnsubscribeRequestNotTheSession, Code: apicode.SessionScope,
-	}
 )
 
 type unsubscribeRequest struct {

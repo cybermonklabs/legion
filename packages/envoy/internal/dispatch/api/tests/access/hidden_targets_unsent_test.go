@@ -105,6 +105,7 @@ var sendsNothing = []string{
 	"GET /api/v2/words",
 	"GET /api/v2/workflow-changes",
 	"GET /api/v2: a page of it",
+	"PATCH /api/v2/agents/{session_id}",
 	"PATCH /api/v2/me/agent-tokens/{id}",
 	"PATCH /api/v2/me/marks/{kind}/{id}: agent",
 	"PATCH /api/v2/me/marks/{kind}/{id}: message",
