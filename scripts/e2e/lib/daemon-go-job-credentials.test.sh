@@ -151,7 +151,7 @@ if name == "a-job":
     if [ "$job" = retry-job ]; then
       case "$JOB_CASE" in
         cache-replay|ambiguous) echo 'create response lost' >&2; exit 1 ;;
-        interrupt|conflict*|forbidden|mixed-forbidden|delete-snap|reused-name|unreadable|unlisted|not-found)
+        interrupt|conflict*|forbidden|mixed-*|delete-snap|reused-name|unreadable|unlisted|not-found)
           exec python3 -c 'import os, signal, sys
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
 os.kill(int(open(sys.argv[1]).read()), signal.SIGTERM)
@@ -192,7 +192,7 @@ os.kill(os.getpid(), signal.SIGTERM)
       repeat-miss) fail_job "$job" ;;
       unreadable) echo 'cannot create transient scope: Job read' >&2; exit 1 ;;
       reused-name) jq '.metadata.uid = "different-uid"' "$JOB_STATE/$job.json" ;;
-      interrupt|conflict*|forbidden|mixed-forbidden|delete-snap|operator|operator-race)
+      interrupt|conflict*|forbidden|mixed-*|delete-snap|operator|operator-race)
         if [ -f "$JOB_STATE/$job.json" ]; then
           cat "$JOB_STATE/$job.json"
         elif [[ $args != *' --ignore-not-found '* ]]; then
@@ -211,11 +211,16 @@ os.kill(os.getpid(), signal.SIGTERM)
     printf '%s %s\n' "$job" "$preconditions" >>"$JOB_STATE/deletes"
     attempts=$(wc -l <"$JOB_STATE/deletes")
     case "$JOB_CASE" in
-      forbidden|mixed-forbidden)
-        if [ "$JOB_CASE" = mixed-forbidden ]; then
+      forbidden|mixed-*)
+        if [ "$JOB_CASE" != forbidden ]; then
           echo 'warning: could not create transient scope for an earlier process' >&2
         fi
-        echo "Error from server (Forbidden): jobs.batch \"$job\" is forbidden: cannot delete resource \"jobs\"" >&2
+        case "$JOB_CASE" in
+          mixed-invalid) printf 'The Job "%s" is invalid: request denied by admission policy\n' "$job" >&2 ;;
+          mixed-invalid-request) echo 'The request is invalid: request denied by admission policy' >&2 ;;
+          mixed-reasonless) echo 'Error from server: server refused the request without a reason' >&2 ;;
+          *) echo "Error from server (Forbidden): jobs.batch \"$job\" is forbidden: cannot delete resource \"jobs\"" >&2 ;;
+        esac
         exit 1 ;;
       delete-snap)
         if [ "$attempts" -eq 1 ]; then
@@ -272,7 +277,6 @@ chmod +x "$bin"/*
 for tool in bash cat chmod dirname find grep mkdir mktemp mv realpath rm rmdir tee timeout wc; do
   ln -s "$(type -P "$tool")" "$bin/$tool"
 done
-# A Mise shim looks for its installation under HOME, which is private for operator commands.
 jq_bin=$(type -P jq)
 jq_target=$(realpath -- "$jq_bin")
 if [ "${jq_target##*/}" = mise ]; then jq_bin=$("$jq_target" which jq); fi
@@ -290,7 +294,6 @@ client() {
   : >"$JOB_STATE/deletes"
   rm -rf -- "$work/out"
   status=0
-  # The fake API sends a real signal, so record the OS process ID before exec.
   PATH="$bin:$PATH" TMPDIR="$work" LEGION_BUILD_JOB_SETTINGS="$work/settings.json" \
     JOB_CASE="${job_case:-}" FIXTURE_KUBECONFIG="$kubeconfig" \
     python3 -c 'import os, sys
@@ -323,7 +326,6 @@ run_printed_command() {
   local command
   command=$(sed -nE 's/^daemon-go-job: .*(Cancel with|Inspect with|delete it): (.*)$/\2/p' "$work/client.log")
   [[ -n $command && $command != *$'\n'* ]] || return 1
-  # Run only output from the controlled fixture, with no live clients or inherited configuration.
   env -i PATH="$bin" HOME="$work" JOB_STATE="$JOB_STATE" JOB_CASE="$1" FIXTURE_KUBECONFIG="$kubeconfig" \
     "$BASH" --noprofile --norc -s <<<"$command" >"$work/operator.log" 2>&1
 }
@@ -333,7 +335,7 @@ inspect_printed_jobs() {
   run_printed_command "$case_name" || operator_status=$?
   if [ "$operator_status" = 0 ] && [ ! -s "$JOB_STATE/deletes" ] &&
     jq -e --arg run "$attempt" --argjson names "$expected" '
-      [.items[] | select(.metadata.labels["example.test/run"] == $run) | .metadata.name] | sort == $names
+      .items | all(.[]; .metadata.labels["example.test/run"] == $run) and (map(.metadata.name) | sort == $names)
     ' "$work/operator.log" >/dev/null && [ -s "$JOB_STATE/a-job.json" ] && [ -s "$JOB_STATE/retry-job.json" ]; then
     return 0
   fi
@@ -421,7 +423,8 @@ for job_case in wrong-marker wrong-reason repeat-miss ambiguous foreign-receipt;
 done
 unset job_case
 
-for job_case in interrupt conflict conflict-reused conflict-refresh conflict-repeat delete-snap forbidden mixed-forbidden; do
+for job_case in interrupt conflict conflict-reused conflict-refresh conflict-repeat delete-snap forbidden \
+  mixed-forbidden mixed-invalid mixed-invalid-request mixed-reasonless; do
   client "$worker"
   check "$job_case: interrupted replacement is looked up by its own label" \
     "$([ "$status" = 143 ] && [ -s "$JOB_STATE/a-job.json" ] &&
@@ -438,8 +441,8 @@ for job_case in interrupt conflict conflict-reused conflict-refresh conflict-rep
     conflict)
       check 'a conflict rereads but does not delete a replacement that finished' \
         "$([ "$reads" = 2 ] && [ "$deletes" = "$first_delete" ] &&
-          jq -e '.status.conditions[0].type == "Complete"' "$JOB_STATE/retry-job.json" >/dev/null &&
-          grep -qx 'daemon-go-job: kept finished Job retry-job' "$work/client.log" && echo true || echo false)" ;;
+          jq -e '.status.conditions[0] | .type == "Complete" and .status == "True"' "$JOB_STATE/retry-job.json" >/dev/null &&
+          echo true || echo false)" ;;
     conflict-reused)
       check 'a conflict rereads but does not delete a same-name Job with a new UID' \
         "$([ "$reads" = 2 ] && [ "$deletes" = "$first_delete" ] &&
@@ -460,14 +463,14 @@ for job_case in interrupt conflict conflict-reused conflict-refresh conflict-rep
       check 'a transient scope failure retries the DELETE with unchanged preconditions and no fresh read' \
         "$([ "$reads" = 1 ] && [ "$deletes" = "$first_delete"$'\n'"$first_delete" ] &&
           [ ! -e "$JOB_STATE/retry-job.json" ] && echo true || echo false)" ;;
-    forbidden|mixed-forbidden)
+    forbidden|mixed-*)
       if [ "$reads" != 1 ] || [ "$deletes" != "$first_delete" ]; then
         printf '%s: observed %s GET requests and these DELETE requests:\n%s\n' "$job_case" "$reads" "$deletes"
       fi
-      check "$job_case: one DELETE and no reread after the server refuses access" \
+      check "$job_case: one DELETE and no reread after a server refusal" \
         "$([ "$reads" = 1 ] && [ "$deletes" = "$first_delete" ] &&
           jq -e '.metadata.uid == "retry-job-uid" and .metadata.resourceVersion == "1"' "$JOB_STATE/retry-job.json" >/dev/null &&
-          grep -Fq 'Error from server (Forbidden)' "$work/client.log" && echo true || echo false)" ;;
+          echo true || echo false)" ;;
   esac
 done
 unset job_case

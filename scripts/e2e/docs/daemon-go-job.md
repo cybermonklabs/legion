@@ -338,7 +338,8 @@ The client prints the failed Job's reason and message.
 It exits 3 unless the Job meets the cache-miss replay conditions above.
 A client-side `gcloud` or `kubectl` call can fail for a moment on a loaded host.
 Where gcloud is a snap, snapd can stop a call before gcloud runs, with an error that holds `transient scope`; kubectl runs gcloud as its credential plugin.
-Each retryable `gcloud` or `kubectl` call has at most five tries, 15 seconds apart. Each `gcloud` try has the limit above.
+Each retryable `gcloud` or `kubectl` call has at most five tries, 15 seconds apart.
+Each `gcloud` try has the limit above.
 It makes a call again after any failure for the server dry run, for the generation read of each uploaded input and of each shared copy after its upload or update, for the list of the attempt's Jobs, for each read of the created Job or of its verdict, logs, `run.json` and artifacts, whose target exists, and for the write-back of `run.json`, which overwrites the attempt's copy.
 It makes a call again only after snapd's failure for each upload, whose repeat after a success would fail its `--if-generation-match=0` precondition, for each Custom-Time update, which names the generation it read, and for each read of an object that may not exist yet: a shared copy before its upload, `bootstrap.log`, the cache-miss marker, and the step logs copied at exit.
 When a call fails five times, the client prints `giving up after 5 tries:` and the call.
@@ -361,7 +362,8 @@ It never uses that earlier read after a conflict.
 A snapd `transient scope` error without an API server refusal permits repeating the same conditional delete under the five-try limit.
 An API server refusal takes precedence even if the error also contains snapd text.
 Only a recognized `409 Conflict` from the API server permits another round with a fresh read and the same checks.
-The client makes at most three read-and-delete rounds, including the first. Any other refusal or unknown failure stops cancellation.
+The client makes at most three read-and-delete rounds, including the first.
+Any other refusal or unknown failure stops cancellation.
 
 If the client cannot read the identified Job's state or its conditional delete fails, it prints `Cancel with:` followed by the recovery command.
 Use the printed command with its original scratch directory, absolute script path, kubeconfig, namespace, full attempt label selector, Job name, and expected UID:

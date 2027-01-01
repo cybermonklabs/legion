@@ -23,7 +23,7 @@ daemon_go_io() {
   daemon_go_gcloud "$limit" "$@" || return
 }
 retry() {
-  local mode=any try result call
+  local mode=any try result call reply
   case "$1" in --snap | --once | --delete) mode=${1#--}; shift ;; esac
   call=$*
   case "$1" in daemon_go_gcloud | daemon_go_io) call="gcloud ${*:3}" ;; esac
@@ -33,9 +33,10 @@ retry() {
       return 0
     fi
     if [ "$mode" = once ]; then return 1; fi
-    # A credential plugin can print a snapd error even when kubectl gets an API refusal.
-    if [ "$mode" = delete ] &&
-      grep -Eq '^Error from server \(|^error: You must be logged in to the server \(' "$work/retry.err"; then
+    if [ "$mode" = delete ] && reply=$(grep -Em1 \
+      '^(Error from server(:| \()|error: You must be logged in to the server \(|The .+ is invalid(:|$)|Server returned an unexpected response:)' \
+      "$work/retry.err"); then
+      if [[ $reply = 'Error from server (Conflict):'* ]]; then return 2; fi
       return 1
     fi
     if [ "$mode" != any ] && ! grep -q 'transient scope' "$work/retry.err"; then return 1; fi
@@ -59,7 +60,7 @@ matches_job() {
   identity=$(job_identity <<<"$1") && [ "$identity" = "$job"$'\t'"$job_uid" ]
 }
 cancel_job() {
-  local fallback=${1:-} try current body last=false why='cannot read its state'
+  local fallback=${1:-} try current body delete_status last=false why='cannot read its state'
   for ((try = 1; try <= 3; try++)); do
     if ! current=$(retry kubectl --kubeconfig "$kube" -n "$namespace" --request-timeout=30s get job "$job" --ignore-not-found -o json); then
       [ "$try" -eq 1 ] && [ -n "$fallback" ] || break
@@ -93,16 +94,18 @@ cancel_job() {
     if retry --delete kubectl --kubeconfig "$kube" --request-timeout=30s delete --raw "/apis/batch/v1/namespaces/$namespace/jobs/$job" -f "$work/delete.json" >/dev/null; then
       echo "daemon-go-job: deleted unfinished Job $job" >&2
       return 0
+    else
+      delete_status=$?
     fi
     why='the conditional delete was refused or failed'
-    if [ "$last" = true ] || ! grep -q '^Error from server (Conflict):' "$work/retry.err"; then break; fi
+    if [ "$last" = true ] || [ "$delete_status" -ne 2 ]; then break; fi
     if [ "$try" -eq 3 ]; then
       why='the conditional delete still conflicts after three reads'
     else
       why='cannot read its state after the delete conflict'
     fi
   done
-  printf 'daemon-go-job: Job %s stays: %s\n' "$job" "$why" >&2
+  printf 'daemon-go-job: could not cancel Job %s: %s\n' "$job" "$why" >&2
   if [ "$#" -gt 0 ]; then
     printf 'daemon-go-job: Cancel with: TMPDIR=%q bash %q --cancel-job %q %q %q %q %q\n' \
       "$TMPDIR" "$here/daemon-go-job.sh" "$kube_path" "$namespace" "$label_domain/run=$attempt" "$job" "$job_uid" >&2
