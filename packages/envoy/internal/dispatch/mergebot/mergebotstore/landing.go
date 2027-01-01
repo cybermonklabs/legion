@@ -492,13 +492,16 @@ func (s *Store) Merges(ctx context.Context, repo string, staging uuid.UUID) ([]m
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and staging=$2 order by id`, repo, staging))
 }
 
-// MergedOnto is whether a confirmed merge of repo's journal landed on commit: the bot read it as the
-// main before the merge, or a layer's squash has it as its parent. The bot's own merge then moved
-// main past commit.
+// MergedOnto is whether a merge of repo's journal landed on commit: the bot read it as the main
+// before the merge, or a layer's squash has it as its parent. The merge is confirmed, or GitHub
+// merged a layer of it, as where GitHub merged a stack's lower layers alone and the row holds the
+// stack's failure. The merge then moved main past commit, unless main was set back to it since.
 func (s *Store) MergedOnto(ctx context.Context, repo, commit string) (bool, error) {
 	var merged bool
-	err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_merges where repo=$1 and confirmed_at is not null
-		and (main_before=$2 or exists(select 1 from jsonb_array_elements(layers) l where l->>'parent'=$2)))`, repo, commit).Scan(&merged)
+	err := s.pool.QueryRow(ctx, `select exists(select 1 from merge_bot_merges a where a.repo=$1
+		and (a.confirmed_at is not null or exists(select 1 from jsonb_array_elements(a.layers) l
+			where l->>'commit'<>'' or coalesce((l->>'observed_merged')::boolean,false)))
+		and (a.main_before=$2 or exists(select 1 from jsonb_array_elements(a.layers) l where l->>'parent'=$2)))`, repo, commit).Scan(&merged)
 	return merged, err
 }
 
