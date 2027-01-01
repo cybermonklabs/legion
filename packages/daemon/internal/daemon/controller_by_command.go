@@ -22,7 +22,7 @@ const (
 
 type controllerByCommand struct {
 	records api.ControllerStore
-	lock    *sync.Mutex
+	lock    sync.Locker
 	revoke  func(generation uint64)
 	send    func(context.Context, notify.Message) error
 	sender  string
@@ -38,7 +38,7 @@ func (k *controllerKeeper) openByCommand(ctx context.Context, m *supervise.Machi
 	if by == nil || !m.TakesTasksByCommand() {
 		return nil
 	}
-	c := m.Claim()
+	c, err := by.record(ctx, k.project, m)
 	if c.Session == "" {
 		return nil
 	}
@@ -46,27 +46,31 @@ func (k *controllerKeeper) openByCommand(ctx context.Context, m *supervise.Machi
 		k.confirmLaunch(c)
 		by.confirmed = c.Generation
 	}
-	if err := by.record(ctx, k.project, c); err != nil {
+	if err != nil {
 		by.later()
 		return err
 	}
 	return k.startByCommand(ctx, m, c)
 }
 
-func (by *controllerByCommand) record(ctx context.Context, project string, c supervise.Claim) error {
+func (by *controllerByCommand) record(ctx context.Context, project string, m *supervise.Machine) (supervise.Claim, error) {
 	by.lock.Lock()
 	defer by.lock.Unlock()
+	c := m.Claim()
+	if c.Session == "" {
+		return c, nil
+	}
 	held, _, err := by.records.Controller(ctx, project)
 	if err != nil {
-		return fmt.Errorf("read the record of the controller that the daemon launched: %w", err)
+		return c, fmt.Errorf("read the record of the controller that the daemon launched: %w", err)
 	}
 	if held.Session == c.Session {
-		return nil
+		return c, nil
 	}
 	if _, err := api.RecordLaunchedController(ctx, by.records, project, c.Session, controller.UnheldCapability(), api.DaemonAPIVersion(), by.revoke); err != nil {
-		return fmt.Errorf("record session %s of the controller that the daemon launched: %w", c.Session, err)
+		return c, fmt.Errorf("record session %s of the controller that the daemon launched: %w", c.Session, err)
 	}
-	return nil
+	return c, nil
 }
 
 func (k *controllerKeeper) startByCommand(ctx context.Context, m *supervise.Machine, c supervise.Claim) error {

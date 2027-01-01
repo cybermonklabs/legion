@@ -262,17 +262,25 @@ func TestOnlyTheRunOfNowIsToldAsUnsavedAndAStateBeforeTheStartIsKept(t *testing.
 
 func TestAnUnsavedConversationOfTheControllerRaisesOneAlertAnHour(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, 12, 31, 19, 30, 0, 0, time.UTC)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(taskCustodyTestStore(t))
-	notices.now = func() time.Time { return now }
+	rig := newUnsavedRig(t, taskCustodyTestStore(t))
+	var notices *unsavedConversations
 	var alerts []alertline.Alert
 	refuse := errors.New("the topic is away")
-	notices.alert = func(_ context.Context, alert alertline.Alert) error {
-		alerts = append(alerts, alert)
-		return refuse
+	boot := func() {
+		notices = (&workflowRuntime{life: t.Context(), log: quietLogger(), dispatchProject: "LEGION"}).unsavedConversations(rig.st)
+		notices.alert = func(_ context.Context, alert alertline.Alert) error {
+			if notices.raising.TryLock() {
+				t.Error("an alert is raised while another one can be decided, want one after the other")
+				notices.raising.Unlock()
+			}
+			alerts = append(alerts, alert)
+			return refuse
+		}
 	}
+	boot()
 	token := claim.ControllerToken("legion")
-	since := now.Add(-time.Minute)
+	since := time.Date(2026, 12, 31, 19, 29, 0, 0, time.UTC)
+	next := since.Add(time.Minute)
 	raise := func(when string, since time.Time, wantHeld bool, want int) {
 		t.Helper()
 		held, err := notices.raise(t.Context(), token, shimwire.LauncherUnsaved{Since: since, Error: "the store is away"})
@@ -286,9 +294,12 @@ func TestAnUnsavedConversationOfTheControllerRaisesOneAlertAnHour(t *testing.T) 
 	raise("while the topic is away", since, false, 1)
 	refuse = nil
 	raise("when the topic is back", since, false, 2)
-	raise("at the next failure within the hour", now, true, 2)
-	now = now.Add(61 * time.Minute)
-	raise("an hour later", now, false, 3)
+	raise("at the next failure within the hour", next, true, 2)
+	boot()
+	raise("at the same failure after a restart", since, false, 2)
+	raise("at the next failure after a restart within the hour", next, true, 2)
+	rig.ages("61 minutes")
+	raise("an hour later", next, false, 3)
 	alert := alerts[1]
 	if alert.Project != "LEGION" || alert.Role != string(claim.RoleController) || alert.Key != alerts[0].Key || alert.Key == alerts[2].Key {
 		t.Errorf("the alerts are %+v, want one key for each failure, the project and the role", alerts)
@@ -299,9 +310,14 @@ func TestAnUnsavedConversationOfTheControllerRaisesOneAlertAnHour(t *testing.T) 
 		}
 	}
 	refuse = alertline.ErrNoTopic
-	now = now.Add(61 * time.Minute)
-	if _, err := notices.raise(t.Context(), token, shimwire.LauncherUnsaved{Since: now, Error: "x"}); err != nil {
-		t.Errorf("a daemon without an alert topic raises the alert again and again: %v", err)
+	rig.ages("61 minutes")
+	for range 2 {
+		if _, err := notices.raise(t.Context(), token, shimwire.LauncherUnsaved{Since: next.Add(time.Minute), Error: "x"}); err != nil {
+			t.Errorf("a daemon without an alert topic tries the alert again: %v", err)
+		}
+	}
+	if len(alerts) != 4 {
+		t.Errorf("a daemon without an alert topic wrote the alert %d times, want once", len(alerts)-3)
 	}
 }
 

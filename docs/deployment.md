@@ -1918,7 +1918,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   take --resume-in-cwd …`, or `boot gate: the daemon could not read whether …`). The refusal
   names the version, or that it could not be read, and the invocation as the daemon shows it
   with `omp_launch_prefix`: the prefix's program and how many arguments follow, never an
-  argument. A deployment reads it wherever one of its roles runs on Oh My Pi. Install an
+  argument. The boot gate, with each of its checks, runs only where a role that the daemon
+  launches runs on Oh My Pi. Install an
   Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
   `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
   `omp_invocation` or `LEGION_OMP_PATH` at it.

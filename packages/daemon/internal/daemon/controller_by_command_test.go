@@ -6,15 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/legion/daemon/internal/capabilities"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
@@ -41,9 +39,14 @@ type commandedController struct {
 
 func newCommandedController(t *testing.T, state supervise.ClaimState) *commandedController {
 	t.Helper()
+	return commandedControllerOn(t, state, "ses_controller")
+}
+
+func commandedControllerOn(t *testing.T, state supervise.ClaimState, session string) *commandedController {
+	t.Helper()
 	pool := isolatedOutboxPool(t)
 	r := &commandedController{t: t, records: outboxTreeStore(t, pool), opened: make(chan struct{}, 1)}
-	r.keeper, r.sup, _, _ = keptController(t, supervise.Claim{State: state, Session: "ses_controller"}, byCommand)
+	r.keeper, r.sup, _, _ = keptController(t, supervise.Claim{State: state, Session: session}, byCommand)
 	r.restart()
 	return r
 }
@@ -165,6 +168,52 @@ func TestTheDaemonReplacesTheRecordOfAnEarlierController(t *testing.T) {
 	}
 }
 
+type lockAfter struct {
+	sync.Mutex
+	before func()
+}
+
+func (l *lockAfter) Lock() {
+	if before := l.before; before != nil {
+		l.before = nil
+		before()
+	}
+	l.Mutex.Lock()
+}
+
+func TestTheKeeperLeavesTheRecordOfAControllerThatRegistersWhileItWaits(t *testing.T) {
+	t.Parallel()
+	earlier := sessionAged(time.Now(), 73*time.Hour)
+	r := commandedControllerOn(t, supervise.StateIdle, earlier)
+	r.keep()
+	if record := r.record(); record.Session != earlier {
+		t.Fatalf("the record is %+v, want the one of %s", record, earlier)
+	}
+	later := sessionAged(time.Now(), time.Minute)
+	var registered uint64
+	r.keeper.byCommand.lock = &lockAfter{before: func() {
+		ctx := context.Background()
+		controllerDies(t, r.sup, false)
+		token := claim.ControllerToken("legion")
+		m, _ := r.sup.Machine(token)
+		if err := m.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: m.Claim().Generation, Session: later,
+			SessionFile: "/sessions/later.jsonl", CapabilityHash: controller.UnheldCapability(), PluginContract: api.DaemonAPIVersion()}); err != nil {
+			t.Fatalf("register the later controller: %v", err)
+		}
+		if _, err := api.RecordLaunchedController(ctx, r.records, "legion", later, controller.UnheldCapability(), api.DaemonAPIVersion(), func(uint64) {}); err != nil {
+			t.Fatal(err)
+		}
+		registered, r.revoked = r.record().Generation, nil
+	}}
+
+	r.keep()
+
+	if record := r.record(); registered == 0 || record.Session != later || record.Generation != registered || len(r.revoked) != 0 {
+		t.Errorf("the record is generation %d of %q with the grants below %v revoked, want generation %d of %s kept with its grants",
+			record.Generation, record.Session, r.revoked, registered, later)
+	}
+}
+
 func TestTheKeeperActsAtOnceWhenItsControllerOpens(t *testing.T) {
 	t.Parallel()
 	runs, sent := newTaskwayRuns(), make(chan notify.Message, 1)
@@ -241,23 +290,4 @@ func TestABootedDaemonRecordsAndStartsItsControllerByCommand(t *testing.T) {
 	if locator := d.state().ControllerLocator; locator == nil || locator.SessionID != "ses_controller" {
 		t.Errorf("the state names the controller %+v, want the session that its launcher named", locator)
 	}
-}
-
-func claudeCodeInstalled(t *testing.T) []string {
-	t.Helper()
-	bin, plugin := t.TempDir(), t.TempDir()
-	for _, file := range capabilities.ClaudePluginFiles() {
-		path := filepath.Join(plugin, filepath.FromSlash(file))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	environ := []string{claudePluginDirEnv + "=" + plugin}
-	for _, tool := range []string{"claude", "bun", "claude-agent-acp", "activate-role"} {
-		environ = append(environ, toolEnv(tool)+"="+executable(t, bin, tool))
-	}
-	return environ
 }

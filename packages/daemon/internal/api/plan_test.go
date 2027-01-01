@@ -252,14 +252,14 @@ func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id stri
 	return selected, nil
 }
 
-func taskRegistrationHarness(t *testing.T) (*harness, *factRecorder, *taskRegistrationDispatch) {
+func taskRegistrationHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *taskRegistrationDispatch) {
 	t.Helper()
 	const issue = "LEGION-208"
 	client := &taskRegistrationDispatch{snapshot: dispatch.WorkflowSnapshot{Issue: issue}}
-	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, append([]func(*Options){func(options *Options) {
 		options.Dispatch = client
 		options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
-	})
+	}}, adjust...)...)
 	client.statusRecorder = statuses
 	seedIssueAt(t, h, issue, phase.Admitted)
 	statuses.documents = map[string]string{planDoc: issue}

@@ -209,7 +209,9 @@ func TestTheLauncherOfAPaneMakesAKeyForEachRun(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "process-key.pem")
 	open := func(generation uint64) (*AgentLogin, string) {
-		m := &manager{cfg: Config{roleFixedRoot: t.TempDir(), Stderr: io.Discard}, role: "architect", requests: map[string]request{}, guard: &pidGuard{}}
+		var wire bytes.Buffer
+		m := &manager{cfg: Config{roleFixedRoot: t.TempDir(), Stderr: io.Discard}, role: "architect", private: t.TempDir(),
+			requests: map[string]request{}, guard: &pidGuard{}, writer: shimwire.NewWriter(&wire)}
 		env := []string{"PATH=/usr/bin:/bin", shimwire.ProcessKeyFileVariable + "=" + file}
 		login := NewAgentLogin(m, shimwire.LauncherStart{ID: "start", Generation: generation, Argv: []string{"/bin/sh"}, Env: env,
 			Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "architect", RoleType: "architect", Directory: "/workspace"}})
@@ -224,11 +226,23 @@ func TestTheLauncherOfAPaneMakesAKeyForEachRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return login, thumbprintOfPEM(t, raw)
+		key := thumbprintOfPEM(t, raw)
+		m.child = &child{generation: generation, pid: 42, login: login}
+		if err := m.state(); err != nil {
+			t.Fatal(err)
+		}
+		var state shimwire.LauncherState
+		if err := json.Unmarshal(wire.Bytes(), &state); err != nil {
+			t.Fatal(err)
+		}
+		if state.Child == nil || state.Child.ProcessKey != key {
+			t.Errorf("the state of run %d is %s, want the key %q, which the file holds", generation, wire.Bytes(), key)
+		}
+		return login, key
 	}
 	first, key := open(1)
 	if got := first.ProcessKey(); got != key {
-		t.Errorf("the state carries the key %q, want %q, which the file holds", got, key)
+		t.Errorf("the login has the key %q, want %q, which the file holds", got, key)
 	}
 	if info, err := os.Stat(file); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the key file has the mode %v (%v), want 0600", info.Mode(), err)
