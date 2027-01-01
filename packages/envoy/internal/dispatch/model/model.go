@@ -838,7 +838,7 @@ type Version struct {
 	Size      *int      `json:"size,omitempty"`
 	MIME      *string   `json:"mime,omitempty"`
 	SHA256    *string   `json:"sha256,omitempty"`
-	Token     *string   `json:"token,omitempty"`
+	Token     *string   `json:"token,omitempty" description:"What an upload over this version names as its precondition. A version of a file or an image has one on each read, from its bytes. A version of a document has one only in the answer to the upload to /api/v2/artifacts that stored it: the token of the document as that upload left it. Dispatch can change a document after the upload, when it settles it, and the next upload that names this token is then refused with the token that stands."`
 }
 
 //carry:part documents_model.go
