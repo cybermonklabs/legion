@@ -20,6 +20,7 @@ var tables = []string{
 var (
 	columns = []string{"message_id", "question_message"}
 	holders = []string{"outbox_role_undelivered_notes", "ask_rewrites", "going_request_posts", "item_person_mentions", "post_body_history"}
+	brokers = []string{"ci_repair_outbox"}
 
 	tableName = `"?(?:` + strings.Join(tables, "|") + `)\b"?`
 
@@ -28,6 +29,7 @@ var (
 		`|(?:^|[^\w/.'])"?(?:messages|message_deliveries)"?\.\w+|'(?:public\.)?"?(?:messages|message_deliveries)"?'::regclass`)
 	namesColumn = regexp.MustCompile(`(?:^|[^\w'])(?:` + strings.Join(columns, "|") + `)(?:$|[^\w'])`)
 	namesHolder = regexp.MustCompile(`\b(?:into|update|from|join)\s(?:only\s)?(?:"?public"?\.)?"?(?:` + strings.Join(holders, "|") + `)\b"?`)
+	namesBroker = regexp.MustCompile(`\b(?:` + strings.Join(brokers, "|") + `)\b`)
 	sqlComment  = regexp.MustCompile(`--[^\n]*`)
 )
 
@@ -52,7 +54,13 @@ func (o catalogObject) names() bool {
 		return true
 	}
 	text := strings.Join(strings.Fields(strings.ToLower(sqlComment.ReplaceAllString(o.Text, ""))), " ")
-	return namesTable.MatchString(text) || (o.Kind != "function" || namesHolder.MatchString(text)) && namesColumn.MatchString(text)
+	if namesTable.MatchString(text) {
+		return true
+	}
+	if o.Kind == "function" {
+		return namesHolder.MatchString(text) && namesColumn.MatchString(text)
+	}
+	return namesColumn.MatchString(text) && !namesBroker.MatchString(o.Name+" "+text)
 }
 
 func (o catalogObject) goes() bool {
