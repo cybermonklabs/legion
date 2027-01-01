@@ -29,7 +29,11 @@ type ExpiryKey struct {
 }
 
 // ExpirySettled is a consumer's floor with the stream's first sequence at the floor's read. The
-// messages below FirstSequence were gone already, so the floor says nothing of them.
+// messages below FirstSequence were gone already, so the floor says nothing of them. Before a
+// consumer's delete, the listener saves its floor; the saved floor covers no mail before the first
+// message that the position proves (ExpiryProof.From), or before the consumer's start where the
+// position proves nothing, so a consumer that was made again settles no mail from before it (the
+// listener's sessionRelays.judgeStop).
 type ExpirySettled struct {
 	StreamID      string `json:"stream_id"`
 	FirstSequence uint64 `json:"first_sequence"`
@@ -53,8 +57,8 @@ type ExpiryAccessRule struct {
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
-// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
-// alone decides who may see it, so the list must keep its order.
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
+// the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`

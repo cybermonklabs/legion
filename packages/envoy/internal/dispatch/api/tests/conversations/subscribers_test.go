@@ -13,8 +13,10 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +25,8 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -41,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -435,6 +440,67 @@ func TestListSubscribersReportsARefillingListenerAsRefilling(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft holds the listener's answer to two lists of an issue's
+// subscribers. Both are answered 503. The line of the client that left says 499, with no warning about the listener. The
+// one that waits gets the listener's own failure, which is a server fault with one warning.
+func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "Issue")
+	for _, client := range []struct {
+		name             string
+		leaves           bool
+		status           int
+		closed, warnings int
+	}{
+		{"its client left", true, accesslog.StatusClientClosed, 1, 0},
+		{"its client waits", false, http.StatusServiceUnavailable, 0, 1},
+	} {
+		t.Run(client.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			held, release := apitest.HeldUntilReleased(t)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				<-held
+				http.Error(w, "listener restarting", http.StatusServiceUnavailable)
+			}))
+			testcleanup.Add(t, listener.Close)
+			testcleanup.Add(t, release)
+			var logs logtest.Buffer
+			mux := http.NewServeMux()
+			api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listener.URL),
+				Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+			ctx, leave := context.WithCancel(t.Context())
+			defer leave()
+			request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/issues/"+key+"/subscribers", nil, "alice").WithContext(ctx)
+			response, answered := httptest.NewRecorder(), make(chan struct{})
+			go func() {
+				defer close(answered)
+				mux.ServeHTTP(response, request)
+			}()
+			apitest.AwaitCalls(t, &calls, 1)
+			if client.leaves {
+				leave()
+			} else {
+				release()
+			}
+			testwait.Receive(t, "the list to answer", answered)
+			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != apicode.EnvoyUnavailable.Name() {
+				t.Errorf("the list answers %d %s, want 503 ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+			}
+			lines := accesslogtest.Lines(logs.String())
+			if len(lines) != 1 || accesslogtest.Field(lines[0], "status") != strconv.Itoa(client.status) {
+				t.Errorf("the list wrote the request lines %q, want one with status=%d", lines, client.status)
+			}
+			closed, warnings := strings.Count(logs.String(), apitest.ClosedByClientLine), strings.Count(logs.String(), "level=WARN ")
+			if closed != client.closed || warnings != client.warnings {
+				t.Errorf("the list wrote %d lines of a closed request and %d warnings, want %d and %d:\n%s", closed, warnings, client.closed, client.warnings, logs.String())
+			}
+		})
 	}
 }
 

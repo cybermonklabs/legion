@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -649,15 +650,15 @@ func TestTheMergersStartIsHeldUntilTheChangeSetOfItsNewsIsRecorded(t *testing.T)
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		answer   func(record.VersionPair) (dispatch.ArtifactChanges, error)
+		answer   func(record.VersionPair) (documents.ArtifactChanges, error)
 		attempts int
 		state    record.DesignChangesState
 		says     []string
 	}{
 		{name: "recorded read", attempts: 1, state: record.DesignChangesRead, says: []string{`"Design" changed`, `"r2" changed`}},
 		{name: "recorded unavailable by a Dispatch without the route", attempts: designChangesAttempts, state: record.DesignChangesUnavailable,
-			answer: func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-				return dispatch.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v1/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
+			answer: func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+				return documents.ArtifactChanges{}, fmt.Errorf("%w: GET /api/v2/artifacts/%s/changes: 404 NOT_FOUND", dispatch.ErrNoChangesRoute, pair.ArtifactID)
 			},
 			says: []string{`The change list could not be read: "Dispatch failed`, "dispatch has no changes route"}},
 	} {
@@ -747,8 +748,8 @@ func oneDeliveryOfTheOpening(t *testing.T, r *newsPathRig, role claim.Role, unch
 	}
 
 	mark, promptsBefore := r.lastRowID(), len(conn.Prompts())
-	r.client.answer = func(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
-		return dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
+	r.client.answer = func(pair record.VersionPair) (documents.ArtifactChanges, error) {
+		return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: !unchanged, Unchanged: unchanged}, nil
 	}
 	r.dispatchEvent(intake.DispatchArtifactApproved, 5)
 	r.wantTold("at the opening", pathRoot, record.AudienceHolder, 4, true)

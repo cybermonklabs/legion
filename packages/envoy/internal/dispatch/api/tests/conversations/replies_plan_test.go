@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -112,7 +113,7 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		})
 	}
 	t.Run("the generic unread count reads only the index", func(t *testing.T) {
-		results, err := tx.Conn().PgConn().Exec(ctx, "explain (generic_plan, format json) "+inbox.MyRepliesCountQueryForTest).ReadAll()
+		results, err := store.ConnForTest(tx).PgConn().Exec(ctx, "explain (generic_plan, format json) "+inbox.MyRepliesCountQueryForTest).ReadAll()
 		if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 			t.Fatalf("explain the generic unread count: %d results, error %v", len(results), err)
 		}

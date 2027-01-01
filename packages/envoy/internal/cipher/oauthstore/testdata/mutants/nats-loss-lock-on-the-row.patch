@@ -1,0 +1,14 @@
+# nats-loss-lock-on-the-row: a trade shares the row of a count, and PostgreSQL lets it do so past a loss that waits for the row.
+# package: ./internal/cipher/accesscount/
+# must fail: TestANoteIsNotStarvedByTrades
+--- a/packages/envoy/internal/cipher/accesscount/accesscount.go
++++ b/packages/envoy/internal/cipher/accesscount/accesscount.go
+@@ -169,6 +169,8 @@
+ // share lock join one that stands on a row, past a writer that waits, so that overlapping trades of
+ // one project could keep its loss out for ever. Behind a waiting advisory lock, new ones queue.
+ func lockNames(lock string) string {
++	return `select count from access_counts where (kind, name) in (select kind, name from ` + asked + `) order by kind, name for ` +
++		map[string]string{`pg_advisory_xact_lock`: `update`, `pg_advisory_xact_lock_shared`: `share`}[lock]
+ 	return `select ` + lock + `(key) from (
+ 		select hashtextextended('access ' || kind || ' ' || name, 0) as key from ` + asked + ` order by key) keys`
+ }
