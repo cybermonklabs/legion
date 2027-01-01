@@ -59,8 +59,9 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 // created; a key that an issue held once (below its project's next number) and no issue holds now
 // is lost, as the issue that stood under it may stand in a project its person cannot read. A place
 // in a project that does not exist is dropped as a hidden one is, so that its answer tells neither.
-// A place whose person can no longer read the document, ask, comment or message that holds one of
-// its blocks keeps the rest of the page but loses its blocks and the text selected in them.
+// A place whose person can no longer read the document that holds one of its blocks, or one of
+// whose blocks is not a document's block as CanonicalBlockRef writes it (a finding of a lens, say),
+// keeps the rest of the page but loses its blocks and the text selected in them.
 func (s *Server) HideLostPlaces(ctx context.Context, reader model.Actor, places ...**goingrun.Context) error {
 	return hideLostPlaces(ctx, s.Deps.Store.Pool, places, func(wanted goingSources) (goingSources, error) {
 		return s.HiddenSources(ctx, reader, wanted)
@@ -135,17 +136,14 @@ func placeBlocksHeld(ctx context.Context, q Queryer, places []**goingrun.Context
 			continue
 		}
 		for _, block := range append([]string{(*place).Block}, (*place).Blocks...) {
-			ref, ok := text.CanonicalBlockRef(block)
-			switch {
+			switch ref, ok := text.CanonicalBlockRef(block); {
 			case block == "":
-			case !ok:
-				held[block] = goingSource{sourceUnknown, block}
-			case ref.Item == sourceAsk, ref.Item == sourceComment, ref.Item == sourceMessage:
-				held[block] = goingSource{ref.Item, ref.ID}
-			case ref.Item == "":
+			case ok && ref.Item == "":
 				document := text.TargetID(text.Ref{Kind: "artifact", IssueKey: ref.IssueKey, Project: ref.Project, ID: ref.ID})
 				held[block] = goingSource{sourceUnknown, block}
 				documents[document] = append(documents[document], block)
+			default:
+				held[block] = goingSource{sourceUnknown, block}
 			}
 		}
 	}

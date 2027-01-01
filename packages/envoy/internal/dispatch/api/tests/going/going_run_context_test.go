@@ -380,7 +380,8 @@ func TestAnIssueAndABlockThePersonMayNotReadReachNeitherModelInARequestOfTheirOw
 // TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost: a run asked with text selected in
 // a document keeps the selected text and the document's block in its context. Once its person
 // loses the document, because it is deleted or its project becomes another person's, no read of
-// the conversation gives the selected text or the block.
+// the conversation gives the selected text or the block. A stored block of a kind that the store
+// cannot tie to a document its person reads, such as a finding of a lens, counts as lost.
 func TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -392,6 +393,13 @@ func TestAConversationShowsNoSelectedTextOfADocumentItsReaderLost(t *testing.T) 
 		}},
 		{"its project becomes another person's", "VAULT", "The vault opens at dawn.", func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
 			apitest.SeedExec(t, w.Db, "make VAULT bob's private project", `update projects set owner = $1, visibility = 'private' where key = 'VAULT'`, apitest.CommandWitnessBob)
+		}},
+		{"its block is a finding of a lens", apitest.CommandWitnessProject, "The lens finds the leak.", func(t *testing.T, w testserver.CommandWitness, _ model.Issue) {
+			finding := "dispatch://lens/80720000-0000-4000-8000-000000000501#b-finding"
+			changed, err := w.Db.Pool.Exec(t.Context(), `update going_runs set context = context || jsonb_build_object('block', $1::text, 'blocks', jsonb_build_array($1::text)) where context ? 'selection'`, finding)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("control: store a finding of a lens as the run's block: %v, %d rows", err, changed.RowsAffected())
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
