@@ -7549,7 +7549,7 @@ func TestInbox_RC4_OfTwoMessagesWithOneNumberTheNewerOneGivesThePlace(t *testing
 				w.receiptsAt(want)
 				w.confirms()
 			}
-			w.b.forgets(41, w.b.isHeld)
+			w.b.forgets(map[*messages]uint64{w.b.messages: 41}, w.b.isHeld)
 			if at := w.b.placeBelow(42); at != want {
 				t.Fatalf("the remembered place below 42 is %+v, want the one of the second message %+v", at, want)
 			}
@@ -8216,7 +8216,7 @@ func TestInbox_RD14_ANumberWithoutAnIdIsForgottenByItself(t *testing.T) {
 	for _, seq := range []uint64{3, 4, 9} {
 		m.isTold(withoutID, storeTwo, spot{Seq: seq}, 2)
 	}
-	m.forgets(5, func(string) bool { return false })
+	m.forgets(map[*messages]uint64{m: 5}, func(string) bool { return false })
 	var kept []string
 	for _, c := range m.known[withoutID].copies {
 		kept = append(kept, fmt.Sprint(c.store, ":", c.Seq))
@@ -8974,7 +8974,7 @@ func TestInbox_RC4_ALiveWordOfANewerMessageTakesThePlaceOfItsNumber(t *testing.T
 			w.says(1, boxHandled)
 			if isForgotten {
 				w.confirms()
-				w.b.forgets(1, w.b.isHeld)
+				w.b.forgets(map[*messages]uint64{w.b.messages: 1}, w.b.isHeld)
 			}
 			if isKnown := w.b.known[nameOf(1)] != nil; isKnown == isForgotten {
 				t.Fatalf("the library knows the older one: %t, want %t", isKnown, !isForgotten)
@@ -9200,7 +9200,7 @@ func TestInbox_RC4_ANumberThatGoesToAnotherMessageKeepsNothingOfTheOlder(t *test
 		m.enters(storeOne)
 		m.log, m.reading, m.number = logOne, readingStands, newer
 		from := uint64(0)
-		if _, err := m.page(pageOf(1), &from, time.Time{}, 1, 0, func(string) bool { return false }); err != nil {
+		if _, err := m.page(pageOf(1), &from, time.Time{}, 1, 0, false, func(string) bool { return false }); err != nil {
 			t.Fatal(err)
 		}
 		if m.number != newer {

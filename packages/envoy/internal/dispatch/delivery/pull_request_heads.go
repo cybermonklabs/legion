@@ -1362,8 +1362,11 @@ func (head AttributedHead) MergeTime() MergeTime {
 
 const headCIReadWholeColumns = `ci_read_whole_sha, ci_read_whole_asks`
 
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + ` from public.pull_request_heads)`
+// storedHeadsRelation and answeredHeadsRelation end with pull_repository_id and pull_request_id,
+// GitHub's ids of the pull request's repository and of the pull request as a write of the row leaves
+// them (MergedPullRequest.RepositoryID, and headForRefresh, whose stamp carries both).
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id from public.pull_request_heads)`
 
 const storedHeadsWith = "with recursive " + storedHeadsRelation + "\n"
 
@@ -1394,7 +1397,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 			unstored, applies, rule, column)
 	}
 	started := make([]string, len(columns))
-	excluded := make([]string, len(columns), len(columns)+6)
+	excluded := make([]string, len(columns), len(columns)+7)
 	laying := make([]string, len(columns))
 	laid := make([]string, len(columns))
 	var storedNames, stored, carried []string
@@ -1420,15 +1423,29 @@ func answeredHeadsRelation(first int, keeps string) string {
 		arrayOf["state_code"].at("stored.next_place")+" as state_code",
 		arrayOf["has_read_via"].at("stored.next_place")+" as has_read_via",
 		arrayOf["uncredited_rule"].at("stored.next_place")+" as uncredited_rule",
-		arrayOf["pull_request_id"].at("stored.next_place")+" as pull_request_id")
+		arrayOf["pull_request_id"].at("stored.next_place")+" as pull_request_id",
+		arrayOf["pull_repository_id"].at("stored.next_place")+" as pull_repository_id")
 	startedCodes := "coalesce((select code.head_code from unnest(" + arrayOf["head_sha"].sql() + ", " +
 		arrayOf["head_code"].sql() + ") as code (head_sha, head_code) where code.head_sha = stored.head_sha limit 1), 0), " +
 		storedStateCode("stored.state")
 	if rules[slices.Index(columns, "head_sha")] != "excluded.head_sha" || rules[slices.Index(columns, "state")] != "excluded.state" {
 		panic("answeredHeadsRelation: a read's head or state rule is no longer the write's own value, so head_code and state_code no longer follow it")
 	}
+	// An answer lays pull_repository_id and pull_request_id as the write's upsert lays them
+	// (upsertHeadNewIdentity, upsertHeadSameIdentity, upsertHeadPullID): an answer is no event, so it
+	// replaces no head (upsertHeadReplaced). An answer without both ids clears both, unless the stored
+	// row carries both and the answer's pull request id is the stored one.
+	newIdentity := "excluded.pull_repository_id > 0 and excluded.pull_request_id > 0 and (excluded.state_code <> " +
+		compare.merged + " or excluded.has_merge_commit)"
+	sameIdentity := "stored.pull_repository_id > 0 and stored.pull_request_id > 0 and excluded.pull_request_id = stored.pull_request_id" +
+		" and (excluded.pull_repository_id <= 0 or excluded.pull_repository_id = stored.pull_repository_id)"
+	layIdentity := func(column string) string {
+		newID := "case when " + newIdentity + " then excluded." + column + " end"
+		return fmt.Sprintf("case when not stored.found then %[1]s when %[2]s then coalesce(%[1]s, case when %[3]s then stored.%[4]s end) "+
+			"else stored.%[4]s end", newID, applies, sameIdentity, column)
+	}
 	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("state_code", "excluded.state_code") + ", " +
-		lay("pull_request_id", "case when excluded.pull_request_id > 0 then excluded.pull_request_id else stored.pull_request_id end")
+		layIdentity("pull_request_id") + ", " + layIdentity("pull_repository_id")
 	unnest := func(names ...string) string {
 		arrays := make([]string, len(names))
 		for index, column := range names {
@@ -1459,9 +1476,9 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, head_code, state_code, pull_request_id, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `, ` + headCIReadWholeColumns + `) as (
+	laid_heads (repo, number, next_place, found, head_code, state_code, pull_request_id, pull_repository_id, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `, ` + headCIReadWholeColumns + `) as (
 		select coalesce(stored.repo, answer.repo),
-			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, stored.pull_request_id,
+			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, stored.pull_request_id, stored.pull_repository_id,
 			` + strings.Join(started, ", ") + `,
 			` + strings.Join(stored, ", ") + `, stored.ci_read_whole_sha, coalesce(stored.ci_read_whole_asks, 0)
 		from answered_heads answer
@@ -1481,11 +1498,11 @@ func answeredHeadsRelation(first int, keeps string) string {
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
 		where stored.next_place <> 0
 	),
-	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + ` from (
-			select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, false as laid from public.pull_request_heads
+	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id from (
+			select repo, number, ` + headLaidColumns + `, ` + headCIReadWholeColumns + `, pull_repository_id, pull_request_id, false as laid from public.pull_request_heads
 			union all
-			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, laid.ci_read_whole_asks, true from laid_heads laid
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.ci_read_whole_sha, laid.ci_read_whole_asks, laid.pull_repository_id, laid.pull_request_id, true from laid_heads laid
 			where laid.next_place = 0
 		) heads
 		where heads.laid or (heads.repo, heads.number) not in (
@@ -1522,7 +1539,7 @@ type heldRun struct {
 type answerColumns struct {
 	repo, headSHA, baseRef, state, headRef, mergeCommit, readVia []string
 	number, creditedRule, uncreditedRule, headCode, stateCode    []int32
-	pullRequestID                                                []int64
+	pullRequestID, pullRepositoryID                              []int64
 	issueKey                                                     []*string
 	complete, hasMerge, hasReadVia                               []bool
 	eventAt, checkedAt, mergedAt                                 moments
@@ -1542,7 +1559,7 @@ var answerArrays = [...]answerArray{
 	{"attribution_rule", "integer", ""}, {"has_merge_commit", "boolean", ""},
 	{"head_code", "integer", ""}, {"state_code", "integer", ""},
 	{"read_via", "text", "has_read_via"}, {"has_read_via", "boolean", ""},
-	{"uncredited_rule", "integer", ""}, {"pull_request_id", "bigint", ""},
+	{"uncredited_rule", "integer", ""}, {"pull_request_id", "bigint", ""}, {"pull_repository_id", "bigint", ""},
 }
 
 var headStates = [...]string{"open", "closed", "merged"}
@@ -1637,7 +1654,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		c.mergedAt.add(head.MergedAt)
 		credited, uncredited := head.attributionRules()
 		c.creditedRule, c.uncreditedRule = append(c.creditedRule, int32(credited)), append(c.uncreditedRule, int32(uncredited))
-		c.pullRequestID = append(c.pullRequestID, head.PullRequestID)
+		c.pullRequestID, c.pullRepositoryID = append(c.pullRequestID, head.PullRequestID), append(c.pullRepositoryID, head.PullRepositoryID)
 		c.hasMerge = append(c.hasMerge, head.MergeCommitSHA != "")
 		c.headCode = append(c.headCode, headCode)
 		c.stateCode = append(c.stateCode, headStateCode(head.State))
@@ -1652,7 +1669,7 @@ func (c *answerColumns) equalsButCheckedAt(place int, head PullRequestHead) bool
 		c.state[place] == head.State && c.headRef[place] == head.HeadRef && c.mergeCommit[place] == head.MergeCommitSHA &&
 		sameText(c.issueKey[place], head.IssueKey) && c.complete[place] == head.AttributionComplete &&
 		c.creditedRule[place] == int32(credited) && c.uncreditedRule[place] == int32(uncredited) &&
-		c.pullRequestID[place] == head.PullRequestID &&
+		c.pullRequestID[place] == head.PullRequestID && c.pullRepositoryID[place] == head.PullRepositoryID &&
 		sameMoment(c.mergedAt.at(place), head.MergedAt) &&
 		sameMoment(c.eventAt.at(place), head.EventAt) && c.readVia[place] == head.ReadVia
 }
@@ -1708,7 +1725,7 @@ func (a HeadAnswers) args() []any {
 		c.repo, c.number, c.headSHA, c.baseRef, c.state, c.issueKey, c.complete, c.eventAt.times, c.checkedAt.times,
 		c.eventAt.present, c.checkedAt.present,
 		c.headRef, c.mergeCommit, c.mergedAt.times, c.mergedAt.present, c.creditedRule, c.hasMerge,
-		c.headCode, c.stateCode, c.readVia, c.hasReadVia, c.uncreditedRule, c.pullRequestID,
+		c.headCode, c.stateCode, c.readVia, c.hasReadVia, c.uncreditedRule, c.pullRequestID, c.pullRepositoryID,
 	}
 }
 
@@ -3240,12 +3257,23 @@ func (a *Attributor) ReadPullRequestHead(
 		}
 		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
 	}
-	head, found, readErr := headForRefresh(ctx, pool, repoFull, number, answers)
+	pulls, found, readErr := refreshStamp(ctx, pool, repoFull, number, now, answers)
 	if readErr != nil || !found {
 		return CommitPulls{}, errors.Join(err, readErr)
 	}
+	return pulls, err
+}
+
+// refreshStamp is the answer a read-only refresh gives its request where the writer's refresh would
+// stamp the row it could not read (MarkPullRequestHeadChecked): the row as the request reads it
+// (headForRefresh), read at now, and false where no row is stored.
+func refreshStamp(ctx context.Context, q store.Queryer, repoFull string, number int, now time.Time, answers HeadAnswers) (CommitPulls, bool, error) {
+	head, found, err := headForRefresh(ctx, q, repoFull, number, answers)
+	if err != nil || !found {
+		return CommitPulls{}, false, err
+	}
 	head.CheckedAt = &now
-	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, err
+	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, true, nil
 }
 
 // RepositoryUnreadable reports whether err is the App saying it cannot read a repository: it is
