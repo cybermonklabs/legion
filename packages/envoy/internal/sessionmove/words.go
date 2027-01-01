@@ -141,10 +141,12 @@ func (r *run) recordWords() string {
 		return saysUnknown
 	case entry.Revision == 0 && (r.revision > 0 || r.newest != nil && r.path != string(native.SideNative)):
 		return noRecord
-	case entry.Revision == 0, string(entry.side()) == r.path, entry.side() == native.SideLegacy && r.path == PathNone:
+	}
+	side := sideOf(entry.Record, r.path)
+	if entry.Revision == 0 || string(side) == r.path || side == native.SideLegacy && r.path == PathNone {
 		return ""
 	}
-	return fmt.Sprintf("says %s", entry.side())
+	return fmt.Sprintf("says %s", side)
 }
 
 func notKnown(sessionID, path, record string, why *Reason, fault Reason) Result {
@@ -165,6 +167,7 @@ func handedOver(record native.Transfer, left []behind) Result {
 	if change.Start.Reason != "" {
 		text = fmt.Sprintf("handed over: native serves %s from the oldest kept message, change %d\n  place: unknown (%s), so messages may be missing\n", record.SessionID, change.Place, change.Start.Reason)
 	}
+	text += lossWords(change.Start.Lost)
 	for _, topic := range left {
 		text += fmt.Sprintf("  left behind: %s (%s)\n", shown(topic.topic), topic.code)
 	}
@@ -191,7 +194,10 @@ func endedOnOldSide(record native.Transfer, moved bool, why []Reason) Result {
 	default:
 		text += lines(why)
 	}
-	if !record.Kept {
+	switch from := stayOnOldSide(record); {
+	case from != nil && from.Start.Back != nil && (from.Start.Back.EndOwed != nil || from.Start.Back.Places != nil):
+		text += "  owed: what its way back before this move has left open. Run the command with --to legacy.\n"
+	case from == nil && !record.Kept:
 		text += "  place: unknown, so the listener starts at the oldest kept message, and messages may be missing\n"
 	}
 	return Result{ExitRefused, text}
@@ -202,9 +208,17 @@ func waitsFor(record native.Transfer) string {
 		return "the sign-in service"
 	}
 	switch record.Step {
+	case native.TransferStepEnd:
+		return "the end of its list on native"
 	case native.TransferStepLogins:
+		if record.To == native.SideLegacy {
+			return "the native logins to end"
+		}
 		return "the old logins to end"
 	case native.TransferStepRead:
+		if record.To == native.SideLegacy {
+			return "the stores of the native side"
+		}
 		return "the old side's place and topics"
 	case native.TransferStepDelete:
 		return "the listener to delete the old consumer"
@@ -226,7 +240,7 @@ func stillOpen(record native.Transfer, path string, person *Reason, now time.Tim
 	if person != nil {
 		text = fmt.Sprintf("still open: move %s waits for a person, since %s.\n%s", record.TransferID, since, person.line())
 	}
-	return Result{ExitOpen, fmt.Sprintf("%s  %s Nobody serves %s now. Run the same command again.\n", text, sideWords(path), record.SessionID)}
+	return Result{ExitOpen, fmt.Sprintf("%s  %s %s Run the same command again.\n", text, sideWords(path), servedWords(record))}
 }
 
 func stoppedBeforeTheMove(sessionID, path, record string) Result {
@@ -239,13 +253,9 @@ func stoppedBeforeTheMove(sessionID, path, record string) Result {
 
 func takenOver(record native.Transfer, path string) Result {
 	if record.State == native.TransferOpen {
-		return Result{ExitOpen, fmt.Sprintf("still open: run %s took over, and it works on move %s.\n  %s Nobody serves %s now.\n", record.Run, record.TransferID, sideWords(path), record.SessionID)}
+		return Result{ExitOpen, fmt.Sprintf("still open: run %s took over, and it works on move %s.\n  %s %s\n", record.Run, record.TransferID, sideWords(path), servedWords(record))}
 	}
-	side := native.SideLegacy
-	if record.Change != nil {
-		side = record.Change.Side
-	}
-	return Result{ExitOpen, fmt.Sprintf("taken over: run %s has ended move %s. The record says that %s serves %s.\n", record.Run, record.TransferID, side, record.SessionID)}
+	return Result{ExitOpen, fmt.Sprintf("taken over: run %s has ended move %s. The record says that %s serves %s.\n", record.Run, record.TransferID, sideOf(record, path), record.SessionID)}
 }
 
 func placeWords(start native.TransferStart) string {
@@ -256,6 +266,9 @@ func placeWords(start native.TransferStart) string {
 		return fmt.Sprintf("%d, the end of the log, since the old side owes nothing", start.Seq)
 	case native.StartSourceNote:
 		return fmt.Sprintf("%d, from the listener's note", start.Seq)
+	}
+	if !start.At.IsZero() && start.Reason == "" {
+		return fmt.Sprintf("%d, where legacy began, since legacy holds no later place", start.Seq)
 	}
 	return fmt.Sprintf("unknown (%s), so native starts at the oldest kept message, after %d", start.Reason, start.Seq)
 }

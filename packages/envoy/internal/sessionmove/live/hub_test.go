@@ -40,13 +40,15 @@ const (
 	lane  = contracts.LegionNoticeTopicPrefix + "example" + contracts.ControllerNoticeSuffix
 )
 
-func open(t *testing.T, url string) *live.Hub {
+func open(t *testing.T, url string) *live.Hub { return opened(t, url, live.Open) }
+
+func opened(t *testing.T, url string, open func([]string, natscred.TokenReader, clock.Clock) (*live.Hub, error)) *live.Hub {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(file, []byte(livetest.Token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	hub, err := live.Open([]string{url}, natscred.ServiceFile(file, "--token-file"), clock.Real())
+	hub, err := open([]string{url}, natscred.ServiceFile(file, "--token-file"), clock.Real())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,6 +208,20 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 	lost := func(why native.FloorUnknownReason) sessionmove.OldState {
 		return sessionmove.OldState{Log: "log-one", First: 1, Lost: why, Topics: []string{topic}}
 	}
+	missing := time.Date(2026, 12, 30, 4, 12, 11, 0, time.UTC)
+	returned := func(told sessionmove.Told) sessionmove.OldState {
+		state := place(1, native.StartSourceNote)
+		state.Place.Stay, state.TopicsStay, state.Told = 2, 2, told
+		return state
+	}
+	comesBack := func(t *testing.T, s *livetest.Hub, told bool) {
+		s.Mail(t, other)
+		s.Note(t, bus.SessionResumeRecord{Floor: 1, StreamID: "log-one", Since: time.Now().Add(-time.Minute), Stay: 2})
+		row := list(topic)
+		row.Stay = 2
+		s.Put(t, bus.InterestBucket, row)
+		s.Put(t, bus.KnownSessionBucket, session.KnownSession{SessionID: moved, LastSeen: 1, Returned: &session.KnownReturn{Stay: 2, Told: told, LostSince: missing}})
+	}
 	owesNothing := func(t *testing.T, s *livetest.Hub) {
 		s.Mail(t, topic)
 		s.Consumer(t, livetest.FixedName(t), 1, 1)
@@ -294,6 +310,12 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Consumer(t, livetest.FixedName(t), 1, 1)
 			s.Mail(t, other, other)
 			s.Seen(t, time.Hour)
+		}},
+		{name: "the notes of a stay after a return", want: returned(sessionmove.Told{Stay: 2, LostSince: missing}), set: func(t *testing.T, s *livetest.Hub) {
+			comesBack(t, s, true)
+		}},
+		{name: "a letter about a return that is not out yet", want: returned(sessionmove.Told{}), set: func(t *testing.T, s *livetest.Hub) {
+			comesBack(t, s, false)
 		}},
 		{name: "a note that is too old", want: lost(native.FloorUnknownExpired), set: func(t *testing.T, s *livetest.Hub) {
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-contracts.DeliveryDuplicateWindow)})

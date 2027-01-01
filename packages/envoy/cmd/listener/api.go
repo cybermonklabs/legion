@@ -2025,7 +2025,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
-				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, nil); err != nil {
 					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 					return
 				}
@@ -2041,7 +2041,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			if removed != nil {
 				if err := removed(ctx, sessionID, removalChangedRow(removal)); err != nil {
-					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+					writeStoreError(ctx, w, release.FailedAtRow(nil, err), http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -2478,7 +2478,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if err == nil && tries.replaced != "" {
 				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
-			if away, ok := awayOf(err); ok {
+			if away, ok := awayOf(d.roleRuleOf(r).FailedAtRow(err, body.Role)); ok {
 				writeRoleAway(w, away, roleActClaim)
 				return
 			}
@@ -3893,7 +3893,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if errors.Is(err, store.ErrInterestPlanConflict) {
 				cause = refusal.InterestPlanConflict
 			}
-			refusals.writeStoreError(ctx, w, r, cause, err, http.StatusServiceUnavailable)
+			refusals.writeStoreError(ctx, w, r, cause, hold.roleRule().FailedAtRow(err), http.StatusServiceUnavailable)
 		}
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4223,7 +4223,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
-	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, topics); err != nil {
 		return store.InterestRemoval{}, nil, err
 	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
@@ -4274,8 +4274,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: []string{}})
 			return
 		}
-		projects, edge := heldProjects(r)
-		rule := requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
+		rule := d.roleRuleOf(r)
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		if err := epochs.JudgeableBy(rule); err != nil {
 			writePrivateHoldError(w, err)
@@ -4291,6 +4290,11 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writePrivateHoldError(w, err)
 			return
 		}
+		if errors.Is(err, errServedElsewhere) {
+			moving := (sessionAsked{}).refusal(body.SessionID, err)
+			writeJSON(w, moving.status, listenerwire.APIError{Error: moving.Error, Code: moving.Reason.String()})
+			return
+		}
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
@@ -4300,7 +4304,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			d.beforeUnsubscribeAnswer(body.SessionID)
 		}
 		if err != nil {
-			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			writeStoreError(ctx, w, release.FailedAtRow(body.Topics, err), http.StatusServiceUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removal.Removed, RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})

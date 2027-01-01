@@ -2807,6 +2807,30 @@
     "crosses": true
   },
   {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
+    "crosses": true
+  },
+  {
     "kind": "proof-frontier",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-PROJ",
@@ -2860,6 +2884,43 @@
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
     "crosses": true
   },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.LEADER.STEPDOWN.ENVOY_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.0",
+    "crosses": true
+  },
+  {
+    "kind": "operator",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_fanout.sign.0",
+    "crosses": true
+  },
+
   {
     "kind": "clickhouse",
     "operation": "request",

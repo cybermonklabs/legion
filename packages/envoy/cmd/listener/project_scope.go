@@ -389,6 +389,11 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 		listenerwire.APIError{Code: listenerwire.CodeEdgeReleaseFailed, Error: fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err)})
 }
 
+func (d *listenerDeps) roleRuleOf(r *http.Request) store.RoleRule {
+	projects, edge := heldProjects(r)
+	return requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
+}
+
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
 	switch {
 	case edge:

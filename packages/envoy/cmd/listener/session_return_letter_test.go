@@ -3,6 +3,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +74,47 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 	if letters[0].EventID == letters[1].EventID || strings.Contains(letters[0].Payload, back.WentTo.SessionID) || !strings.Contains(letters[1].Payload, back.WentTo.SessionID) {
 		t.Fatalf("the letters are %+v, want a second one of its own that names %s", letters, back.WentTo.SessionID)
 	}
+}
+
+func TestALetterThatWasNeverSentHidesNoLaterLoss(t *testing.T) {
+	t.Parallel()
+	const session = "ses_letter_dropped"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	start, compared := rig.store(t, otherTopic), time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	names := func(change func(*native.TransferStart)) {
+		t.Helper()
+		records.putReturned(t, session, rig.streamID(t), start, change)
+		records.delivery.askSide(testwait.Context(t), session, nil)
+	}
+	finish := func(when string, letters int) {
+		t.Helper()
+		if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil || waits {
+			t.Fatalf("%s: the listener waits %t, %v; want it to be done", when, waits, err)
+		}
+		if told := len(rig.storedLetters(t)); told != letters {
+			t.Fatalf("%s: %d letters are stored, want %d", when, told, letters)
+		}
+	}
+	names(func(s *native.TransferStart) {
+		s.Back = &native.TransferBack{Places: &native.TransferPlaces{Since: compared, Until: compared.Add(time.Hour)}}
+	})
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	send, notSent := rig.relays.cfg.publishDeadLetter, errors.New("not sent")
+	rig.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return notSent }
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); !errors.Is(err, notSent) {
+		t.Fatalf("the listener's letter ended with %v, want %v", err, notSent)
+	}
+	if noted, _ := rig.deps.known.Get(session); noted.Returned == nil || noted.Returned.Letter == nil || noted.Returned.Told {
+		t.Fatalf("control: the listener noted %+v, want a letter that was not sent", noted.Returned)
+	}
+	rig.relays.cfg.publishDeadLetter = send
+	names(func(*native.TransferStart) {})
+	finish("once the comparison found no loss", 0)
+	names(func(s *native.TransferStart) {
+		s.Lost = []native.TransferLoss{{Since: compared.Add(time.Hour)}}
+	})
+	finish("once the record names a later loss", 1)
 }
 
 func TestALossThatIsNamedWhileASessionSleepsIsToldOnceItWakes(t *testing.T) {

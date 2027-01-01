@@ -66,6 +66,8 @@ type world struct {
 	log               string
 	first, last       uint64
 	settled           uint64
+	stay, topicsStay  uint64
+	told              sessionmove.Told
 	consumer          bool
 	noted             bool
 	topics            []string
@@ -78,6 +80,8 @@ type world struct {
 	idsHanded         int
 	deletes           int
 
+	newSide sessionmove.NewSide
+	always  func()
 	events  []*event
 	befores map[string]func()
 	trace   []string
@@ -158,6 +162,9 @@ func (w *world) asks(to native.Side) func() bool {
 }
 
 func (w *world) settle() {
+	if w.always != nil {
+		defer w.always()
+	}
 	for i := 0; i < len(w.events); i++ {
 		if e := w.events[i]; e.when != nil && e.when() {
 			e.when = nil
@@ -293,15 +300,15 @@ type oldSide struct{ *world }
 
 func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, err error) {
 	lost := o.call("look at the old side", func() {
-		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes}
+		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes, TopicsStay: o.topicsStay, Told: o.told}
 		switch {
 		case o.placeErr != nil:
 		case o.changing:
 			state.PlaceErr = sessionmove.ErrChanging
 		case o.consumer:
-			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceServer}
+			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceServer, Stay: o.stay}
 		case o.noted:
-			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceNote}
+			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceNote, Stay: o.stay}
 		default:
 			state.Lost = native.FloorUnknownConsumerMissing
 		}
@@ -327,7 +334,7 @@ type output struct {
 }
 
 func (w *world) mover(progress *strings.Builder) sessionmove.Mover {
-	return sessionmove.Mover{Records: records{w}, OldSide: oldSide{w}, SignIn: w, Clock: w.clock, NewID: w.newID, Progress: progress}
+	return sessionmove.Mover{Records: records{w}, OldSide: oldSide{w}, NewSide: w.newSide, SignIn: w, Clock: w.clock, NewID: w.newID, Progress: progress}
 }
 
 func (w *world) run(ctx context.Context, command sessionmove.Command) (out output) {

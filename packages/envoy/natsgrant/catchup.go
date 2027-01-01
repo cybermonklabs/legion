@@ -11,7 +11,6 @@ const (
 	oldMailVerb       = "old_mail"
 	readServiceKey    = "_read_service"
 	catchupReplyToken = "catchup"
-	catchupMoveEnds   = native.CatchupMoveEndPrefix + "*"
 )
 
 const (
@@ -20,6 +19,8 @@ const (
 	// CatchupOldMail is where a replica hands a question for old mail to the one that reads it. Its last two tokens are
 	// those of the session's call.
 	CatchupOldMail = native.CatchupPrefix + oldMailVerb + ".service.*.*"
+	// CatchupMoveEnds is where the move tool asks for the end of a session's list.
+	CatchupMoveEnds = native.CatchupMoveEndPrefix + "*"
 	// CatchupQueue keeps each non-heartbeat request on one replica.
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is separate from every session and operator reply address.
@@ -78,7 +79,7 @@ func CatchupAnswer() Permissions {
 	for _, call := range CatchupOperatorCalls() {
 		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
-	subscribe = append(subscribe, catchupMoveEnds+" "+CatchupQueue)
+	subscribe = append(subscribe, CatchupMoveEnds+" "+CatchupQueue)
 	return built(Permissions{
 		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
