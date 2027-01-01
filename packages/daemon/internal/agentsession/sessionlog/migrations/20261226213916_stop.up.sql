@@ -1334,6 +1334,65 @@ $$;
 revoke execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) from public;
 grant execute on function public.agentsession_close_launch_ticket(uuid, text, uuid, text, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint) to agentsession_executor;
 
+create function public.agentsession_adopt_launch_ticket(
+    p_sid uuid, p_id text, p_reporter uuid, p_token text, p_original uuid, p_attempt uuid, p_launcher uuid,
+    p_reason text, p_detail text, p_pid bigint, p_start bigint, p_boot text, p_pid_ns bigint, p_cgroup_ns bigint,
+    p_child_pid bigint, p_child_start bigint, p_child_boot text, p_child_pid_ns bigint, p_child_cgroup_ns bigint
+) returns boolean language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+    held public.launch_tickets%rowtype;
+begin
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_original) then
+        raise sqlstate 'P1007' using message = 'executor credential is not current';
+    end if;
+    if p_original = p_reporter or coalesce(p_detail, '') = '' or not exists (
+        select 1 from public.executor_incarnations old join public.executor_incarnations current_inc using (executor_id, host_ref)
+        where old.incarnation = p_original and current_inc.incarnation = p_reporter
+            and old.host_ref not like 'legacy:%' and old.evidence = 'reaper' and current_inc.evidence = 'reaper'
+            and not exists (select 1 from public.executor_fences where incarnation = p_original)
+    ) then
+        return false;
+    end if;
+    perform 1 from public.sessions where id = p_sid for no key update;
+    select * into held from public.launch_tickets where attempt_id = p_attempt for update;
+    if not found or held.session_id is distinct from p_sid or held.launcher_id is distinct from p_launcher
+        or held.executor_id <> p_id or held.incarnation <> p_original or held.outside
+        or held.launch_kind not in ('call', 'helper') or held.consumed_at is null
+        or not coalesce(held.pid = p_pid and held.start_ticks = p_start and held.boot_id = p_boot
+            and held.pid_ns = p_pid_ns and held.cgroup_ns = p_cgroup_ns, false) then
+        return false;
+    end if;
+    -- Consumption already matched this tuple to the generation's handed-off reaper.
+    if p_reason = 'handoff' then
+        if not coalesce(p_child_pid > 0 and p_child_start > 0 and p_child_boot = p_boot
+            and p_child_pid_ns > 0 and p_child_cgroup_ns > 0, false) then
+            return false;
+        end if;
+    elsif p_reason = 'abort' then
+        if row(p_child_pid, p_child_start, p_child_boot, p_child_pid_ns, p_child_cgroup_ns)
+            is distinct from row(0::bigint, 0::bigint, ''::text, 0::bigint, 0::bigint) then
+            return false;
+        end if;
+    else
+        return false;
+    end if;
+    if held.state = 'closed' then
+        return held.closed_reason = p_reason and held.closed_detail is not distinct from p_detail
+            and row(held.child_pid, held.child_start_ticks, held.child_boot_id, held.child_pid_ns, held.child_cgroup_ns)
+                is not distinct from row(nullif(p_child_pid, 0), nullif(p_child_start, 0), nullif(p_child_boot, ''),
+                    nullif(p_child_pid_ns, 0), nullif(p_child_cgroup_ns, 0));
+    end if;
+    update public.launch_tickets set state = 'closed', closed_reason = p_reason, closed_detail = p_detail,
+        child_pid = nullif(p_child_pid, 0), child_start_ticks = nullif(p_child_start, 0),
+        child_boot_id = nullif(p_child_boot, ''), child_pid_ns = nullif(p_child_pid_ns, 0),
+        child_cgroup_ns = nullif(p_child_cgroup_ns, 0)
+    where attempt_id = p_attempt and state = 'consumed';
+    return found;
+end
+$$;
+revoke execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint) from public;
+grant execute on function public.agentsession_adopt_launch_ticket(uuid, text, uuid, text, uuid, uuid, uuid, text, text, bigint, bigint, text, bigint, bigint, bigint, bigint, text, bigint, bigint) to agentsession_executor;
+
 create function public.agentsession_confirm_drained(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_request bigint, p_incarnation uuid,
     p_generation bigint, p_cgroup bigint
