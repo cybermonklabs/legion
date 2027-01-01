@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -321,10 +320,7 @@ func aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn(t *testing.T, routes apite
 	}
 	requireGoneNamed := func(name string, response *httptest.ResponseRecorder, address string) {
 		t.Helper()
-		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-		if response.Code != http.StatusConflict || refusal.Code != apicode.NodeGone.V1Name() || !graphstoretest.NamesAsAWord(refusal.Error, address) {
-			t.Errorf("%s answers %d %s, want 409 %s naming %s", name, response.Code, response.Body.String(), apicode.NodeGone.V1Name(), address)
-		}
+		t.Run(name, func(t *testing.T) { apitest.RequireGoneRefused(t, response, address) })
 	}
 	nobodysID := uuid.NewString()
 	nobodys := refs.StoreRef(graphstore.KindLens, nobodysID)
@@ -442,7 +438,7 @@ func aFindingAskedForProjectUnderAnAuthorOnlyLensIsRefusedOn(t *testing.T, route
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	nodes, tuples := rig.Counts(refs.BlockNodeKind, graphstore.TuplePartOf)
 	asked := "a finding asked for project under alice's author-only lens " + lens.Address
-	answer := apitest.RequireRefusedNaming(t, asked, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
+	answer := apitest.RequireRefused(t, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{
 		"text": "Every reader would see this.", "visibility": graphstore.VisibilityProject}, "alice"),
 		http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), lens.Address)
 	if !strings.HasPrefix(answer.Error, lens.Address+"#b-") {

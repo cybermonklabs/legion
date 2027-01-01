@@ -73,7 +73,6 @@ type copying struct {
 
 	on     atomic.Pointer[Stores]
 	slices [native.FanoutSlices]atomic.Pointer[copier]
-	sent   sentCopies
 
 	mu      sync.Mutex
 	writers map[string]*copywrite.Writer
@@ -105,7 +104,7 @@ func (c *copying) writer(mailboxID string) *copywrite.Writer {
 	defer c.mu.Unlock()
 	writer := c.writers[mailboxID]
 	if writer == nil {
-		writer = copywrite.New(boundCopies{c.copies, c}, copywrite.Config{MailboxID: mailboxID, QuietOpen: c.on.Load().QuietCopies, Owned: c.owned})
+		writer = copywrite.New(c.copies, copywrite.Config{MailboxID: mailboxID, QuietOpen: c.on.Load().QuietCopies, Owned: c.owned})
 		c.writers[mailboxID] = writer
 	}
 	return writer
@@ -120,59 +119,21 @@ func (c *copying) owned(session string) error {
 	return owner.ErrNotHeld
 }
 
-// sentCopies holds the connections on which each copy without a result was judged, by session and in the order
-// in which the writer takes them.
-type sentCopies struct {
-	mu sync.Mutex
-	on map[string][]*judgedOn
-}
-
-type judgedOn struct{ stores *Stores }
-
-func (c *sentCopies) add(session string, on *Stores) (end func()) {
-	copied := &judgedOn{on}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.on == nil {
-		c.on = make(map[string][]*judgedOn)
-	}
-	c.on[session] = append(c.on[session], copied)
-	return func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.on[session] = slices.DeleteFunc(c.on[session], func(other *judgedOn) bool { return other == copied })
-		if len(c.on[session]) == 0 {
-			delete(c.on, session)
-		}
-	}
-}
-
-// first gives the connections of the copy that the writer is writing, and nil for one that nothing binds.
-func (c *sentCopies) first(session string) *Stores {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if sent := c.on[session]; len(sent) > 0 {
-		return sent[0].stores
-	}
-	return nil
-}
-
-// boundCopies writes a copy over the connections on which it was judged, also once the process has the next ones,
+// boundCopies writes one copy over the connections on which it was judged, also once the process has the next ones,
 // and no more once its slice has others. The writer still looks for it then, and ends it where it does not stand.
 type boundCopies struct {
 	copyHandle
-	of *copying
+	of     *copying
+	judged *Stores
 }
 
 func (b boundCopies) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
 	session, _, _ := strings.Cut(strings.TrimPrefix(msg.Subject, native.SessionMailboxPrefix), ".")
-	if on := b.of.sent.first(session); on != nil {
-		if on != b.of.slices[topology.FanoutSliceOf(session)].Load().kept.on.Load() {
-			return nil, errJudgedBefore
-		}
-		b.on = new(atomic.Pointer[Stores])
-		b.on.Store(on)
+	if b.judged != b.of.slices[topology.FanoutSliceOf(session)].Load().kept.on.Load() {
+		return nil, errJudgedBefore
 	}
+	b.on = new(atomic.Pointer[Stores])
+	b.on.Store(b.judged)
 	return b.copyHandle.PublishMsg(ctx, msg, opts...)
 }
 
@@ -183,11 +144,7 @@ type sliceWriter struct {
 }
 
 func (w sliceWriter) Send(c route.Copy, m route.Message, done func(copywrite.Result)) {
-	end := w.of.of.sent.add(c.Session, w.of.kept.on.Load())
-	w.Writer.Send(c, m, func(r copywrite.Result) {
-		end()
-		done(r)
-	})
+	w.Writer.SendOver(boundCopies{w.of.of.copies, w.of.of, w.of.kept.on.Load()}, c, m, done)
 }
 
 // passMail is a slice and its judge for the slice's old-log pass. The pass judges beside the slice, so it can
@@ -204,7 +161,7 @@ type passSlice interface {
 	OwedAnew(session string, turn uint64)
 }
 
-func (p passMail) Judge(asked route.Judgement) (route.Answer, route.Shown, error) {
+func (p passMail) Judge(asked route.Judgement) visible.Verdict {
 	p.judged[asked.Session] = p.of.of.on.Load()
 	return p.Visibility.Judge(asked)
 }
@@ -215,7 +172,9 @@ func (p passMail) Owed(session string, turn uint64, m route.Message, copies []ro
 	p.of.mu.Lock()
 	defer p.of.mu.Unlock()
 	isMessage := slices.ContainsFunc(copies, func(c route.Copy) bool { return c.Kind == route.KindMessage || c.Kind == route.KindTooLarge })
-	if on := p.judged[session]; isMessage && on != p.of.next && on != p.of.of.on.Load() {
+	on := p.judged[session]
+	delete(p.judged, session)
+	if isMessage && on != p.of.next && on != p.of.of.on.Load() {
 		done(slice.ErrOwedAgain)
 		p.OwedAnew(session, turn)
 		return

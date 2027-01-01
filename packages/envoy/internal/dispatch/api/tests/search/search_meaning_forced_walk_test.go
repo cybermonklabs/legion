@@ -210,13 +210,13 @@ func (w *forcedWalkWorld) searchAheadOf(t *testing.T, target, statement string) 
 	t.Helper()
 	locked, proceed := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	w.served.AfterMeaningQueueLocks = func(context.Context) {
+	w.served.Hooks.AfterMeaningQueueLocks = func(context.Context) {
 		once.Do(func() {
 			close(locked)
 			<-proceed
 		})
 	}
-	w.served.MeaningFirstHelperOffShared = true
+	w.served.Hooks.MeaningFirstHelperOffShared = true
 	w.served.MeaningArmsAcquire = armsAcquireForTest
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -268,13 +268,13 @@ func TestATimedOutItemRunsOnTheFirstHelper(t *testing.T) {
 func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 	t.Parallel()
 	w := newForcedWalkWorld(t)
-	w.served.MeaningArmsInline = true
+	w.served.Hooks.MeaningArmsInline = true
 	apitest.SeedExec(t, w.database, "a read that fails with the state it is given", `create function public.forced_walk_fail(state text) returns void
 		language plpgsql as $$ begin raise exception using errcode = state; end $$`)
 	w.tracer.cutUndo.Store(true)
 	target := "/api/v1/search/results?" + url.Values{"q": {"meridian"}, "kind": {"issue"}}.Encode()
 	for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
-		w.served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+		w.served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 			return []string{`select public.forced_walk_fail('` + state + `')`}
 		}
 		response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
@@ -337,7 +337,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 		w := newForcedWalkWorld(t)
 		forget(t, w, "HOME")
 		(*api.ServerDepsForTest(w.served)).Clock = clocktest.New(time.Now())
-		w.served.MeaningQueueHelpers = 1
+		w.served.Hooks.MeaningQueueHelpers = 1
 		w.served.MeaningColdBudget = searchkit.MeaningArmsLockWaitForTest / 2
 		answer := apitest.WantStatus(t, "the search whose cold walk waits in its parse",
 			w.searchAheadOf(t, target, forcedWalkAlterEmbeddings), http.StatusOK).Body.String()
@@ -355,14 +355,14 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			t.Parallel()
 			w := newForcedWalkWorld(t)
 			forget(t, w, "HOME")
-			w.served.MeaningQueueHelpers = 1
+			w.served.Hooks.MeaningQueueHelpers = 1
 			w.served.MeaningArmsAcquire = time.Minute
 			w.served.MeaningColdBudget = -1
-			w.served.MeaningColdUnderTimeLeft = row.control
+			w.served.Hooks.MeaningColdUnderTimeLeft = row.control
 			var mu sync.Mutex
 			coldConn, coldTaken, coldShare := -1, false, time.Duration(0)
 			next := make(chan struct{})
-			w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				mu.Lock()
 				defer mu.Unlock()
 				if core.MeaningItemSeenColdForTest(&seen) {
@@ -421,7 +421,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			t.Parallel()
 			w := newForcedWalkWorld(t)
 			apitest.SeedExec(t, w.database, "drop HOME's issue graph", `drop index public.`+store.MeaningGraphName("meaning_vectors_p_home", "issue"))
-			w.served.MeaningMissingLeftOut = row.control
+			w.served.Hooks.MeaningMissingLeftOut = row.control
 			answer, _ := w.search(t, target)
 			home, degraded, _ := marked(t, w, answer)
 			check := func(tb testing.TB) {
@@ -445,7 +445,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			w := newForcedWalkWorld(t)
 			fake := clocktest.New(time.Now())
 			(*api.ServerDepsForTest(w.served)).Clock = fake
-			w.served.MeaningArmsInline = true
+			w.served.Hooks.MeaningArmsInline = true
 			forget(t, w, "HOME")
 			forget(t, w, "SIDE")
 			if row.control {
@@ -453,7 +453,7 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var colds []string
-			w.served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+			w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 				if !core.MeaningItemSeenColdForTest(&seen) {
 					return nil
 				}

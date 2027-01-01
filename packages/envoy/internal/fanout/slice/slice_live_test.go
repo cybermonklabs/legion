@@ -396,7 +396,7 @@ func TestANumberThatTheWriterDidNotTakeIsToldAgain(t *testing.T) {
 		cause copywrite.Cause
 		want  []string
 	}{
-		{"at the first copy", copywrite.NoCause, []string{"Known, not taken", "a copy", "Known", "a copy"}},
+		{"at the first copy", copywrite.NoCause, []string{"Known, not taken", "Known", "a copy", "a copy"}},
 		{"after a missing answer", copywrite.NoAnswer, []string{"Known", "a copy that fails", "Known, not taken", "Known", "a copy", "a copy"}},
 		{"after a lower number", copywrite.LowerNumber, []string{"Known", "a copy that fails", "Recover, not taken", "Recover", "a copy", "a copy"}},
 	} {
