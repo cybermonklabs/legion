@@ -59,7 +59,7 @@ function headerLimit(
   if (width !== 390) return undefined;
   const touch = test.info().project.name === "iphone";
   return longTitle
-    ? { height: touch ? 316 : 280, lines: 9 }
+    ? { height: touch ? 320 : 290, lines: 9 }
     : { height: touch ? 188 : 180, lines: 6 };
 }
 

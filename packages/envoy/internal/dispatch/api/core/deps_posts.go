@@ -11,8 +11,9 @@ type PostsDeps struct {
 	// with no NATS and no test hooks, where such a message settles failed instead.
 	AgentPublisher  AgentPublisher
 	SessionCopyForm subjectnames.SessionCopyForm
-	// RoleSender sends each comment and message that is for a role, whether somebody holds the role
-	// or not. Nil leaves them to the listener (Envoy), and no send goes from one way to the other. No
-	// production start sets it.
-	RoleSender rolesend.Sender
+	// RolesAtService is whether each comment and message that is for a role goes through Envoy's role service,
+	// whether somebody holds the role or not. Else it goes through the listener (Envoy), and no send goes from
+	// one way to the other. RoleSender sends them, and only a process that relays has it.
+	RolesAtService bool
+	RoleSender     rolesend.Sender
 }

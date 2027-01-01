@@ -11,11 +11,29 @@ The target takes the two packs from `@daemon_dispatch_skew_packs`, which the rep
 it links `daemon-pack` and `dispatch-pack` from the absolute directory that `RT_INPUTS` names, and its file `missing` names each pack that is not there.
 When a pack is missing, the target is a small test that runs the launcher alone, and the launcher fails with `missing inputs:` and the names from `@daemon_dispatch_skew_packs//:missing`.
 A pack state file that the launcher cannot read fails the run with `cannot read the pack state <path>`.
-The launcher then refuses a run outside an isolated test Docker:
+
+With both packs there, the repository rule also makes the Go modules of each pack, the daemon pack first.
+For each pack, before its own download, [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md) checks that the pack holds the commit that `SKEW_PACK_PINS` in `bazel/skew_packs.bzl` names, with its root tree, every object of it and no other object, as the launcher's import does below.
+It then writes the commit's `go.work`, its `go.work.sum`, and the `go.mod` and `go.sum` of each module that `go.work` uses.
+`fetch_go_module_proxy` (`bazel/go/module_proxy.bzl`), the acquisition that `pinned_go_module_proxy` also uses, downloads the modules those files name with `bazel/go/module-proxy.sh` in its workspace mode, and go checks each download against the commit's `go.sum` and `go.work.sum` files.
+A download that does not match fails the fetch with `<file>:<line>: go refused this pin of <module> <version>: its download does not match`.
+So each module zip in a tree is one that the pack's commit pins.
+The tree can also hold a `.mod` file that no sums file of the commit pins, which go checked against the public checksum database during the fetch;
+a build that reads such a file adds its sum to `go.work.sum`, and [below](#the-two-arms) the skew script fails the run on that.
+The target `<pack>-modules` holds the result as a `GOPROXY=file://` tree, and `modules/<pack>/commit` holds the commit and root tree that the files came from.
+The test reads these two trees, and not `@go_module_proxy`, which holds the modules of main's own module files:
+a module update on main removes from that tree the versions that the pinned commits need, and the pass arm then failed with `[setup failed]` before any test ran.
+The target takes the Go SDK alone, the tool `go_sdk`, and not the tool `go`, which would bring `@go_module_proxy` into the test's inputs.
+
+With the pack state read, the launcher refuses a run outside an isolated test Docker:
 `LEGION_TEST_DOCKER_HOST` must name a socket `unix://<path>/legion-test-docker/docker.sock`, and `LEGION_TEST_NET_CGROUP` must be `/init/legion-test-net/tests`.
 `//scripts:daemon_dispatch_skew_packs_test` runs the launcher with each pack missing alone, with both missing, with a pack state it cannot read, and with a Docker socket or a cgroup that is not the isolated one.
 It checks that the launcher refuses each by name before it calls Docker or writes evidence.
 It sets `umask 077`.
+That test also builds a fixture pack from the module tree that the pack's own files name, and fails to build it from a tree that lacks the version its `go.sum` pins, as [the module files' page](daemon-dispatch-skew-pack-module-files.md) describes.
+It also calls the functions of `daemon-dispatch-skew-live-go.sh` that the launcher calls [below](#the-two-arms), with fixture packs and trees.
+It checks that `add_pack_proxy` and `export_go_env` set `GOPROXY` to the daemon tree and then the Dispatch tree, with the Go environment below, and that they refuse a tree whose commit file names the other pack, a tree with no zip, a tree path with a comma and a pack of another commit, each by name and with no `GOPROXY`.
+It checks that `keep_go_output` writes a `go-failures.txt` that starts with the setup failure from go test's events, a `go-test-stderr.txt` with no `go: downloading` line and no password, and, for 20 failed builds, the record's first 400 lines and a line that counts the rest.
 
 ## The test log
 
@@ -52,9 +70,24 @@ The test runs in its own session, which `setsid` starts, under `bazel/tools/with
 That run checks that it leads its process group and that `/proc/self/cgroup` places it in `LEGION_TEST_NET_CGROUP`.
 It writes the version and path of `python3`, which the skew script needs, to `python.txt`, and the Docker server's version to `docker-version.txt`.
 `docker version` has 30 s, and a version it cannot read stops the run by name.
-It makes a scratch repository and imports the two packs into it with [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md):
+It makes a scratch repository and, with `add_pack_proxy` of `daemon-dispatch-skew-live-go.sh`, imports the two packs into it with [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md):
 the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` with the root tree `e1bb7969bac5f60267fcc32de148782c909a5b50`, and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2` with the root tree `96936e289b64c565941acc076dff9ca18bae9ab4`.
 `sources.txt` holds what the import prints.
+For each pack, the launcher then reads `modules/<pack>/commit`, which must be the commit and root tree it imported, and counts the module zips in the pack's module tree, which must be more than 0.
+A tree from another commit, a tree with no zip, or a tree path with a `,`, `|`, `#`, `?`, `%` or a space, which a `GOPROXY` file URL would split or decode, fails the run by name.
+It appends `skew pack: <n> module zips for commit <commit>, …` to `sources.txt`.
+With `export_go_env`, it then sets the whole Go environment, offline:
+`GOPROXY` is the daemon pack's tree and then the Dispatch pack's, as `file://` URLs separated by a comma;
+`GOFLAGS` is `-modcacherw -mod=readonly`;
+`GOSUMDB=off`, `GOENV=off`, `GOTOOLCHAIN=local`, and empty `GOWORK`, `GONOSUMDB`, `GONOPROXY`, `GOPRIVATE` and `GOINSECURE`;
+and `GOMODCACHE`, `GOCACHE` and `GOPATH` are directories of their own under `TEST_TMPDIR`.
+It records the order of the trees and the value of `GOFLAGS` in `sources.txt`.
+One `GOPROXY` serves both builds:
+go test puts its own `GOROOT/bin` first on the tests' `PATH` and passes its environment on, so the Dispatch build that the daemon's tests run reads the daemon's `GOPROXY`.
+go falls back to the second tree only where the first lacks a file, and it checks each module it reads against the `go.sum` and `go.work.sum` files of the build that reads it.
+A module that none of those files pins is not refused in a workspace: go adds its sum to `go.work.sum`, even with `-mod=readonly`.
+So [the skew script](daemon-dispatch-skew.md#output-and-exit-status) exits 3, naming each file, when go test changed or added a `.sum` file in either commit's worktree.
+Neither arm accepts exit 3, so no run passes in which a build read a module that its own commit does not pin.
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.
@@ -68,8 +101,11 @@ a test can create and drop its database between two samples, so their count of i
 `pg-stat-sampler.txt` records the number of samples and the sampler's exit status.
 The failure arm runs `--run '^$'`, which matches no test.
 
-After each arm, the launcher keeps two files from the script's output:
-`go-failures.txt` holds the output blocks of failed tests and the `RESULT` lines from the script's log, at most the last 400 lines, and `go-test-stderr.txt` holds go test's standard error without its `go: downloading` lines, at most the last 200 lines.
+After each arm, the launcher keeps two files from the script's output.
+[`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md) writes `go-failures.txt`, at most its first 400 lines and then a line that counts the lines left out:
+first one line for each failure, the `RESULT` lines from the script's log and each failed package and failed build in the script's `go-test.json`, then each failed package and build with go's output for it and the output block of each failed test, each block at most its first and last 30 lines.
+So a package that go could not load (`[setup failed]`), could not build (`[build failed]`), or whose test binary failed with no failed test (a bare `FAIL <package>`) is in the record too.
+`go-test-stderr.txt` holds go test's standard error without its `go: downloading` lines, at most the last 200 lines.
 It cuts each line to 1000 bytes and replaces each run of 32 hexadecimal digits, and the password of each `postgres://` or `postgresql://` URL, with `[redacted]`;
 a 40-digit commit ID there keeps only its last 8 digits.
 A log or standard error that the launcher cannot read, or a file it cannot write, fails the arm after the launcher prints the arm's evidence.
@@ -193,7 +229,7 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 - `python.txt` and `docker-version.txt`;
 
-- `sources.txt`, the two imports;
+- `sources.txt`, the two imports, the module trees, the order of the trees in `GOPROXY`, and `GOFLAGS`;
 
 - `memory-guard.txt`, when the guard stopped the run;
 

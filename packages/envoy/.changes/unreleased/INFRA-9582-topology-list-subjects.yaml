@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `envoy-infra topology list --json` gives each store's `subjects`: those that the declared table says
+  the store takes, whatever the hub holds now. A store that takes none has an empty list, `[]`.
+time: 2026-12-31T23:50:00Z
+custom:
+  Issue: INFRA-9582

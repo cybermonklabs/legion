@@ -219,7 +219,7 @@ type seedWrittenAsk struct {
 
 func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensus, p askSeedPlan) (routeSeedIDs, error) {
 	for _, r := range p.readers[len(p.readers)-c.Open.People:] {
-		if err := s.request(ctx, "GET", "/api/v1/me/replies?state=inbox", who{person: r.login}, nil, nil); err != nil {
+		if err := s.request(ctx, "GET", "/api/v2/me/threads?state=inbox", who{person: r.login}, nil, nil); err != nil {
 			return routeSeedIDs{}, err
 		}
 	}
@@ -287,7 +287,7 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 	}
 	for i, id := range threads {
 		t := p.threads[i]
-		check := askSeedCheck{Member: id, Path: "/api/v1/comments/" + id, Counts: []seedCount{t.count.check("thread_replies", "replies")}, TextBytes: t.rootBytes + sumCounts(t.replyBytes)}
+		check := askSeedCheck{Member: id, Path: "/api/v2/comments/" + id, Counts: []seedCount{t.count.check("thread_replies", "replies")}, TextBytes: t.rootBytes + sumCounts(t.replyBytes)}
 		if i == len(threads)-1 {
 			ids.LargestCommentID = id
 			check.Largest = true
@@ -297,8 +297,8 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 		}
 		ids.Checks = append(ids.Checks, check)
 	}
-	ids.Checks = append(ids.Checks, askSeedCheck{Member: "global Inbox", Path: "/api/v1/inbox", Login: seedPerson, Largest: true, MinBytes: c.Largest.Inbox,
-		Counts: []seedCount{{Population: "open_asks", Field: "$", Want: c.Open.Total},
+	ids.Checks = append(ids.Checks, askSeedCheck{Member: "every open ask", Path: "/api/v2/asks?state=open", Login: seedPerson, Largest: true, MinBytes: c.Largest.Inbox,
+		Counts: []seedCount{{Population: "open_asks", Field: "items", Want: c.Open.Total},
 			{Population: "open_asks_human", Field: "waiting_on:human", Want: c.Open.Human},
 			{Population: "open_asks_agent", Field: "waiting_on:agent", Want: c.Open.Agent},
 			{Population: "open_asks_people", Field: "waiting_on_person", Want: c.Open.People}}})
@@ -308,7 +308,7 @@ func writeAskSeed(ctx context.Context, s askSeedWriter, sf seedFile, c asksCensu
 			rank  rankedCount
 			bytes int
 		}{{"inbox", r.inbox, r.inboxBytes}, {"unread", r.unread, r.unreadBytes}, {"dismissed", r.dismissed, r.dismissedBytes}} {
-			check := askSeedCheck{Member: r.login, Login: r.login, Path: "/api/v1/me/replies?state=" + state.name, Counts: []seedCount{state.rank.check("reader_threads_"+state.name, "rows")}, TextBytes: state.bytes, Largest: r.login == ids.LargestReader}
+			check := askSeedCheck{Member: r.login, Login: r.login, Path: "/api/v2/me/threads?state=" + state.name, Counts: []seedCount{state.rank.check("reader_threads_"+state.name, "items")}, TextBytes: state.bytes, Largest: r.login == ids.LargestReader}
 			if check.Largest && state.name == "inbox" {
 				check.MinBytes = c.Largest.Reader
 			}
@@ -337,9 +337,9 @@ func (s askSeedWriter) upload(ctx context.Context, path, name, content string) (
 
 func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, largest bool, b censusLargestBytes) (seedAskOwnerResult, error) {
 	var result seedAskOwnerResult
-	id, pop, ownerPath, ref := owner.key, "issue_asks", "/api/v1/issues/"+owner.key, "dispatch://"+owner.key
+	id, pop, ownerPath, ref := owner.key, "issue_asks", "/api/v2/issues/"+owner.key, "dispatch://"+owner.key
 	if owner.name != "" {
-		doc, err := s.upload(ctx, "/api/v1/projects/"+owner.project+"/artifacts", owner.name, "# A seeded project document\n")
+		doc, err := s.upload(ctx, "/api/v2/projects/"+owner.project+"/artifacts", owner.name, "# A seeded project document\n")
 		if err != nil {
 			return result, err
 		}
@@ -347,12 +347,12 @@ func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, la
 			return result, fmt.Errorf("upload %s: document %s names no project", owner.name, doc.ID)
 		}
 		result.topic = documentTopicOf(doc.Project, doc.Slug)
-		id, pop, ownerPath, ref = doc.ID, "document_asks", "/api/v1/artifacts/"+doc.ID, "dispatch://"+owner.project+"/artifact/"+doc.Slug
+		id, pop, ownerPath, ref = doc.ID, "document_asks", "/api/v2/artifacts/"+doc.ID, "dispatch://"+owner.project+"/artifact/"+doc.Slug
 	}
 	result.id = id
-	list := askSeedCheck{Member: id, Path: ownerPath + "/asks", Counts: []seedCount{owner.count.check(pop, "$")}, Largest: largest}
+	list := askSeedCheck{Member: id, Path: ownerPath + "/asks", Counts: []seedCount{owner.count.check(pop, "items")}, Largest: largest}
 	if largest {
-		list.Path += "?thread=1"
+		list.Path += "?include=thread"
 		list.MinBytes = b.Issue
 	}
 	for _, planned := range owner.asks {
@@ -362,8 +362,8 @@ func (s askSeedWriter) writeOwner(ctx context.Context, owner plannedAskOwner, la
 		}
 		ask.ref = ref + "/ask/" + ask.id
 		result.asks = append(result.asks, ask)
-		check := askSeedCheck{Member: ask.id, Path: "/api/v1/asks/" + ask.id, Largest: planned.largest, TextBytes: planned.textBytes(), Counts: []seedCount{
-			planned.replies.check("ask_replies", "replies"), planned.edits.check("ask_rewordings", "edits"), planned.answers.check("ask_answers", "answers"), planned.links.check("ask_inbound_links", "ask.referenced_by_count")}}
+		check := askSeedCheck{Member: ask.id, Path: "/api/v2/asks/" + ask.id + "?include=thread", Largest: planned.largest, TextBytes: planned.textBytes(), Counts: []seedCount{
+			planned.replies.check("ask_replies", "thread.replies"), planned.edits.check("ask_rewordings", "thread.edits"), planned.answers.check("ask_answers", "thread.answers"), planned.links.check("ask_inbound_links", "referenced_by_count")}}
 		if planned.largest {
 			check.MinBytes = b.Ask
 		}
@@ -401,9 +401,9 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 			return seedWrittenAsk{}, err
 		}
 	}
-	path := "/api/v1/asks/" + id
+	path := "/api/v2/asks/" + id
 	if p.askedOf != "" {
-		if err := s.request(ctx, "PUT", path+"/asked-of", who{person: seedPerson}, map[string]any{"asked_of": p.askedOf}, nil); err != nil {
+		if err := s.request(ctx, "PATCH", path, who{person: seedPerson}, map[string]any{"asked_of": p.askedOf}, nil); err != nil {
 			return seedWrittenAsk{}, err
 		}
 	}
@@ -426,7 +426,7 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 		}
 	}
 	for i, n := range p.answerBytes {
-		body := map[string]any{"expected_edited_at": opened.EditedAt, "selected": []string{seedAnswerOption}}
+		body := map[string]any{"state": "answered", "expected_edited_at": opened.EditedAt, "selected": []string{seedAnswerOption}}
 		if n > 0 {
 			body["text"] = seedText(n, i)
 		}
@@ -436,12 +436,12 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 			}
 			body["expected_answer_at"] = opened.Answer.At
 		}
-		if err := s.request(ctx, "POST", path+"/answer", who{person: "person-ask-answerer"}, body, &opened); err != nil {
+		if err := s.request(ctx, "PUT", path+"/state", who{person: "person-ask-answerer"}, body, &opened); err != nil {
 			return seedWrittenAsk{}, err
 		}
 	}
 	if p.answers.count == 0 && p.turn == "" {
-		if err := s.request(ctx, "POST", path+"/resolve", who{}, map[string]any{"kind": "resolved", "reason": "The seeded decision was withdrawn."}, nil); err != nil {
+		if err := s.request(ctx, "PUT", path+"/state", who{}, map[string]any{"state": "resolved", "reason": "The seeded decision was withdrawn."}, nil); err != nil {
 			return seedWrittenAsk{}, err
 		}
 	}
@@ -458,7 +458,7 @@ func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) e
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("store the %d-byte question of ask %s with %s: %w: %s", len(question), id, s.dispatchSeed, err, bytes.TrimSpace(out))
 	}
-	path := "/api/v1/asks/" + id
+	path := "/api/v2/asks/" + id
 	if res := s.api.callRawRequest(ctx, "GET", path, who{}, "", nil, requestHeaders{trees: true}); res.err != nil || res.status != http.StatusOK {
 		return fmt.Errorf("GET %s with display trees: status %d: %v", path, res.status, res.err)
 	}
@@ -494,7 +494,7 @@ func seedText(n, variation int) string {
 }
 
 func (s askSeedWriter) writeThread(ctx context.Context, key string, t plannedCommentThread) (string, error) {
-	path := "/api/v1/issues/" + key + "/comments"
+	path := "/api/v2/issues/" + key + "/comments"
 	person := who{person: t.login}
 	var root struct {
 		ID string `json:"id"`
@@ -517,7 +517,7 @@ func (s askSeedWriter) writeThread(ctx context.Context, key string, t plannedCom
 		if reply.CreatedAt == "" {
 			return "", fmt.Errorf("%s: reply has no timestamp", root.ID)
 		}
-		if err := s.request(ctx, "PUT", "/api/v1/me/threads/"+root.ID+"/read", person, map[string]any{"read_through": reply.CreatedAt}, nil); err != nil {
+		if err := s.request(ctx, "PATCH", "/api/v2/me/marks/thread/"+root.ID, person, map[string]any{"read_through": reply.CreatedAt}, nil); err != nil {
 			return "", err
 		}
 	}
@@ -525,30 +525,24 @@ func (s askSeedWriter) writeThread(ctx context.Context, key string, t plannedCom
 }
 
 func (s askSeedWriter) dismissThreads(ctx context.Context, login string, ids []string) error {
-	type seenReply struct {
-		Version int `json:"version"`
-	}
 	for batch := range slices.Chunk(ids, seedDismissBatch) {
-		rows := make([]string, len(batch))
-		seen := make(map[string]seenReply, len(batch))
+		marks := make([]map[string]any, len(batch))
 		for i, id := range batch {
-			row := "reply:" + id
-			rows[i] = row
-			seen[row] = seenReply{Version: 0}
+			marks[i] = map[string]any{"kind": "thread", "id": id, "dismissed": true, "version": 0}
 		}
 		var result struct {
-			Dismissed int `json:"dismissed"`
+			Updated int `json:"updated"`
 		}
-		if err := s.request(ctx, "POST", "/api/v1/me/inbox/dismiss", who{person: login}, map[string]any{"threads": rows, "seen_replies": seen}, &result); err != nil {
+		if err := s.request(ctx, "PATCH", "/api/v2/me/marks", who{person: login}, map[string]any{"items": marks}, &result); err != nil {
 			return err
 		}
-		if result.Dismissed != len(rows) {
-			return fmt.Errorf("dismiss threads for %s: dismissed %d of %d", login, result.Dismissed, len(rows))
+		if result.Updated != len(marks) {
+			return fmt.Errorf("dismiss threads for %s: dismissed %d of %d", login, result.Updated, len(marks))
 		}
 	}
 	return nil
 }
 
 func seedReferenceCheck(ref string, largest bool, counts []seedCount) askSeedCheck {
-	return askSeedCheck{Member: ref, Path: "/api/v1/references?to=" + url.QueryEscape(ref), Largest: largest, Counts: counts}
+	return askSeedCheck{Member: ref, Path: "/api/v2/references?to=" + url.QueryEscape(ref), Largest: largest, Counts: counts}
 }

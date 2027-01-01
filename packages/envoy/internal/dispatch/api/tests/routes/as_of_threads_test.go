@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -885,7 +887,8 @@ const deliveredPosts = apitest.DeliveredPosts
 // is of a log that already holds twice as many of each, since on a shorter log the planner takes
 // other scans of the same rows, which read more. The agent has 700 attempts of each kind from
 // before the window of its answers: with the few in the window alone, the planner looks each up by
-// its key whether or not the statement holds it to that.
+// its key whether or not the statement holds it to that. Each read also has a limit of its own, which
+// fails a statement whose first count already reads the whole log.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -906,9 +909,13 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
+	most := map[string]float64{targets[0]: 1000, targets[1]: 5000}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		if took.Rows > most[target] {
+			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most[target], strings.Join(took.Scans, "\n"))
+		}
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
 		}
@@ -1438,13 +1445,13 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 			return asks
 		}},
 		{"the issue's own read", issue, func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
-			for _, row := range apitest.DecodeBody[core.IssueDetailForTest](t, response).OpenAsks {
+			for _, row := range apitest.DecodeBody[issues.IssueDetailForTest](t, response).OpenAsks {
 				asks = append(asks, row.ShapedAsk)
 			}
 			return asks
 		}},
 		{"the inbox", "/api/v1/inbox", func(t *testing.T, response *httptest.ResponseRecorder) (asks []displaymodel.ShapedAsk) {
-			for _, row := range apitest.DecodeBody[[]core.InboxAskForTest](t, response) {
+			for _, row := range apitest.DecodeBody[[]inbox.InboxAskForTest](t, response) {
 				asks = append(asks, row.ShapedAsk)
 			}
 			return asks

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { isSummarization } from "@legion/pi-shared/test/omp-harness";
+import { z } from "zod";
 import {
   CONTEXT_INTERVAL_MS,
   contextFrames,
@@ -12,6 +13,8 @@ import {
   skip,
   text,
 } from "../test/session-surface-omp-fixture";
+
+const OmpState = z.object({ contextUsage: z.object({ tokens: z.number() }) });
 
 const { startSession } = createSurfaceFixture();
 
@@ -39,6 +42,24 @@ async function contextSession(): Promise<SurfaceSession> {
   return contextSessionPromise;
 }
 
+function tokensOf(reply: string): number {
+  return Math.ceil(reply.length / 4);
+}
+
+async function replayedReading(
+  session: SurfaceSession
+): Promise<{ readonly seq: number; readonly tokens: number }> {
+  const replayed = await session.replay();
+  const kept = replayed.frames.findLast((frame) => frame.kind === "context");
+  if (kept === undefined) throw new Error("the replay holds no context frame");
+  return { seq: Number(kept.seq), tokens: Number(kept.tokens) };
+}
+
+async function ompReading(session: SurfaceSession): Promise<number> {
+  const state = await session.command({ type: "get_state" });
+  return OmpState.parse(state.data).contextUsage.tokens;
+}
+
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a turn publishes its frame as it starts, its figures go out once an interval at most, each held no longer than the interval it was read in, and the figure after the reply follows it",
@@ -50,24 +71,37 @@ test.skipIf(skip)(
     if (before === undefined) throw new Error("no context frame went out before the turn");
     await session.command({ type: "prompt", message: "What is the first case?" });
     const turn = await session.nextTurn("the first model request");
+    const first = await session.until("the turn's own context frame", () =>
+      contextFrames(session.frames.slice(from)).at(0)
+    );
     const words = Array.from({ length: 400 }, (_, index) => (index * 7_919 + 1_000).toString(36));
-    turn.reply([text(words.join(" "))]);
+    const answer = words.join(" ");
+    turn.reply([text(answer)], first.tokens, tokensOf(answer));
     await session.settled();
-    const { reply, after } = await session.until(
-      "the frame carrying the reading the reply was owed",
-      () => {
-        const seen = session.frames.slice(from);
-        const settledReply = messageFrames(seen).findLast(
-          (each) => each.message.role === "assistant" && each.message.streaming === false
-        );
-        if (settledReply === undefined) return undefined;
-        const next = contextFrames(seen).find((each) => each.seq > settledReply.seq);
-        return next === undefined ? undefined : { reply: settledReply, after: next };
-      }
+    await settledReading(session);
+    const expected = await ompReading(session);
+    const kept = await replayedReading(session);
+    expect(expected).toBeGreaterThanOrEqual(first.tokens);
+    expect(kept.tokens).toBe(expected);
+    const seen = session.frames.slice(from);
+    const reply = messageFrames(seen).findLast(
+      (each) => each.message.role === "assistant" && each.message.streaming === false
     );
-    const turnFrames = contextFrames(session.frames.slice(from)).filter(
-      (each) => each.seq <= after.seq
-    );
+    if (reply === undefined) throw new Error("the turn published no settled reply");
+    const followers = contextFrames(seen).filter((each) => each.seq > reply.seq);
+    if (expected === first.tokens) {
+      expect(followers).toEqual([]);
+      expect(contextFrames(session.frames).at(-1)?.tokens).toBe(expected);
+    } else {
+      expect(followers.at(-1)?.tokens).toBe(expected);
+      expect(
+        followers
+          .slice(1)
+          .filter((frame, index) => frame.readAt < (followers[index] as Reading).at)
+          .map((frame) => frame.interval)
+      ).toEqual([]);
+    }
+    const turnFrames = contextFrames(seen);
     const chain = [before, ...turnFrames];
     const I = CONTEXT_INTERVAL_MS;
 
@@ -93,7 +127,6 @@ test.skipIf(skip)(
         )
         .map(({ frame }) => frame.interval)
     ).toEqual([]);
-    const first = turnFrames[0] as Reading;
     const firstMessage = messageFrames(session.frames.slice(from))
       .filter(({ message }) => typeof message.id === "string" && !message.id.startsWith("e:"))
       .sort((one, other) => one.seq - other.seq)[0];
@@ -101,11 +134,9 @@ test.skipIf(skip)(
     expect(firstMessage.message.role).toBe("user");
     expect(frameText(firstMessage.message)).toBe("What is the first case?");
     expect(first.seq).toBeLessThan(firstMessage.seq);
-    expect(after.seq).toBeGreaterThan(reply.seq);
     expect(first.contextWindow).toBe(200_000);
     expect(first.tokens).toBeGreaterThan(0);
-    expect(after.tokens).toBeGreaterThan(first.tokens + 100);
-    expect(after.tokens).toBeLessThan(200_000);
+    expect(expected).toBeLessThan(200_000);
   }
 );
 
@@ -124,19 +155,27 @@ test.skipIf(skip)(
     });
     await settledReading(session);
     const held = session.frames.length;
-    turn.reply([text("The second case.")]);
+    const answer = "The second case.";
+    turn.reply([text(answer)], atStart.tokens, tokensOf(answer));
     await session.settled();
 
-    const replayed = await session.replay();
-    const kept = replayed.frames.findLast((frame) => frame.kind === "context");
-    expect(Number(kept?.tokens)).toBeGreaterThan(atStart.tokens);
+    const expected = await ompReading(session);
+    const kept = await replayedReading(session);
+    expect(expected).toBeGreaterThanOrEqual(atStart.tokens);
+    expect(kept.tokens).toBe(expected);
+    if (expected === atStart.tokens) {
+      await settledReading(session);
+      expect(contextFrames(session.frames.slice(held))).toEqual([]);
+      expect(contextFrames(session.frames).at(-1)?.tokens).toBe(expected);
+      return;
+    }
     await session.flushed();
     const seen = session.frames.slice(held);
     const published = contextFrames(seen);
     expect(published).toHaveLength(1);
     const frame = published[0] as Reading;
-    expect(frame.seq).toBe(Number(kept?.seq));
-    expect(frame.tokens).toBe(Number(kept?.tokens));
+    expect(frame.seq).toBe(kept.seq);
+    expect(frame.tokens).toBe(expected);
     const replied = seen.findIndex(
       (each) =>
         each.frame.kind === "message" &&

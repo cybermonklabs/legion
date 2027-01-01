@@ -450,10 +450,16 @@ func (s *Service) Create(ctx context.Context, cred Credential, in Enrollment) (E
 	if err := checkProjectList(in); err != nil {
 		return Enrollment{}, err
 	}
-	if err := s.checkMember(ctx, cred, in); err != nil {
-		return Enrollment{}, err
+	_, err := projectaccess.Settle(ctx, func(ctx context.Context) (struct{}, error) {
+		if err := s.checkMember(ctx, cred, in); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, s.checkProjects(ctx, in)
+	})
+	if errors.Is(err, projectaccess.ErrOvertaken) {
+		err = fmt.Errorf("%w: %w", ErrProjectsUnchecked, err)
 	}
-	if err := s.checkProjects(ctx, in); err != nil {
+	if err != nil {
 		return Enrollment{}, err
 	}
 	in.carry, in.name = s.carryPrincipal(cred, in), s.namePrincipal(cred, in)
@@ -1618,7 +1624,7 @@ func (s *Service) RetireCredential(ctx context.Context, id, actor string) error 
 	if _, err := tx.Exec(ctx, `update launcher_credentials set expires_at = now() where id = $1`, id); err != nil {
 		return err
 	}
-	if err := oauthstore.DeleteCredentialTokens(ctx, tx, id); err != nil {
+	if err := oauthstore.RetireCredentialTokens(ctx, tx, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `insert into audit (kind, actor, detail) values ('launcher_credential.retired',$1,

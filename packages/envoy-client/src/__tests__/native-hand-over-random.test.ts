@@ -20,6 +20,7 @@ import type { HostWord } from "../native/host";
 import { HOST_CALLS_MAX, PUT_OFF_MS } from "../native/row";
 
 const RUNS = 1_500;
+const FIRST_GAP = 1_000;
 const NEVER = "never" as const;
 const DEFINITE: readonly HostWord[] = ["handled", "handled-before", NEVER];
 
@@ -97,7 +98,7 @@ class World {
     else if (rough && drawn < 0.8) this.#store();
     else if (rough && drawn < 0.87) this.#cut();
     else if (rough && drawn < 0.9) this.#lose();
-    else if (rough && drawn < 0.91) this.#gap = (this.#gap ?? 0) + 1;
+    else if (rough && drawn < 0.91) this.#gap = this.#laterGap();
     else if (rough && drawn < 0.94) this.#loseMailbox();
     else this.#now += Math.floor(this.#draw() * 4_000);
     if (this.#draw() < 0.7) this.#give();
@@ -125,11 +126,15 @@ class World {
     const comesBack = this.#draw() < 0.5 ? 0 : 0.6;
     this.#losses += 1;
     this.#seq = 0;
-    this.#gap = (this.#gap ?? 0) + 1;
+    this.#gap = this.#draw() < 0.7 ? this.#laterGap() : Math.floor(this.#draw() * FIRST_GAP);
     for (const stored of this.#mailbox) {
       stored.gone = this.#draw() >= comesBack;
       if (!stored.gone) stored.mail = this.#numbered(stored.mail.copy);
     }
+  }
+
+  #laterGap(): number {
+    return Math.max(this.#gap ?? 0, FIRST_GAP) + 1;
   }
 
   #startRead(): void {
@@ -274,8 +279,9 @@ class World {
     const isLeft = new Set(
       this.#state.entries.filter(({ place }) => place.kind !== "open").map((entry) => entry.key)
     );
-    for (const { at, held } of this.#shown) {
-      const isAfter = mail !== undefined ? !held.has(key) : Number(key) >= at;
+    const from = this.#shown.findIndex(({ at }) => String(at) === key);
+    for (const [index, { at, held }] of this.#shown.entries()) {
+      const isAfter = mail !== undefined ? !held.has(key) : from >= index;
       if (!isAfter) continue;
       for (const copy of held)
         if (isLeft.has(copy)) this.faults.push(`${key} comes before ${copy}`);
@@ -324,8 +330,17 @@ const BROKEN: readonly {
     how: "drops each page until the host has saved the gap",
     fault: /^a page is dropped for a gap that was shown before$/,
     take: (state, after, page, read) => {
-      const isUnsaved = after !== 0n && (page.gap_at ?? 0) > state.savedGap;
+      const isUnsaved =
+        after !== 0n && state.entries.some(({ key }) => key === `gap ${page.gap_at}`);
       return takePage(isUnsaved ? { ...state, owed: true } : state, after, page, read);
+    },
+  },
+  {
+    how: "takes a gap of an earlier time than another for one that was shown",
+    fault: /^m\d+ is given from a page with a new gap$/,
+    take: (state, after, page, read) => {
+      const isEarlier = [...state.shownGaps].some((at) => at > (page.gap_at ?? 0));
+      return takePage(state, after, { ...page, gap_at: isEarlier ? null : page.gap_at }, read);
     },
   },
   {

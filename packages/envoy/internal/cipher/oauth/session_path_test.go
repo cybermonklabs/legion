@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -703,7 +704,7 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
 			Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
 		change(&grant)
-		token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 		if err != nil {
 			t.Fatalf("mint the token: %v", err)
 		}
@@ -918,7 +919,7 @@ func TestAListenersWordJudgesATokenAsTheHubDoesButForItsBinding(t *testing.T) {
 						if row.token != nil {
 							row.token(&grant)
 						}
-						token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+						token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 						if err != nil {
 							t.Fatalf("mint the token: %v", err)
 						}
@@ -967,8 +968,8 @@ func TestAListenersWordCountsTheWaitForTheSigningKeys(t *testing.T) {
 			f := newExchangeFixture(t, paths.configure)
 			paths.store = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
 			expires := time.Now().Add(time.Hour)
-			token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
-				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}, "example-key")
+			token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{ID: uuid.NewString(), Session: session, Subject: person, Principal: person, ExpiresAt: expires,
+				Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}), "example-key")
 			if err != nil {
 				t.Fatalf("mint the token: %v", err)
 			}
@@ -1086,7 +1087,7 @@ func TestAListenersWordReachesTheStoreForASessionsTokenAlone(t *testing.T) {
 				grant.Scopes = []string{oauthwire.ScopeRead}
 				grant.Claims.Person, grant.Claims.Service, grant.Claims.ProjectScope, grant.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
 			}
-			token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+			token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, grant), "example-key-"+grant.ID)
 			if err != nil {
 				t.Fatalf("mint the token: %v", err)
 			}

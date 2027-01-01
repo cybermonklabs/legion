@@ -22,6 +22,7 @@ import {
 } from "../../../theme/shell-classes";
 import { ItemChip } from "../../refs/ItemChip";
 import { MarkdownBody } from "../../refs/MarkdownBody";
+import { issueKeyPattern } from "../../refs/page-routes";
 import { nodeRouteFromHref } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
@@ -60,10 +61,12 @@ function changedText(dropped: number): string {
     : `the answer changed: ${dropped} links, images or tags were dropped`;
 }
 
+const WRITTEN_KEY = new RegExp(`(?<![\\w-])(${issueKeyPattern})(?![\\w-])`, "u");
+
 function writesKey(text: string, key: string): boolean {
   return text
     .replace(/\\(.)/gu, "$1")
-    .split(/(?<![\w-])([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)(?![\w-])/u)
+    .split(WRITTEN_KEY)
     .some((part, index) => index % 2 === 1 && part === key);
 }
 
