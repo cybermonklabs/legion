@@ -27,6 +27,7 @@ var loadgenCommands = []struct {
 	{"overload-credentials", "Make the replay's credentials on the Postgres that stack.sh started", runOverloadCredentials},
 	{"overload-sample", "Read the CPUs of each part of the installation, the machine and Postgres's sessions", runOverloadSample},
 	{"overload-judge", "Judge a run of steps by the lines of the overload check", runOverloadJudge},
+	{"overload-page", "Hold the connections that requests use while a live page reads events", runOverloadPage},
 	{"overload-mix", "Name the large issues of the seed in a mix", runOverloadMix},
 	{"overload-texts", "Count the texts that the server reads again for a new version", runOverloadTexts},
 	{"seed-large", "Add issues of production's size to the seed", runSeedLarge},

@@ -10,11 +10,13 @@
 #   overload.sh search             the highest load that the base holds
 #   overload.sh series base|head   that load, twice it, that load again and a frozen database; the base
 #                                  first, since it settles the load
+#   overload.sh page base|head     a live page while the pools that requests use are held for 20 s
 #   overload.sh four|burst|overload|stalls|live [base|head]
 #                                  other parts, which `all` leaves out
 #   overload.sh burst base|head SEED
 #                                  the burst with other arrivals than the check's own, kept beside it
-#   overload.sh all                prepare, search, the series on the base and on the head, report
+#   overload.sh all                prepare, search, the series and the live page on the base and on the
+#                                  head, report
 #   overload.sh listener           what the loss of the listener costs GitHub's deliveries
 #   overload.sh report             one page of every verdict so far
 #   overload.sh stop               stop everything
@@ -673,6 +675,38 @@ cmd_live() {
   held "live-$1" "$(mean_rate)" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
 }
 
+# cmd_page BUILD: the server of the live page reaches Postgres through a proxy of its own, which holds
+# the connections of the pools that requests use. The other server keeps the shared proxy and stores
+# the new event.
+cmd_page() {
+  local build=$1 dir=$RUNS/page-$1 env=$OV/server-0.env rc=0 own issue
+  own=$(($(port pprof) + 60))
+  cmd_install "$build"
+  stop_servers
+  end_background page-proxy
+  background page-proxy "${CPU_LIST[proxy]}" "$OV/page-proxy.log" "$LOADGEN" proxy -listen "127.0.0.1:$own" -target "127.0.0.1:$(port postgres)" \
+    -rtt "${OVERLOAD_PROXY_RTT:-1ms}" -control "127.0.0.1:$((own + 1))"
+  [ -f "$env.shared" ] || cp -p "$env" "$env.shared"
+  sed "s#^DATABASE_URL=.*#DATABASE_URL=postgres://postgres@127.0.0.1:$own/dispatch?sslmode=disable#" "$env.shared" >"$env"
+  start_servers "$build"
+  issue=$(pg dispatch -At -c "select issue_key from comments order by created_at desc limit 1")
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  note "page-$build: a page on dispatch-0 of $build, whose requests have no connection for 20 s; issue $issue"
+  "$LOADGEN" overload-page -page-url "http://127.0.0.1:$(server_port 0)" -write-url "http://127.0.0.1:$(server_port 1)" -proxy-control "http://127.0.0.1:$((own + 1))" \
+    -issue "$issue" -token-file "$OV/secrets/token" -out "$dir" >"$dir/judge.log" 2>&1 || rc=$?
+  stop_servers
+  end_background page-proxy
+  mv "$env.shared" "$env"
+  case $rc in
+    0 | 3 | 4) ;;
+    *) tail -n 15 "$dir/judge.log" >&2; die "page-$build: overload-page ended with exit $rc" ;;
+  esac
+  jq --arg b "$build" '. + {build: $b, rate: 0}' "$dir/overload-judge.json" >"$dir/verdict.json"
+  note "page-$build: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | .step] | join(", ")) end' "$dir/verdict.json")"
+  sed 's/^/  | /' "$dir/overload-judge.md" >&2
+}
+
 start_listener_for_github() {
   local -a env
   mapfile -t env <"$OV/listener.env"
@@ -769,12 +803,14 @@ case $1 in
   search) cmd_search ;;
   four) cmd_four ;;
   burst) cmd_burst "$(build_of "${2:-}")" "${3:-}" ;;
-  series | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
+  series | page | overload | stalls | live) "cmd_$1" "$(build_of "${2:-}")" ;;
   all)
     cmd_prepare
     cmd_search
     cmd_series base
     cmd_series head
+    cmd_page base
+    cmd_page head
     cmd_report
     ;;
   listener) cmd_listener ;;

@@ -42,8 +42,8 @@ func behindLink(t *testing.T, dsn string, connectDelay, messageDelay time.Durati
 				_ = client.Close()
 				continue
 			}
-			go relay(server, client, messageDelay, nil, nil, nil)
-			go relay(client, server, messageDelay, nil, nil, nil)
+			go relay(server, client, messageDelay, nil, nil, heldConn{})
+			go relay(client, server, messageDelay, nil, nil, heldConn{})
 		}
 	}()
 	u := url.URL{Scheme: "postgres", User: url.UserPassword(cfg.User, cfg.Password), Host: ln.Addr().String(), Path: "/" + cfg.Database, RawQuery: "sslmode=disable"}

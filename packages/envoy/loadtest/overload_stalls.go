@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -103,11 +108,23 @@ func commitStall(pgURL string, cancels stallControl) stallControl {
 const (
 	freezeAll     = "all"
 	freezeCancels = "cancels"
+	freezePools   = "pools"
+
+	poolShared = "shared"
 )
 
 // frozenProxy has loadgen proxy pass nothing on and close nothing, through its control address: of
 // every connection, or of the cancel requests alone.
 func frozenProxy(control, what string, span time.Duration) stallControl {
+	return frozenProxyOf(control, url.Values{"what": {what}}, span)
+}
+
+// heldPools has loadgen proxy hold back the connections of the named pools alone, the new ones too.
+func heldPools(control string, pools []string, span time.Duration) stallControl {
+	return frozenProxyOf(control, url.Values{"what": {freezePools}, "pools": {strings.Join(pools, ",")}}, span)
+}
+
+func frozenProxyOf(control string, query url.Values, span time.Duration) stallControl {
 	call := func(ctx context.Context, path string) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(control, "/")+path, nil)
 		if err != nil {
@@ -125,9 +142,11 @@ func frozenProxy(control, what string, span time.Duration) stallControl {
 	}
 	return stallControl{
 		begin: func(ctx context.Context) error {
-			return call(ctx, "/freeze?"+url.Values{"what": {what}, "for": {(span + time.Minute).String()}}.Encode())
+			frozen := maps.Clone(query)
+			frozen.Set("for", (span + time.Minute).String())
+			return call(ctx, "/freeze?"+frozen.Encode())
 		},
-		end: func(ctx context.Context) error { return call(ctx, "/thaw?"+url.Values{"what": {what}}.Encode()) },
+		end: func(ctx context.Context) error { return call(ctx, "/thaw?"+query.Encode()) },
 	}
 }
 
@@ -213,9 +232,58 @@ func (f *freezer) wait() {
 	}
 }
 
-// proxyHold is what a proxy holds back: everything, or the requests to cancel a statement.
+// proxyHold is what a proxy holds back: everything, the requests to cancel a statement, or the
+// connections of some pools.
 type proxyHold struct {
-	all, cancels freezer
+	all, cancels, pools freezer
+
+	mu   sync.Mutex
+	held []string
+}
+
+// heldConn is one connection of a proxy, and the pool that opened it.
+type heldConn struct {
+	hold *proxyHold
+	pool string
+}
+
+func (c heldConn) waitToPass() {
+	if c.hold == nil {
+		return
+	}
+	c.hold.all.wait()
+	c.hold.mu.Lock()
+	held := slices.Contains(c.hold.held, c.pool)
+	c.hold.mu.Unlock()
+	if held {
+		c.hold.pools.wait()
+	}
+}
+
+const pgProtocolMajor = 3
+
+// startupPool is the pool that opens the connection whose first bytes stand in first, by the
+// application_name of its startup message without the process's identity at its end. It is empty
+// for a connection that begins with anything else.
+func startupPool(first *bufio.Reader) string {
+	head, _ := first.Peek(8)
+	if len(head) < 8 || binary.BigEndian.Uint32(head[4:])>>16 != pgProtocolMajor {
+		return ""
+	}
+	message, err := first.Peek(int(binary.BigEndian.Uint32(head)))
+	if err != nil {
+		return ""
+	}
+	fields := strings.Split(string(message[8:]), "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		if name := fields[i+1]; fields[i] == "application_name" {
+			if at := len(name) - len(uuid.Nil.String()); at >= 0 && uuid.Validate(name[at:]) == nil {
+				name = strings.TrimSpace(name[:at])
+			}
+			return cmp.Or(name, poolShared)
+		}
+	}
+	return poolShared
 }
 
 func (h *proxyHold) of(what string) *freezer {
@@ -224,6 +292,8 @@ func (h *proxyHold) of(what string) *freezer {
 		return &h.all
 	case freezeCancels:
 		return &h.cancels
+	case freezePools:
+		return &h.pools
 	}
 	return nil
 }
@@ -245,18 +315,12 @@ func (h *proxyHold) waitToDial(first []byte) {
 	h.all.wait()
 }
 
-func (h *proxyHold) waitToPass() {
-	if h != nil {
-		h.all.wait()
-	}
-}
-
 func (h *proxyHold) handler() http.Handler {
 	mux := http.NewServeMux()
 	named := func(w http.ResponseWriter, r *http.Request) *freezer {
 		f := h.of(r.URL.Query().Get("what"))
 		if f == nil {
-			http.Error(w, "what must be "+freezeAll+" or "+freezeCancels, http.StatusBadRequest)
+			http.Error(w, "what must be "+freezeAll+", "+freezeCancels+" or "+freezePools, http.StatusBadRequest)
 		}
 		return f
 	}
@@ -269,6 +333,11 @@ func (h *proxyHold) handler() http.Handler {
 		if err != nil || span <= 0 {
 			http.Error(w, "for must be a length above 0", http.StatusBadRequest)
 			return
+		}
+		if f == &h.pools {
+			h.mu.Lock()
+			h.held = splitList(r.URL.Query().Get("pools"))
+			h.mu.Unlock()
 		}
 		f.freeze(span)
 		_ = json.NewEncoder(w).Encode(map[string]string{"frozen_for": span.String()})

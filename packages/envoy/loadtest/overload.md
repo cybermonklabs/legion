@@ -1,6 +1,6 @@
 # The overload check
 
-`overload.sh` runs INFRA-7287's check `c-overload` on one machine.
+`overload.sh` runs INFRA-7287's checks `c-overload` and `c-live` on one machine.
 It starts two Dispatch servers of one build behind one address and a worker of the same build beside them, loads them with production's mix, and judges what the clients and the servers saw.
 
 It needs Linux without gVisor, since it pins each part to CPUs of its own and reads the machine's counters.
@@ -26,6 +26,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `install` | Makes the database again from the template, starts two servers of one build and waits until they are quiet. |
 | `search` | Finds the highest load at which the limits hold for five minutes, on the base alone. Its last steps are of 5 %. |
 | `series` | The check itself, in one run of one build: the highest load for five minutes, twice it for three, that load again, and six minutes later the way to Postgres frozen for 90 s. On the base it comes first: where the base misses at the first load, that load drops by 5 % and the series starts again. |
+| `page` | `c-live`, on one build without load: a live page is open while the connections that requests use on its server are held for 20 s. Its person sends requests meanwhile, the page resumes from an earlier event, and the other server stores a new one. |
 | `four` | Runs base, head, head and base at 90 % of that load. If the base misses in one, the load drops a step and the four run again. |
 | `burst` | Holds the burst's multiple of the mean rate for ten minutes. The rate is chosen so that the burst is the reference load. With a seed after the build, the arrivals are others, for a second reading of one build. |
 | `overload` | Sends twice the highest load for three minutes between two steps at the reference load, and more until 5 % of the answers are refusals. |
@@ -33,7 +34,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
 | `listener` | Ends the listener without a warning two minutes into a steady rate of GitHub's deliveries, starts it again, and reports how long and how many deliveries were refused. It belongs to the test at ten times. |
 
-`all` runs `prepare`, `search`, `series base`, `series head` and `report`.
+`all` runs `prepare`, `search`, `series base`, `series head`, `page base`, `page head` and `report`.
 The other parts are for questions beside the check.
 
 ## Whose Inbox the copies fill
@@ -60,6 +61,14 @@ All other issues stay small, so the tables are smaller than production's.
 With an empty `OVERLOAD_SEARCH_PROFILE` each search is for two common words, which costs the database a fifth of production's search.
 The default, `search-profile.json`, draws the number of words, how common they are and the projects from production's searches of 29 December 2026.
 Where the made-up rows hold no word of a class, the nearest class takes its place, and `search-plan.json` counts how often.
+
+## How the pools are held
+
+Each pool of a server gives its connections a name, and the shared pool gives none.
+For the part `page`, the page's server reaches Postgres through a `loadgen proxy` of its own, which passes nothing on for the connections of the named pools, the new ones too, and closes nothing.
+It holds the shared pool and the pool of the safe horizon.
+A build that gives requests another pool needs its name in `-pools`.
+The run is void if a read of the page's person got an answer from the database meanwhile, since the pools were then not held.
 
 ## The overload step against another installation
 

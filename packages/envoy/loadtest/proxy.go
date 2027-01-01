@@ -79,10 +79,13 @@ func joinProxied(client net.Conn, target string, delay time.Duration, counters *
 		wc := newWireConn(counters)
 		toServer, fromServer = newWireTap(wc, wc.frontend), newWireTap(wc, wc.backend)
 	}
+	var held heldConn
 	if hold != nil {
 		first := bufio.NewReader(client)
 		head, _ := first.Peek(8)
 		hold.waitToDial(head)
+		held = heldConn{hold, startupPool(first)}
+		held.waitToPass()
 		client = peekedConn{client, first}
 	}
 	server, err := net.Dial("tcp", target)
@@ -91,8 +94,8 @@ func joinProxied(client net.Conn, target string, delay time.Duration, counters *
 		_ = client.Close()
 		return
 	}
-	go relay(server, client, delay, nil, toServer, hold)
-	go relay(client, server, delay, fromServer, nil, hold)
+	go relay(server, client, delay, nil, toServer, held)
+	go relay(client, server, delay, fromServer, nil, held)
 }
 
 type peekedConn struct {
@@ -102,7 +105,7 @@ type peekedConn struct {
 
 func (c peekedConn) Read(b []byte) (int, error) { return c.first.Read(b) }
 
-func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap, hold *proxyHold) {
+func relay(dst, src net.Conn, delay time.Duration, read, written *wireTap, hold heldConn) {
 	type chunk struct {
 		data []byte
 		due  time.Time
