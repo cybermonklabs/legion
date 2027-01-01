@@ -114,6 +114,64 @@ fn a_copy_that_may_be_written_is_not_the_object() {
     assert_ne!(number(&object(&scratch, b"made")), number(&copy_of(&scratch)));
 }
 
+/// A tool has the host's copy open for writing and mapped, from before the store opened it, and changes it through the map
+/// while the store takes it in, in a part that the store compared already. A change through a map moves none of the file's
+/// times, so its stamp is the same before and after. The store may still keep the copy as its object, but it never takes it
+/// as checked ([`incremental::world::Beside::Same::named`]): that needs a lease for reading from the open to the name, which
+/// nobody gets while somebody has the file open for writing. So the first use reads it.
+#[test]
+fn a_copy_that_a_tool_changes_through_a_map_while_the_store_takes_it_in_is_not_taken_as_checked() {
+    const PART: usize = 1 << 17;
+    let scratch = Scratch::in_memory();
+    let bytes: Vec<u8> = (0..3 * PART).map(|at| u8::try_from(at % 251).unwrap()).collect();
+    let out = scratch.path("out.txt");
+    fs::write(&out, &bytes).unwrap();
+    let copy = copy_of(&scratch);
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, &bytes).unwrap();
+    let tool = fs::File::options().read(true).write(true).open(&copy).unwrap();
+    let rights = libc::PROT_READ | libc::PROT_WRITE;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&tool);
+    let map = unsafe { libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, fd, 0) };
+    assert_ne!(map, libc::MAP_FAILED);
+    let at = map as usize;
+    let put = move |byte: u8| unsafe { (at as *mut u8).write_volatile(byte) };
+    // The first write through the map moves the times, as it makes the page writable: before the store looks.
+    put(bytes[0]);
+    set_mode(&copy, 0o444);
+    let times = |path: &Path| {
+        let there = fs::metadata(path).unwrap();
+        (there.mtime(), there.mtime_nsec(), there.ctime(), there.ctime_nsec(), there.len())
+    };
+    let before = times(&copy);
+    let objects = scratch.store_dir().join("objects");
+    fs::create_dir_all(&objects).unwrap();
+    let parts = AtomicUsize::new(0);
+    let mut see = |_: &[u8]| {
+        // The second part: the first one was compared, and the change lands in it.
+        if parts.fetch_add(1, Ordering::Relaxed) == 1 {
+            put(bytes[0] ^ 1);
+        }
+    };
+    let device = fs::metadata(&copy).unwrap().dev();
+    let name = scratch.store_dir().join("name");
+    let (found, _) = incremental::world::take_in_beside(&out, &copy, &objects, device, &name, true, &mut see).unwrap();
+    assert!(parts.load(Ordering::Relaxed) >= 2, "the tool changed nothing: no scene");
+    assert_eq!(fs::read(&copy).unwrap()[0], bytes[0] ^ 1, "the change is in the copy");
+    let after = times(&copy);
+    assert_eq!((after.0, after.1, after.4), (before.0, before.1, before.4), "the change moved a time: no scene");
+    match found {
+        incremental::world::Beside::Same { digest: taken, named, .. } => {
+            assert_eq!(taken, digest(&bytes));
+            assert!(named.is_none(), "taken as checked, with other bytes than its digest");
+        }
+        incremental::world::Beside::Other => {}
+        incremental::world::Beside::Not => panic!("the copy was not taken in at all: no scene"),
+    }
+    unsafe { libc::munmap(map, PAGE) };
+    drop(tool);
+}
+
 /// A run gives a host's file a name in `scratch` and then in `objects` long after the host wrote it, and names it in a record
 /// only later: a collection meanwhile takes its age from that name. A file with one name goes by when it was written.
 #[test]

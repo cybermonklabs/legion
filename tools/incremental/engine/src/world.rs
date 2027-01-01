@@ -3316,9 +3316,9 @@ pub enum Beside {
         /// Whether `scratch` is another name of it, which goes in place of the object.
         at_scratch: bool,
         /// Its stamp right before the store's name, and the clock right before that name, where that stamp is the one that
-        /// the read found: the store looks at the object, after its rename into the objects where `scratch` is the name, and
-        /// takes its time of a change as its own move where only that moved, and within this clock and the next one
-        /// ([`is_named_between`]).
+        /// the read found, and its handle held a lease for reading from the open to the name: the store looks at the object,
+        /// after its rename into the objects where `scratch` is the name, and takes its time of a change as its own move where
+        /// only that moved, and within this clock and the next one ([`is_named_between`]).
         named: Option<(Stamp, SystemTime)>,
         /// Its stamp and links as the read found them, before the link moved its time of a change.
         read: (Stamp, u64),
@@ -3350,7 +3350,7 @@ pub fn take_in_beside(
         static PARTS: Cell<(Vec<u8>, Vec<u8>)> = const { Cell::new((Vec::new(), Vec::new())) };
     }
     reading(path, move || {
-        let Some((mut other, before)) = open_beside(beside, device) else {
+        let Some((mut other, before, is_leased)) = open_beside(beside, device) else {
             return Ok((Beside::Not, None));
         };
         let (mut file, is_written_to) = open(path)?;
@@ -3400,7 +3400,9 @@ pub fn take_in_beside(
         if is_named.is_err() {
             return Ok((Beside::Other, None));
         }
-        let named = (Stamp::of(&last) == before).then_some((before, from));
+        // Who had it open for writing, or mapped so, can have changed it with no time that moves: it is kept then, but not as
+        // checked, and its first use reads it.
+        let named = (is_leased && Stamp::of(&last) == before && is_still_leased(&other)).then_some((before, from));
         Ok((Beside::Same { digest, is_written_to, at_scratch, named, read: (before, read.nlink()) }, stamped))
     })
 }
@@ -3420,15 +3422,19 @@ pub(crate) fn is_named_between(before: &Stamp, after: &Stamp, from: SystemTime, 
     at + crate::clock::TICK >= from && at <= to
 }
 
-/// The file at this path, open, and its stamp, where the store can keep it ([`take_in_beside`]).
-fn open_beside(path: &Path, device: u64) -> Option<(File, Stamp)> {
+/// The file at this path, open, its stamp, and whether its handle has a lease for reading ([`lease`]), where the store can
+/// keep it ([`take_in_beside`]).
+fn open_beside(path: &Path, device: u64) -> Option<(File, Stamp, bool)> {
     let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
     let there = file.metadata().ok()?;
     let fits = there.is_file()
         && there.mode() & 0o222 == 0
         && there.dev() == device
         && there.uid() == unsafe { libc::geteuid() };
-    fits.then(|| (file, Stamp::of(&there)))
+    fits.then(|| {
+        let is_leased = lease(&file, &there);
+        (file, Stamp::of(&there), is_leased)
+    })
 }
 
 /// Makes `to` another name of this open file, where nothing is at `to`. It names the file itself and not a path to it, which
