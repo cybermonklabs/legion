@@ -11,11 +11,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-const codexLifecycleReceiptTimeout = 30 * time.Second
+const (
+	codexLifecycleReceiptTimeout = 30 * time.Second
+	codexLifecycleWriteTimeout   = 2 * time.Second
+)
+
+type deadlinePipe interface {
+	io.ReadWriteCloser
+	SetReadDeadline(time.Time) error
+	SetWriteDeadline(time.Time) error
+}
 
 type codexRoleInput struct {
-	pipe   *os.File
-	output *os.File
+	ctx    context.Context
+	pipe   deadlinePipe
+	output deadlinePipe
 	done   chan struct{}
 	cancel context.CancelFunc
 }
@@ -55,7 +65,7 @@ func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, cod
 		_ = cmd.Wait()
 		close(done)
 	}()
-	input := &codexRoleInput{pipe: pipe, output: output, done: done, cancel: cancel}
+	input := &codexRoleInput{ctx: ctx, pipe: pipe, output: output, done: done, cancel: cancel}
 	if err := input.awaitReceipt("ready", time.Now().Add(codexLifecycleReceiptTimeout)); err != nil {
 		_ = input.Close()
 		return nil, err
@@ -65,7 +75,7 @@ func startCodexLifecycle(ctx context.Context, env []string, dir, bun, entry, cod
 
 func (input *codexRoleInput) Write(data []byte) (int, error) {
 	start := time.Now()
-	if err := input.pipe.SetWriteDeadline(start.Add(2 * time.Second)); err != nil {
+	if err := input.pipe.SetWriteDeadline(start.Add(codexLifecycleWriteTimeout)); err != nil {
 		return 0, err
 	}
 	n, err := input.pipe.Write(data)

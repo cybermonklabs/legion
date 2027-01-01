@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
@@ -54,6 +55,33 @@ func ParseNATSClickHouseIssuer(raw string) (string, error) {
 	return "", fmt.Errorf("%s must be the public key of an account key (A and 55 base32 characters with a valid checksum), never its seed; the value it holds is not printed", NATSClickHouseIssuerVariable)
 }
 
+// NATSServerNamesVariable names every server of the hub, each as it reports its server_name. The cut of
+// a connection whose right has ended counts as done only once each of them has answered.
+const NATSServerNamesVariable = "BROKER_NATS_SERVER_NAMES"
+
+func parseNATSServerNames(raw string, services []NATSService) ([]string, error) {
+	cuts := slices.ContainsFunc(services, func(entry NATSService) bool { return entry.Kind == NATSConnectionCut })
+	switch set := strings.TrimSpace(raw) != ""; {
+	case !set && !cuts:
+		return nil, nil
+	case !set:
+		return nil, fmt.Errorf("%s lists a %s entry and %s is not set: the cut of a connection whose right has ended needs both, so name every server of the hub or drop the entry", NATSServicesVariable, NATSConnectionCut, NATSServerNamesVariable)
+	case !cuts:
+		return nil, fmt.Errorf("%s is set and %s lists no %s entry: the cut of a connection whose right has ended needs both, so list the broker's own account in one or unset the names", NATSServerNamesVariable, NATSServicesVariable, NATSConnectionCut)
+	}
+	names := strings.Split(raw, ",")
+	for index := range names {
+		names[index] = strings.TrimSpace(names[index])
+		if names[index] == "" || strings.ContainsFunc(names[index], unicode.IsSpace) {
+			return nil, fmt.Errorf("%s entry %d is no server name: part the names by commas, each as the hub's server reports its server_name", NATSServerNamesVariable, index+1)
+		}
+		if slices.Contains(names[:index], names[index]) {
+			return nil, fmt.Errorf("%s entry %d names a server that an earlier entry names", NATSServerNamesVariable, index+1)
+		}
+	}
+	return names, nil
+}
+
 func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATSCallout, error) {
 	services, err := ParseNATSServices(getenv(NATSServicesVariable), identities)
 	if err != nil {
@@ -72,6 +100,14 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	if err != nil {
 		return NATSCallout{}, err
 	}
+	serverNames, err := parseNATSServerNames(getenv(NATSServerNamesVariable), services)
+	if err != nil {
+		return NATSCallout{}, err
+	}
+	tokenFile := strings.TrimSpace(getenv(natscred.ServiceTokenFileEnvVar))
+	if serverNames != nil && tokenFile == "" {
+		return NATSCallout{}, fmt.Errorf("%s and the %s entry of %s have connections cut, and %s is not set: name the file with the broker's own token for the hub, by which it signs in to cut them", NATSServerNamesVariable, NATSConnectionCut, NATSServicesVariable, natscred.ServiceTokenFileEnvVar)
+	}
 	settings := NATSCallout{
 		SeedFile:         strings.TrimSpace(getenv("BROKER_NATS_SEED_FILE")),
 		IssuerSeedFile:   strings.TrimSpace(getenv("BROKER_NATS_ISSUER_SEED_FILE")),
@@ -79,6 +115,8 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Services:         services,
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
+		ServerNames:      serverNames,
+		ServiceTokenFile: tokenFile,
 		SessionPaths:     sessionPaths,
 	}
 	if settings.URLs, err = parseHubURLs("BROKER_NATS_URLS", getenv("BROKER_NATS_URLS"), "BROKER_NATS_SEED_FILE"); err != nil {

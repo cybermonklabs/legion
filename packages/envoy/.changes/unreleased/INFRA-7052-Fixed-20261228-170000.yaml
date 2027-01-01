@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A session keeps a topic that it adds while its relay moves to another listener. The listener that
+  lost the session could write the consumer's older topics back, up to two seconds after its relay had
+  ended, and the session then missed the messages on the new topic until its topics were written again.
+time: 2026-12-28T17:00:00Z
+custom:
+  Issue: INFRA-7052

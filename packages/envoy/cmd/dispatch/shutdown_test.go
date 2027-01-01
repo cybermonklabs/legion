@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -58,6 +61,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -110,8 +114,11 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+	deadline, err := serveUntilStopped(ctx, stop, startServing(t.Context(), stop, server, listener), nil, arm, shutdownPlan{
+		progress: stopProgressOn(t, clock.Real()),
+		server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
+		running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+	})
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -485,11 +492,17 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server.Config, documentService, database.Pool, func() {
-			close(entered)
-			<-release
-			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server.Config, documents: documentService, pool: database.Pool,
+			background: []stopStep{{"api", func() {
+				close(entered)
+				<-release
+				background.Wait()
+			}}},
+			stopAdmission: background.Stop, running: background.Running, deregister: func() {},
+			httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, time.Now().Add(stopGrace-shutdownExitReserve))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -529,7 +542,7 @@ func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.Req
 	return p.PublishAsync(contracts.Envelope{})
 }
 
-func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -600,7 +613,12 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, fake),
+			server:   server.Config, documents: documentService, pool: database.Pool, background: []stopStep{{"api", background.Wait}},
+			stopAdmission: background.Stop, running: background.Running, deregister: func() {},
+			outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -640,7 +658,11 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, fake),
+			server:   server.Config, documents: documentService, pool: database.Pool, stopAdmission: func() {}, running: noneRunning,
+			deregister: func() {}, outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -785,8 +807,12 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		_, err := serveUntilStopped(ctx, cancel, startServing(t.Context(), cancel, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: documentService, pool: database.Pool,
+			intakes: &intakeJoin{steps: []stopStep{{"delivery_intakes", stopIntakes}}}, stopAdmission: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		})
 		served <- err
 	}()
 	cancel()
@@ -875,7 +901,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	recovered := make(chan any, 1)
 	go func() {
 		defer func() { recovered <- recover() }()
-		defer stopIntakesOnExit(cancel, stopIntakes)
+		defer stopIntakesOnExit(cancel, &intakeJoin{steps: []stopStep{{"delivery_intakes", stopIntakes}}})
 		panic(boot)
 	}()
 	if got := testwait.Receive(t, "a panic after the intakes started to get past their deferred stop, which waits for intakes nothing had stopped", recovered); got != boot {
@@ -1006,13 +1032,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 
 func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	pool, relay := relayedPool(t)
-	if _, err := pool.Exec(ctx, "select 1"); err != nil {
-		t.Fatalf("open a shared connection through the relay: %v", err)
-	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
-	relay.freeze()
+	pool, documentService := silentDatabase(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the request in flight: %v", err)
@@ -1031,15 +1051,43 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	decided := shutdownOnASilentDatabase(t, shutdownPlan{
+		server: server, documents: documentService, pool: pool, stopAdmission: func() {}, running: noneRunning, deregister: func() {},
+	}, "the request still in flight", true)
+	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
+	if bound := stopGrace - shutdownExitReserve; decided > bound {
+		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
+			decided, bound, stopGrace, shutdownExitReserve)
+	}
+	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
+		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
+	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+}
+
+func silentDatabase(t *testing.T) (*store.Pool, *docs.Service) {
+	t.Helper()
+	pool, relay := relayedPool(t)
+	if _, err := pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("open a shared connection through the relay: %v", err)
+	}
+	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	relay.freeze()
+	return pool, documentService
+}
+
+func shutdownOnASilentDatabase(t *testing.T, plan shutdownPlan, held string, requestInFlight bool) time.Duration {
+	t.Helper()
+	began := time.Date(2026, time.December, 28, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
-	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
-	probes := shutdownProbes(0)
-	probes.clock = fake
+	plan.httpDrain = httpDrainBeforeDocuments
+	plan.progress = stopProgressOn(t, fake)
+	plan.probes = shutdownProbes(0)
+	plan.probes.clock = fake
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(plan, began.Add(stopGrace-shutdownExitReserve))
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1048,27 +1096,21 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 		}
 		fake.Set(at)
 	}
-	at := began.Add(httpDrainBeforeDocuments)
-	step("the HTTP drain's share", at)
+	at := began
+	if requestInFlight {
+		at = at.Add(httpDrainBeforeDocuments)
+		step("the HTTP drain's share", at)
+	}
 	for probe := 1; probe <= silentProbes; probe++ {
 		if probe > 1 {
-			at = at.Add(probes.pause)
+			at = at.Add(plan.probes.pause)
 			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
 		}
-		at = at.Add(probes.probeTimeout)
+		at = at.Add(plan.probes.probeTimeout)
 		step(fmt.Sprintf("probe %d's bound", probe), at)
 	}
-	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed", silentProbes), done)
-	decided := fake.Now().Sub(began)
-	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
-	if bound := exitDeadline.Sub(began); decided > bound {
-		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
-			decided, bound, stopGrace, shutdownExitReserve)
-	}
-	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
-		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
-	}
-	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed with %s", silentProbes, held), done)
+	return fake.Now().Sub(began)
 }
 
 func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-chan struct{}, what string, at time.Time) bool {
@@ -1088,6 +1130,8 @@ func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-cha
 	})
 	return read.returned
 }
+
+func noneRunning() map[string]int { return nil }
 
 func waitForAConnectionInUse(t *testing.T, pool *store.Pool, what string) {
 	t.Helper()
@@ -1216,6 +1260,168 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	default:
 	}
 	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
+}
+
+// TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs holds both waits of a stop on a database that does not answer: each
+// goes on at its next look once what it waits for is there, ends the probe that still runs, and logs no silent database.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
+func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
+	type stop struct {
+		pool   *store.Pool
+		fake   *clocktest.Fake
+		bounds silenceBounds
+		logged *markedLog
+		began  time.Time
+		at     time.Time
+	}
+	takeConnection := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
+		t.Helper()
+		conn, err := pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("take the connection that comes back late: %v", err)
+		}
+		t.Cleanup(conn.Release)
+		return conn
+	}
+	freeze := func(t *testing.T, pool *store.Pool, relay *databaseRelay) *stop {
+		relay.freeze()
+		began := time.Date(2026, time.December, 31, 7, 0, 0, 0, time.UTC)
+		s := &stop{pool: pool, fake: clocktest.New(began), bounds: shutdownProbes(0), logged: capturedLog(t), began: began, at: began}
+		s.bounds.clock = s.fake
+		return s
+	}
+	begin := func(wait func()) <-chan struct{} {
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			wait()
+		}()
+		return returned
+	}
+	step := func(t *testing.T, s *stop, returned <-chan struct{}, what string, by time.Duration) {
+		t.Helper()
+		s.at = s.at.Add(by)
+		if awaitArmedUnlessReturned(t, s.fake, returned, fmt.Sprintf("the stop to wait for %s, %v after it began", what, s.at.Sub(s.began)), s.at) {
+			t.Fatalf("the stop went on before %s", what)
+		}
+		s.fake.Set(s.at)
+	}
+	comesBackBetweenLooks := func(t *testing.T, s *stop, returned <-chan struct{}, comeBack func()) {
+		t.Helper()
+		step(t, s, returned, "a look while the probe hangs", s.bounds.pause)
+		if awaitArmedUnlessReturned(t, s.fake, returned, "the stop to wait for its next look", s.at.Add(s.bounds.pause)) {
+			t.Fatal("the stop went on before what it waits for was there")
+		}
+		s.fake.Advance(50 * time.Millisecond)
+		comeBack()
+	}
+	requireWentOn := func(t *testing.T, s *stop, returned <-chan struct{}, what string) {
+		t.Helper()
+		if !awaitArmedUnlessReturned(t, s.fake, returned, what+" to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("%s waits on %v after the stop began, with nothing left to wait for", what, s.at.Sub(s.began))
+		}
+		if logged := s.logged.String(); strings.Contains(logged, "once the database stopped answering") {
+			t.Errorf("%s says that it exits because the database stopped answering, want no such line:\n%s", what, logged)
+		}
+	}
+	closesAllButHealth := func(t *testing.T, s *stop) {
+		t.Helper()
+		ended, end := context.WithCancel(context.Background())
+		end()
+		testwait.Eventually(t, "the pool's close to have only the health probes' pool left", func() bool {
+			_, err := s.pool.HealthyOn(ended, nil)
+			return errors.Is(err, store.ErrPoolClosed)
+		})
+	}
+
+	wait := func(s *stop, joins *shutdownJoins, end *joinEnd) <-chan struct{} {
+		return begin(func() {
+			*end = waitUntilIdle(s.fake, joins, shutdownPlan{pool: s.pool, running: noneRunning, probes: s.bounds}, s.began.Add(stopGrace))
+		})
+	}
+
+	for _, row := range []struct {
+		name string
+		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (steps []stopStep, comeBack func())
+	}{
+		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			close(drained)
+			return nil, takeConnection(t, pool).Release
+		}},
+		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			return nil, func() { close(drained) }
+		}},
+		{"the last step of the joined work ends", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			close(drained)
+			held := make(chan struct{})
+			return []stopStep{{"a step that ends late", func() { <-held }}}, func() { close(held) }
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pool, relay := relayedPool(t)
+			drained := make(chan struct{})
+			steps, comeBack := row.hold(t, pool, drained)
+			s := freeze(t, pool, relay)
+			joins := startJoins(s.fake, drained, steps)
+			var end joinEnd
+			returned := wait(s, joins, &end)
+			for failed := 1; failed < silentProbes; failed++ {
+				step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+				step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+			}
+			comesBackBetweenLooks(t, s, returned, comeBack)
+			testwait.Receive(t, "every step of the joined work to end", joins.joined)
+			testwait.Eventually(t, "every connection to be back", func() bool { return pool.Use().InUse == 0 })
+			step(t, s, returned, "the next look", s.bounds.pause)
+			requireWentOn(t, s, returned, "waitUntilIdle")
+			if end != poolIdle {
+				t.Errorf("waitUntilIdle = %v, want poolIdle: every connection was back before the last probe was over", end)
+			}
+			if armed := s.fake.Armed(); len(armed) != 0 {
+				t.Errorf("waitUntilIdle left timers armed for %v, want none", armed)
+			}
+
+			returned = begin(func() { closePool(pool, s.bounds) })
+			closesAllButHealth(t, s)
+			step(t, s, returned, "closePool's first pause", s.bounds.pause)
+			requireWentOn(t, s, returned, "closePool")
+		})
+	}
+
+	t.Run("a step of the joined work never ends", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		drained, held := make(chan struct{}), make(chan struct{})
+		close(drained)
+		t.Cleanup(func() { close(held) })
+		s := freeze(t, pool, relay)
+		joins := startJoins(s.fake, drained, []stopStep{{"a step that never ends", func() { <-held }}})
+		var end joinEnd
+		returned := wait(s, joins, &end)
+		for failed := 1; failed < silentProbes; failed++ {
+			step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+			step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+		}
+		step(t, s, returned, "the last probe's bound", s.bounds.probeTimeout)
+		if !awaitArmedUnlessReturned(t, s.fake, returned, "waitUntilIdle to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("waitUntilIdle waits on %v after the stop began, though %d probes in a row got no answer", s.at.Sub(s.began), silentProbes)
+		}
+		if end != databaseSilent {
+			t.Errorf("waitUntilIdle = %v, want databaseSilent: %d probes in a row got no answer", end, silentProbes)
+		}
+	})
+
+	t.Run("the last connection comes back while the pool closes", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		held := takeConnection(t, pool)
+		s := freeze(t, pool, relay)
+		returned := begin(func() { closePool(pool, s.bounds) })
+		step(t, s, returned, "the pause before the first probe", s.bounds.pause)
+		comesBackBetweenLooks(t, s, returned, held.Release)
+		closesAllButHealth(t, s)
+		step(t, s, returned, "the next look", s.bounds.pause)
+		requireWentOn(t, s, returned, "closePool")
+	})
 }
 
 type databaseRelay struct {
@@ -1442,6 +1648,7 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
+	host         string
 	port         int
 	database     string
 	databaseURL  string
@@ -1483,6 +1690,18 @@ type lazyText func() string
 
 func (text lazyText) String() string { return text() }
 
+func untilWithin[T any](t *testing.T, within, poll time.Duration, what string, read func() (T, bool)) {
+	t.Helper()
+	began := time.Now()
+	testwait.UntilPolling(t, poll, what, func() (T, bool) {
+		value, reached := read()
+		if took := time.Since(began); took > within {
+			t.Fatalf("waited %v for %s, want at most %v; the last read, which reached it %t: %v", took, what, within, reached, value)
+		}
+		return value, reached
+	})
+}
+
 type answerError struct{ error }
 
 func (e answerError) Unwrap() error { return e.error }
@@ -1499,11 +1718,13 @@ type dispatchOptions struct {
 	NATSURL         string
 	SkipProvision   bool
 	BindPort        int
+	ListenFile      *os.File
 	SigningKey      string
 	SettleDelay     time.Duration
 	Binary          string
 	EarlierBuild    bool
 	Env             map[string]string
+	Dir             string
 	WebDist         string
 	OwnProcessGroup bool
 	Without         []string
@@ -1515,6 +1736,15 @@ type dispatchOptions struct {
 	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
 	// every one.
 	ListedSettingsOnly bool
+}
+
+func namedApplication(env map[string]string, application string) map[string]string {
+	named := maps.Clone(env)
+	if named == nil {
+		named = map[string]string{}
+	}
+	named["DISPATCH_TEST_APPLICATION_NAME"] = application
+	return named
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1530,7 +1760,7 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	listed := storetest.OutsideTurn()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		if line.Message == outsideTurnMessage && !slices.Contains(listed, opener) {
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
 		}
 	}
@@ -1564,7 +1794,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		held = cmdtest.HoldPort(t)
 		port = held.Port
 	}
-	cmd.Dir = home
+	cmd.Dir = options.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = home
+	}
 	environment := map[string]string{
 		"HOME":                              home,
 		"XDG_CONFIG_HOME":                   home,
@@ -1587,12 +1820,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {
@@ -1636,36 +1864,182 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	if held != nil {
 		held.Pass(cmd, "DISPATCH_LISTEN_FD")
+	} else if options.ListenFile != nil {
+		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
+		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
 	}
 	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	process := &dispatchProcess{port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process.Process != nil {
+		if process != nil && !options.EarlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
 	})
-	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process = startJudged(t, cmd, options.EarlierBuild, func() {
 		releaseConnections()
 		releaseSlot()
 	})
+	process.host = environment["DISPATCH_LISTEN_HOST"]
+	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
 }
 
+func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func()) *dispatchProcess {
+	t.Helper()
+	process := &dispatchProcess{earlierBuild: earlierBuild}
+	t.Cleanup(func() {
+		if process.Process == nil {
+			return
+		}
+		if line, found := unmarkedSlogLine(process.Output.String(), process.earlierBuild); found {
+			t.Errorf("Dispatch wrote a log line in slog's own text or JSON form, or in the standard library's log form:\n%s\n"+
+				"Either this start runs an older build and lacks the EarlierBuild mark, or this tree's server has a logger that does not write through logging.NewCloudHandler.", line)
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, afterExit)
+	return process
+}
+
+var standardLogLine = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?:\.\d+)? `)
+
+func unmarkedSlogLine(output string, earlierBuild bool) (string, bool) {
+	if earlierBuild {
+		return "", false
+	}
+	for line := range strings.Lines(output) {
+		if line, whole := strings.CutSuffix(line, "\n"); whole && (inSlogsForm(line) || standardLogLine.MatchString(line)) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+func inSlogsForm(line string) bool {
+	if _, err := dispatchlog.TextLine(line); err == nil {
+		return true
+	}
+	if !strings.Contains(line, `"msg":`) {
+		return false
+	}
+	var members map[string]any
+	if err := json.Unmarshal([]byte(line), &members); err != nil {
+		return false
+	}
+	_, level := members["level"].(string)
+	_, message := members["msg"].(string)
+	return level && message
+}
+
+func TestUnmarkedSlogLineFindsTheFirstLineOfAnotherForm(t *testing.T) {
+	t.Parallel()
+	const (
+		textLine  = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+		plainLine = `2026/12/18 17:50:20 http: superfluous response.WriteHeader call from main.serve (main.go:12)`
+		slogJSON  = `{"time":"2026-12-18T17:50:21.603Z","level":"INFO","msg":"dispatch: request","method":"GET"}`
+		cloudLine = `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17491"}`
+	)
+	cloudLog := serverLinesFixture(t, "json.stderr")
+	slogsJSON := serverLogForm{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false}
+	sharedNames := slogsJSON.info(t, "dispatch: publish failed", slog.String("severity", "high"), slog.String("message", "no responders"))
+	for _, row := range []struct {
+		name, output string
+		earlierBuild bool
+		want         string
+	}{
+		{name: "no output"},
+		{name: "a Cloud log", output: cloudLog},
+		{name: "a Cloud line that quotes a text line", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","user_agent":` + strconv.Quote(textLine) + "}\n"},
+		{name: "a Cloud line with slog's names in a group", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","sdk":{"level":"INFO","msg":"retry"}}` + "\n"},
+		{name: "a panic's trace", output: cloudLine + "\npanic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d\nexit status 2\n"},
+		{name: "a collection's trace line", output: "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"},
+		{name: "eventline's lines", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"envoy.mark","event":"envoy.mark","line":1}` + "\n"},
+		{name: "a text line of an earlier build", output: textLine + "\n", earlierBuild: true},
+		{name: "a slog JSON line of an earlier build", output: slogJSON + "\n", earlierBuild: true},
+		{name: "a text line with no newline", output: textLine},
+		{name: "a slog JSON line with no newline after a Cloud log", output: cloudLog + slogJSON},
+		{name: "a text line", output: textLine + "\n", want: textLine},
+		{name: "a slog JSON line", output: slogJSON + "\n", want: slogJSON},
+		{name: "a line of the standard library's log inside a Cloud log", output: cloudLog + plainLine + "\n" + cloudLog, want: plainLine},
+		{name: "a line of the standard library's log with no newline", output: cloudLog + plainLine},
+		{name: "a text line inside a Cloud log", output: cloudLog + textLine + "\n" + cloudLog, want: textLine},
+		{name: "a slog JSON line with attributes named severity and message", output: sharedNames, want: strings.TrimSuffix(sharedNames, "\n")},
+		{name: "a slog JSON line before a text line", output: slogJSON + "\n" + textLine + "\n", want: slogJSON},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got, found := unmarkedSlogLine(row.output, row.earlierBuild); got != row.want || found != (row.want != "") {
+				t.Errorf("unmarkedSlogLine(%q, %t) = %q, %t; want %q", row.output, row.earlierBuild, got, found, row.want)
+			}
+		})
+	}
+}
+
+type cleanupRecorder struct {
+	testing.TB
+	cleanups []func()
+	failures []string
+	failed   func()
+}
+
+func (r *cleanupRecorder) Cleanup(cleanup func()) { r.cleanups = append(r.cleanups, cleanup) }
+
+func (r *cleanupRecorder) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+	r.failed()
+}
+
+func TestAStartFailsOnceWhenItsUnmarkedProcessWroteASlogLine(t *testing.T) {
+	t.Parallel()
+	const line = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+	for _, row := range []struct {
+		name                            string
+		markedAtStart, markedAfterwards bool
+		want                            int
+	}{
+		{name: "unmarked", want: 1},
+		{name: "marked at the start", markedAtStart: true},
+		{name: "marked after the start", markedAfterwards: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &cleanupRecorder{TB: t}
+			process := startJudged(recorder, exec.Command("sh", "-c", `printf '%s\n%s\n' "$0" "$0"; exec sleep 600`, line), row.markedAtStart, nil)
+			recorder.failed = func() {
+				select {
+				case <-process.Exited:
+				default:
+					t.Error("the start was judged while its process still ran")
+				}
+			}
+			testwait.Until(t, "the process to write both lines", func() (*cmdtest.LockedBuffer, bool) {
+				return process.Output, strings.Count(process.Output.String(), "\n") == 2
+			})
+			process.earlierBuild = process.earlierBuild || row.markedAfterwards
+			for _, cleanup := range slices.Backward(recorder.cleanups) {
+				cleanup()
+			}
+			if len(recorder.failures) != row.want || row.want > 0 && !strings.Contains(recorder.failures[0], line) {
+				t.Errorf("the start failed its test with %q, want %d failure(s) naming %q", recorder.failures, row.want, line)
+			}
+		})
+	}
+}
+
 func (p *dispatchProcess) url(path string) string {
-	return "http://127.0.0.1:" + strconv.Itoa(p.port) + path
+	return "http://" + p.address() + path
 }
 
 const listeningMessage = "dispatch: listening"
 
 func (p *dispatchProcess) address() string {
-	return "127.0.0.1:" + strconv.Itoa(p.port)
+	return net.JoinHostPort(cmp.Or(p.host, "127.0.0.1"), strconv.Itoa(p.port))
 }
 
 func (p *dispatchProcess) listening() bool {
-	return p.listeningWant().in(p.Output.String())
+	return p.loggedLine(p.listeningWant())
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {
@@ -1785,7 +2159,7 @@ func (p *dispatchProcess) exitCause(ctx context.Context) string {
 	}
 	lines := strings.Split(output, "\n")
 	for _, line := range lines {
-		if store.TextNamesSQLState(line, pgerrcode.TooManyConnections) {
+		if sqlstatetest.InText(line, pgerrcode.TooManyConnections) {
 			return connectionRefusalCause(ctx, line, p.databaseURL, p.budget)
 		}
 	}
@@ -1945,16 +2319,7 @@ type streamEnd struct {
 
 func (p *dispatchProcess) openLiveEvents(t *testing.T) *gws.Conn {
 	t.Helper()
-	conn, response, err := socketDialer(t).Dial("ws://127.0.0.1:"+strconv.Itoa(p.port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", http.Header{
-		"X-Dispatch-User": {dispatchTestLogin},
-	})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("open the live socket: %v (%s)", err, status)
-	}
+	conn := p.dialLive(t)
 	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.WriteJSON(map[string]any{"type": "subscribe", "sub": "events", "view": map[string]string{"kind": "events"}}); err != nil {
 		t.Fatalf("subscribe the live socket to the event feed: %v", err)
@@ -2075,18 +2440,44 @@ func replaceText(t *testing.T, editor *docstest.Peer, old, replacement string) {
 	}
 }
 
+func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
+	t.Helper()
+	for drained := false; !drained; {
+		select {
+		case <-editor.Answers:
+		default:
+			drained = true
+		}
+	}
+	if err := editor.AskForDocument(); err != nil {
+		return "", fmt.Errorf("ask the room for its document: %w", err)
+	}
+	select {
+	case answer := <-editor.Answers:
+		doc, err := docspeer.AnswerDoc(answer)
+		if err != nil {
+			return "", fmt.Errorf("apply the room's document: %w", err)
+		}
+		return renderDocument(doc), nil
+	case <-editor.Ended:
+		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
+	case <-testwait.Context(t).Done():
+		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
+	}
+}
+
 func settlementOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
-	owed, err := trySettlementOwed(context.Background(), database, artifactID)
+	owed, err := trySettlementOwed(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return owed
 }
 
-func trySettlementOwed(ctx context.Context, database *store.Store, artifactID string) (bool, error) {
+func trySettlementOwed(ctx context.Context, database store.Queryer, artifactID string) (bool, error) {
 	var owed bool
-	if err := database.Pool.QueryRow(ctx,
+	if err := database.QueryRow(ctx,
 		`select exists (select 1 from doc_settlements_pending where artifact_id = $1)`, artifactID,
 	).Scan(&owed); err != nil {
 		return false, fmt.Errorf("read the pending settlement: %w", err)
@@ -2117,8 +2508,8 @@ func waitForSettlementOwed(t *testing.T, database *store.Store, artifactID strin
 	t.Helper()
 	state := map[bool]string{true: "there", false: "gone"}
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's pending-settlement row to be "+state[owed], func() (string, bool) {
-		held, err := trySettlementOwed(reading, database, artifactID)
+	testwait.Until(t, fmt.Sprintf("the pending-settlement row of document %s to be %s", artifactID, state[owed]), func() (string, bool) {
+		held, err := trySettlementOwed(reading, database.Pool, artifactID)
 		if err != nil {
 			return err.Error(), false
 		}

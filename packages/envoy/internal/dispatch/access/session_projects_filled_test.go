@@ -19,26 +19,46 @@ import (
 func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	ctx := t.Context()
 	database := seedAccess(t)
+	longest, tooLong := strings.Repeat("s", store.MaxSessionIDBytes), strings.Repeat("s", store.MaxSessionIDBytes+1)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into projects (key, name, default_assignee) values ('OUTPUB', 'Unseen public project', 'alice');
 		insert into session_projects (session_id, project_key) values
 			('self', 'PRIV'), ('public', 'PUB'), ('private', 'PRIV'),
 			('mixed-private', 'PUB'), ('mixed-private', 'PRIV'),
-			('mixed-public', 'PUB'), ('mixed-public', 'OUTPUB');
+			('mixed-public', 'PUB'), ('mixed-public', 'OUTPUB'),
+			('written-used-private', 'PUB'), ('written-reached-private', 'PUB'), ('written-listed-unseen', 'PUB'), ('written-listed-empty', 'PUB'),
+			('gone', 'GONE'), ('mixed-gone', 'PUB'), ('mixed-gone', 'GONE'),
+			(repeat('s', 1024), 'PUB'), (repeat('s', 1025), 'PUB');
+		insert into session_owners (session_id, login) values
+			('tied', 'carol@example.com'), ('tied', 'alice@example.com'), ('tied-reached-private', 'alice@example.com'),
+			('tied-listed-unseen', 'alice@example.com'), ('tied-used-private', 'alice@example.com');
+		insert into session_reached_projects (session_id, project_key) values
+			('written-reached-private', 'PRIV'), ('tied-reached-private', 'PRIV'), ('reached-public', 'PUB');
+		insert into agent_sessions (id, project_key, target_project_keys) values
+			('used-public', 'PUB', '{PUB}'), ('used-nowhere', null, '{}'), ('placed-private', 'PRIV', '{}'),
+			('used-private', 'PUB', '{PUB,PRIV}'), ('written-used-private', 'PUB', '{PRIV}'), ('tied-used-private', null, '{PRIV}');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[
 			{"session_id":"listed-public","projects":["PUB"]},
 			{"session_id":"listed-mixed","projects":["PUB","PRIV"]},
 			{"session_id":"listed-empty","projects":[]},
 			{"session_id":"listed-unknown"},
+			{"session_id":"written-listed-empty","projects":[]},
+			{"session_id":"written-listed-unseen","projects":["OUTPUB"]},
+			{"session_id":"tied-listed-unseen","projects":["PUB","OUTPUB"]},
 			{"session_id":"private","projects":["PUB"]}
 		]', now(), now() + interval '1 hour');
 	`); err != nil {
 		t.Fatal(err)
 	}
 	ids := []string{"self", "public", "public", "private", "mixed-private", "mixed-public",
-		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed"}
+		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed",
+		"written-used-private", "written-reached-private", "written-listed-unseen", "written-listed-empty", longest, tooLong,
+		"tied", "tied-reached-private", "tied-listed-unseen", "tied-used-private",
+		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone", "reached-public"}
 	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
+	content := `select id from unnest($1::text[]) as roster(id) where ` + SessionContentClause("id", "$2")
 	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, statement, ids, VisibilityArgument(viewer))
@@ -73,9 +93,25 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 						if got := rowsOf(t, RosterSessionsSQL, viewer); !slices.Equal(got, want) {
 							t.Errorf("batch returned %v, scalar returned %v", got, want)
 						}
+						if got := rowsOf(t, content, viewer); open && !slices.Equal(got, want) {
+							t.Errorf("the content rule returned %v, scalar returned %v", got, want)
+						}
 					})
 				}
 			}
+		}
+	}
+	for _, full := range []struct{ sees, want []string }{
+		{nil, []string{"self", "tied", "used-nowhere"}},
+		{[]string{"PUB"}, []string{"public", "public", "self", longest, "tied", "used-nowhere", "used-public", "written-listed-empty"}},
+		{[]string{"PUB", "PRIV"}, []string{
+			"mixed-private", "placed-private", "private", "public", "public", "self", longest, "tied", "tied-reached-private",
+			"tied-used-private", "used-nowhere", "used-private", "used-public", "written-listed-empty", "written-reached-private", "written-used-private",
+		}},
+	} {
+		viewer := model.Viewer{Open: true, AnyPrivate: true, Session: "self", Sees: full.sees}
+		if got := rowsOf(t, scalar, viewer); !slices.Equal(got, full.want) {
+			t.Errorf("a full member who sees %v is passed %v, want %v", full.sees, got, full.want)
 		}
 	}
 	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
@@ -83,15 +119,39 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 }
 
+func TestARosterIsReadThroughTheIndexOfEachTable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("write the fill's marker: %v", err)
+	}
+	viewer := viewerArg(t, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}})
+	keys := explaintest.NewIndexKeys(database.Pool)
+	const seqScanOff = "set local enable_seqscan = off"
+	plans := map[string]json.RawMessage{
+		"a fresh plan": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, RosterSessionsSQL, []string{seqScanOff}, []string{"no-record-one", "no-record-two"}, viewer),
+		"a reused plan": explaintest.AnalyzedGenericPlan(t, ctx, database.Pool, "roster_sessions", RosterSessionsSQL,
+			[]string{"text[]", "jsonb"}, []string{"'{no-record-one,no-record-two}'", "'" + string(viewer) + "'"}, seqScanOff),
+	}
+	for name, plan := range plans {
+		for _, index := range []string{"session_projects_session_bytes", "agent_sessions_id_bytes", "session_reached_projects_session_bytes", "session_owners_pair"} {
+			keys.RequireIndexKeyed(t, plan, index, "under "+name+", the roster's visibility", explaintest.CondRequired)
+		}
+	}
+}
+
 func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_pub', 'PUB');
+		insert into session_owners (session_id, login) values ('ses_unrecorded', '`+carol+`');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_unrecorded","projects":["PUB"]}]', now(), now() + interval '1 hour');
 	`); err != nil {
-		t.Fatalf("seed ses_pub's pair and ses_unrecorded's listener record: %v", err)
+		t.Fatalf("seed ses_pub's pair, and ses_unrecorded's tie and listener record: %v", err)
 	}
 	aliceSession := model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_alice"}}
 	resolve := func(name string, actor model.Actor) model.Viewer {
@@ -171,6 +231,7 @@ func TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
+		delete from session_projects_filled;
 		insert into session_projects (session_id, project_key) values ('ses_refilled', 'PRIV');
 		insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"ses_listed","projects":["PRIV"]}]', now(), now() + interval '1 hour');

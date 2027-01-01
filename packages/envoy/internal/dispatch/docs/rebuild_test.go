@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 	"github.com/reearth/ygo/persistence"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,6 +49,13 @@ func oversizedHistory(t *testing.T) [][]byte {
 	return updates
 }
 
+func newBuslessService(t *testing.T, database *store.Store) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Rooms, deps.Settle = roombus.None(), time.Hour
+	return newSeamService(t, deps)
+}
+
 func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown *string) (RebuildReport, VersionResult, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -70,7 +78,7 @@ func rebuildDocument(t *testing.T, service *Service, artifactID string, markdown
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, and beside the package's other tests that would take the binary past the memory its race targets reserve (BUILD.bazel).
+//nolint:paralleltest // it writes the package variable coldReadTimeout (letTheColdFoldFinish). It also adds hundreds of megabytes: its history and cold read are those of TestAnUndecodableHistoryLoadsAsDocumentUnloadable, which peaks at 543 MB of HeapInuse without the race detector; the detector multiplies that, so docs_norace_unloadable_test runs it (BUILD.bazel).
 func TestRebuildDocumentRestoresDocumentThatCannotLoad(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -264,6 +272,7 @@ type rebuildCaptureStore struct {
 	rebuilds int
 
 	beforeRebuild func()
+	taken         func() error
 }
 
 func (s *rebuildCaptureStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -295,6 +304,10 @@ func (s *rebuildCaptureStore) LoadDocument(ctx context.Context, room string) (Lo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *rebuildCaptureStore) RebuildSource(context.Context, string) (RebuildSource, error) {
+	return RebuildSource{Refused: errors.New("the history this test stored does not decode")}, nil
+}
+
 func (s *rebuildCaptureStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
 	if s.invalid {
 		s.invalid = false
@@ -308,6 +321,9 @@ func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room str
 	if s.beforeRebuild != nil {
 		s.beforeRebuild()
 	}
+	if s.taken != nil {
+		tx = &takeAnswerTx{Tx: tx, taken: s.taken}
+	}
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, generation, seed, claim)
 }
 
@@ -315,6 +331,8 @@ type takeAnswerTx struct {
 	pgx.Tx
 	taken func() error
 }
+
+func (tx *takeAnswerTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx *takeAnswerTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	row := tx.Tx.QueryRow(ctx, sql, args...)
@@ -363,7 +381,7 @@ func TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // alone under the race detector it holds 509 to 623 MB of live heap after a collection, and its heap reaches 0.95 to 1.19 GB (build-cluster runs legion-race-docssoak-1 and -3); with the detector's shadow of it that is about three times as much, so beside the package's other tests it would take the binary past the memory its race targets reserve.
+//nolint:paralleltest // alone under the race detector its heap reaches 1.19 GB, and with the detector's shadow of it that is about three times as much, so docs_norace_unloadable_test runs it (BUILD.bazel).
 func TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge(t *testing.T) {
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before\n")
@@ -420,8 +438,12 @@ func TestARebuildFromSuppliedMarkdownIsWeighedAsANewDocument(t *testing.T) {
 	}
 	persist.invalid = true
 	short := headings(62)
-	if _, _, err := rebuildDocument(t, service, artifactID, &short); err != nil {
+	report, _, err := rebuildDocument(t, service, artifactID, &short)
+	if err != nil {
 		t.Fatalf("rebuild from headings whose rendering fits: %v", err)
+	}
+	if report.Source != FromMarkdown {
+		t.Fatalf("the rebuild from supplied markdown says its text came from %q, want %q", report.Source, FromMarkdown)
 	}
 	if persist.rebuilds != 1 {
 		t.Fatalf("the rebuild that fits replaced the history %d times, want once", persist.rebuilds)
@@ -565,6 +587,7 @@ func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 			service, room := newTestService(t)
 			ctx := testwait.Context(t)
 			service.settle = time.Hour
+			service.persistence.pgVersioned().roomBus = roombus.New(roombus.None(), service.processID, roombus.Options{})
 			seedServiceText(t, service, room, "before\n")
 			if err := service.Evict(ctx, room); err != nil {
 				t.Fatalf("close the document's room: %v", err)
@@ -620,6 +643,55 @@ func TestARebuildRefusesAnOwnershipChangeOrLockAfterItsJudgement(t *testing.T) {
 			}
 			if _, err := service.persistence.LoadDocument(ctx, room); !errors.Is(err, ErrDocumentUnloadable) {
 				t.Fatalf("the refused rebuild repaired the invalid history: %v", err)
+			}
+		})
+	}
+}
+
+func TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		giveUp func(ctx context.Context, service *Service, standing roomowner.Standing)
+	}{
+		{"to another process's question", func(ctx context.Context, service *Service, standing roomowner.Standing) {
+			service.Queried(ctx, roombus.Query{ID: "asked during the read", Room: standing.Room, Kind: roombus.QueryHolds, Owner: service.processID, Fence: standing.Fence})
+		}},
+		{"at the end of a compaction", func(_ context.Context, service *Service, standing roomowner.Standing) {
+			service.persistence.pgVersioned().giveUpUnlessOpen(service.store.Pool, standing.Room)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, database := testwait.Context(t), storetest.Open(t)
+			artifactID := createDocument(t, database, "One.\n")
+			first, second, _ := sourceUpdates(t)
+			appendUpdates(t, NewPgVersioned(database), artifactID, first, second)
+			service, held, _ := newUnloadableService(t, database)
+			takeQueryOwner(t, service, artifactID)
+			held.broken.Store(true)
+			owner := func() roomowner.Standing {
+				standing, err := roomowner.Read(ctx, database.Pool, artifactID)
+				if err != nil {
+					t.Errorf("read the document's owner: %v", err)
+				}
+				return standing
+			}
+			held.afterSourceRead = func(RebuildSource) {
+				before := owner()
+				test.giveUp(ctx, service, before)
+				if after := owner(); before.Owner != service.processID || after.Owner != "" || after.Fence != before.Fence {
+					t.Errorf("the give-up moved the owner from %+v to %+v, want from this process to nobody at the same fence", before, after)
+				}
+			}
+
+			report, _, err := rebuildDocument(t, service, artifactID, nil)
+			if err != nil {
+				t.Fatalf("rebuild a document that this process gave up meanwhile: %v", err)
+			}
+			requireSource(t, report, FromStoredUpdates, 1)
+			if text, err := service.Text(ctx, artifactID); err != nil || text != "One.\n\nTwo.\n" {
+				t.Fatalf("the rebuilt document reads %q (%v), want what its stored updates held", text, err)
 			}
 		})
 	}
@@ -761,7 +833,7 @@ func TestARebuildJudgesItsOwnerAgainUnderTheDocumentsLock(t *testing.T) {
 			backends, rebuilt := make(chan uint32, 1), make(chan error, 1)
 			go func() {
 				rebuilt <- joinedWrite(service, func(ctx context.Context) error {
-					backends <- ledgerFrom(ctx).tx.Conn().PgConn().PID()
+					backends <- store.BackendPID(ledgerFrom(ctx).tx)
 					_, _, err := service.RebuildDocument(ctx, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil)
 					return err
 				})
@@ -995,7 +1067,7 @@ func requireLiveRebuildRefusal(t *testing.T, err error, saved int, cause, next s
 	for _, want := range []string{
 		cause,
 		"so Dispatch refused the rebuild.",
-		fmt.Sprintf("A rebuild from the latest saved version, %d, discards every edit made after it.", saved),
+		fmt.Sprintf("If not, it restores the latest saved version, %d, and discards every edit made after it.", saved),
 		next,
 	} {
 		if !strings.Contains(message, want) {

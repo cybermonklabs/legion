@@ -1,0 +1,12 @@
+# nats-stores-asked-after-the-callers-limit: the question that the caller's limit cuts is followed by an empty one
+# package: ./internal/catchup/stores/
+# must fail: TestTheQuestionThatTheCallersLimitCutsIsTheLast
+--- a/packages/envoy/internal/catchup/stores/snapshots.go
++++ b/packages/envoy/internal/catchup/stores/snapshots.go
+@@ -200,5 +200,5 @@
+ 		reply, err := ask(question)
+ 		cancel()
+-		last := limited && !deadline.Before(limit)
++		last := limited && limit.Before(deadline)
+ 		if last || ctx.Err() != nil || !silent(err, deadline) {
+ 			return reply, err

@@ -6,8 +6,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states
@@ -16,8 +16,8 @@ func GoingExempt(route core.Route) string { return core.RouteRouteForTest(&route
 
 // GoingToolsLeftOut is each dispatch tool the catalogue leaves out on purpose (goingToolsLeftOut).
 func GoingToolsLeftOut() []string {
-	tools := make([]string, len(api.GoingToolsLeftOutForTest))
-	for index, left := range api.GoingToolsLeftOutForTest {
+	tools := make([]string, len(going.GoingToolsLeftOutForTest))
+	for index, left := range going.GoingToolsLeftOutForTest {
 		tools[index] = left.Tool
 	}
 	return tools
@@ -35,8 +35,8 @@ func GoingBoundWrites(routes []core.Route) (bound map[string][]string, unresolve
 		}
 	}
 	bound = map[string][]string{}
-	for _, tool := range slices.Sorted(maps.Keys(api.GoingToolRoutesForTest)) {
-		for _, row := range api.GoingToolRoutesForTest[tool] {
+	for _, tool := range slices.Sorted(maps.Keys(going.GoingToolRoutesForTest)) {
+		for _, row := range going.GoingToolRoutesForTest[tool] {
 			route, held := served[row.Route]
 			if !held {
 				unresolved = append(unresolved, tool)

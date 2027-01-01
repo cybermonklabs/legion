@@ -180,6 +180,15 @@ async function release(repo: string, profile: string): Promise<Credential> {
   return selected;
 }
 
+function airlockCredential(profile: string): Credential {
+  const token = process.env[profile] ?? "";
+  if (!/^agent-secrets-placeholder-[A-Za-z0-9_-]+$/.test(token))
+    throw new Error(`the airlock run gave ${profile} no airlock placeholder`);
+  if (!process.env.HTTPS_PROXY && !process.env.https_proxy)
+    throw new Error(`the airlock run set no HTTPS_PROXY to carry the placeholder of ${profile}`);
+  return { installation_id: 1, token, expires_at: "" };
+}
+
 async function readGitHub(path: string, token: string, source: Headers) {
   const headers = new Headers({
     Authorization: `Bearer ${token}`,
@@ -217,18 +226,20 @@ async function repositoryIn(repo: string, token: string): Promise<number> {
 
 if (import.meta.main) {
   try {
-    const [repo, profile, publicKey] = process.argv.slice(2);
+    const args = process.argv.slice(2);
+    const airlock = args[0] === "--airlock";
+    const [repo, profile, publicKey] = airlock ? args.slice(1) : args;
     if (!repo || !/^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !profile || !publicKey)
       throw new Error(
-        "usage: single-node-dispatch-github.ts OWNER/REPO BROKER_READ_PROFILE PUBLIC_KEY_FILE"
+        "usage: single-node-dispatch-github.ts [--airlock] OWNER/REPO BROKER_READ_PROFILE PUBLIC_KEY_FILE"
       );
     const key = createPublicKey(await readFile(publicKey));
-    let current = await release(repo, profile);
+    let current = airlock ? airlockCredential(profile) : await release(repo, profile);
     const installation = current.installation_id;
     const repository = await repositoryIn(repo, current.token);
     let refresh: Promise<Credential> | undefined;
     const handler = fixtureApp(repo, installation, repository, key, async (path, headers) => {
-      if (Date.parse(current.expires_at) <= Date.now() + 60_000) {
+      if (!airlock && Date.parse(current.expires_at) <= Date.now() + 60_000) {
         refresh ??= (async () => {
           const renewed = await release(repo, profile);
           if (
