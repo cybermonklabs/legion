@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -103,7 +104,7 @@ func TestAKeyedRequestsEndWaitsForItsLeaseRenewal(t *testing.T) {
 
 	stop := api.ServerRenewRequestKeyLeaseForTest(served, ctx, *core.NewRequestKeyClaimForTest(claim))
 	fake.AwaitArmed(t, "the renewal's ticker", 1)
-	fake.Advance(api.KeyedLeaseRenewalForTest)
+	fake.Advance(requestkit.KeyedLeaseRenewalForTest)
 	storetest.WaitForLockWaiters(t, holder, 1)
 	stopping, stopped := make(chan uint64, 1), make(chan struct{})
 	go func() {
@@ -189,6 +190,7 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 		t.Fatalf("%s returned before its backend queued behind the held key: answered=%t attempt=%d status=%d",
 			name, end.answered, core.RequestKeyClaimAttemptForTest(&end.claim), response.Code)
 	}
+	waited := pid()
 	if armed, arms := fake.Armed(), fake.Arms(); len(armed) != 1 || !armed[0].Equal(deadline) || arms != 1 {
 		t.Fatalf("%s: want one bookkeeping deadline armed on the server clock, at %s after one arm; it holds %v after %d arm(s)",
 			name, deadline.Format(time.RFC3339Nano), armed, arms)
@@ -213,8 +215,8 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 		operation.expired(t, end, response)
 	}
 	requireRequestKeyRow(t, database, before, name+" ended at its deadline with its key still held")
-	testwait.Until(t, fmt.Sprintf("backend %d of %s to leave the queue behind the held key", pid, name), func() (bool, bool) {
-		queued, err := storetest.QueuedBehind(ctx, holder, pid)
+	testwait.Until(t, fmt.Sprintf("backend %d of %s to leave the queue behind the held key", waited, name), func() (bool, bool) {
+		queued, err := storetest.QueuedBehind(ctx, holder, waited)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -299,7 +301,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))
-				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, api.KeySettlementForTest{KeepsAnswer: true})
+				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, core.KeySettlementForTest{KeepsAnswer: true})
 				return keyedBookkeepingEnd{}
 			},
 			freed: func(t *testing.T, database *store.Store, _ keyedBookkeepingEnd, _ *httptest.ResponseRecorder) {

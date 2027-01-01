@@ -210,6 +210,41 @@ func strLit(e ast.Expr) (string, bool) {
 	return s, err == nil
 }
 
+func (s *source) routePattern(e ast.Expr, visiting map[string]bool) (string, bool) {
+	switch x := e.(type) {
+	case *ast.Ident:
+		if visiting[x.Name] {
+			return "", false
+		}
+		for spec := range s.specs(token.CONST) {
+			vs := spec.(*ast.ValueSpec)
+			if x.Obj != nil && x.Obj.Decl != vs {
+				continue
+			}
+			for i, name := range vs.Names {
+				if name.Name == x.Name && i < len(vs.Values) {
+					visiting[x.Name] = true
+					pattern, ok := s.routePattern(vs.Values[i], visiting)
+					delete(visiting, x.Name)
+					return pattern, ok
+				}
+			}
+		}
+		return "", false
+	case *ast.BinaryExpr:
+		if x.Op != token.ADD {
+			return "", false
+		}
+		left, leftOK := s.routePattern(x.X, visiting)
+		right, rightOK := s.routePattern(x.Y, visiting)
+		return left + right, leftOK && rightOK
+	case *ast.ParenExpr:
+		return s.routePattern(x.X, visiting)
+	default:
+		return strLit(e)
+	}
+}
+
 func constOf(src *source, file *ast.File, e ast.Expr) (string, bool) {
 	sel, ok := e.(*ast.SelectorExpr)
 	if !ok {

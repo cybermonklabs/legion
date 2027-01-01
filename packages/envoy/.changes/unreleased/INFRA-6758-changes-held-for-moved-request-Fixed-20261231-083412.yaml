@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a request for changes is refused because the request moved to a new version, the Inbox now holds Send request for changes and says which version the reader is reading and which one the request names, until that version is drawn; until Dispatch has read the request again, it says that the answer was not saved because the question changed. Before, a second press could record the request for changes against the new version while the old one was still on screen.
+time: 2026-12-31T08:34:12Z
+custom:
+  Issue: INFRA-6758

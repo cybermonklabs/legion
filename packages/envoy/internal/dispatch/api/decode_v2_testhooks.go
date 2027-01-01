@@ -7,16 +7,17 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func decodeV2Request(r *http.Request, route core.ApiRoute) (*http.Request, error) {
-	decoder, err := newV2Decoder(route)
+	decoder, err := usecases.NewV2Decoder(route)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", route.Method, route.Pattern, err)
 	}
-	r, err = decoder.readQuery(r)
+	r, err = decoder.ReadQuery(r)
 	if err != nil {
 		return r, err
 	}
-	return decoder.readBody(r)
+	return decoder.ReadBody(r)
 }

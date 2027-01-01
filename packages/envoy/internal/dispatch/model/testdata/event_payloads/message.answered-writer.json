@@ -43,13 +43,9 @@
       }
     ],
     "references_changed_truncated": true,
-    "references_changed_truncated_kinds": [
-      "block"
-    ],
+    "references_changed_truncated_kinds": ["block"],
     "thread_target": "session:session-review",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "reply_body": "Please review the widget rollout."
   }
 }

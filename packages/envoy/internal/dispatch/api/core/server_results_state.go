@@ -21,13 +21,11 @@ type ServerResultsState struct {
 	CommitPulls         delivery.CommitPullReads                                        `json:"-" dispatch:"private"`
 	CheckStatesSchedule CheckStatesSchedule                                             `json:"-" dispatch:"private"`
 	CheckStatesHooks    CheckStatesHooks                                                `json:"-" dispatch:"private"`
-	resultsReads        resultsReadLimit
-	checkReads          resultsReadLimit
+	ResultsReads        resultsReadLimit                                                `json:"-" dispatch:"private"`
+	CheckReads          resultsReadLimit                                                `json:"-" dispatch:"private"`
 	resultsLearningMu   sync.Mutex
 	resultsLearning     map[string]chan struct{}
 }
-
-const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8
 
@@ -37,7 +35,7 @@ type resultsReadLimit struct {
 	waiting atomic.Pointer[func(context.Context)]
 }
 
-func (l *resultsReadLimit) take(ctx context.Context) (func(), error) {
+func (l *resultsReadLimit) Take(ctx context.Context) (func(), error) {
 	l.once.Do(func() {
 		l.slots = make(chan struct{}, resultsComputationConcurrency)
 	})
@@ -58,9 +56,9 @@ func (l *resultsReadLimit) take(ctx context.Context) (func(), error) {
 }
 
 // Serialize discovery for this issue so the next writer can use the stored answers.
-func (s *Server) takeResultsReadForWriter(ctx context.Context, issue string, limit *resultsReadLimit) (func(), func(), error) {
+func (s *Server) TakeResultsReadForWriter(ctx context.Context, issue string, limit *resultsReadLimit) (func(), func(), error) {
 	for {
-		release, err := limit.take(ctx)
+		release, err := limit.Take(ctx)
 		if err != nil {
 			return nil, nil, err
 		}

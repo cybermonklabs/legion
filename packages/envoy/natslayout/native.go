@@ -71,19 +71,6 @@ func standsOnTodaysServers(stream string) bool {
 	return servers == topology.LogServers || (err != nil && todaysAccount(stream) != "")
 }
 
-func nativeHolder(stream string) string {
-	stores, err := nativeStores(streamsOfNewServers())
-	if err != nil {
-		return ""
-	}
-	for _, st := range stores {
-		if st.stream == stream {
-			return st.account
-		}
-	}
-	return ""
-}
-
 var nativeStoreAccounts = []string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, StoreAccount}
 
 var nativeProgramAccounts = []string{
@@ -98,13 +85,14 @@ var nativeWhys = map[string]string{
 	StoreAccount:          "The four buckets on which no program but the job that makes them may make a reader.",
 	SessionAccount: "Every session. No store sits here, and a session may send no call that the server itself answers, so no answer " +
 		"of the server can be aimed at another session.",
-	ClientsAccount: "The programs that answer sessions, Dispatch, the administrator's reads and the audit reader. What the read service " +
+	ClientsAccount: "The programs that answer sessions, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and the audit " +
+		"reader. What the read service " +
 		"and the role service send a session goes through the services that the sessions' account offers, which carry no answer of " +
 		"the server. What Dispatch sends for the live view crosses as streams, which can carry one.",
 	CatchupStoreAccount: "The read service's login for its stores alone, since a login that also answered sessions could aim a store's " +
 		"answer at one.",
 	RoleAccount:     "The role service's login for its stores alone: no other identity writes a lease, a succession, an outcome or a role's mail.",
-	FanoutAccount:   "Fan-out alone, the only account from which a session's mail is stored.",
+	FanoutAccount:   "Fan-out's storing login alone, the only account from which a session's mail is stored.",
 	TopologyAccount: "The job that makes the stores, the only identity that may create or change one.",
 	StepDownAccount: "The login that moves a store's leader, apart from the programs, so none of them can move one.",
 }
@@ -144,7 +132,7 @@ func declareNative() (Layout, error) {
 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
 	n.right(TopologyAccount, natsgrant.Topology().Publish)
 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
-	n.right(FanoutAccount, fanoutCallsWithoutARight())
+	n.right(FanoutAccount, natsgrant.Fanout().Publish)
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
 			n.service(account, ReaderAccount(account), read, readResponse)
@@ -206,12 +194,13 @@ func nativePlacements() []Placement {
 		place(KindSession, "", SessionAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ClientsAccount),
 		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
+		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindDispatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
-		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
+		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, StepDownAccount),
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
@@ -308,19 +297,9 @@ func nativeResponse(call string) (Response, error) {
 	}
 	if slices.ContainsFunc([]string{
 		"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.MSG.DELETE.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.UPDATE.", "STREAM.LEADER.STEPDOWN.",
-		"CONSUMER.INFO.", "CONSUMER.CREATE.", "CONSUMER.DELETE.", "CONSUMER.LEADER.STEPDOWN.", "DIRECT.GET.",
+		"CONSUMER.INFO.", "CONSUMER.CREATE.", "CONSUMER.DELETE.", "CONSUMER.RESET.", "CONSUMER.LEADER.STEPDOWN.", "DIRECT.GET.",
 	}, func(once string) bool { return strings.HasPrefix(operation, once) }) {
 		return Response{}, nil
 	}
 	return Response{}, fmt.Errorf("natslayout: the layout does not know whether %s answers once or more", call)
-}
-
-func fanoutCallsWithoutARight() []string {
-	return []string{
-		native.SessionMailboxPrefix + ">",
-		native.MailboxFencePrefix + ">",
-		jsAPI + "STREAM.MSG.DELETE." + native.MailboxStream,
-		jsAPI + "STREAM.MSG.GET." + kvStream + topology.FanoutLivenessBucket,
-		jsAPI + "DIRECT.GET." + kvStream + native.FanoutBucket,
-	}
 }

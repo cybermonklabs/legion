@@ -105,6 +105,10 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
+`session_held_by_another` says that another person holds the token's session name now: a token keeps its person when the broker gives the name on, by a declared handover or once the name ran out.
+The person is the one that the holder acts for, so an account counts as the person that its exchange entry names.
+The field is absent where the holder acts for no person, and where it is the token's own principal or the machine on which the token's person signed in.
+Dispatch reads it before it gives a session to another person.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
 It ends each user of the role service and of the read service at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 The auth service works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
@@ -718,10 +722,9 @@ logins. Their revoke or dismissal of anything else, and their deny of a service'
 older broker opened, is refused `403 NOT_APPROVER`, saying why, and their revoke of a service's
 machine login `404 NOT_FOUND`. Their own machine logins and the grants of their own sessions stay
 theirs. The broker keeps the member kind Dispatch last answered for each person, so a person
-Dispatch last answered a full member is served as one while Dispatch does not answer, for at most
-an hour (`projectaccess.KeptAnswerTTL`), on every
-route of this section, and "cannot say" below means a person it last answered a restricted member,
-or of whom it keeps no kind ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
+Dispatch last answered a full member is served as one on every route of this section while Dispatch
+does not answer. Here, "cannot say" includes a person whose kept kind is restricted, missing or
+unreadable ([Asking Dispatch](/legion/broker/operate/#what-it-depends-on)).
 While Dispatch cannot say what kind of member a person is, those lists leave such rows
 out, the machine-login page and its revoke hold the person to their own logins, so a lost
 machine's login can still be ended there, while a service's login is out of reach there until
@@ -1426,7 +1429,11 @@ it decides a request, a release or an approval of a tagged secret, and never whi
 database lock. It keeps an answer for 30 seconds, and decides nothing on an answer older than that:
 it asks one question at a time, so when the later questions take long enough for an earlier answer
 to pass 30 seconds before the decision, it asks every question again, and a decision whose answers
-pass 30 seconds a second time is refused as though Dispatch could not be reached. A live grant of
+pass 30 seconds a second time is refused as though Dispatch could not be reached. Within the 30
+seconds, an answer that lets a person in no longer counts once Dispatch has told the broker that the
+person lost a project or became a limited member, or that the project turned private: every copy of
+the broker then asks Dispatch again. When that happens while the broker decides, it decides once more,
+and when it happens a second time, it refuses as though Dispatch could not be reached. A live grant of
 a tagged secret is checked again on every release: once the project turns private and the session
 does not name it, or its person leaves the access list, the grant ends for good, and making the
 project public again does not bring it back. The airlock is held to the same rule: a connection of
@@ -1481,7 +1488,7 @@ its page, and cannot decide it ([Approve a request](/legion/broker/guides/approv
 tell, a broker with `BROKER_PROJECT_ACCESS_URL` asks Dispatch, for the person reading, about each
 project a request touches, the project of each issue key its reason names included, even in a
 deployment that tags nothing: the reason `INFRA-12: rotate the deploy key` costs one read of
-`INFRA` for that person, kept 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
+`INFRA` for that person, kept for up to 30 seconds, and `SHA-256` in a reason reads as a key too. Such a
 broker refuses a new request whose reason names the issue keys of more than 16 projects when it
 is made (`400 REQUEST_INVALID`, naming the bound), so the reads one request costs are bounded; a
 broker without `BROKER_PROJECT_ACCESS_URL` reads no reason's projects and takes any reason. A
@@ -2937,12 +2944,15 @@ answer; it then goes on as before. A rewrite of a longer prefix, such as
 `https://github.com/C` tie, and git keeps the one whose target URL it read first, in the order it
 first read each target. So a person's rewrite of `https://github.com/C` to ssh wins only where
 git reads its target before it reads `https://github.com/C` as a target. Where the person's
-configuration already names `https://github.com/C` as a target, for example of an alias such as
-`url.https://github.com/a.insteadOf gh-a:`, the appended rewrite joins that earlier target and
-wins. A route of a longer prefix alone, such as `https://github.com/OWNER/`,
-leaves the answer on `github.com`, so the run appends nothing and URLs under that prefix still
-follow the route. The appended ones do not cover a URL whose path starts with another character,
-such as `%`. The
+configuration names `https://github.com/C` as a target before the target of their rewrite, for
+example of an alias such as `url.https://github.com/a.insteadOf gh-a:` that git reads first, the
+appended rewrite joins that earlier target and wins; an alias of the ssh target read before it,
+such as `url.git@github.com:a.insteadOf gh-ssh-a:`, keeps the ssh rewrite ahead. The appended
+rewrite wins too where the target of the person's rewrite first appears in an inherited `git -c`,
+which git reads after the appended pairs. A route of a longer prefix alone, such as
+`https://github.com/OWNER/`, leaves the answer on `github.com`, so the run appends nothing and URLs
+under that prefix still follow the route. The appended ones do not cover a URL whose path starts
+with another character, such as `%`. The
 client writes a trust bundle (every trust file the command's own environment named, and the system
 roots where it named none, plus every root the release carries) and a wgetrc naming
 it. It sets `NO_PROXY` so the grant's bound hosts reach the proxy while
@@ -3673,12 +3683,13 @@ bound, and the ask read has a 5-second bound of its own, both inside the run's 3
 slow Dispatch leaves the model call and the row's write their time. On a
 broker with `BROKER_PROJECT_ACCESS_URL` set, the policy check asks what kind of member the
 session's person is and reads the state of a tagged secret's
-project, and the project check asks with the broker's account token whether a project the request
+project, and the project check asks with the broker's account token, read again from its file once
+the copy it holds is 30 seconds old or 10 seconds from its expiry, whether a project the request
 names is private: each key's `dispatch-project` tag, the projects of the credential that asked,
 and the project of each issue key in the signed reason. The reads of what the reason points at are
-the issue it names and the text of its spec document, and the ask it cites, with the broker's own
-projected ServiceAccount token, read again from its file once the copy it holds is 30 seconds old
-or 10 seconds from its expiry.
+the issue it names and the text of its spec document, and the ask it cites, with a token that the
+broker's own exchange issues for the pod token that `BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE`
+names.
 A read its bound cuts short fails its check, and the request goes to its person. Another read,
 with the same token, is one GET of the issue a Legion worker pod's claim names, for its assignee
 alone ([Approvals](#approvals)); the reads of a person's project access and member kind at
