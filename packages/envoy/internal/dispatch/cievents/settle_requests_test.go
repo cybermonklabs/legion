@@ -114,6 +114,7 @@ type settleRig struct {
 	acked           uint64
 	answers         uint64
 	copyEpoch       int64
+	ledgerFrom      bool
 	ledger          bool
 	settlement      bool
 
@@ -167,9 +168,10 @@ func newSettleRig(t *testing.T) *settleRig {
 	if rig.copyEpoch == rig.receiptEpoch {
 		t.Fatalf("the copy and receipt streams share the epoch %d", rig.copyEpoch)
 	}
-	rig.ledger = rig.hasColumns("ci_event_positions", "ledger_from", "ledger_checked_epoch", "ledger_checked_consumer_created", "ledger_checked_seq")
+	rig.ledgerFrom = rig.hasColumns("ci_event_positions", "ledger_from")
+	rig.ledger = rig.hasColumns("ci_event_positions", "ledger_checked_epoch", "ledger_checked_consumer_created", "ledger_checked_seq")
 	rig.settlement = rig.hasColumns("ci_receipt_debts", "delivery_settled_at")
-	if rig.settlement && !rig.ledger {
+	if rig.settlement && !(rig.ledger && rig.ledgerFrom) {
 		t.Fatal("the schema has delivery_settled_at without the receipt ledger columns")
 	}
 	base := githubtest.Server(t, githubtest.Spec{Handle: rig.serve})
@@ -312,8 +314,11 @@ func (rig *settleRig) cover() {
 	}
 	created := rig.consumerCreated
 	rig.position(cievidence.ReceiptsDurable, rig.receiptEpoch, rig.receiptSeq, &created)
+	if rig.ledgerFrom {
+		rig.exec(`update ci_event_positions set ledger_from = 0 where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
+	}
 	if rig.ledger {
-		rig.exec(`update ci_event_positions set ledger_from = 0, ledger_checked_epoch = stream_epoch,
+		rig.exec(`update ci_event_positions set ledger_checked_epoch = stream_epoch,
 			ledger_checked_consumer_created = consumer_created, ledger_checked_seq = last_applied_seq
 			where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	}
@@ -713,7 +718,7 @@ func TestSettleRequests(t *testing.T) {
 			build, want := "main", path.main
 			if rig.settlement {
 				build, want = "head", path.head
-			} else if rig.ledger {
+			} else if rig.ledgerFrom {
 				build = "base"
 			}
 			t.Logf("SETTLE-REQUESTS build=%s path=%q total=%d not_modified=%d charged_rest=%d charged_graphql=%d app_jwt=%d object_reads=%d uncovered=%d recorded=%d",
