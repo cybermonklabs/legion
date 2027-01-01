@@ -726,11 +726,7 @@ func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) m
 
 func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	t.Helper()
-	environment := map[string]string{}
-	for _, entry := range s.process.Cmd.Env {
-		name, value, _ := strings.Cut(entry, "=")
-		environment[name] = value
-	}
+	environment := environmentMap(s.process.Cmd.Env)
 	delete(environment, "DISPATCH_LISTEN_FD")
 	output, err := dispatchCommand(t, s.process.Cmd.Path, environment, "rebuild-refs").CombinedOutput()
 	if err != nil {

@@ -49,9 +49,9 @@ func (r *backfillRig) fillStream(percent int) {
 
 // The backfill brings back old events and nobody waits for it, so it stops at 55% of the limit of the
 // stream that webhooks come in on, before the repair of lost objects does. It says both numbers, exits 1
-// and records no full backfill. At 57% it reads no head, and a full run at 53% reads every one. Where the
-// stream passes the line while a head is read, the run sends nothing more, and the next run reads the
-// heads that are left.
+// and records no full backfill while open heads are left. At 57% it reads no head, and a full run at
+// 53% reads every one. Where the stream passes the line while a head is read, the run sends nothing
+// more, and the next run reads the heads that are left.
 func TestTheBackfillStopsWhereTheStreamOfTheAnswersFills(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
@@ -72,7 +72,7 @@ func TestTheBackfillStopsWhereTheStreamOfTheAnswersFills(t *testing.T) {
 	full := func() (int, string, int) {
 		t.Helper()
 		before := len(rig.github.seen())
-		code, out := rig.run("--steady-hour", "acme=0")
+		code, out := rig.run()
 		var sent int
 		for n := 1; n <= 3; n++ {
 			sent += len(headRequests(rig.github.seen()[before:], backfillSHA(n)))

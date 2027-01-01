@@ -9,7 +9,7 @@
 @@ -345,7 +345,9 @@
  	}
  	if values {
- 		if reading.values, err = s.valuesFor(ctx, grant); err != nil {
+ 		if reading.values, err = s.carriedValues(ctx, grant); err != nil {
 +			// MUTANT: what the values read failed with decides the whole reading.
  			reading.valuesCut = s.carryRead(ctx, "values", err)
 +			reading.cut, reading.decided = reading.valuesCut, reading.valuesCut != nil

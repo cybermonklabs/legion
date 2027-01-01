@@ -6,7 +6,6 @@ go_library(
         "leakguardtest.go",
         "names.go",
         "nocurl.go",
-        "prepush.go",
         "tarball.go",
         "visibility.go",
     ],
