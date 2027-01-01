@@ -87,6 +87,8 @@ type MailboxNumbers struct {
 	PassedUnseen       *UnseenCopy
 	OthersPassedUnseen *UnseenCopy
 	MoveLost           uint64
+	// FormerHandled is as NoteFormerHandled leaves it, and empty without one.
+	FormerHandled LogPosition
 }
 
 // PlaceFor is where a reader goes on. For the session itself that is Place, and for one that has replaced it the higher

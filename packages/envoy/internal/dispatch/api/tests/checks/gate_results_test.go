@@ -872,7 +872,7 @@ func TestTheGatesAnswerRestsOnCIWhereAnotherRepositoryAtTheCommitPassed(t *testi
 	r := newGateRig(t, apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 	testserver.HoldRole(t, r.handler, r.issue, "tester", "ses-tester")
 	r.github.record.Webhook("acme/widgets", apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
-	if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+	if response := testserver.RecordResultAsRole(t, r.handler, r.issue, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 		t.Fatalf("record the agent's result: %d %s", response.Code, response.Body.String())
 	}
 	r.headIn(t, "acme/gadgets", 9, "legion/GATE-1", apitest.HeadCommit, nil)

@@ -339,11 +339,11 @@ export function useTreeKeys(keys: TreeKeys): void {
       leaveScope?.();
       leaveScope = null;
     };
-    list.addEventListener("focusin", enter);
+    list.addEventListener("focusin", enter, true);
     list.addEventListener("focusout", leave);
     if (list.contains(document.activeElement)) enter();
     return () => {
-      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusin", enter, true);
       list.removeEventListener("focusout", leave);
       leaveScope?.();
     };

@@ -80,9 +80,7 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 	}
 	st.finishSlots()
 	st.letClose()
-	for _, event := range st.published {
-		s.events.Publish(event)
-	}
+	s.events.PublishAt(ledger.committedAt, st.published...)
 	st.reconciliation.logWritten(s, room)
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
