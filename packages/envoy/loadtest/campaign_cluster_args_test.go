@@ -325,6 +325,21 @@ exit 1
 	}
 }
 
+// campaign-end.sh reads the annotation, so its name and form are one with that script's.
+func TestTheReadyMarkIsAnAnnotationOfTheCopysJob(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "kubectl"), []byte("#!/bin/sh\nprintf '%s|' \"$@\" >\"$0.call\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	k := kubeCampaignCluster{cfg: campaignConfig{Namespace: "example"}}
+	err := k.MarkReady(t.Context(), "c1-d1-c1", "example-scratch-prepared-c1-d1-c1-abc123", 4.266)
+	call, readErr := os.ReadFile(filepath.Join(bin, "kubectl.call"))
+	if want := "-n|example|annotate|job|c1-d1-c1|dispatch-loadtest/ready-copy=example-scratch-prepared-c1-d1-c1-abc123 4.27|--overwrite|"; err != nil || readErr != nil || string(call) != want {
+		t.Errorf("a ready copy's mark is %q with %v and %v, want %q", call, err, readErr, want)
+	}
+}
+
 func TestCampaignStartsTheEndOfEachCopyAndRunBeforeItsJob(t *testing.T) {
 	bin := t.TempDir()
 	kubectl, cluster := filepath.Join(bin, "kubectl"), filepath.Join(bin, "cluster.sh")

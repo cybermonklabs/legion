@@ -25,7 +25,7 @@ def utc(at):
 
 
 class CloudSql(http.server.BaseHTTPRequestHandler):
-    """An instance goes two lists after its delete; one marked late is missing until a list held none of the campaign's."""
+    """An instance goes two lists after its delete; one marked late is missing until a list held none of the campaign's; one marked large keeps its machine."""
 
     def log_message(self, *args):
         pass
@@ -34,6 +34,7 @@ class CloudSql(http.server.BaseHTTPRequestHandler):
         s = self.server
         name = self.path.removeprefix("/instances").strip("/")
         code, body = 200, {"name": "operation"}
+        asked = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
         s.calls.append(f"{self.command} {name}")
         if not name:
             body = self.list()
@@ -41,6 +42,10 @@ class CloudSql(http.server.BaseHTTPRequestHandler):
             code, body = 409, {}
         elif self.command == "DELETE":
             s.instances[name].update(state="PENDING_DELETE", lists=2)
+        elif "tier" in asked and s.instances[name].get("large"):
+            code, body = 400, {}
+        elif "tier" in asked:
+            s.instances[name]["settings"]["tier"] = asked["tier"]
         raw = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Length", str(len(raw)))
@@ -72,13 +77,13 @@ def objects(kind, *names, **more):
     return [{"kind": kind, "name": n, **more} for n in names]
 
 
-def campaign(lead, labelled):
+def campaign(lead, labelled, ready):
     claim = f"{RUN}-nats-js-{RUN}-nats-0"
     return [
         *objects("Job", f"{OURS}-lead", lead=labelled, **lead),
         *objects("Pod", f"{OURS}-lead-x", lead=labelled, owner=f"job.batch/{OURS}-lead", node="n1", claims=[f"{OURS}-records"]),
         *objects("Job", RUN, f"{RUN}-end", f"migrate-{RUN}-dispatch", running=True),
-        *objects("Job", f"{OURS}-d1-c1", ended="2026-12-31T00:00:00Z"),
+        *objects("Job", f"{OURS}-d1-c1", ended="2026-12-31T00:00:00Z", annotations={"dispatch-loadtest/ready-copy": ready} if ready else {}),
         *objects("StatefulSet", f"{RUN}-nats", claims=[claim]),
         *objects("Deployment", f"{RUN}-dispatch"),
         *objects("Pod", f"{OURS}-records", f"word-{OURS}-a", node="n1", claims=[f"{OURS}-records"]),
@@ -121,9 +126,9 @@ def changed(code, changes):
 class World:
     """One campaign beside others, and the clean-up's pod on it."""
 
-    def __init__(self, folder, lead=RUNNING, labelled=True, at=1, after=3600, wait=3600, more=(), instances=(), partial=0, limit=40, script=(), tool=(), env=None, options=(), **world):
+    def __init__(self, folder, lead=RUNNING, labelled=True, ready=None, at=1, after=3600, wait=3600, more=(), instances=(), partial=0, limit=40, script=(), tool=(), env=None, options=(), **world):
         self.file = f"{folder}/world"
-        self.write({"objects": [*campaign(lead, labelled), *json.loads(json.dumps(OTHERS)), *more], **world})
+        self.write({"objects": [*campaign(lead, labelled, ready), *json.loads(json.dumps(OTHERS)), *more], **world})
         self.sql = http.server.ThreadingHTTPServer(("127.0.0.1", 0), CloudSql)
         self.sql.instances = {i["name"]: i for i in [*map(instance, OUR_INSTANCES + OTHER_INSTANCES), *instances]}
         self.sql.lists, self.sql.partial, self.sql.calls, self.sql.empty = 0, partial, [], False
@@ -332,8 +337,34 @@ case("unknown", "a claim that only its label or its annotation gives to the camp
 
 KEPT, KEEP = [f"scratch-prepared-{OURS}-d1-c1-aaaaaa", f"Secret/dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa"], ("--keep-copy", "d1-c1")
 SWEPT = at_hour("2027-01-16T12:00:00Z")
-FINISHED = [instance(KEPT[0], settings={"protected": True, "tier": "db-custom-2-7680", "userLabels": {"delete_after": str(SWEPT)}})]
-case("kept", "a kept copy that its preparation did not finish", [f"deleting secret/dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa", f"DONE {OURS}: nothing named for it is left"], options=KEEP)
+SMALL, LARGE, READY = "db-custom-2-7680", "db-custom-32-212992", f"{KEPT[0]} 4.27"
+
+
+def prepared(tier, **more):
+    return [instance(KEPT[0], settings={"protected": True, "tier": tier, "userLabels": {"delete_after": str(SWEPT)}}, **more)]
+
+
+def machine(tier):
+    return lambda w: None if w.sql.instances[KEPT[0]]["settings"]["tier"] == tier else f"the kept copy has the machine {w.sql.instances[KEPT[0]]['settings']['tier']}, not {tier}"
+
+
+for tier in (SMALL, LARGE):
+    case("kept", f"a copy that the campaign never marked as ready, on {tier}", [f"deleting secret/dispatch-copy-prepared-{OURS}-d1-c1-aaaaaa", f"DONE {OURS}: nothing named for it is left"], options=KEEP,
+         instances=prepared(tier))
+case("kept", "a mark that names another instance", [f"DONE {OURS}: nothing named for it is left"], options=KEEP, instances=prepared(SMALL), ready=f"scratch-prepared-{OURS}-d1-c1-bbbbbb 4.27")
+case("kept", "a ready copy still on the large machine", [f"{KEPT[0]}: brought from {LARGE} to {SMALL}", f"KEEPS {KEPT[0]} until {utc(SWEPT)}", f"DONE {OURS}"], options=KEEP, instances=prepared(LARGE), ready=READY,
+     left=KEPT, check=machine(SMALL))
+case("kept", "a ready copy that stays on the large machine", [f"KEEPS {KEPT[0]} until {utc(SWEPT)}", rf"campaign-end: LARGE MACHINE STAYS: the kept copy {KEPT[0]} has {LARGE} at 4\.27 USD an hour and could not be brought to {SMALL}\n$"],
+     options=KEEP, instances=prepared(LARGE, large=True), ready=READY, code=1, left=KEPT, check=machine(LARGE))
+
+
+def lost_after_the_mark(w):
+    w.until_said("no Job and no pod is left")
+    w.lose_node()
+
+
+case("kept", "a ready copy, whose Job is gone when a second pod begins", ["goes on with the deletion", f"KEEPS {KEPT[0]} until {utc(SWEPT)}", f"DONE {OURS}"], options=KEEP, instances=prepared(SMALL), ready=READY, left=KEPT,
+     during=lost_after_the_mark)
 # A clean-up begins by each of its rules while the first paid copy waits for its clones, and each leaves the copy with the Secret that holds its login.
 WALK = [
     ({"ended": "2027-01-11T13:00:00Z", "how": "Failed", "reason": "PodFailurePolicy"}, "its leading Job: waits", "2027-01-12T01:00:00Z"),
@@ -349,7 +380,7 @@ def walk():
         folder = tempfile.mkdtemp()
         with open(f"{folder}/clock", "w") as f:
             f.write(str(clock))
-        w = World(folder, lead=lead, instances=json.loads(json.dumps(FINISHED)), limit=40, options=KEEP, script=[
+        w = World(folder, lead=lead, instances=prepared(SMALL), ready=READY, limit=40, options=KEEP, script=[
             ("now() { printf '%(%s)T' -1; }", f"now() {{ cat {folder}/clock; }}"),
             ('nap() { sleep "$1" & wait "$!"; }', f'nap() {{ if ((${{1%.*}} < 60)); then sleep "$1"; else echo $(($(now) + $1)) >{folder}/clock; fi; }}'),
         ], env={"AT": WALK[2][2], "AFTER_LEAD": "7200", "AFTER_WAIT": "43200", "POLL": "43200"})
