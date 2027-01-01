@@ -352,7 +352,7 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 	})
 
 	t.Run("the runs and the plans read back through the workflow store", func(t *testing.T) {
-		runs, err := workflowstore.IssuesSteps(ctx, database.Pool, worked)
+		runs, err := workflowstore.IssuesStepReads(ctx, database.Pool, worked)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -373,13 +373,24 @@ func TestSeedWritesTheLegionHistoryAtProductionsShape(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		held := map[string]int64{}
+		rows, err = database.Pool.Query(ctx, `select k.key, `+workflowstore.RunTuplesOf("k.key")+` from unnest($1::text[]) as k(key)`, worked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tuples int64
+		if _, err := pgx.ForEachRow(rows, []any{&key, &tuples}, func() error {
+			held[key] = tuples
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		outside := 0
 		for w, key := range worked {
-			held := runs[key]
-			if len(held.Steps) != runsPerLegionIssue || held.Tuples != stored[key].run || held.Tuples == 0 {
-				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(held.Steps), held.Tuples, stored[key].run, runsPerLegionIssue)
+			if len(runs[key]) != runsPerLegionIssue || held[key] != stored[key].run || held[key] == 0 {
+				t.Errorf("%s holds %d runs of %d tuples, and its row counts %d; want %d runs", key, len(runs[key]), held[key], stored[key].run, runsPerLegionIssue)
 			}
-			for _, step := range held.Steps {
+			for _, step := range runs[key] {
 				if step.Role == "checker" && step.StartedAt != nil {
 					outside++
 				}

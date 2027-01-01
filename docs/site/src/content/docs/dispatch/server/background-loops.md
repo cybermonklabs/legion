@@ -101,6 +101,7 @@ A command that parses or writes documents must install the store's block schema,
 
 This server writes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed`, and the four tables stay in the schema.
 A process of an earlier release can still write them during a roll.
+While such a process runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, because the positions of the old log would stand above the ids that the new log gives out, and that process would pass over those events.
 Each such write of a fact or a filing puts its change in `delivery_changes_pending` and not in the change log, because an insert into the log holds the log's lock to its commit, and a long write would make the delivery intake wait.
 A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
 One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.

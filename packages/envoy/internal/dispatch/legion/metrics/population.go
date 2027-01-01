@@ -129,21 +129,10 @@ type Issue struct {
 	// Runs are the runs of the steps of roles the issues' plans define, oldest first (readRuns).
 	Runs []StepRun
 
-	// RunTuples is how many tuples the issue's runs hold, every value tuple and relation of each
-	// run of each of its steps, the runs Runs leaves out included, counted in the statement that
-	// reads Runs (workflowstore.IssuesSteps), so it counts the tuples of exactly the runs this
-	// population read.
-	RunTuples int64
-
 	// Plans is each version of the plan of each run of the issue, oldest first: what the fallback timeline reads
 	// the order of the task's steps from (phaseLine). An issue Legion ran before it recorded
 	// plans has none.
 	Plans []RunPlan
-
-	// PlanTuples is how many tuples the issue's plan nodes hold, every value tuple and relation,
-	// counted in the statement that reads Plans (workflowstore.IssuesPlans), so it counts the
-	// tuples of exactly the plans this population read.
-	PlanTuples int64
 
 	// Observed is every value a read found changed, by legion_observations field (legion's
 	// FieldPhase, FieldSlot, ClaimFieldPrefix+role and the rest), oldest first within a field.
@@ -1149,24 +1138,21 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 	return nil
 }
 
-// readRuns reads the runs of the steps of the issues (workflowstore.IssuesSteps), keeping the
+// readRuns reads the runs of the steps of the issues (workflowstore.IssuesStepReads), keeping the
 // runs of a step of a role the issue's plan defines that started: a role that is not one of
 // Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
-// own roles is left out: their phases come from their own events, handoffs and statuses. The count
-// of the tuples of each issue's runs, which the same statement read, is of every run it read
-// (Issue.RunTuples).
+// own roles is left out: their phases come from their own events, handoffs and statuses.
 func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []string) error {
-	runs, err := workflowstore.IssuesSteps(ctx, pool, keys)
+	runs, err := workflowstore.IssuesStepReads(ctx, pool, keys)
 	if err != nil {
 		return err
 	}
-	for key, held := range runs {
+	for key, steps := range runs {
 		issue := p.Issues[key]
 		if issue == nil {
 			continue
 		}
-		issue.RunTuples = held.Tuples
-		for _, run := range held.Steps {
+		for _, run := range steps {
 			if run.Kind != workflowstore.StepKindStep || run.StartedAt == nil || ownRole(run.Role) {
 				continue
 			}
@@ -1178,8 +1164,7 @@ func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []stri
 }
 
 // readPlans reads each version of the plan of each run of the issues (workflowstore.IssuesPlans), oldest first:
-// what the fallback timeline reads the order of a task's steps from (Issue.phaseLine), with the
-// count of the tuples of each issue's plan nodes that the same statement read (Issue.PlanTuples).
+// what the fallback timeline reads the order of a task's steps from (Issue.phaseLine).
 // A plan whose tasks are not exactly one keeps no steps, which reads as the default steps. A word
 // that joins steps that run together (`tester+reviewer`, workflowstore.JoinedSteps) is each of its
 // steps, each with its own role, as the run's records place them.
@@ -1193,7 +1178,6 @@ func (p *Population) readPlans(ctx context.Context, pool *store.Pool, keys []str
 		if issue == nil {
 			continue
 		}
-		issue.PlanTuples = held.Tuples
 		for _, made := range held.Versions {
 			var steps []string
 			if len(made.Plan.Tasks) == 1 {

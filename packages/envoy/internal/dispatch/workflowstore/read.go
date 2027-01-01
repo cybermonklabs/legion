@@ -35,24 +35,23 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 
 // IssueStepsByWriter numbers the visible positional records after dropping hidden writers.
 func IssueStepsByWriter(ctx context.Context, q store.Queryer, issue string, visible func(model.Actor) bool) ([]StepRead, error) {
-	read, err := readSteps(ctx, q, []string{issue}, false)
+	read, err := readSteps(ctx, q, []string{issue})
 	if err != nil {
 		return nil, err
 	}
-	return withAttempts(slices.DeleteFunc(read[issue].Steps, func(step Step) bool { return !visible(step.MadeBy) })), nil
+	return withAttempts(slices.DeleteFunc(read[issue], func(step Step) bool { return !visible(step.MadeBy) })), nil
 }
 
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
-// never ran with an empty list. It reads every issue's runs in one statement, as IssuesSteps reads
-// them, and counts none of their tuples, which its readers do not read.
+// never ran with an empty list. It reads every issue's runs in one statement (readSteps).
 func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[string][]StepRead, error) {
-	runs, err := readSteps(ctx, q, keys, false)
+	runs, err := readSteps(ctx, q, keys)
 	if err != nil {
 		return nil, err
 	}
 	reads := make(map[string][]StepRead, len(keys))
 	for _, issue := range keys {
-		reads[issue] = withAttempts(runs[issue].Steps)
+		reads[issue] = withAttempts(runs[issue])
 	}
 	return reads, nil
 }
@@ -236,30 +235,11 @@ func textOrNull(value string) *string {
 	return &value
 }
 
-// IssueRuns is what IssuesSteps answers of one issue: every run of every step of it, in the order
-// the runs happened (compareRuns), and Tuples, how many tuples those runs hold (RunTuplesOf),
-// counted in the statement that read them, so the count is of exactly the runs read.
-type IssueRuns struct {
-	Steps  []Step
-	Tuples int64
-}
-
-// IssuesSteps answers, by issue, every run of every step of each issue of keys, in the order the
-// runs happened (compareRuns), and the count of the tuples of the issue's runs. An issue Legion
-// never ran answers none. It reads the `part_of` tuples into those issues through
-// workflow_tuples_inbound, whose predicate the literal to_kind implies, and joins each to its node
-// row, so it costs their own runs and nothing else. The metrics' fallback timeline reads it for
-// the runs of the steps of the roles the issues' plans define.
-// The rollup does not read MadeAt; acceptance uses IssueSteps instead.
-func IssuesSteps(ctx context.Context, q store.Queryer, keys []string) (map[string]IssueRuns, error) {
-	return readSteps(ctx, q, keys, true)
-}
-
 // StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
 // issue has a run of a step written at or after since, the SQL of a timestamptz. Each write of a
 // run appends its facts as `value` tuples of the run's node stamped with the write's moment
 // (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
-// written, whatever time it states. It reads the `part_of` tuples into the issue as IssuesSteps
+// written, whatever time it states. It reads the `part_of` tuples into the issue as readSteps
 // does. A run's write appends no event of the issue (the step.recorded its route appends is a row
 // no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
 // asks this beside that column.
@@ -271,19 +251,13 @@ func StepWrittenSince(issueKey, since string) string {
 				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
-// readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
-// the count of the tuples of each run in the same statement, so the count sees the snapshot the
-// runs are read in: a run write that commits while the statement runs is in both or in neither.
-// Each row counts its own run's tuples (nodeTuples) and the read adds them up by issue, which is
-// RunTuplesOf's count: a term that counted the issue's every run on each row would read the
-// issue's run tuples once for each of its runs.
-func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool) (map[string]IssueRuns, error) {
-	lastColumn := `n.made_at`
-	if counted {
-		lastColumn = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
-	}
+// readSteps reads, by issue, every run of every step of each issue of keys, in the order the runs
+// happened (compareRuns). An issue Legion never ran answers none. It reads the `part_of` tuples into
+// those issues through workflow_tuples_inbound, whose predicate the literal to_kind implies, and
+// joins each to its node row, so it costs their own runs and nothing else.
+func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string][]Step, error) {
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, n.made_by, `+lastColumn+`
+		select t.to_id, n.id, n.attributes, n.made_by, n.made_at
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
@@ -293,35 +267,25 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 	}
 	defer rows.Close()
-	runs := map[string]IssueRuns{}
+	runs := map[string][]Step{}
 	for rows.Next() {
 		var issue, id string
 		var attributes, madeBy []byte
-		var tuples int64
 		var madeAt time.Time
-		var err error
-		if counted {
-			err = rows.Scan(&issue, &id, &attributes, &madeBy, &tuples)
-		} else {
-			err = rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt)
-		}
-		if err != nil {
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &madeAt); err != nil {
 			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
 		step, err := stepFrom(id, attributes, madeBy, madeAt)
 		if err != nil {
 			return nil, err
 		}
-		held := runs[issue]
-		held.Steps = append(held.Steps, step)
-		held.Tuples += tuples
-		runs[issue] = held
+		runs[issue] = append(runs[issue], step)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 	}
-	for _, held := range runs {
-		slices.SortFunc(held.Steps, compareRuns)
+	for _, steps := range runs {
+		slices.SortFunc(steps, compareRuns)
 	}
 	return runs, nil
 }
@@ -338,7 +302,7 @@ func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, erro
 
 // NewestPlans answers, by issue, the plan of the newest run of each named issue that has one: the
 // plan node of the issue of the highest generation, as ProjectPlans picks it (MadePlan.newerThan).
-// It reads the `part_of` tuples into the issues as IssuesSteps does, in one statement, so it costs
+// It reads the `part_of` tuples into the issues as readSteps does, in one statement, so it costs
 // those issues' own plans alone.
 func NewestPlans(ctx context.Context, q store.Queryer, issues []string) (map[string]*Plan, error) {
 	rows, err := q.Query(ctx, `
@@ -436,8 +400,8 @@ func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, 
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
 // the later seq, and the newest seq then stays where it was when the other write lands.
 //
-// It reads RunTuplesOf of the issue, which IssuesSteps counts beside the runs as well, so the
-// count costs the issue's own runs' tuples and nothing else.
+// It reads RunTuplesOf of the issue, so the count costs the issue's own runs' tuples and nothing
+// else.
 func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
 	rows, err := q.Query(ctx, `select `+RunTuplesOf("$1"), issue)
 	if err != nil {
@@ -1085,7 +1049,6 @@ func PlanTuplesOf(issue string) string {
 
 // RunTuplesOf is the SQL term that counts the tuples of the runs of one issue, the issue whose key
 // the SQL expression issue gives (issueTuplesOf): the revision of its runs (IssueRunsRevision).
-// IssuesSteps counts the same tuples beside the runs, run by run.
 func RunTuplesOf(issue string) string {
 	return issueTuplesOf(KindStep, issue)
 }

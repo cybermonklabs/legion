@@ -17,7 +17,6 @@ _PENDING = [
     "internal/dispatch/processes",
     "internal/dispatch/roles",
     "internal/dispatch/rolesend",
-    "internal/dispatch/workflowstore",
     # keep: dead-only-search
     "internal/dispatch/asof",
     "internal/dispatch/embed",
