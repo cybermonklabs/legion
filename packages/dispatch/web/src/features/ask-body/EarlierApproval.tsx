@@ -1,10 +1,10 @@
+import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
 import { comparedTexts } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { AskApproval } from "../../api/types";
-import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { useTooltips } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -111,27 +111,13 @@ export function EarlierApproval({
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
-      {palette === "page" ? (
-        <button
-          aria-expanded={diffOpen}
-          className={`flex min-h-11 items-center gap-1 text-sm font-medium ${tones.quiet}`}
-          onClick={() => setDiffOpen((open) => !open)}
-          type="button"
-          {...marks?.pageChrome}
-        >
-          {label}
-          <ChevronIcon expanded={diffOpen} />
-        </button>
-      ) : (
-        ownPart(
-          marks,
-          <DisclosureToggle
-            expanded={diffOpen}
-            label={label}
-            onToggle={() => setDiffOpen((open) => !open)}
-            textClassName={tones.quiet}
-          />
-        )
+      {ownPart(
+        marks,
+        <div className="flex min-h-11 items-center text-sm">
+          <DisclosureButton dense onClick={() => setDiffOpen((open) => !open)} open={diffOpen}>
+            {label}
+          </DisclosureButton>
+        </div>
       )}
       {diffOpen ? (
         <ApprovedChangeView

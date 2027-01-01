@@ -262,29 +262,29 @@ function toolRows(): HTMLElement[] {
 
 test("a tool call's row reads the publisher's title for it, else its tool's name, then how it ended", () => {
   expect(toolRows().map((row) => [...row.children].map((part) => part.textContent))).toEqual([
-    ["", RUN_TESTS, "done", ""],
-    ["", RUN_TESTS, "failed", ""],
-    ["", RUN_TESTS, "running", ""],
-    ["", "bash", "done", ""],
+    ["", "", RUN_TESTS, "done"],
+    ["", "", RUN_TESTS, "failed"],
+    ["", "", RUN_TESTS, "running"],
+    ["", "", "bash", "done"],
   ]);
 });
 
 test("a tool call's title cuts with an ellipsis and keeps its whole text", () => {
   const [row] = toolRows();
-  const title = row?.children[1];
+  const title = row?.children[2];
   expect(title).toHaveAttribute("title", RUN_TESTS);
   expect(title).toHaveClass("truncate", "min-w-0", "font-semibold");
   expect(title).not.toHaveClass("font-mono");
 });
 
 test("a tool call's state word never shrinks, whether it says done, failed or running", () => {
-  const states = toolRows().map((row) => row.children[row.children.length - 2]);
+  const states = toolRows().map((row) => row.lastElementChild);
   expect(states.map((state) => state?.textContent)).toEqual(["done", "failed", "running", "done"]);
   for (const state of states) expect(state).toHaveClass("shrink-0");
 });
 
 test("a tool call with no title shows its name in the title's place and cuts it with an ellipsis", () => {
-  const name = toolRows().at(-1)?.children[1];
+  const name = toolRows().at(-1)?.children[2];
   expect(name).toHaveAttribute("title", "bash");
   expect(name).toHaveClass("truncate", "min-w-0", "font-semibold");
 });

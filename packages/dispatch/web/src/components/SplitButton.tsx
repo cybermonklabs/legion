@@ -28,8 +28,8 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
+import { ChevronIcon } from "./ChevronIcon";
 import { CONTROL } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
 import { dsControlBox } from "./design-controls";
 import { refusableLook } from "./RefusableButton";
 import { useTooltips } from "./tooltips";

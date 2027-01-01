@@ -29,9 +29,9 @@
  */
 
 import type { AgentStreamToolKind } from "@legion/contracts/agent-stream-tools";
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useState } from "react";
 
-import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
@@ -39,7 +39,9 @@ import {
   calloutDangerBorder,
   surfaceBg,
   textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
+import { FOLD_LINE } from "../fold-line";
 
 const OTHER_MARK = ["M3.5 8h.01", "M8 8h.01", "M12.5 8h.01"];
 
@@ -121,29 +123,32 @@ export function ToolFallback({
       data-testid="agent-tool-call"
       ref={ref}
     >
-      <DisclosureToggle
-        controls={contentId}
-        expanded={open}
-        onToggle={() => {
-          setToggled(!open);
-          onOpenChange?.(!open);
-        }}
-        testId="agent-tool-header"
-      >
-        <KindMark kind={kind} />
-        <TruncatedText className={`min-w-0 font-semibold ${textPrimaryOnCanvas}`} title={title}>
-          {title}
-        </TruncatedText>
-        <span className={`shrink-0 ${tone}`}>{status.word}</span>
-        {facts.map((fact) => (
-          <span className={`shrink-0 ${tone}`} key={fact}>
-            {fact}
-          </span>
-        ))}
-        {duration === undefined ? null : (
-          <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>{duration}</span>
-        )}
-      </DisclosureToggle>
+      <div className={`${FOLD_LINE} ${textSecondaryOnCanvas}`}>
+        <DisclosureButton
+          aria-controls={contentId}
+          data-testid="agent-tool-header"
+          dense
+          onClick={() => {
+            setToggled(!open);
+            onOpenChange?.(!open);
+          }}
+          open={open}
+        >
+          <KindMark kind={kind} />
+          <TruncatedText className={`min-w-0 font-semibold ${textPrimaryOnCanvas}`} title={title}>
+            {title}
+          </TruncatedText>
+          <span className={`shrink-0 ${tone}`}>{status.word}</span>
+          {facts.map((fact) => (
+            <span className={`shrink-0 ${tone}`} key={fact}>
+              {fact}
+            </span>
+          ))}
+          {duration === undefined ? null : (
+            <span className={`shrink-0 tabular-nums ${textMutedOnCanvas}`}>{duration}</span>
+          )}
+        </DisclosureButton>
+      </div>
       <div data-slot="tool-fallback-content" id={contentId}>
         {open ? (
           <div className="flex flex-col gap-2 pt-1 pb-2" data-testid="agent-tool-body">

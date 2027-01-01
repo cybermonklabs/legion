@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 
 import type { Ask, AskRead } from "../../api/types";
+import { ChevronIcon } from "../../components/ChevronIcon";
 import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
 import { useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";

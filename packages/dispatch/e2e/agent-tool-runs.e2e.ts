@@ -4,6 +4,7 @@
  *  when the next command ends */
 import {
   type AgentStreamFrame,
+  type AgentStreamMessage,
   type AgentStreamPart,
   DELIVERY_CAPABILITIES,
 } from "@legion/contracts";
@@ -11,6 +12,7 @@ import {
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
+import { readPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -212,6 +214,106 @@ test("a command a person opened from the keyboard keeps the focus when the next 
     await expect(lint(run)).toHaveAttribute("aria-expanded", "true");
     await expect(lint(run)).toBeFocused();
     expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+function framesWithEachFold(at: number): AgentStreamFrame[] {
+  const event = (
+    seq: number,
+    id: string,
+    words: readonly string[],
+    more: Partial<AgentStreamMessage>
+  ): AgentStreamFrame => ({
+    kind: "message",
+    message: {
+      at: at - 40_000 + seq * 1_000,
+      id,
+      parts: words.map((text) => ({ text, type: "text" })),
+      role: "user",
+      streaming: false,
+      ...more,
+    },
+    seq,
+    v: 1,
+  });
+  return [
+    ...frames(at),
+    reply(at - 32_000, "a4", 8, [
+      { text: "The package needs one more file.", type: "reasoning" },
+      { text: "I add the file.", type: "text" },
+    ]),
+    event(9, "e:omp:first", ["Oh My Pi hook context:", "The hook ran.\nIts second line."], {
+      eventKind: "notice",
+    }),
+    event(10, "e:omp:second", ["Oh My Pi hook context:", "It ran again.\nIts second line."], {
+      eventKind: "notice",
+    }),
+    event(11, "e:omp:cut", ["Oh My Pi compaction:", "What came before.\nThe next step."], {
+      eventKind: "compaction",
+    }),
+    event(
+      12,
+      "e:omp:long",
+      ["Oh My Pi hook:", COMMANDS.flatMap((id) => [id, "done"]).join("\n")],
+      {}
+    ),
+    event(13, "e:omp:job", ["Oh My Pi job result:", "The nightly build passed."], {
+      backgroundJobs: [{ durationMs: 8_712, jobId: "bg_1", status: "completed", toolName: "bash" }],
+    }),
+  ];
+}
+
+// SLOW(>=2s): a sign-in on a touch screen, and a live view with eight folds read at two widths.
+test("by touch, each fold in a session, of tool calls, a reasoning, notices, a compaction, a long event and a job's result, takes a 44 px press that covers no words and meets no other control, open and folded", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: framesWithEachFold(Date.now()), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/agents/${session.session_id}/live`);
+      const view = frontLiveView(page);
+      const folds = view.locator(
+        ["tool-run-header", "tool-header", "reasoning-toggle", "event-toggle"]
+          .map((name) => `[data-testid="agent-${name}"]`)
+          .join(", ")
+      );
+      await expect(folds).toHaveCount(8);
+      const reasoning = view.getByTestId("agent-reasoning-toggle");
+      await expect(reasoning).toHaveAttribute("aria-expanded", "true");
+      await reasoning.tap();
+      for (const open of [false, true]) {
+        for (const fold of (await folds.all()).reverse()) {
+          if (open) await fold.tap();
+          await expect(fold).toHaveAttribute("aria-expanded", `${open}`);
+        }
+        for (const { faults, name, press } of await readPresses(folds)) {
+          const where = `"${name}" at ${width} px, open: ${open}`;
+          expect
+            .soft(Math.min(press.height, press.width), `the press of ${where}`)
+            .toBeGreaterThanOrEqual(44);
+          expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
+        }
+      }
+    }
   } finally {
     await context.close();
   }

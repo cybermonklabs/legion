@@ -270,10 +270,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "shell-classes.ts › canvasText": ["bg=slate-50/slate-950", "text=slate-900/slate-100"],
   "shell-classes.ts › card": ["bg=white/slate-900", "border=slate-200/slate-800"],
   "shell-classes.ts › dangerText": ["text=rose-700/rose-400"],
-  "shell-classes.ts › disclosureButtonText": [
-    "hover:text=slate-700/slate-300",
-    "text=slate-400/slate-600",
-  ],
   "shell-classes.ts › focusVisibleRing": ["focus-visible:ring=sky-600/sky-400"],
   "shell-classes.ts › inputClasses(true)": [
     "bg=white/slate-950",

@@ -32,8 +32,8 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
 } from "../theme/shell-classes";
+import { ChevronIcon } from "./ChevronIcon";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
