@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func jobsOf(ports *fakePorts, kind JobKind, hash string) []JobRequest {
@@ -107,6 +109,37 @@ func TestSchedulerStartsNoRunWithoutAChain(t *testing.T) {
 	}
 	if lists := jobsOf(f.ports, KindList, ""); len(lists) == 0 {
 		t.Fatal("the scheduler started no list run, which has no chain")
+	}
+}
+
+// A withdrawal names a generation, not a repository, so its run has neither a chain nor a
+// repository until the scheduler finds the index that holds the generation. A run with a
+// chain still needs its repository.
+func TestInsertRunTakesAWithdrawRequestWithoutARepository(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	const generation = "8e38ed3c-89e4-49d0-9dd8-136b13c6ea31"
+	var run runRow
+	requireOK(t, writeTenant(f.ctx, f.db, true, func(tx pgx.Tx) error {
+		var err error
+		run, err = insertRun(f.ctx, tx, JobRequest{Kind: KindWithdraw, Test: true, Generation: generation}, "withdraw:"+generation, f.now)
+		return err
+	}))
+	var chained bool
+	var kind, key string
+	requireOK(t, f.db.QueryRow(f.ctx, `select chain_id is not null, kind, work_key from codegraph_runs where run_id = $1`, run.id).
+		Scan(&chained, &kind, &key))
+	if chained || kind != string(KindWithdraw) || key != "withdraw:"+generation {
+		t.Fatalf("withdraw run = chained %t, kind %s, key %s; want kind withdraw, key withdraw:%s, no chain", chained, kind, key, generation)
+	}
+	err := writeTenant(f.ctx, f.db, true, func(tx pgx.Tx) error {
+		_, err := insertRun(f.ctx, tx, JobRequest{Kind: KindWithdraw, Test: true, ChainID: f.latest().ChainID, Generation: generation},
+			"withdraw-chained:"+generation, f.now)
+		return err
+	})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a withdraw run with a chain and no repository returned %v; want ErrInvalid", err)
 	}
 }
 

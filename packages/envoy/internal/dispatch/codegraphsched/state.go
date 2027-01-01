@@ -104,8 +104,11 @@ type runRow struct {
 	request JobRequest
 }
 
+// A list covers every source, and a withdraw run names no repository until the scheduler
+// finds the index that holds its generation and gives the run that index's chain.
 func insertRun(ctx context.Context, tx pgx.Tx, request JobRequest, key string, now time.Time) (runRow, error) {
-	if request.Kind != KindList && request.Source.RepositoryID <= 0 {
+	unscoped := request.Kind == KindList || (request.Kind == KindWithdraw && request.ChainID == "")
+	if !unscoped && request.Source.RepositoryID <= 0 {
 		return runRow{}, fmt.Errorf("%w: a repository-scoped job requires a GitHub repository ID", ErrInvalid)
 	}
 	row := runRow{request: request}
