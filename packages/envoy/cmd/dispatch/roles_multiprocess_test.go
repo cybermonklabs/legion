@@ -535,7 +535,6 @@ var workerAloneWork = []workerAloneRow{
 		`select to_regclass('public.embeddings_cosine') is null`)},
 	{job: jobSearchIndexCompaction, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchSegments, check: workerAloneSQL(
 		`select (bm25_level_counts('search_items_bm25_ask'))[1] < 9`)},
-		`select (bm25_level_counts('search_items_bm25_message'))[1] < 9`)},
 	{job: jobSearchIndexWriteOut, wait: 5 * time.Second, seed: (*workerAloneRig).seedSearchNotes, check: workerAloneSQL(
 		`select not exists (select from search_items_unwritten where id like 'noted-%')`)},
 	{job: jobSearchPagesWarm, unitTests: []string{

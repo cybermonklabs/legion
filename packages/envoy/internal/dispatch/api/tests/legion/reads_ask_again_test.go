@@ -169,7 +169,7 @@ func TestASendAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			"body": "Which of you holds the lock?", "delivery": "btw", "session_ids": []string{againStays, againTwice, againUnplaced}}, apitest.SightOutsider)
 	}
 	sent := func() (to []string) {
-		rows, err := f.Rig.Database.Pool.Query(t.Context(), `select target from messages where broadcast_id is not null order by target`)
+		rows, err := f.Rig.Database.Pool.Query(t.Context(), `select 'session:' || direct_session_id from comments where broadcast_id is not null order by 1`)
 		if err == nil {
 			to, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
