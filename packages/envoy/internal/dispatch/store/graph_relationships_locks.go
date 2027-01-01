@@ -149,9 +149,12 @@ const graphSourceLockIdentity = `public.dispatch_lock_graph_inputs(
   uuid[], text[], text[], uuid[], text[], text[]
 )`
 
-// RowSecurityGraphLocksSQL renders the fixed graph/reference source-lock function and its grants.
-func RowSecurityGraphLocksSQL(classes RowSecurityList) (string, error) {
-	body, err := RowSecurityLockBodySQL(classes, []RowSecurityLockInput{
+const graphSourceLocks = "20270101114004_graph_source_locks"
+
+// GraphSourceLockMigration renders the function that locks the sources of a batch of graph rows and references before the
+// first of them is written, and its grants.
+func GraphSourceLockMigration() (RowSecurityMigration, error) {
+	body, err := RowSecurityLockBodySQL(RowSecurityClasses, []RowSecurityLockInput{
 		{
 			Table: "graph_nodes",
 			Rows: `select input.kind, input.id, nullif(input.project_key, '') as project_key
@@ -199,9 +202,9 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
 		},
 	})
 	if err != nil {
-		return "", err
+		return RowSecurityMigration{}, err
 	}
-	return fmt.Sprintf(`create or replace function `+graphSourceLockSignature+` returns void
+	up := fmt.Sprintf(`create or replace function `+graphSourceLockSignature+` returns void
 language plpgsql volatile security definer
 set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_generic_plan
@@ -217,5 +220,7 @@ begin
   end if;
 end
 $reader_grant$;
-`, body, graphSourceLockIdentity, graphSourceLockIdentity, graphSourceLockIdentity), nil
+`, body, graphSourceLockIdentity, graphSourceLockIdentity, graphSourceLockIdentity)
+	return RowSecurityMigration{Name: graphSourceLocks, Up: up,
+		Down: "drop function " + graphSourceLockIdentity + ";\n" + forgetsVersion(graphSourceLocks)}, nil
 }

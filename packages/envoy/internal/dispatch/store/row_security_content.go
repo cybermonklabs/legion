@@ -18,8 +18,6 @@ var contentMigrationRegistry RowSecurityList
 
 var contentInstalledRegistry RowSecurityList
 
-var nodeChangedRegistry RowSecurityList
-
 var ownerlessEventTypes = []string{
 	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
 	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
@@ -310,14 +308,13 @@ func init() {
 		table.ParentGuard = true
 		RowSecurityClasses[name] = table
 	}
-	nodeChangedRegistry = beforeJoinedStage(RowSecurityClasses)
-	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(maps.Clone(nodeChangedRegistry)))
+	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
 	markOnePlan(RowSecurityClasses, true)
 	markPrimaryKeyRead(RowSecurityClasses)
 }
 
 func beforeJoinedStage(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := beforeRelationships(source)
 	components, versions, suggestions := classes["components"], classes["artifact_versions"], classes["write_suggestions"]
 	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
 	classes["components"], classes["artifact_versions"], classes["write_suggestions"] = components, versions, suggestions

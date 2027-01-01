@@ -1,11 +1,11 @@
 package store
 
 var deliveryRowSecurityRelations = []string{
-	"ci_receipt_uncovered", "ci_repair_needs", "delivery_changes_pending", "delivery_session_group_members",
+	"ci_head_evidence", "ci_lane_covers", "ci_receipt_debts", "ci_receipt_uncovered", "ci_repair_needs", "delivery_changes_pending", "delivery_session_group_members",
 	"delivery_session_groups", "delivery_settings", "merge_bot_groups", "merge_bot_judgements", "merge_bot_marks",
 	"merge_bot_outcome_claims", "merge_bot_queue_reads", "merge_bot_staging_claims", "merge_bot_staging_prefixes", "merge_bot_tree_claims",
-	"merge_window_current_file_lists", "merge_window_passes", "merge_window_queues", "pull_request_deploys",
-	"pull_request_serving_window_checks", "pull_request_texts",
+	"merge_window_base_force_pushes", "merge_window_current_file_lists", "merge_window_passes", "merge_window_queues", "pull_request_deploys",
+	"pull_request_serving_window_checks", "pull_request_texts", "repo_projects",
 }
 
 func activateDeliveryRowSecurity(classes RowSecurityList) {

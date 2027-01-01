@@ -424,7 +424,7 @@ func TestTheRepositoryListsReadNoNamingRowWhileTheyHideNothing(t *testing.T) {
 
 func readByFullMember(t *testing.T, database *Store, projects, table, row, where string) []string {
 	t.Helper()
-	predicate, err := RowSecurityPredicate(repositoryEventRegistry, table, "t", requestRowViewer)
+	predicate, err := RowSecurityPredicate(RowSecurityClasses, table, "t", requestRowViewer)
 	if err != nil {
 		t.Fatal(err)
 	}

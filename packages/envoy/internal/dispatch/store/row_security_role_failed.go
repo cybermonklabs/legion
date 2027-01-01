@@ -30,10 +30,10 @@ func beforeRoleFailed(classes RowSecurityList) RowSecurityList {
 
 // RowSecurityRoleFailedSQL replaces the stamp of events by one that judges issue.role_failed.
 func RowSecurityRoleFailedSQL() (string, error) {
-	return eventsStampSQL(roleFailedKeysHead, RowSecurityClasses)
+	return eventsStampSQL(roleFailedKeysHead, releasedRegistry)
 }
 
 // RowSecurityRoleFailedDownSQL puts back the stamp of events that stood before.
 func RowSecurityRoleFailedDownSQL() (string, error) {
-	return eventsStampSQL(roleFailedKeysDownHead, beforeRoleFailed(RowSecurityClasses))
+	return eventsStampSQL(roleFailedKeysDownHead, beforeRoleFailed(releasedRegistry))
 }

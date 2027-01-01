@@ -277,7 +277,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := maps.Clone(RowSecurityClasses)
+	classes := maps.Clone(releasedRegistry)
 	for _, name := range tables {
 		installed, found := contentInstalledRegistry[name]
 		if !found {

@@ -62,7 +62,7 @@ func TestARowAtAnUnknownCommitTakesTheProjectsOfThePullRequestThatBringsIt(t *te
 	t.Parallel()
 	const number = 70
 	named, commits := regexp.MustCompile(`\bt\.(\w*sha)\b`), map[string][]string{}
-	for name, table := range repositoryEventRegistry {
+	for name, table := range RowSecurityClasses {
 		for _, edge := range table.Targets {
 			if column := named.FindStringSubmatch(edge.Value); edge.Table == "pull_request_item_heads" && column != nil {
 				commits[name] = append(commits[name], column[1])

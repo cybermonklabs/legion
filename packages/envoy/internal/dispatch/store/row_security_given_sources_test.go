@@ -8,7 +8,7 @@ import (
 
 func TestTheJoinedStageRefusesASourceThatGivesNoKeys(t *testing.T) {
 	t.Parallel()
-	if _, _, err := registryObjects(); err != nil {
+	if _, _, err := joinedObjects(RowSecurityClasses); err != nil {
 		t.Errorf("the registry as it stands: %v", err)
 	}
 	for _, cut := range []struct {
