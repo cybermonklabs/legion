@@ -51,6 +51,7 @@ go_test(
     data = [
         "testdata/mlflow-record-cases.json",
         "testdata/proof-rule-v5-cases.json",
+        "//packages/contracts:files_schemas_dispatch_openapiany_all",
     ],  # keep
     deadline = 60,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
