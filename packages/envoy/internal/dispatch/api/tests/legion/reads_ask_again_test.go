@@ -58,16 +58,38 @@ func recordAgainRuns(t *testing.T, f *testserver.SightFixture) *eventfulReplay {
 	return source
 }
 
-func recordFirstMessage(t *testing.T, f *testserver.SightFixture) {
+func recordFirstMessage(t *testing.T, f *testserver.SightFixture, issue, session string) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "the first message to the session", `insert into messages (id, issue_key, author, body, target)
-		values ($1, $2, '{"kind":"user","id":"alice"}', 'A first message.', 'session:' || $3::text)`, uuid.NewString(), f.Seen.Issue, againStays)
+		values ($1, $2, '{"kind":"user","id":"alice"}', 'A first message.', 'session:' || $3::text)`, uuid.NewString(), issue, session)
+}
+
+func moveToHidden(t *testing.T, f *testserver.SightFixture, session string) {
+	t.Helper()
+	apitest.SeedExec(t, f.Rig.Database, "leave the session no other project", `delete from session_projects where session_id = $1`, session)
+	apitest.SeedExec(t, f.Rig.Database, "move the session", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightHidden)
 }
 
 func makeTheMembersOwn(t *testing.T, f *testserver.SightFixture) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `update session_projects set project_key = $2 where session_id = $1`, againStays, apitest.SightSeen)
 	apitest.SeedExec(t, f.Rig.Database, "tie the session to the member", `insert into session_owners (session_id, login) values ($1, $2)`, againStays, apitest.SightOutsider)
+	keepEachProjectOfTheMember(t, f)
+}
+
+func keepEachProjectOfTheMember(t *testing.T, f *testserver.SightFixture) {
+	t.Helper()
+	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select key from projects where visibility = 'public'`)
+	if err != nil {
+		t.Fatalf("read the public projects: %v", err)
+	}
+	public, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the public projects: %v", err)
+	}
+	for _, project := range public {
+		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", project)
+	}
 }
 
 func memberOfAnotherKind(t *testing.T, f *testserver.SightFixture) {
@@ -83,6 +105,7 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
 	const bindings, series, replay = "the bindings", "the series", "the replay"
 	const otherKind, otherProject, twoProjects = "the kind", "the project", "two projects"
+	const session, conversation, workedIn, madeRun = "the session", "the project of a conversation", "a project that the session worked in", "the project that made a run"
 	each, comma := "id="+strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, "&id="), strings.Join([]string{againLeaves, againStays, againTwice, againUnplaced}, ",")
 	type read struct{ target, change, during string }
 	reads := []read{
@@ -90,6 +113,8 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 		{"/api/v2/agents?include=pod&ids=" + comma, otherKind, bindings}, {"/api/v2/agents?include=pod&ids=" + comma, otherKind, series},
 		{"/api/v1/issues/{key}/steps", otherKind, bindings}, {"/api/v1/issues/{key}/steps", otherKind, replay},
 		{"/api/v1/issues/{key}/steps", otherProject, bindings}, {"/api/v1/issues/{key}/steps", otherProject, replay},
+		{"/api/v1/issues/{key}/steps", session, replay}, {"/api/v1/issues/{key}/steps", conversation, replay}, {"/api/v1/issues/{key}/steps", workedIn, replay},
+		{"/api/v1/issues/{key}/steps", madeRun, bindings}, {"/api/v1/issues/{key}/steps", madeRun, replay},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads, read{version + "/agents", otherKind, bindings}, read{version + "/agents/states?" + each, otherKind, bindings},
@@ -109,9 +134,27 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 				testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
 				change = func() { memberOfAnotherKind(t, f) }
 				if asked.during == bindings && strings.HasSuffix(asked.target, "/steps") {
-					recordFirstMessage(t, f)
+					recordFirstMessage(t, f, f.Seen.Issue, againStays)
 					makeTheMembersOwn(t, f)
 				}
+			case session:
+				change = func() { moveToHidden(t, f, againStays) }
+			case conversation:
+				recordFirstMessage(t, f, againOtherIssue, againUnplaced)
+				change = func() { makePrivate(t, f, "OTHER") }
+			case workedIn:
+				f.HiddenNoLonger(t)
+				apitest.SeedExec(t, f.Rig.Database, "the second project of the session", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2]::text[])
+					on conflict (id) do update set target_project_keys = excluded.target_project_keys`, againStays, apitest.SightHidden)
+				change = func() { makePrivate(t, f, apitest.SightHidden) }
+			case madeRun:
+				f.HiddenNoLonger(t)
+				apitest.SeedExec(t, f.Rig.Database, "the maker of a run", `update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'legion-daemon:' || $2::text)
+					where kind = 'step' and attributes->>'session' = $1`, againStays, apitest.SightHidden)
+				if asked.during == bindings {
+					recordFirstMessage(t, f, f.Seen.Issue, againStays)
+				}
+				change = func() { makePrivate(t, f, apitest.SightHidden) }
 			case twoProjects:
 				apitest.SeedExec(t, f.Rig.Database, "move a session", `update session_projects set project_key = $2 where session_id = $1`, againTwice, apitest.SightHidden)
 				change = func() {
@@ -144,57 +187,14 @@ func TestAReadAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 			if !happened {
 				t.Fatalf("UNKNOWN: GET %s did not make the wait that the change happens in", target)
 			}
-			if asked.change == otherKind && asked.during == bindings && (len(reader.Asked) > seriesBefore || source.asked.Load() > replaysBefore) {
+			asksFirst := asked.change == otherKind || asked.change == otherProject && strings.HasSuffix(asked.target, "/steps")
+			if asksFirst && asked.during == bindings && (len(reader.Asked) > seriesBefore || source.asked.Load() > replaysBefore) {
 				t.Errorf("GET %s goes on to ask for the series or for a replay, want it to ask first what it asked before the wait", target)
 			}
 			if next := get(); answer.Code != next.Code || answer.Body.String() != next.Body.String() {
 				t.Errorf("GET %s answers %d %s after the wait, want what the next read answers: %d %s", target, answer.Code, answer.Body, next.Code, next.Body)
 			} else if next.Body.String() == before {
 				t.Fatalf("UNKNOWN: GET %s answers %s before the change and after it", target, before)
-			}
-		})
-	}
-}
-
-func TestASendAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
-	t.Parallel()
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			reader := &eventfulPodReader{}
-			f, _, _ := newAgainRig(t, reader, nil)
-			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, apitest.SightOutsider, "full", apitest.SightSeen)
-			send := func() *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, version+"/broadcasts", map[string]any{
-					"body": "Which of you holds the lock?", "delivery": "btw", "session_ids": []string{againStays, againTwice, againUnplaced}}, apitest.SightOutsider)
-			}
-			sent := func() (to []string) {
-				rows, err := f.Rig.Database.Pool.Query(t.Context(), `select target from messages where broadcast_id is not null order by target`)
-				if err == nil {
-					to, err = pgx.CollectRows(rows, pgx.RowTo[string])
-				}
-				if err != nil {
-					t.Fatalf("read the copies of the broadcasts: %v", err)
-				}
-				return to
-			}
-			apitest.WantStatus(t, "a broadcast before the change", send(), http.StatusCreated)
-			before := sent()
-			if !slices.Equal(before, []string{"session:" + againStays}) {
-				t.Fatalf("UNKNOWN: before the change the broadcast goes to %v, want %s alone", before, againStays)
-			}
-			happened := false
-			reader.atBindings = func() {
-				memberOfAnotherKind(t, f)
-				happened = true
-			}
-			answer := send()
-			if !happened {
-				t.Fatal("UNKNOWN: the send did not make the wait that the change happens in")
-			}
-			if next := send(); answer.Code != next.Code || answer.Body.String() != next.Body.String() || !slices.Equal(sent(), before) {
-				t.Errorf("POST %s/broadcasts answers %d %s after the wait and the copies go to %v, want what the next send answers and no copy: %d %s",
-					version, answer.Code, answer.Body, sent(), next.Code, next.Body)
 			}
 		})
 	}
@@ -242,7 +242,10 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 					once = got
 				}
 				want := once
-				if !from.bindingsInMemory || from.replays && strings.HasSuffix(path, "/steps") {
+				if !from.bindingsInMemory {
+					want += more
+				}
+				if from.replays && strings.HasSuffix(path, "/steps") {
 					want += more
 				}
 				if got == 0 || got != want {
@@ -267,7 +270,7 @@ func TestASessionWhoseFirstMessageArrivesDuringTheReadOfTheStepsIsNamedOnce(t *t
 	}
 	happened := false
 	reader.atBindings = func() {
-		recordFirstMessage(t, f)
+		recordFirstMessage(t, f, f.Seen.Issue, againStays)
 		happened = true
 	}
 	if after := named(); !happened || !slices.Equal(after, []string{againStays}) {

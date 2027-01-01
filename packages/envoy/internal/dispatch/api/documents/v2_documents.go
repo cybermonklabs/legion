@@ -548,11 +548,18 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
+	remover, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	requireDocument := func(w http.ResponseWriter, r *http.Request) bool {
+		if !s.requireDocumentAfterWait(w, r) {
+			return false
+		}
+		now, ok := s.PathDocument(w, r)
+		return ok && s.requireProjectDocument(w, r, now)
+	}
+	conversationkit.Of(s.Server).UnsubscribeSession(w, r, remover, core.DocumentOwner(artifact.ID), requireDocument, documentSubject(artifact.Project, artifact.Slug))
 }
 
 type artifactVersionsV2Query struct {
