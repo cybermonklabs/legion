@@ -126,7 +126,7 @@ func clusteredHubSelector(release string) map[string]string {
 // offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
 // record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
-// to 0, never to unset.
+// to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
 //
 // DropSharedAuthConf takes auth.conf out of the chart's own ConfigMap on a hub with an AccountLayout.
 // The servers read it there before the roll that brings the first step, so the component leaves it there

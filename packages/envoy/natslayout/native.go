@@ -127,7 +127,7 @@ func declareNative() (Layout, error) {
 		n.add(Account{Name: ReaderAccount(account), Why: why(StepNative, ReaderAccount(account))})
 	}
 
-	n.right(ClientsAccount, natsgrant.HeldClientsOperator().Publish)
+	n.right(ClientsAccount, OperatorAtNative().Publish)
 	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
 	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
 	n.right(TopologyAccount, natsgrant.Topology().Publish)
@@ -203,7 +203,6 @@ func nativePlacements() []Placement {
 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, StepDownAccount),
-		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 		place(KindStatic, "", GlobalAccount),
 	)
@@ -214,6 +213,11 @@ type nativeBuilder struct {
 	stores []nativeStore
 	todays []string
 }
+
+// OperatorAtNative is the right of the operator's login `service` on the servers of StepNative: the reads
+// that it has outside a stop. A store of the role service is deleted there by the operator's user of the
+// account that holds it.
+func OperatorAtNative() natsgrant.Permissions { return natsgrant.Operator("") }
 
 func (n *nativeBuilder) right(to string, publish []string) {
 	takesInfo := false

@@ -4,11 +4,11 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/a-key-by-its-exact-name
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -64,7 +64,6 @@
+@@ -60,7 +60,6 @@
  	reviewedCrossing,
  	rightWithoutCrossing,
  	crossingWithoutRight,
 -	exactCrossing,
- 	serverCallAlias,
  	callerShared,
  	writesAndAnswers,
+ 	sessionServerCall,

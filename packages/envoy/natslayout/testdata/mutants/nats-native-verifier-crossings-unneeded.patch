@@ -4,11 +4,11 @@
 # must fail: TestTheVerifierRefusesEachHoleAtNative/a-stream-that-no-right-needs
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -63,7 +63,6 @@
+@@ -59,7 +59,6 @@
  	closedListCrossed,
  	reviewedCrossing,
  	rightWithoutCrossing,
 -	crossingWithoutRight,
  	exactCrossing,
- 	serverCallAlias,
  	callerShared,
+ 	writesAndAnswers,
