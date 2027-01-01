@@ -310,6 +310,7 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 		// ByMessage: a send that failed may still have stored the message, so the task stays off the
 		// native route.
 		hold.ExpiresAt = 0
+		hold.ByMessage = false
 		if _, err := writeTaskClaim(writeCtx, store, key, hold, held); err != nil {
 			logger.Warn("listener could not release a task it failed to send as a message", slog.String("task_id", taskID))
 		}
