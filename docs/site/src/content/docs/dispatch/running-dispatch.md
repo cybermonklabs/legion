@@ -2508,8 +2508,8 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
-([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
+Do not roll Dispatch back past `legion-envoy-v81.0.0` (`9ecc572bde92`), the rollback floor: an earlier build can send an event to other recipients than its write recorded, or leave text without its vector, and no running server refuses it
+([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.

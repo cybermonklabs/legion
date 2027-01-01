@@ -53,7 +53,12 @@ var subcommands = []subcommand{
 			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
 			return 1
 		}
-		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
+		broker, err := commandBroker(env)
+		if err != nil {
+			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
+			return 1
+		}
+		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, broker, stdout)
 	}},
 	{name: "backfill-anchor-blocks", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
@@ -61,7 +66,12 @@ var subcommands = []subcommand{
 			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
 			return 1
 		}
-		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
+		broker, err := commandBroker(env)
+		if err != nil {
+			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
+			return 1
+		}
+		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, broker, stdout)
 	}},
 	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
@@ -102,7 +112,7 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return premortemConvert(ctx, args, env, stdout, stderr)
 	}},
 	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -120,7 +130,7 @@ var subcommands = []subcommand{
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return giveProject(ctx, args, env, stdout, stderr)
 	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -403,11 +413,25 @@ func openUnmigrated(ctx context.Context, label, databaseURL string, out io.Write
 	return database, true
 }
 
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins,
+const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
+
+func recipientsByLookup(env settingValues) (bool, error) {
+	return fillOff(env, recipientsAtCommitSetting)
+}
+
+func commandBroker(env settingValues) (*events.Broker, error) {
+	byLookup, err := recipientsByLookup(env)
+	if err != nil {
+		return nil, err
+	}
+	return newBroker(byLookup), nil
+}
+
+func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, broker *events.Broker,
 	// kept for one release: decisions-step
 	dryRun bool,
 	label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins,
+	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: broker, Origins: origins,
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
 	if _, err := apiMoveDocuments.NewSpecForm(specRoots, origins, service); err != nil {
@@ -418,13 +442,13 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 	return service, true
 }
 
-func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
+func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, broker *events.Broker, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins,
+	service, ok := gatedDocumentService(database, specRoots, origins, broker,
 		// kept for one release: decisions-step
 		false,
 		"backfill-block-ids", out)
@@ -486,6 +510,11 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stdout, "%s: %v\n", name, err)
 		return 1
 	}
+	broker, err := commandBroker(env)
+	if err != nil {
+		fmt.Fprintf(stdout, "%s: %v\n", name, err)
+		return 1
+	}
 	open := openMigrated
 	if *dryRun {
 		open = openUnmigrated
@@ -505,7 +534,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		fmt.Fprintf(stderr, "%s: the database holds no project %q; --project takes a project's key as the projects table holds it\n", name, key)
 		return 2
 	}
-	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins,
+	documents, ok := gatedDocumentService(database, specRootsSetting(env), origins, broker,
 		// kept for one release: decisions-step
 		*dryRun,
 		name, stdout)
@@ -569,13 +598,13 @@ func writeDecisionIssue(w io.Writer, name string, issue docs.DecisionIssue, dryR
 		issue.Retired, issue.SpecVersion, issue.DecisionsVersion, issue.OtherVersions, approval, strings.Join(superseded, ";"), dryRun)
 }
 
-func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
+func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, broker *events.Broker, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins,
+	service, ok := gatedDocumentService(database, specRoots, origins, broker,
 		// kept for one release: decisions-step
 		false,
 		"backfill-anchor-blocks", out)

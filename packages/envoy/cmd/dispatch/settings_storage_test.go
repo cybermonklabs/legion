@@ -31,14 +31,29 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			want bool
 		}{
 			{nil, false},
-			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, false},
-			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, false},
 		} {
-			if got := resolveWith(t, row.env).RecipientsAtCommit; got != row.want {
-				t.Errorf("%v: RecipientsAtCommit = %t, want %t", row.env, got, row.want)
+			if got := resolveWith(t, row.env).RecipientsByLookup; got != row.want {
+				t.Errorf("%v: RecipientsByLookup = %t, want %t", row.env, got, row.want)
 			}
 		}
 		refusedWith(t, map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}, "DISPATCH_RECIPIENTS_AT_COMMIT")
+		premortems := writeFile(t, "premortems.tsv", "0\tnone\tA reason.\n")
+		for _, command := range [][]string{
+			{"backfill-block-ids"},
+			{"backfill-anchor-blocks"},
+			{"restore-answered-asks", "--project", "WID"},
+			{"convert-decisions", "--project", "WID"},
+			{"premortem-convert", "--issue", "WID-1", "--artifact", "premortem-md", "--prevented-by", premortems},
+			{"project-owner", "WID", "olga@example.com"},
+		} {
+			var stdout, stderr bytes.Buffer
+			code := runSubcommand(t.Context(), command, envGetter(map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}), &stdout, &stderr)
+			if printed := stdout.String() + stderr.String(); code == 0 || !strings.Contains(printed, command[0]+`: DISPATCH_RECIPIENTS_AT_COMMIT="yes"`) {
+				t.Errorf("%s with the setting yes: exit %d and %q, want a refusal naming the setting", command[0], code, printed)
+			}
+		}
 	},
 	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
 		t.Parallel()

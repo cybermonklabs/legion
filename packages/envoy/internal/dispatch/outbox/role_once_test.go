@@ -19,7 +19,8 @@ import (
 
 // TestARoleMessageArrivesOnce runs Dispatch's outbox and relay against the built auth service, role
 // service and listener on a real stream. Each row reads what a session was shown and what the stream
-// holds: Dispatch's own records cannot show a message that arrived twice.
+// holds: Dispatch's own records cannot show a message that arrived twice. The rows run with each event's
+// recipients recorded by its write, and with them left to the outbox.
 func TestARoleMessageArrivesOnce(t *testing.T) {
 	t.Parallel()
 	if encoded := os.Getenv(onceKillCopyEnv); encoded != "" {
@@ -27,15 +28,23 @@ func TestARoleMessageArrivesOnce(t *testing.T) {
 		return
 	}
 	p := startOncePrograms(t)
-	t.Run("answer-lost", p.answerLost)
-	t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
-	t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
-	t.Run("older-build", p.olderBuild)
-	t.Run("two-ways", p.twoWays)
-	t.Run("kept-again", p.keptAgain)
-	t.Run("retry", p.retry)
-	t.Run("turn", p.turn)
-	t.Run("too-large", p.tooLarge)
+	for _, recipients := range []struct {
+		name     string
+		byLookup bool
+	}{{"recorded", false}, {"looked-up", true}} {
+		p.recipientsByLookup = recipients.byLookup
+		t.Run(recipients.name, func(t *testing.T) {
+			t.Run("answer-lost", p.answerLost)
+			t.Run("answer-lost-and-the-holder-gone", p.answerLostAndHolderGone)
+			t.Run("answer-lost-and-the-role-given-up", p.answerLostAndRoleGivenUp)
+			t.Run("older-build", p.olderBuild)
+			t.Run("two-ways", p.twoWays)
+			t.Run("kept-again", p.keptAgain)
+			t.Run("retry", p.retry)
+			t.Run("turn", p.turn)
+			t.Run("too-large", p.tooLarge)
+		})
+	}
 }
 
 func commentIDIn(t *testing.T, item contracts.Envelope) string {
