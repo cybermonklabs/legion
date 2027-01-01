@@ -317,10 +317,10 @@ var commentSideTables = []string{"comment_mentions", "comment_deliveries"}
 func RowSecurityErrorAuthorMarkSQL() (string, error) {
 	return `-- No comment list shows who wrote a delivery's error text. So a change of error_author alone, which the key fill makes on
 -- older rows, leaves the list's mark and its ETag as they were.
-` + RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
+` + beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}}), nil
 }
 
 // RowSecurityErrorAuthorMarkDownSQL renders that function as it was before.
 func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
-	return RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, nil), nil
+	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
