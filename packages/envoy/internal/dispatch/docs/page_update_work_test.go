@@ -214,10 +214,16 @@ func TestADeletionPastTheBoundIsNotConfirmedAndComesAgain(t *testing.T) {
 		t.Fatalf("the document lacks the text typed after the deletion: %q", text)
 	}
 
+	connect := func() *statusFramePage {
+		t.Helper()
+		again := dialStatusFramePage(t, page.serverURL, room, writableStatusFramePage())
+		again.doc = page.doc
+		again.answerToken()
+		return again
+	}
 	reconnect := func() *statusFramePage {
 		t.Helper()
-		again := dialWritableStatusFramePage(t, page.serverURL, room)
-		again.doc = page.doc
+		again := connect()
 		again.handshake()
 		return again
 	}
@@ -237,9 +243,7 @@ func TestADeletionPastTheBoundIsNotConfirmedAndComesAgain(t *testing.T) {
 	from := page.doc.StateVector()[client]
 	docspeer.Transact(page.doc, deleteInEach(1, 1))
 	docspeer.Transact(page.doc, appendParagraphs(page.doc, "Typed offline."))
-	offline := dialWritableStatusFramePage(t, page.serverURL, room)
-	offline.doc = page.doc
-	offline.sendSync(ygsync.EncodeSyncStep1(offline.doc))
+	offline := connect()
 	offline.readUntil("the close after the deletion and the text in one message", func() bool { return offline.ended != nil })
 	requireSizeClose(t, offline, "the deletion and the text typed offline", contracts.DocumentUpdateRefusedCloseReason, [][2]uint64{{uint64(client), from}})
 }
