@@ -20,9 +20,10 @@ An earlier release does not know the recipients that a write records.
 One before `legion-envoy-v65.6.0` can also lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v81.0.0` (`9ecc572bde92`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
 Nothing in a running server enforces this floor: a process of an earlier build can start and serve beside this one, so keep each one off the database yourself.
 A build without cybermonklabs/legion#11527 does not know the recipients that a write records, and sends each event to those its own lookups name ([An event's static recipients](#two-builds-at-once)).
+A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
@@ -475,7 +476,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A write records who its event reaches and marks the event, and the outbox sends a marked event to the recipients recorded for it; it chooses those of an event with no mark by its lookups as it publishes.
   A build without cybermonklabs/legion#11527 ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups, so a session that lost its claim or its route since the write misses the copy, and another can get it.
   Set `DISPATCH_RECIPIENTS_AT_COMMIT` to `off` and wait until the outbox has published every marked event before such a build serves: no running server refuses it.
-  A build with #11527 and without cybermonklabs/legion#20173 knows marks, but not that a recorded copy can wait for an earlier mention: while it holds the publisher hold, it sends such an edit at once, so a session that left the thread can get an edit although the mention reached it.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
   A role's row holds when the event's copy was first tried and why its last try failed.
   `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.

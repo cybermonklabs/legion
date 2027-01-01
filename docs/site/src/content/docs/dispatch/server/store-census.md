@@ -14,6 +14,6 @@ Projected node kinds are compared by their current facts (a person, session, rol
 
 For a project finding, run the cure printed on its line, then take the census again, since it prints only the first findings.
 The backfill leaves a `missing` block as it is where its row already names a node or its document is retired.
-An `orphaned` line prints no cure: the block-index tick clears a document's where its issue still stands, and nothing clears another kind's.
+An `orphaned` line prints no cure: the object pass clears a document's where its issue still stands, and nothing clears another kind's.
 A `differs` finding needs a person to compare the row and node: no command changes the project or the parties that a node names.
 A row with an empty or whitespace-containing party has no command cure because the store refuses that party.
