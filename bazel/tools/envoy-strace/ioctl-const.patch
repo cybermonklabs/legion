@@ -1,0 +1,10 @@
+Subject: Preserve the const qualification of the ioctl table lookup
+
+The lookup returns a pointer into a const table and does not write through
+it. Keep that qualification when libc's bsearch returns a const pointer.
+
+--- a/src/ioctl.c
++++ b/src/ioctl.c
+@@ -50 +50 @@
+-	struct_ioctlent *iop;
++	const struct_ioctlent *iop;

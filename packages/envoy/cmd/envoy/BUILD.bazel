@@ -358,7 +358,7 @@ go_test_part(
     tags = [
         "x86_64",
     ],
-    tools = ["prepush_strace"],
+    tools = ["envoy_strace"],
 )
 
 # keep
