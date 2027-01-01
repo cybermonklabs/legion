@@ -183,11 +183,18 @@ const receiptReleasesClaim = `(` + receiptReopens + ` and d.answered_through >= 
 // nor an answer: the loss scan that checked it checked a row of no version, so it checks it again.
 const receiptOpensToTheScan = `(` + receiptLearnsVersion + ` and d.claimed_through < d.raw_seq and d.answered_through < d.raw_seq)`
 
+// receiptCopyAccepted is true where a receipt names the accepted copy of a row that named none
+// (copy_seq 0). The row then stands with no answer, as the receipt of a copy-first listener stands
+// when the stream accepts the copy: an answer that settled the row before (a need-12 read, in
+// finishReceipt) answered for no copy, and the loss repair owes the copy as it owes every other.
+const receiptCopyAccepted = `(coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null)`
+
 // learnReceipt applies a second receipt of a copy-stream delivery whose row applyReceipt's insert did
 // not store, under the object's lock, as the claims of the loss pass take it: the copy's lower bound
 // moves down (raw_seq), the copy's own sequence fills in (copy_seq), the status version is learned,
-// and a row whose answer does not prove the learned version is owed again (receiptReopens), giving
-// back its claim only where a later read could prove more (receiptReleasesClaim). The guards are
+// a row whose answer does not prove the learned version is owed again (receiptReopens), giving
+// back its claim only where a later read could prove more (receiptReleasesClaim), and a row whose
+// copy is first accepted is owed again with no answer (receiptCopyAccepted). The guards are
 // applyReceipt's.
 func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64, object lanerepair.Object, r *contracts.GitHubCIReceipt,
 	statusCreated *time.Time, statusID, copySeq *int64, receiptSeq uint64) (Applied, error) {
@@ -203,14 +210,16 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 			copy_seq = coalesce(least(ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq), ci_receipt_exact_copy_seq($14::bigint, $9)), 0),
 			status_created_at = coalesce(d.status_created_at, $12::timestamptz),
 			status_id = coalesce(d.status_id, $13::bigint),
-			answered_through = case when `+receiptReopens+` then 0 else d.answered_through end,
+			answered_through = case when `+receiptReopens+` or `+receiptCopyAccepted+` then 0 else d.answered_through end,
+			answered_status_created_at = case when `+receiptCopyAccepted+` then null else d.answered_status_created_at end,
+			answered_status_id = case when `+receiptCopyAccepted+` then null else d.answered_status_id end,
 			claimed_through = case when `+receiptReleasesClaim+` then 0 else d.claimed_through end,
 			claimed_at = case when `+receiptReleasesClaim+` then null else d.claimed_at end,
 			lease_through = case when `+receiptReleasesClaim+` then null else d.lease_through end,
 			answer_after = case when `+receiptReleasesClaim+` then null else d.answer_after end,
 			claim_versioned = d.claim_versioned and not `+receiptReleasesClaim+`,
 			recovery_checked = d.recovery_checked and not (`+receiptReleasesClaim+` or `+receiptOpensToTheScan+`)
-				and not (coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null)
+				and not `+receiptCopyAccepted+`
 		where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid) =
 				($1, $2, $3, $4, $5, $6, $8, $7)
 			and d.raw_stream = $11
@@ -223,7 +232,7 @@ func learnReceipt(ctx context.Context, tx pgx.Tx, rawStream string, epoch int64,
 					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $12::timestamptz is null))
 			and ($9 < d.raw_seq or `+receiptLearnsVersion+`
 				or (coalesce($14::bigint, 0) > 0 and d.copy_seq is distinct from $14::bigint)
-				or (coalesce(d.copy_seq, -1) = 0 and ci_receipt_exact_copy_seq($14::bigint, $9) is not null))`,
+				or `+receiptCopyAccepted+`)`,
 		object.Repo, object.HeadSHA, object.Kind, object.ID, object.Name, int32(object.Attempt), r.DeliveryGUID, epoch,
 		int64(r.RawSequence), int64(receiptSeq), rawStream, statusCreated, statusID, copySeq)
 	if err != nil || tag.RowsAffected() == 0 {

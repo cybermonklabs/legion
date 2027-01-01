@@ -33,7 +33,8 @@ body: |-
   row. The loss pass never reads a receipt whose delivery has no accepted copy. Such a receipt
   leaves the status that a recorded lane gap holds to need 12, which reads it as it reads a status
   that no receipt names, and an answer of that read that holds the receipt's status version
-  settles it. Once the copy intake can
+  settles it; when the stream later accepts a copy of that delivery, the receipt owes the copy again
+  with no answer, as a copy-first listener's receipt does. Once the copy intake can
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and
   `envoy_dispatch_ci_receipts_set_aside` place each receipt at its exact copy, as the repair does. A
   receipt matched to a stored status context without case withholds that status, and a
