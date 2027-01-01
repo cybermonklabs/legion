@@ -1144,7 +1144,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
+	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

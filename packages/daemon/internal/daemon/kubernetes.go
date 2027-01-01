@@ -133,6 +133,7 @@ func logPlugins(log *slog.Logger, plugins *runtime.PluginInstall, source string)
 func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan) error {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
 	p.launchMarks = &launchMarks{}
+	p.podFailures = &podFailures{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
 		if o.launchMarkRefused != nil {
@@ -153,6 +154,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
 	opts.LaunchMarkRefused = p.launchMarks.refused
+	opts.PodFailed = p.podFailures.failed
 	opts.Paused = p.pauseFlag.paused
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		opts.AgentRuns = nil
@@ -338,6 +340,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		Dispatch:               credential,
 		ListenerBroker:         cfg.ListenerPresentsBrokerToken(),
 		NATSURLs:               cfg.NatsURLs,
+		NativeNATSURLs:         cfg.NativeNatsURLs,
 		Tools:                  workerImageTools,
 		Pod:                    sandbox.Pod(k.Pod),
 		RoleConfigFiles:        cfg.RoleConfigFiles,

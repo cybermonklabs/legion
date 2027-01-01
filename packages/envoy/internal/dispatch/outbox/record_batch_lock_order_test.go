@@ -101,7 +101,7 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	}
 	var published bool
 	if err := database.Pool.QueryRow(ctx,
-		`select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
+		`select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&published); err != nil {
 		t.Fatalf("read event %d: %v", event.ID, err)
 	}
 	if !published {
