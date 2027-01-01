@@ -189,7 +189,7 @@ function isLintResult(value: unknown): value is LintResult {
 }
 
 /** ESLint's warning for a file it was given that an ignore pattern covers, or that no
- *  configuration matches: it has no rule and no `fatal` flag, and ESLint reads no rule there. */
+ *  configuration matches: it has no rule and `fatal: false`, and ESLint reads no rule there. */
 const IGNORED_FILE = "File ignored";
 
 /** True where the message says that ESLint read no rule in its file: a fatal error, such as a

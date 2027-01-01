@@ -303,7 +303,7 @@ test("a write of the suppressions file fails and keeps the file as it was where 
   const suppressions = { [ignored]: { [refsRule]: { count: 1 } } };
   const fileOf = (tree: string) => join(tree, "packages/dispatch/eslint-suppressions.json");
   // The package's configuration with a global ignore of the file, written from the root and from
-  // packages/dispatch as its own globs are. ESLint then warns "File ignored", with no fatal flag.
+  // packages/dispatch as its own globs are. ESLint then warns "File ignored", with `fatal: false`.
   const ignoringTree = () => {
     const tree = lintTree({ [ignored]: renderTimeRefWrite }, { suppressions });
     const dispatch = join(tree, "packages/dispatch");
