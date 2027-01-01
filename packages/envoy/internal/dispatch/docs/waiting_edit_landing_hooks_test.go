@@ -45,7 +45,7 @@ func TestARefusedEditLeavesTheStoredTextAsItWas(t *testing.T) {
 		for _, folded := range []bool{false, true} {
 			name := test.name
 			if folded {
-				name += ", and the rows are folded meanwhile"
+				name += ", and a compaction runs meanwhile"
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -89,8 +89,8 @@ func TestARefusedEditLeavesTheStoredTextAsItWas(t *testing.T) {
 				second.readUntil("the answer to the edit that waits", func() bool { return len(second.statuses) == 2 })
 				waitForLandedAppends(t, service, room)
 				if folded {
-					if result := compactAged(t, service.persistence.pgVersioned(), service.store, room); result.outcome != compactCompacted {
-						t.Fatalf("the compaction while the edit waits answered %+v, want the rows folded", result)
+					if result := compactAged(t, service.persistence.pgVersioned(), service.store, room); result.outcome != compactUnfoldable {
+						t.Fatalf("the compaction while the edit waits answered %+v, want the rows left as they are", result)
 					}
 				}
 				stored, err := loadRoomHistory(t.Context(), service.persistence.pgVersioned(), room)
@@ -113,6 +113,11 @@ func TestARefusedEditLeavesTheStoredTextAsItWas(t *testing.T) {
 				}
 				if live := currentLiveMarkdown(t, service, room); !strings.Contains(live, words) {
 					t.Errorf("the open document reads %q, want the words in it", live)
+				} else if landed := strings.Contains(live, "z"); landed == test.refused {
+					t.Errorf("the open document reads %q, want the letter that waited in it: %v", live, !test.refused)
+				}
+				if left := guardedMarkerCount(t, service.store, room); test.refused && left != 0 {
+					t.Errorf("%d marks are left after the refusal, want none", left)
 				}
 				requireWords(t, service.store, room, words, "once the edit ended")
 				if result := compactAged(t, service.persistence.pgVersioned(), service.store, room); result.outcome != compactCompacted {
@@ -139,6 +144,37 @@ func requireWords(t *testing.T, database *store.Store, room, words, when string)
 	}
 	if waiting := service.srv.GetDoc(room).PendingStats().Guarded; waiting != 0 {
 		t.Errorf("%d edits wait in the document that another process opens %s", waiting, when)
+	}
+}
+
+type countedType struct {
+	crdt.SharedType
+	parent crdt.SharedType
+	asked  *int
+}
+
+func (c *countedType) Parent() crdt.SharedType {
+	*c.asked++
+	return c.parent
+}
+
+func TestTheRootOfEachNestedTypeIsFoundInOneWalk(t *testing.T) {
+	t.Parallel()
+	const depth = 1000
+	asked := 0
+	root := &countedType{asked: &asked}
+	nested := []crdt.SharedType{root}
+	for range depth {
+		nested = append(nested, &countedType{parent: nested[len(nested)-1], asked: &asked})
+	}
+	known := make(map[crdt.SharedType]crdt.SharedType)
+	for _, node := range nested {
+		if found := rootAbove(known, node); found != root {
+			t.Fatalf("the root above a nested type is %v, want the one that has no parent", found)
+		}
+	}
+	if want := len(nested); asked != want {
+		t.Errorf("the walks asked for %d parents, want one for each of the %d types", asked, want)
 	}
 }
 

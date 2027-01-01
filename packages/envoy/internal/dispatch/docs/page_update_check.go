@@ -58,12 +58,9 @@ func landedRootsCheck(doc *crdt.Doc, next func(any, *crdt.ApplyView) error) func
 			outside[item.ID] = struct{}{}
 			return true
 		})
+		known := make(map[crdt.SharedType]crdt.SharedType)
 		for _, changed := range view.ChangedTypes() {
-			root := changed
-			for parent := root.Parent(); parent != nil; parent = parent.Parent() {
-				root = parent
-			}
-			if !slices.Contains(roots, root) {
+			if !slices.Contains(roots, rootAbove(known, changed)) {
 				continue
 			}
 			for item := range view.InsertedUnder(changed) {
@@ -82,6 +79,27 @@ func landedRootsCheck(doc *crdt.Doc, next func(any, *crdt.ApplyView) error) func
 		}
 		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 	}
+}
+
+func rootAbove(known map[crdt.SharedType]crdt.SharedType, node crdt.SharedType) crdt.SharedType {
+	root := node
+	var passed []crdt.SharedType
+	for root != nil {
+		if above, walked := known[root]; walked {
+			root = above
+			break
+		}
+		passed = append(passed, root)
+		parent := root.Parent()
+		if parent == nil {
+			break
+		}
+		root = parent
+	}
+	for _, below := range passed {
+		known[below] = root
+	}
+	return root
 }
 
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
