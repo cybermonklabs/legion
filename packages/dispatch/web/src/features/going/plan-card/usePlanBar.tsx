@@ -723,15 +723,6 @@ function undoOpenOf(live: Run): boolean {
   return live.phase === "result" && live.run?.undoable === true;
 }
 
-function waitsForChanges(live: Run, canChange: boolean): boolean {
-  return (
-    !canChange &&
-    live.phase === "landing" &&
-    live.run?.state === "queued" &&
-    live.plan?.state === "approved"
-  );
-}
-
 function replacedRun(run: ChangeRun | undefined): boolean {
   if (run?.state !== "stopped" || run.undoable === true) return false;
   return runReplaced(run.id) || reasonCode(run.stop_reason ?? "") === "SUPERSEDED";
@@ -767,7 +758,7 @@ export function restingModel(
     reply: live.reply,
     signIn: signInEnded(run?.stop_reason ?? ""),
     undo: live.undo,
-    waits: false,
+    waits: live.waitsForChanges,
   };
   return {
     approve: live.approve,
@@ -817,7 +808,7 @@ export function restingModel(
     undoRun: live.undoRun,
     values: live.values,
     undoable: run?.undoable === true,
-    waitsForChanges: false,
+    waitsForChanges: live.waitsForChanges,
     words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
     writing: local.writing === undefined ? undefined : closeOpenMarks(local.writing),
@@ -1778,7 +1769,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     lostWords === undefined
       ? notKept
       : [lostWords, notKept].filter((one) => one !== undefined).join(" ");
-  const kept = waitsForChanges(live, input.canChange);
+  const kept = live.waitsForChanges;
   const typedWords = draft.trim() !== "";
   const onPlan = phase === "review" ? planEnter(stateOf(read, drawn)) : undefined;
   const hint = focusHint(

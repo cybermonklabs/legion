@@ -249,6 +249,7 @@ function RunOnPage({
           undo: run.undoable ? live.undoRun : undefined,
           undone: live.undo,
           values,
+          waitsForChanges: live.waitsForChanges,
         }}
       />
     );

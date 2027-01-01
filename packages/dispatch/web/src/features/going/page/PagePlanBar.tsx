@@ -13,7 +13,7 @@ import type { RunPhase } from "../plan-card/PlanCard";
 import { ApproveControls, Spinner } from "../plan-card/plan-parts";
 import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
-import { resultWords, undoneWords } from "../plan-card/result-words";
+import { APPROVAL_KEPT, resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
 import { drawnWords } from "./going-words";
 
@@ -32,6 +32,7 @@ export interface PageBarModel {
   readonly undone: UndoAnswer | undefined;
   readonly ticks: Ticks;
   readonly values: ValueEdits;
+  readonly waitsForChanges: boolean;
 }
 
 function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
@@ -59,7 +60,9 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
       body = <Waiting model={model} />;
       break;
     case "landing":
-      body = (
+      body = model.waitsForChanges ? (
+        <span className={`text-sm ${textSecondaryOnSurface}`}>{APPROVAL_KEPT}</span>
+      ) : (
         <span className={`flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
           <Spinner />
           Making the changes…
