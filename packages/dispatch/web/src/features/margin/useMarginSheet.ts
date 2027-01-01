@@ -255,6 +255,7 @@ export function useMarginSheet(
   );
   const {
     actionFailures,
+    answeredAsksError,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -732,6 +733,7 @@ export function useMarginSheet(
     composer: shownComposer,
     items: {
       actionFailures,
+      answeredAsksError,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -742,7 +744,7 @@ export function useMarginSheet(
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
+      issueError: issue.error,
       issueFetching: issue.isFetching,
       owner,
       issuePending: issue.isPending,

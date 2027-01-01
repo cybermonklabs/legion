@@ -462,6 +462,7 @@ export function AgentTokensSection(): ReactNode {
       {tokens.isError ? (
         <div className="mt-6">
           <QueryError
+            error={tokens.error}
             message="Couldn't load agent tokens."
             onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
@@ -526,6 +527,7 @@ export function AgentTokensSection(): ReactNode {
           ) : checkingReplacement ? (
             projects.isError ? (
               <QueryError
+                error={projects.error}
                 message="Could not check the token's projects."
                 onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}

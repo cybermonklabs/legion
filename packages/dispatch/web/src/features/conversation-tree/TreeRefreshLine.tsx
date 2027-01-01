@@ -4,18 +4,23 @@ import { QueryError } from "../../components/QueryError";
 import { TREE_WORDS } from "./tree-words";
 
 export function TreeRefreshLine({
-  failed,
+  error,
   onRetry,
   retrying,
 }: {
-  readonly failed: boolean;
+  readonly error: Error | undefined;
   readonly onRetry: () => void;
   readonly retrying: boolean;
 }): ReactNode {
-  if (!failed) return null;
+  if (error === undefined) return null;
   return (
     <div data-tree-refresh="">
-      <QueryError message={TREE_WORDS.refreshFailed} onRetry={onRetry} retrying={retrying} />
+      <QueryError
+        error={error}
+        message={TREE_WORDS.refreshFailed}
+        onRetry={onRetry}
+        retrying={retrying}
+      />
     </div>
   );
 }

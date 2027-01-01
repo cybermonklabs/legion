@@ -20,7 +20,7 @@ export interface ConversationTreeRead {
   readonly loading: boolean;
   readonly readAt: number;
   readonly error: Error | null;
-  readonly refreshFailed: boolean;
+  readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   retry(): void;
 }
@@ -83,7 +83,7 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
   });
   const { data, refetch } = read;
   const nodes = nodesOf(data);
-  const failedAgain = useFailedRead(conversationTreeKey(issueKey)) !== undefined;
+  const failedAgain = useFailedRead(conversationTreeKey(issueKey));
   const retry = useCallback(() => void refetch(), [refetch]);
   return {
     error: read.error,
@@ -91,7 +91,7 @@ export function useConversationTree(issueKey: string, visible: boolean): Convers
     loading: read.isPending,
     nodes,
     readAt: read.dataUpdatedAt,
-    refreshFailed: data !== undefined && failedAgain,
+    refreshError: data === undefined ? undefined : failedAgain?.error,
     retry,
     retrying: read.isFetching,
   };
