@@ -1174,7 +1174,10 @@
 #       lines, which prepare also prints). result is all_zero, not_zero where a DIFFER is above 0, or
 #       unchecked where the file failed or printed no such line. Neither of the two stops prepare. A file
 #       whose SHA-256 is not --copy-check-sha256 is refused. Then VACUUM (FREEZE, ANALYZE) and
-#       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
+#       CHECKPOINT on dispatch in the SQL pod, and alter database dispatch set
+#       max_parallel_maintenance_workers = 0, which a migration gave production's database and a restore
+#       keeps nothing of: last, since an index build or a vacuum after it would run in one process. A
+#       copy that does not keep it is refused. They end the copy's build: its ready time is frozen_at,
 #       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
 #       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
 #       job-files of instance.json, copy.json, the

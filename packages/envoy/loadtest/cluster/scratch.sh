@@ -1690,6 +1690,8 @@ prepare_keyword_option_unknown() {
   note "$2; --expect-keyword-option holds all the same"
 }
 
+SCRATCH_ONE_PROCESS_SQL="alter database dispatch set max_parallel_maintenance_workers = 0"
+SCRATCH_ONE_PROCESS_READ_SQL="select count(*) from pg_db_role_setting s join pg_database d on d.oid = s.setdatabase where d.datname = 'dispatch' and s.setrole = 0 and 'max_parallel_maintenance_workers=0' = any (s.setconfig)"
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
 SCRATCH_RAW_SETTINGS_SQL="select json_object_agg(name, json_build_array(setting, current_setting(name))) from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
@@ -2013,6 +2015,11 @@ scratch_freeze() {
       note "$CMD: $sql took $began s; what the server wrote could not be read"
     fi
   done
+  note "$CMD: $SCRATCH_ONE_PROCESS_SQL, which a restore keeps nothing of, after the last index build and vacuum"
+  sql_pod_psql 600 dispatch -c "$SCRATCH_ONE_PROCESS_SQL" >>"$log" 2>&1 && [ "$(sql_pod_psql 600 dispatch -c "$SCRATCH_ONE_PROCESS_READ_SQL" 2>>"$log")" = 1 ] || {
+    restore_delete
+    die "$CMD: database dispatch keeps no max_parallel_maintenance_workers = 0, which production's has, so no clone of it may serve; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  }
   SCRATCH_FROZEN_AT=$(sql_pod_psql 600 dispatch -c "select to_char(now() at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')" 2>>"$log") || rc=$?
   ((rc == 0)) && [[ $SCRATCH_FROZEN_AT =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$ ]] || {
     restore_delete
