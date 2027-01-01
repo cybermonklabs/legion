@@ -1,6 +1,9 @@
 package mergebot
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // RestartBuildTesterWithForTest is RestartBuildTesterForTest with edit applied to the new
 // process's tester before its watches start.
@@ -24,4 +27,21 @@ func FailBuildManagerGetsForTest(t *testing.T, tester *BuildTester, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.getError = err
+}
+
+// AdmitBuildPlanForTest has the manager of tester, which a landing fixture returned, admit the plan
+// Job of the first push of staging s on the rig's worker, at the time of the call.
+func AdmitBuildPlanForTest(t *testing.T, tester *BuildTester, s Staging) {
+	t.Helper()
+	rig, ok := landingRigs.Load(tester)
+	if !ok {
+		t.Fatal("the tester is not one that a landing fixture returned")
+	}
+	r := rig.(*buildRig)
+	r.s, r.push, r.now = s, s.Pushes[0], time.Now().UTC()
+	plans := r.jobsOf(BuildRolePlan)
+	if len(plans) != 1 {
+		t.Fatalf("the push has plan Jobs %v, want one", plans)
+	}
+	r.admit(plans[0])
 }

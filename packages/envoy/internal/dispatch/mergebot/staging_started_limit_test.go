@@ -57,10 +57,12 @@ func (f *failingRunReads) EventRun(ctx context.Context, repo, sha, event string,
 	return f.StagingReads.EventRun(ctx, repo, sha, event, run)
 }
 
-// ageSend moves the send of push n of staging s to age before the database's now.
+// ageSend moves the send of push n of staging s to age before the database's now, and the push's
+// last good read of its build, where it has one, with it: the bot read the build last at its send.
 func (r *stagingRig) ageSend(t *testing.T, s mergebot.Staging, n int, age string) {
 	t.Helper()
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$3::interval where staging=$1 and n=$2`, s.ID, n, age); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-$3::interval,
+		build_read_at=case when build_read_at is not null then now()-$3::interval end where staging=$1 and n=$2`, s.ID, n, age); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -94,9 +96,9 @@ func buildEventsOf(t *testing.T, r *stagingRig, s mergebot.Staging, n int) []mer
 	return events
 }
 
-// startedBuildRig gives a build staging whose push was sent and whose test started: the build
-// journal holds the plan Job's intent.
-func startedBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mergebot.Staging, *mergebot.FailedTargetsFile), mergebot.Staging) {
+// sentBuildRig gives a build staging whose push was sent and whose plan Job is intended and created,
+// and not yet admitted: its test has not started.
+func sentBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mergebot.Staging, *mergebot.FailedTargetsFile), mergebot.Staging) {
 	t.Helper()
 	r := newStagingRig(t)
 	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
@@ -104,8 +106,25 @@ func startedBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mer
 	r.step(t)
 	s := r.first(t)
 	if s.Tester != mergebot.TesterBuild || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() || s.Verdict != "" ||
-		!slices.ContainsFunc(buildEventsOf(t, r, s, 1), func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobIntent }) {
-		t.Fatalf("the build staging's test did not start: %+v; logs %s", s, r.logs.String())
+		!slices.ContainsFunc(buildEventsOf(t, r, s, 1), func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobCreated }) {
+		t.Fatalf("the build staging's plan Job was not created: %+v; logs %s", s, r.logs.String())
+	}
+	return r, tester, finish, s
+}
+
+// startedBuildRig gives a build staging whose test started: the manager admitted the plan Job of its
+// sent push, and the build journal holds that admission, which a new process read.
+func startedBuildRig(t *testing.T) (*stagingRig, *mergebot.BuildTester, func(mergebot.Staging, *mergebot.FailedTargetsFile), mergebot.Staging) {
+	t.Helper()
+	r, tester, finish, s := sentBuildRig(t)
+	mergebot.AdmitBuildPlanForTest(t, tester, s)
+	tester = mergebot.RestartBuildTesterForTest(t, tester)
+	r.b.BuildTester = tester
+	r.step(t)
+	s = r.first(t)
+	if s.Verdict != "" || len(s.Pushes) != 1 ||
+		!slices.ContainsFunc(buildEventsOf(t, r, s, 1), func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildJobAdmitted }) {
+		t.Fatalf("the build staging's plan Job was not admitted: %+v; logs %s", s, r.logs.String())
 	}
 	return r, tester, finish, s
 }
@@ -163,13 +182,15 @@ func TestStagingStartedGitHubRunWhoseReadsRecoverBeforeItsLimitPasses(t *testing
 	}
 }
 
-// A build staging whose test started, the plan Job of its push created, and whose every read then
+// A build staging whose test started, the plan Job of its push admitted, and whose every read then
 // fails, waits until its test limit: twice the admission limit, the deadline and two end graces,
 // the plan Job's and then the part Jobs', and 30 minutes more for the verdict, 9 hours 30 minutes
 // at the default limits, counted from the push's send. 9 hours 29 minutes after the send it still
 // waits; 9 hours 31 minutes after it, the run ends as lost with no result, the journal records that
 // result, and the push runs again at once. The reads fail because a new process has no worker
-// reader, or because the manager gives no answer to the read of the Job.
+// reader, because the manager gives no answer to the read of the Job, or because no bot has a build
+// tester: a bot with none counts its limit from the default limits, and records the lost run's
+// result in the journal of its store.
 func TestStagingStartedBuildWhoseReadsFailRunsAgainAtItsLimit(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -182,6 +203,9 @@ func TestStagingStartedBuildWhoseReadsFailRunsAgainAtItsLimit(t *testing.T) {
 		{"manager_gives_no_answer", "the manager gave no answer", func(t *testing.T, tester *mergebot.BuildTester) *mergebot.BuildTester {
 			mergebot.FailBuildManagerGetsForTest(t, tester, errors.New("the manager gave no answer"))
 			return mergebot.RestartBuildTesterWithForTest(t, tester, nil)
+		}},
+		{"no_build_tester", "the bot has no build-service tester", func(*testing.T, *mergebot.BuildTester) *mergebot.BuildTester {
+			return nil
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -243,9 +267,10 @@ func TestStagingStartedBuildRunningWithinItsLimitWaits(t *testing.T) {
 	}
 }
 
-// A build staging whose test cannot start ends stalled 30 minutes after its push's send, by the
-// start limit, whatever the cause: the bot lost its build tester in a restart after the plan Job's
-// intent, so it cannot read the journal, or the Job template does not decode, so no Job is created.
+// A build staging whose test cannot start ends stalled 30 minutes after its push's send or its last
+// good read, as no bot reads its build, whatever the cause: the bot lost its build tester in a
+// restart after the plan Job's intent and before its admission, or the Job template does not
+// decode, so no Job is created.
 func TestStagingBuildWhoseTestCannotStartStalls(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -253,7 +278,7 @@ func TestStagingBuildWhoseTestCannotStartStalls(t *testing.T) {
 		start func(*testing.T) (*stagingRig, mergebot.Staging)
 	}{
 		{"no_build_tester_after_a_restart", func(t *testing.T) (*stagingRig, mergebot.Staging) {
-			r, _, _, s := startedBuildRig(t)
+			r, _, _, s := sentBuildRig(t)
 			r.b.BuildTester = nil
 			return r, s
 		}},
