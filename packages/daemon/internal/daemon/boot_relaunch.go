@@ -237,18 +237,24 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	}
 	if readErr == nil && found && slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
 		pod := preparedTaskPod(c, l)
-		return pod != nil && (loc.Claim != pod.Claim || loc.Sandbox == nil || *loc.Sandbox != *pod.Sandbox)
+		return pod != nil && (loc.Claim != pod.Claim || loc.Incarnation != pod.Incarnation || loc.Sandbox == nil || *loc.Sandbox != *pod.Sandbox)
 	}) {
 		found = false
 		readErr = fmt.Errorf("the process %s of %s is in a different pod than its prepared start", loc.Incarnation, c.Token)
 	}
 	var exited *runtime.Observation
 	if readErr == nil && found && recovering {
-		var observed runtime.Observation
-		observed, readErr = s.runtime.Probe(ctx, loc)
-		found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
-		if readErr == nil && observed.Kind == runtime.Gone && !observed.Displaced && c.State == supervise.StateQueued && c.Locator == nil {
-			exited = &observed
+		i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return preparedTaskPod(c, l) != nil })
+		if i >= 0 && c.State == supervise.StateQueued && c.Locator == nil {
+			observed, err := s.preparedTaskExit(ctx, loc, c.Generation)
+			if err != nil {
+				return true, unprovedEnd{err, launches[i]}
+			}
+			exited, found = &observed, false
+		} else {
+			var observed runtime.Observation
+			observed, readErr = s.runtime.Probe(ctx, loc)
+			found = observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess
 		}
 	}
 	if readErr == nil && found && recovering {
@@ -316,6 +322,28 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 		}
 	}
 	return true, err
+}
+
+func (s *supervision) preparedTaskExit(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.Observation, error) {
+	reader, ok := s.runtime.(runtime.NativeTaskScopeEndReader)
+	if !ok {
+		return runtime.Observation{}, fmt.Errorf("the runtime cannot read the scope of launch %s", loc.Incarnation)
+	}
+	ended, err := reader.NativeTaskScopeEnd(ctx, loc, generation, nil)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: s.supervisor.deps.Clock.Now()}, nil
+	}
+	if err != nil {
+		return runtime.Observation{}, err
+	}
+	if !ended {
+		return runtime.Observation{}, fmt.Errorf("pod %s has not proved the end of launch %s", loc.Sandbox.PodUID, loc.Incarnation)
+	}
+	observed, err := s.runtime.Probe(ctx, loc)
+	if err == nil && observed.Kind == runtime.Gone && !observed.Displaced {
+		return observed, nil
+	}
+	return runtime.Observation{Kind: runtime.Gone, Locator: loc, At: s.supervisor.deps.Clock.Now()}, nil
 }
 
 func preparedTaskPod(c supervise.Claim, l store.SavedTaskLaunch) *runtime.Locator {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,11 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -110,10 +113,11 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 		return
 	}
 	t.Parallel()
-	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "uncertain", "replaced", "legacy_absent", "legacy_unread", "rollback", "adopt"} {
+	for _, answer := range []string{"absent", "alive", "replaced_launcher", "issued_child", "issued_exit", "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining", "uncertain", "replaced", "legacy_absent", "legacy_unread", "rollback", "adopt"} {
 		t.Run(answer, func(t *testing.T) {
 			legacy := answer == "legacy_absent" || answer == "legacy_unread"
-			queuedExit := answer == "queued_exit" || answer == "queued_exit_pod_gone"
+			draining := answer == "queued_exit_scope_draining"
+			queuedExit := answer == "queued_exit" || answer == "queued_exit_pod_gone" || draining
 			exited := answer == "issued_exit" || queuedExit
 			issued := answer == "issued_child" || exited
 			ctx := t.Context()
@@ -299,6 +303,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				}
 			}
 			newPeer := implementerOrderPeer{onStart: startChild}
+			writers := make(chan *shimwire.Writer, 1)
 			switch answer {
 			case "replaced_launcher":
 				newPeer.launcherID = "another-launcher"
@@ -306,6 +311,10 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 				newPeer.state.Child = &shimwire.LauncherChild{Generation: saved.Generation, PID: int(childPID.Load())}
 			case "issued_exit", "queued_exit", "queued_exit_pod_gone":
 				newPeer.state.LastExit = &shimwire.LauncherExit{Generation: saved.Generation, ScopeEnded: true}
+			case "queued_exit_scope_draining":
+				newPeer.state.Child = &shimwire.LauncherChild{Generation: saved.Generation, PID: int(childPID.Load())}
+				newPeer.state.LastExit = &shimwire.LauncherExit{Generation: saved.Generation}
+				newPeer.onConnect = func(writer *shimwire.Writer) { writers <- writer }
 			}
 			connect := func(name, uid string, roles map[string]string) {
 				if key := roles[string(claim.RoleImplementer)]; key != "" {
@@ -360,11 +369,38 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 			}
 			boot := supervision{supervisor: r.sup, runtime: restarted, log: quietLogger()}
 			if answer == "queued_exit_pod_gone" {
-				boot.runtime = sandboxBeforePreparedRead{Runtime: restarted, before: func() {
+				boot.runtime = sandboxAfterTaskFind{Runtime: restarted, afterFind: func(loc runtime.Locator, found bool, err error) {
+					if err != nil || !found || loc.Incarnation != original.Incarnation {
+						t.Fatalf("finder before deleting the pod: location %+v, found %t, error %v", loc, found, err)
+					}
 					cluster.mu.Lock()
 					defer cluster.mu.Unlock()
 					cluster.deleteLocked("pods", podName)
 				}}
+			}
+			if draining {
+				writer := testwait.Receive(t, "the launcher to report its exit before cleanup finishes", writers)
+				testwait.Eventually(t, "the process probe to see the exit before scope cleanup", func() bool {
+					obs, err := restarted.Probe(ctx, original)
+					return err == nil && obs.Kind == runtime.Gone && !obs.Displaced
+				})
+				_, recoveryErr := boot.recoverUnfinishedTaskProcess(ctx, m, true)
+				held, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
+				if err != nil || held.EndedAt != nil || held.ProcessLocator != nil || held.PreparedPod == nil ||
+					held.BindingID != before.BindingID || held.ProcessGeneration != saved.Generation ||
+					m.View().Claim.State != supervise.StateQueued || len(starts) != 1 || processes.Load() != 1 {
+					t.Fatalf("recovery changed the launch before cleanup finished: launch %+v, read error %v, recovery error %v",
+						held, err, recoveryErr)
+				}
+				if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{
+					Generation: saved.Generation, ScopeEnded: true,
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the same launcher to report the scope drained", func() bool {
+					ended, err := restarted.NativeTaskScopeEnd(ctx, original, saved.Generation, nil)
+					return err == nil && ended
+				})
 			}
 			_, recoveryErr := boot.recoverUnfinishedTaskProcess(ctx, m, true)
 			after, err := st.ReadTaskLaunch(ctx, key, take.TeamRun)
@@ -378,7 +414,7 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 					t.Fatalf("%s original pod: generation %d, state %s, Start frames %d, recovery error %v; want the original generation held",
 						answer, after.ProcessGeneration, m.View().Claim.State, len(starts), recoveryErr)
 				}
-			case "queued_exit", "queued_exit_pod_gone":
+			case "queued_exit", "queued_exit_pod_gone", "queued_exit_scope_draining":
 				if recoveryErr != nil || after.EndedAt == nil || after.ProcessLocator == nil || after.ProcessGeneration != saved.Generation ||
 					after.ProcessLocator.Incarnation != original.Incarnation || m.View().Claim.State != supervise.StateQueued ||
 					m.View().Claim.Locator != nil || len(starts) != 1 || processes.Load() != 1 {
@@ -478,14 +514,19 @@ func TestSandboxTaskRecoversAfterDaemonDiesBetweenBindingAndStart(t *testing.T) 
 	}
 }
 
-type sandboxBeforePreparedRead struct {
+type sandboxAfterTaskFind struct {
 	*sandbox.Runtime
-	before func()
+	afterFind func(runtime.Locator, bool, error)
 }
 
-func (s sandboxBeforePreparedRead) ReadPreparedTaskStart(ctx context.Context, loc runtime.Locator) (bool, bool, error) {
-	s.before()
-	return s.Runtime.ReadPreparedTaskStart(ctx, loc)
+func (s sandboxAfterTaskFind) FindTaskProcess(ctx context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	loc, found, err := s.Runtime.FindTaskProcess(ctx, token, generation)
+	s.afterFind(loc, found, err)
+	return loc, found, err
+}
+
+func (s sandboxAfterTaskFind) Probe(_ context.Context, loc runtime.Locator) (runtime.Observation, error) {
+	return runtime.Observation{Kind: runtime.NotRecordedProcess, Locator: loc}, nil
 }
 
 func TestSandboxRetriesAnUnansweredStartAfterItsPodDisappears(t *testing.T) {
@@ -496,6 +537,100 @@ func TestSandboxRetriesAnUnansweredStartAfterItsPodDisappears(t *testing.T) {
 func TestSandboxRetriesAnOldLaunchersRefusalOnTheSamePod(t *testing.T) {
 	t.Parallel()
 	runSandboxPacedStart(t, true)
+}
+
+func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := ghrepo.MustParse("acme/widgets")
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{
+		ID: "build", Agent: "implementer", Role: "implementer", Type: "production", Repository: repo.String(),
+	}, nil)
+	if _, err := p.st.OpenTreeLifecycle(ctx, p.project, p.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	podName := sandbox.SandboxName(worker)
+	cluster := newIssueSandboxAPI(suspendedTaskSandbox(podName, "original-sandbox", p.issue))
+	cluster.reportSuspensions()
+	private := t.TempDir()
+	gh := t.TempDir()
+	executable := filepath.Join(t.TempDir(), "worker")
+	opts := issueSandboxOptions(t, p.st, quietLogger())
+	opts.Tools.Legion, opts.BootTimeout = executable, 10*time.Second
+	pods, err := sandbox.New(ctx, sandboxRESTConfig(cluster.serve(t)), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := stream.Listen(ctx, "tcp://127.0.0.1:0", func(string) (claim.Token, uint64, bool, bool, error) {
+		return "", 0, false, false, nil
+	}, stream.Options{RPCTimeout: 10 * time.Second, Log: quietLogger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener.SetLauncherResolver(pods.LauncherResolver())
+	life, stop := context.WithCancel(ctx)
+	defer stop()
+	launchers := make(chan chan error, 2)
+	launcherLog := &syncBuffer{}
+	cluster.onPodReady = func(name, uid string, roles map[string]string) {
+		if key := roles[string(claim.RoleImplementer)]; key != "" {
+			done := make(chan error, 1)
+			launchers <- done
+			go func() {
+				done <- launcher.Run(life, launcher.Config{Connect: listener.Addr(), Token: key, Sandbox: name,
+					Role: string(claim.RoleImplementer), PodUID: uid, PrivateDir: private, StateHome: private,
+					GHDir: gh, Stdout: launcherLog, Stderr: launcherLog, StopGrace: time.Second})
+			}()
+		}
+	}
+	cluster.run(t)
+	p.sup.deps.Runtime = pods
+	specs := recoveredTaskSpecs(t, p.project, repo)
+	specs.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendOmp }
+	p.sup.deps.Specs = specs
+	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Reload: true}
+	settled := make(chan error, 1)
+	if !p.w.taskIssues.offer(ctx, hint, func(err error) {
+		p.w.taskIssues.retryAfter(ctx, hint)(err)
+		settled <- err
+	}) {
+		t.Fatal("the issue queue declined the first task read")
+	}
+	done := testwait.Receive(t, "the original pod to start its launcher", launchers)
+	t.Cleanup(func() {
+		stop()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("source launcher: %v", err)
+		}
+		if t.Failed() {
+			t.Logf("workflow log:\n%s\nlauncher log:\n%s", p.logs.String(), launcherLog.String())
+		}
+	})
+	testwait.Receive(t, "the first task read to run", p.applied)
+	firstErr := testwait.Receive(t, "the failed exec to return", settled)
+	if firstErr == nil || !strings.Contains(firstErr.Error(), "start child:") || !strings.Contains(firstErr.Error(), executable) {
+		t.Fatalf("first Start = %v, want failure at exec of %s", firstErr, executable)
+	}
+	before := p.launch()
+	if before.ProcessGeneration != 1 || before.ProcessLocator != nil || before.PreparedPod == nil || before.PreparedPod.Sandbox == nil {
+		t.Fatalf("failed exec left launch %+v, want the original pod binding without a worker", before)
+	}
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec /bin/sleep 120\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	after := p.launch()
+	if after.BindingID != before.BindingID || after.ProcessGeneration != 2 || after.ProcessLocator == nil ||
+		after.ProcessLocator.Sandbox == nil || after.ProcessLocator.Sandbox.PodUID != before.PreparedPod.Sandbox.PodUID ||
+		!errors.Is(firstErr, runtime.ErrNoProcessStarted) || len(launchers) != 0 {
+		t.Fatalf("first paced read left launch %+v after an exec failure %v, want generation 2 on the original launcher", after, firstErr)
+	}
+	found, running, err := pods.FindTaskProcess(ctx, worker, 2)
+	if err != nil || !running || found.Incarnation != after.ProcessLocator.Incarnation {
+		t.Fatalf("the original launcher reports location %+v, found %t, error %v, want the successor process", found, running, err)
+	}
+	cluster.requireServed(t)
 }
 
 func runSandboxPacedStart(t *testing.T, refused bool) {
@@ -620,6 +755,7 @@ type implementerOrderPeer struct {
 	loseReply  uint64
 	refuse     uint64
 	onStart    func() error
+	onConnect  func(*shimwire.Writer)
 }
 
 func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart, options implementerOrderPeer) error {
@@ -652,6 +788,9 @@ func serveImplementerOrders(ctx context.Context, pods *sandbox.Runtime, pod, uid
 	write := shimwire.NewWriter(peer)
 	if err := write.WriteFrame(options.state); err != nil {
 		return err
+	}
+	if options.onConnect != nil {
+		options.onConnect(write)
 	}
 	read := shimwire.NewReader(peer)
 	for {

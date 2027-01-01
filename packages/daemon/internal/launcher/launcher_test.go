@@ -1702,6 +1702,27 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	}
 }
 
+func TestAResumeLookupFailureProvesTheAgentDidNotStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	marker := filepath.Join(t.TempDir(), "child")
+	command := g.childStart(5, marker, nil)
+	command.ResumeSession = "a73401a7-e801-46bd-b838-000000000001"
+	command.Argv = append(command.Argv, "--resume="+command.ResumeSession)
+	command.Env = append(command.Env, ompsessions.DSNFileVariable+"="+filepath.Join(t.TempDir(), "missing-dsn"))
+
+	got := g.start(command)
+	if got.OK || got.Session != shimwire.SessionStoreUnreachable || got.Disposition != shimwire.StartNotStarted {
+		t.Fatalf("start result = %+v, want a session store refusal proving no process started", got)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the child marker exists or could not be inspected: %v", err)
+	}
+	if _, err := os.Lstat(g.generationDir(5)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused generation's directory survived: %v", err)
+	}
+}
+
 func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}

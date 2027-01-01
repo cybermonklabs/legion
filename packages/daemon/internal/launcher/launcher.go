@@ -956,9 +956,13 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return uncertain(err.Error())
 	}
 	body, _ := json.Marshal(command)
-	disposition := shimwire.StartNotStarted
 	refuse := func(cause error) shimwire.LauncherStartResult {
-		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error(), Disposition: disposition}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		result := shimwire.LauncherStartResult{ID: command.ID, Error: cause.Error(), Disposition: shimwire.StartNotStarted}
+		if command.Generation <= m.startMayHaveRun {
+			result.Disposition = shimwire.StartMayHaveRun
+		}
 		for _, kind := range []shimwire.SessionRefusal{shimwire.SessionGone, shimwire.SessionStoreUnreachable} {
 			if errors.Is(cause, kind) {
 				result.Session = kind
@@ -966,22 +970,20 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			}
 		}
 		if !errors.Is(cause, errConnectionEnded) {
-			m.remember(command.ID, body, result)
+			m.requests[command.ID] = request{body: body, result: result}
 		}
 		return result
 	}
 	m.mu.Lock()
-	if command.Generation <= m.startMayHaveRun {
-		disposition = shimwire.StartMayHaveRun
-	}
 	if prior, ok := m.requests[command.ID]; ok {
 		result, matches := prior.result.(shimwire.LauncherStartResult)
+		mayHaveRun := command.Generation <= m.startMayHaveRun
 		m.mu.Unlock()
 		if !matches || string(prior.body) != string(body) {
 			return uncertain("launcher_start reused an id with a different payload")
 		}
-		if result.Disposition == shimwire.StartNotStarted {
-			result.Disposition = disposition
+		if result.Disposition == shimwire.StartNotStarted && mayHaveRun {
+			result.Disposition = shimwire.StartMayHaveRun
 		}
 		return result
 	}
@@ -1033,10 +1035,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		// end of the run is proved, and tmux then takes the server of the user.
 		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
-	m.mu.Lock()
-	m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
-	m.mu.Unlock()
-	disposition = shimwire.StartMayHaveRun
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
 	var login *AgentLogin
@@ -1044,10 +1042,16 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		if m.namespaced {
 			m.endRoleCommands(command.Generation) // The look below counts only those that are left.
 		}
-		cause = errors.Join(cause, m.endScope(command.Generation))
+		cleanupErr := m.endScope(command.Generation)
 		login.Close()
 		keeper.close()
-		endSession(proxy, dir)
+		cleanupErr = errors.Join(cleanupErr, endSession(proxy, dir))
+		if cleanupErr != nil {
+			m.mu.Lock()
+			m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
+			m.mu.Unlock()
+			cause = errors.Join(cause, cleanupErr)
+		}
 		return refuse(cause)
 	}
 	// refuseUnheld ends, as a stop does, a program that has started and whose namespace is not held.
@@ -1177,7 +1181,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		}
 		return abandon(refusal)
 	}
+	startedBefore := m.startMayHaveRun
+	m.startMayHaveRun = max(m.startMayHaveRun, command.Generation)
 	if err := process.start(); err != nil {
+		m.startMayHaveRun = startedBefore
 		m.mu.Unlock()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
@@ -1790,11 +1797,12 @@ func (m *manager) proofTimeout() time.Duration { return m.cfg.StopGrace / 2 }
 
 const sessionDrain = time.Second
 
-func endSession(proxy *sessionproxy.Proxy, dir string) {
+func endSession(proxy *sessionproxy.Proxy, dir string) error {
+	var err error
 	if proxy != nil {
-		_ = proxy.Close()
+		err = proxy.Close()
 	}
-	_ = rolefile.RemoveTree(dir)
+	return errors.Join(err, rolefile.RemoveTree(dir))
 }
 
 func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
