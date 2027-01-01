@@ -105,7 +105,7 @@ var knowledgeAspects = map[string]string{
 type firstLook struct {
 	this, children, discussion, document, asks, work, history, blockers bool
 	listing, askListing, chart, table, count, general, records, web     bool
-	subject, scope                                                      string
+	subject, scope, search                                              string
 	listingNoul, askListingNoul                                         float64
 	readGroup                                                           agentloop.Decision
 }
@@ -155,10 +155,14 @@ func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 	if looked := decisions(a.request.Looked); settle == nil && looked != nil && misanswered(questions, looked) == "" {
 		return func() (Settled, error) {
 			a.look.general, a.look.records, a.look.web = looked.yes(aspectGeneral), looked.yes(aspectRecords), looked.yes(aspectWeb)
+			a.look.search = looked.pick(pickSearch)
 			return Settled{Answers: true}, nil
 		}
 	}
 	asked := maps.Clone(questions)
+	if words := a.searchWordsOffered(); len(a.request.Earlier) > 0 && len(words) > 1 {
+		asked[pickSearch] = choice(searchOptions(words), "Which words, searched on the web, best find what `request` needs from the web? Choose words that hold an `earlier` question only when `request` follows on from that question.")
+	}
 	if settle != nil {
 		for id, question := range settle.Questions {
 			if _, held := asked[id]; held {
@@ -197,6 +201,7 @@ func (a *answer) lookAtSubject(ctx context.Context) func() (Settled, error) {
 				return Settled{}, fmt.Errorf("question: the decision model answered no %s", missed)
 			}
 			a.look.general, a.look.records, a.look.web = got.found.yes(aspectGeneral), got.found.yes(aspectRecords), got.found.yes(aspectWeb)
+			a.look.search = got.found.pick(pickSearch)
 		}
 		if settle == nil {
 			return Settled{Answers: true}, nil
