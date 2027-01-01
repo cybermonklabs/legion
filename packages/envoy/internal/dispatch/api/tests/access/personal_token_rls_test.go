@@ -14,10 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -126,7 +127,7 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 				continue
 			}
 			apitest.RequireTaken(t, what, response, http.StatusCreated)
-			if got := apitest.DecodeBody[core.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
+			if got := apitest.DecodeBody[apiaccess.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
 				t.Errorf("%s: it lists %v", what, got)
 			}
 		}

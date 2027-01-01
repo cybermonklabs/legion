@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where `envoy-role-service` serves a role itself, it refuses a message whose envelope states a field twice, or
+  once more under a name that differs in case, as a listener does. Before, it stored such a message, and two
+  readers could take a field of it from different places.
+time: 2026-12-31T04:00:00Z
+custom:
+  Issue: INFRA-8535

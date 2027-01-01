@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,58 +14,84 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
-type eventCut struct {
+type EventCut struct {
 	event   *model.Event
 	stored  json.RawMessage
 	payload map[string]json.RawMessage
 }
 
-func eventCutOf(event *model.Event) (cut eventCut, cuttable bool, err error) {
+func EventCutOf(event *model.Event) (cut EventCut, cuttable bool, err error) {
 	stored, ok := event.Payload.(json.RawMessage)
 	if !ok {
-		return eventCut{}, false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+		return EventCut{}, false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
 	if !bytes.HasPrefix(bytes.TrimSpace(stored), []byte("{")) {
-		return eventCut{}, false, nil
+		return EventCut{}, false, nil
 	}
-	cut = eventCut{event: event, stored: stored}
+	cut = EventCut{event: event, stored: stored}
 	if err := json.Unmarshal(stored, &cut.payload); err != nil {
-		return eventCut{}, false, fmt.Errorf("decode event %d: %w", event.ID, err)
+		return EventCut{}, false, fmt.Errorf("decode event %d: %w", event.ID, err)
 	}
 	return cut, true, nil
 }
 
-func (cut eventCut) text(field string) (value string) {
+func (cut EventCut) text(field string) (value string) {
 	_ = json.Unmarshal(cut.payload[field], &value)
 	return value
 }
 
-func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []eventCut) error {
-	results, err := s.readableResultRoles(ctx, viewer, cuts)
+// EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
+// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. The
+// zero value shows none.
+type EventNames struct {
+	SeesSession func(session string) bool
+	Results     map[string]string
+	Answered    map[string]bool
+	Cited       map[string]bool
+}
+
+func (names EventNames) seesSession(session string) bool {
+	return names.SeesSession != nil && names.SeesSession(session)
+}
+
+func (s *Server) ReadablePosts(ctx context.Context, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
+	results, unread := s.readableResultRoles(ctx, viewer, cuts)
+	answered, unasked := s.readableAnsweredMessages(ctx, viewer, cuts)
+	cited, unplaced := s.readableCitedItems(ctx, viewer, cuts)
+	return EventNames{Results: results, Answered: answered, Cited: cited}, errors.Join(unread, unasked, unplaced)
+}
+
+func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
+	names, err := s.ReadablePosts(ctx, viewer, cuts)
 	if err != nil {
 		return err
 	}
-	sessions, err := s.sessionsBesideAuthors(ctx, viewer, cuts)
+	named, err := SessionsBesideAuthors(cuts)
 	if err != nil {
 		return err
 	}
-	seesSession := func(session string) bool { return sessions[session] }
+	sessions, err := s.ProjectVisibleSessions(ctx, s.Database(), named, viewer)
+	if err != nil {
+		return err
+	}
+	names.SeesSession = func(session string) bool { return sessions[session] }
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
-		if err := cut.apply(sees, seesSession, seesEveryProject, results); err != nil {
+		if err := cut.apply(sees, seesEveryProject, names); err != nil {
 			return fmt.Errorf("cut what event %d names: %w", cut.event.ID, err)
 		}
 	}
 	return nil
 }
 
-func (s *Server) sessionsBesideAuthors(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
+func SessionsBesideAuthors(cuts []EventCut) ([]string, error) {
 	named := map[string]bool{}
 	for _, cut := range cuts {
 		if _, err := frameprojects.HideSessions(cut.event.Type, maps.Clone(cut.payload), func(string) bool { return true }, func(session string) bool {
@@ -74,24 +101,28 @@ func (s *Server) sessionsBesideAuthors(ctx context.Context, viewer model.Viewer,
 			return nil, fmt.Errorf("read the agents that event %d names: %w", cut.event.ID, err)
 		}
 	}
-	return s.ProjectVisibleSessions(ctx, s.Database(), slices.Collect(maps.Keys(named)), viewer)
+	return slices.Collect(maps.Keys(named)), nil
 }
 
-func (cut eventCut) apply(sees, seesSession func(string) bool, seesEveryProject func() bool, results map[string]string) error {
+func (cut EventCut) apply(sees func(project string) bool, seesEveryProject func() bool, names EventNames) error {
 	kind := cut.event.Type
-	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesEveryProject)
+	seesCited := func(reference contracts.DispatchReference) bool {
+		id, _ := citedItem(reference)
+		return names.Cited[id]
+	}
+	shown, err := contracts.ProjectableDispatchEvent(kind).Apply(cut.stored, cut.payload, sees, seesEveryProject, seesEveryProject, seesCited)
 	if err != nil {
 		return err
 	}
-	resultsHidden, err := cut.hideResults(sees, results)
+	resultsHidden, err := cut.hideResults(sees, names.Results)
 	if err != nil {
 		return err
 	}
-	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, seesSession)
+	sessionsHidden, err := frameprojects.HideSessions(kind, cut.payload, sees, names.seesSession)
 	if err != nil {
 		return err
 	}
-	if resultsHidden || sessionsHidden {
+	if answeredHidden := cut.hideAnswered(names.Answered); answeredHidden || resultsHidden || sessionsHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -108,12 +139,12 @@ func (cut eventCut) apply(sees, seesSession func(string) bool, seesEveryProject 
 	return nil
 }
 
-func (cut eventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {
+func (cut EventCut) hideResults(sees func(project string) bool, results map[string]string) (bool, error) {
 	kind := cut.event.Type
 	if kind == model.CheckStateChangedEventType {
 		return contracts.KeepDispatchCheckResults(cut.payload, func(_ int, id string) (string, bool) {
 			if strings.HasPrefix(id, CiResultIDPrefix) {
-				return ciResultRole, true
+				return CiResultRole, true
 			}
 			role, readable := results[id]
 			return role, readable
@@ -132,7 +163,109 @@ func (cut eventCut) hideResults(sees func(project string) bool, results map[stri
 	return hidden && contracts.HideDispatchResult(cut.payload), nil
 }
 
-func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]string, error) {
+// DirectConversationEvent reports whether event is of a direct conversation: a message event of no issue, or a comment event of no
+// issue and no document, which is how a build that keeps a direct message as a comment writes one.
+func DirectConversationEvent(event model.Event) bool {
+	return event.IssueKey == nil && (strings.HasPrefix(event.Type, "message.") || event.ArtifactID == nil && strings.HasPrefix(event.Type, "comment."))
+}
+
+func (cut EventCut) answered() (message string, repeated bool) {
+	if !DirectConversationEvent(*cut.event) {
+		return "", false
+	}
+	_, body := cut.payload["reply_body"]
+	block := cut.payload["reply_block"]
+	return cut.text("in_reply_to"), body || block != nil && string(block) != "null"
+}
+
+func (cut EventCut) hideAnswered(readable map[string]bool) bool {
+	message, repeated := cut.answered()
+	if !repeated || readable[message] {
+		return false
+	}
+	delete(cut.payload, "reply_body")
+	cut.payload["reply_block"] = json.RawMessage("null")
+	return true
+}
+
+func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
+	var ids []string
+	for _, cut := range cuts {
+		if message, repeated := cut.answered(); repeated && apiform.CanonicalUUID(message) {
+			ids = append(ids, message)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	readable, err := s.readableIDs(ctx, `select m.id::text from messages m where m.id = any($1::uuid[]) and `+access.MessageClause("m", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
+	}
+	return readable, nil
+}
+
+func citedItem(reference contracts.DispatchReference) (id, table string) {
+	switch {
+	case reference.Kind == "ask":
+		return reference.ID, "asks"
+	case reference.Kind == "artifact":
+		return reference.ID, "artifacts"
+	case reference.Kind == "block" && reference.ArtifactID != nil:
+		return *reference.ArtifactID, "artifacts"
+	}
+	return "", ""
+}
+
+func (s *Server) readableCitedItems(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
+	cited := map[string][]string{}
+	for _, cut := range cuts {
+		raw := cut.payload["references_changed"]
+		if raw == nil {
+			continue
+		}
+		var references []contracts.DispatchReference
+		if err := json.Unmarshal(raw, &references); err != nil {
+			return nil, fmt.Errorf("decode the items that event %d cites: %w", cut.event.ID, err)
+		}
+		for _, reference := range references {
+			if !slices.Contains(reference.NamedProjects(), "") {
+				continue
+			}
+			if id, table := citedItem(reference); apiform.CanonicalUUID(id) {
+				cited[table] = append(cited[table], id)
+			}
+		}
+	}
+	if len(cited) == 0 {
+		return nil, nil
+	}
+	readable, err := s.readableIDs(ctx, `select a.id::text from `+askrows.Seen("$3", askrows.ID)+` a where a.id = any($1::uuid[])
+		union all
+		select d.id::text from artifacts d where d.id = any($2::uuid[]) and `+access.DocumentClause("d", "$3"),
+		cited["asks"], cited["artifacts"], access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read the items that the events cite: %w", err)
+	}
+	return readable, nil
+}
+
+func (s *Server) readableIDs(ctx context.Context, query string, arguments ...any) (map[string]bool, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, query, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	readable := map[string]bool{}
+	var id string
+	_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+		readable[id] = true
+		return nil
+	})
+	return readable, err
+}
+
+func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []EventCut) (map[string]string, error) {
 	var ids []string
 	for _, cut := range cuts {
 		var named []string

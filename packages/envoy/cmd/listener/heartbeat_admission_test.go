@@ -398,7 +398,7 @@ func admissionRowLastReadsHeld(t *testing.T) {
 	what := "the heartbeat whose last leader reads of its known-session record are each held past their own bound"
 	started, recordBound := a.bounds.Now(), knownRecordWriteBound()
 	window := started.Add(listenerSendRequestBudget).Add(recordBound)
-	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), window.Add(-knownRecordLeaderRead), window}
+	ends := []time.Time{started.Add(recordBound), started.Add(2 * recordBound), started.Add(3 * recordBound), window.Add(-knownRecordLeaderRead), window}
 	ended := 0
 	run := a.heartbeat(t, what, causeWant{path: causeFull, status: http.StatusServiceUnavailable}, func(call *routeCall) {
 		for {
@@ -430,8 +430,8 @@ func admissionRowLastReadsHeld(t *testing.T) {
 		}
 	})
 	a.reads.disarm()
-	if got := held.Load(); got != 4 {
-		t.Errorf("%s made %d last leader reads of its known-session record, want 4: the unchanged path's fence, the answer step of the full path it fell back to, and the one retry of that step's write the record's window still holds, its read before the write and its read after the failed write", what, got)
+	if got := held.Load(); got != 5 {
+		t.Errorf("%s made %d last leader reads of its known-session record, want 5: the unchanged path's fence, the full path's fence after its row write, the answer step of the full path it fell back to, and the one retry of that step's write the record's window still holds, its read before the write and its read after the failed write", what, got)
 	}
 	requireRefused(t, what, run)
 	requireBothPaths(t, what, run)

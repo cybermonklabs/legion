@@ -360,6 +360,9 @@ export const CheckResultEventPayloadSchema = /* @__PURE__ */ lazySchema(
         verdict: z.enum(["pass", "fail"]).optional(),
         role: z.string().optional(),
         commit_sha: z.string().optional(),
+        request_id: z.string().optional(),
+        attempt_id: z.string().optional(),
+        ran: z.boolean().optional(),
       })
       .readonly()
 );

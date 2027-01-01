@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session that restarts and asks for messages again now gets them when a second listener's late
+  delete takes its new consumer. That listener made the consumer again after the messages the
+  session had confirmed before the restart, so the session did not get them and was told of no gap.
+  The listener also waits for its stores to move to a replacement NATS connection before it retries
+  a consumer repair.
+time: 2026-12-29T04:00:00Z
+custom:
+  Issue: INFRA-7052

@@ -1,5 +1,6 @@
+import { Button } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
@@ -26,7 +27,7 @@ import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
-import type { Thread as CommentThread } from "../margin/useMarginItems";
+import { type Thread as CommentThread, useMarginCommentEdit } from "../margin/useMarginItems";
 import { AgentName, type AgentPart, type AgentText, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
@@ -540,20 +541,15 @@ export function CommentTurn({
 }): ReactNode {
   const queryClient = useQueryClient();
   const agentText = useAgentText(item);
-  const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  const editComment = useCallback<SaveCommentEdit>(
+  const saveComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
-      setSavingCommentEditId(id);
-      try {
-        const comment = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
-        return comment;
-      } finally {
-        setSavingCommentEditId(undefined);
-      }
+      const comment = await save();
+      await readAfterOwnEdit(queryClient, ["comments", issueKey], id);
+      return comment;
     },
     [issueKey, queryClient]
   );
+  const { onEdit, savingCommentEditId } = useMarginCommentEdit(saveComment);
   const replySendKey = useMemo(
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]
@@ -625,7 +621,7 @@ export function CommentTurn({
         editingCommentId={editingCommentId}
         savingCommentEditId={savingCommentEditId}
         onAction={onAction}
-        onEdit={editComment}
+        onEdit={onEdit}
         onEditingChange={onEditingChange}
         onRetryAction={onRetryAction}
         onQuoteReply={replyDisabled ? null : quoteReply}
@@ -659,17 +655,19 @@ export function CommentTurn({
           {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
-      <div className="flex justify-end gap-1">
+      <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
-          <button
-            aria-expanded={currentExpanded}
-            className={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${linkText}`}
-            disabled={currentExpanded && replySending}
-            onClick={toggleThread}
-            type="button"
-          >
-            {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </button>
+          <div className="flex min-h-9 self-center md:min-h-7 any-pointer-coarse:min-h-11">
+            <Button
+              aria-expanded={currentExpanded}
+              onClick={toggleThread}
+              pending={currentExpanded && replySending}
+              variant="link"
+              wrap
+            >
+              {currentExpanded ? "Collapse thread" : "Expand thread"}
+            </Button>
+          </div>
         )}
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (
