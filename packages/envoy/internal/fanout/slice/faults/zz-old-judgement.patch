@@ -1,0 +1,12 @@
+Temporary: the repair switched off.
+
+--- a/packages/envoy/internal/fanout/slice/end.go
++++ b/packages/envoy/internal/fanout/slice/end.go
+@@ -22,7 +22,6 @@
+ 	r.queue.put(func() {
+ 		r.core.takeBack()
+ 		on()
+-		r.core.outdate()
+ 		r.core.renewal, r.core.stand = true, nil
+ 		r.core.causes()
+ 	})
