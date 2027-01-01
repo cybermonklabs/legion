@@ -36,12 +36,12 @@ import (
 func refuseOneCommit(t *testing.T, served *api.ServerForTest, target string, between func()) func() []core.WriteAttemptTraceForTest {
 	t.Helper()
 	attempts := testserver.RefuseCommits(served, target, 1)
-	(*api.ServerWriteAttemptWaitForTest(served)) = func() time.Duration {
-		(*api.ServerWriteAttemptWaitForTest(served)) = nil
+	api.SetServerWriteAttemptWaitForTest(served, func() time.Duration {
+		api.SetServerWriteAttemptWaitForTest(served, nil)
 		attempts()
 		between()
 		return 0
-	}
+	})
 	return func() []core.WriteAttemptTraceForTest {
 		ran := attempts()
 		refused := slices.IndexFunc(ran, func(attempt core.WriteAttemptTraceForTest) bool { return attempt.CaseID != "" })

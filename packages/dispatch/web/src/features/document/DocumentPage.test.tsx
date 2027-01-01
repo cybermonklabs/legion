@@ -1106,7 +1106,7 @@ for (const { address, saved, shown } of [
       expect(header).toContain(`SHA-256 ${shown}abababa…`);
       expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
         "href",
-        `/api/v1/artifacts/file-1/versions/${shown}?download=true`
+        `/api/v2/artifacts/file-1/versions/${shown}?download=true`
       );
       expect(screen.queryByRole("heading", { name: "Versions" })).toBeNull();
       expect(screen.getAllByRole("link", { name: /^Download/u })).toHaveLength(1);
@@ -1220,7 +1220,7 @@ test("a project's document compares a version with its current text, and the edi
     expect(header.textContent).not.toContain("SHA-256");
     expect(inHeader().getByRole("link", { name: "Download" })).toHaveAttribute(
       "href",
-      "/api/v1/artifacts/artifact-1/versions/4?download=true"
+      "/api/v2/artifacts/artifact-1/versions/4?download=true"
     );
 
     await user.click(inHeader().getByRole("button", { name: "Compare" }));

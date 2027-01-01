@@ -10,11 +10,13 @@ import { api } from "../../api/client";
 import { usersQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { DispatchUser } from "../../api/types";
+import { usePeopleRead } from "../../features/inbox/use-people-read";
 import { emulateChromiumFocusFixup } from "../../features/issue-page/chromium-focus-fixup";
 import { KeymapProvider } from "../../features/shell/KeymapProvider";
 import { useKeymap } from "../../features/shell/keymap";
 import type { DisplayMenuProps } from "../DisplayMenu";
 import type { MenuField } from "../field-menu";
+import { PeopleReads } from "../people-read";
 import { useFocusAfterPress } from "../press-focus";
 import { ControlRow, PhoneRowMain, PhoneRowSearch, usePhoneRowControls } from "./ControlRow";
 
@@ -461,7 +463,9 @@ test.each(
       <MemoryRouter future={FUTURE}>
         <QueryClientProvider client={client}>
           <KeymapProvider>
-            <PeopleBar />
+            <PeopleReads.Provider value={usePeopleRead}>
+              <PeopleBar />
+            </PeopleReads.Provider>
           </KeymapProvider>
         </QueryClientProvider>
       </MemoryRouter>

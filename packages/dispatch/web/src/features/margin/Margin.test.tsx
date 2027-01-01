@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { ArtifactVersionBlob } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -44,7 +45,6 @@ import { issueAsksQuery, issueDocumentAsksQuery, whoAmIQuery } from "../../api/q
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
-  ArtifactVersionContent,
   Ask,
   AskRead,
   Comment,
@@ -3846,14 +3846,16 @@ test.each([
     };
     const version = file.versions?.find((version) => version.number === number);
     if (version === undefined) throw new Error("The file has no selected version.");
-    const content: ArtifactVersionContent = {
+    const content: ArtifactVersionBlob = {
       blob: new Blob(["hello"], { type: "text/plain" }),
       mime: "text/plain",
       version: number,
     };
     const getAsk = answerAskThreads(open);
     const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(file);
-    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(content);
+    const getArtifactVersionBytes = spyOn(api, "getArtifactVersionBytes").mockResolvedValue(
+      content
+    );
     const margin = renderDocumentMargin([root], [open], {
       artifact: file,
       children: <FileView artifact={file} version={version} />,
@@ -3885,11 +3887,11 @@ test.each([
       getProjectArtifact.mockRejectedValue(noAnswer());
       await readAgain(metadataKey);
       expect(rows()).toEqual([true, true]);
-      getArtifactVersion.mockRejectedValue(noAnswer());
+      getArtifactVersionBytes.mockRejectedValue(noAnswer());
       await readAgain(bytesKey);
       expect(rows()).toEqual([true, true]);
 
-      getArtifactVersion.mockRejectedValue(refusal());
+      getArtifactVersionBytes.mockRejectedValue(refusal());
       await readAgain(bytesKey);
       expect(rows()).toEqual([false, false]);
       getProjectArtifact.mockResolvedValue(file);
@@ -3904,10 +3906,10 @@ test.each([
       });
       await afterFrameAndTasks();
       expect(rows()).toEqual([false, false]);
-      getArtifactVersion.mockRejectedValue(noAnswer());
+      getArtifactVersionBytes.mockRejectedValue(noAnswer());
       await readAgain(bytesKey);
       expect(rows()).toEqual([false, false]);
-      getArtifactVersion.mockResolvedValue(content);
+      getArtifactVersionBytes.mockResolvedValue(content);
       await readAgain(bytesKey);
       await waitFor(() => expect(rows()).toEqual([true, true]), {
         onTimeout: (error) => error,
@@ -3917,7 +3919,7 @@ test.each([
       margin.queryClient.clear();
       getAsk.mockRestore();
       getProjectArtifact.mockRestore();
-      getArtifactVersion.mockRestore();
+      getArtifactVersionBytes.mockRestore();
       restoreWidth();
     }
   }

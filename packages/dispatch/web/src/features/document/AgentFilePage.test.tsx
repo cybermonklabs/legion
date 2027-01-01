@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArtifactVersionBlob } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -9,7 +10,7 @@ import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { ApiError, api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactVersionContent, ArtifactWithTrees } from "../../api/types";
+import type { ArtifactWithTrees } from "../../api/types";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { FileView } from "../artifacts/FileView";
 import { DocumentPage } from "../document/DocumentPage";
@@ -95,7 +96,7 @@ test("a text file whose read is asked again shows its text, also where the list 
     node: graphNode({ id: "artifact-1", kind: "artifact" }),
   });
   const first = Promise.withResolvers<never>();
-  const getArtifactVersion = spyOn(api, "getArtifactVersion")
+  const getArtifactVersionBytes = spyOn(api, "getArtifactVersionBytes")
     .mockResolvedValue({
       blob: new Blob(["hello"], { type: "text/plain" }),
       mime: "text/plain",
@@ -114,7 +115,7 @@ test("a text file whose read is asked again shows its text, also where the list 
   );
   try {
     const menu = await screen.findByRole("button", { name: /^Version\b/u });
-    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getArtifactVersionBytes).toHaveBeenCalledTimes(1));
     act(() => menu.click());
     expect(screen.getByRole("option", { name: /^Version 1\b/u })).toBeInTheDocument();
     await act(async () => first.reject(noAnswer()));
@@ -124,7 +125,7 @@ test("a text file whose read is asked again shows its text, also where the list 
     queryClient.clear();
     getReferences.mockRestore();
     getAgentArtifact.mockRestore();
-    getArtifactVersion.mockRestore();
+    getArtifactVersionBytes.mockRestore();
   }
 });
 
@@ -194,7 +195,7 @@ test.each(
           ? { issue_key: "CORE-1", project: "CORE", ref_key: "CORE-1/shot-png", session_id: null }
           : {}),
     };
-    const content: ArtifactVersionContent = {
+    const content: ArtifactVersionBlob = {
       blob: new Blob([contents], { type: mime }),
       mime,
       version: 2,
@@ -219,7 +220,9 @@ test.each(
       edges: [],
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
     });
-    const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(content);
+    const getArtifactVersionBytes = spyOn(api, "getArtifactVersionBytes").mockResolvedValue(
+      content
+    );
     const queryClient = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
@@ -280,7 +283,7 @@ test.each(
       if (retry === undefined || retry === null) throw new Error(`No Retry for "${message}".`);
       return retry;
     };
-    const versionRead: Parameters<typeof api.getArtifactVersion> =
+    const versionRead: Parameters<typeof api.getArtifactVersionBytes> =
       kind === "audio" ? ["artifact-1", 2, { cache: "no-store" }] : ["artifact-1", 2];
     const denied = "Dispatch could not read this file (403).";
     const old = `Could not refresh this ${
@@ -302,7 +305,7 @@ test.each(
       if (ending === "no answer") {
         metadataRead.mockRejectedValue(noAnswer());
         await readMetadata();
-        getArtifactVersion.mockRejectedValue(noAnswer());
+        getArtifactVersionBytes.mockRejectedValue(noAnswer());
         await readBytes();
         expect(drawn()).toBe(true);
         expect(samePlayer()).toBe(true);
@@ -311,26 +314,26 @@ test.each(
           surface === "standalone" ? [] : [old]
         );
         if (surface === "standalone") {
-          getArtifactVersion.mockResolvedValue(content);
+          getArtifactVersionBytes.mockResolvedValue(content);
           await readBytes();
           expect(drawn()).toBe(true);
           expect(screen.queryAllByText(/^Could not refresh/)).toEqual([]);
           return;
         }
 
-        const refreshed = Promise.withResolvers<ArtifactVersionContent>();
+        const refreshed = Promise.withResolvers<ArtifactVersionBlob>();
         const metadata = Promise.withResolvers<ArtifactWithTrees>();
-        getArtifactVersion.mockReturnValue(refreshed.promise);
+        getArtifactVersionBytes.mockReturnValue(refreshed.promise);
         metadataRead.mockReturnValue(metadata.promise);
         const before = {
-          bytes: getArtifactVersion.mock.calls.length,
+          bytes: getArtifactVersionBytes.mock.calls.length,
           metadata: metadataRead.mock.calls.length,
         };
         const retry = retryOf(old);
         act(() => retry.click());
         await afterFrameAndTasks();
-        expect(getArtifactVersion.mock.calls.length).toBe(before.bytes + 1);
-        expect(getArtifactVersion.mock.calls.at(-1)).toEqual(versionRead);
+        expect(getArtifactVersionBytes.mock.calls.length).toBe(before.bytes + 1);
+        expect(getArtifactVersionBytes.mock.calls.at(-1)).toEqual(versionRead);
         expect(metadataRead.mock.calls.length).toBe(before.metadata + 1);
         expect(retry.getAttribute("aria-disabled")).toBe("true");
         expect(drawn()).toBe(true);
@@ -351,7 +354,7 @@ test.each(
 
       metadataRead.mockRejectedValue(noAnswer());
       await readMetadata();
-      getArtifactVersion.mockRejectedValue(refusal());
+      getArtifactVersionBytes.mockRejectedValue(refusal());
       await readBytes();
       expect(drawn()).toBe(false);
       if (title !== undefined) expect(document.title).toBe("Dispatch");
@@ -362,38 +365,31 @@ test.each(
       expect(drawn()).toBe(false);
       if (title !== undefined) expect(document.title).toBe("Dispatch");
 
-      getArtifactVersion.mockRejectedValue(noAnswer());
+      getArtifactVersionBytes.mockRejectedValue(noAnswer());
       await readBytes();
       expect(drawn()).toBe(false);
       if (title !== undefined) expect(document.title).toBe("Dispatch");
       expect(screen.queryByText(denied) !== null).toBe(true);
       expect(screen.queryByText("Dispatch could not read this file (503).") !== null).toBe(false);
 
-      getArtifactVersion.mockResolvedValue({
-        authors: [],
-        created_at: written.created_at,
-        markdown: "This answer is a document, not file bytes.",
-        named: false,
-        number: 2,
-        summary: null,
-      });
+      getArtifactVersionBytes.mockRejectedValue(new TypeError("The bytes broke off."));
       await readBytes();
       expect(drawn()).toBe(false);
       if (title !== undefined) expect(document.title).toBe("Dispatch");
       expect(screen.queryByText(denied) !== null).toBe(true);
 
-      const recovered = Promise.withResolvers<ArtifactVersionContent>();
-      getArtifactVersion.mockReturnValue(recovered.promise);
+      const recovered = Promise.withResolvers<ArtifactVersionBlob>();
+      getArtifactVersionBytes.mockReturnValue(recovered.promise);
       const reads = {
-        bytes: getArtifactVersion.mock.calls.length,
+        bytes: getArtifactVersionBytes.mock.calls.length,
         metadata: metadataRead.mock.calls.length,
       };
       const retry = retryOf(denied);
       act(() => retry.click());
-      await waitFor(() => expect(getArtifactVersion.mock.calls.length).toBe(reads.bytes + 1), {
+      await waitFor(() => expect(getArtifactVersionBytes.mock.calls.length).toBe(reads.bytes + 1), {
         onTimeout: (error) => error,
       });
-      expect(getArtifactVersion.mock.calls.at(-1)).toEqual(versionRead);
+      expect(getArtifactVersionBytes.mock.calls.at(-1)).toEqual(versionRead);
       expect(metadataRead.mock.calls.length).toBe(reads.metadata);
       await waitFor(() => expect(retry.getAttribute("aria-disabled")).toBe("true"), {
         onTimeout: (error) => error,
@@ -415,7 +411,7 @@ test.each(
       getProjectArtifact.mockRestore();
       getArtifactWithVersions.mockRestore();
       getArtifactSubscribers.mockRestore();
-      getArtifactVersion.mockRestore();
+      getArtifactVersionBytes.mockRestore();
     }
   }
 );
@@ -431,7 +427,9 @@ test("an audio file whose first read gets no answer says so, and Retry brings th
     summary: null,
   };
   const file = { ...artifact, kind: "file" as const, name: "tone.wav", versions: [version] };
-  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(noAnswer());
+  const getArtifactVersionBytes = spyOn(api, "getArtifactVersionBytes").mockRejectedValue(
+    noAnswer()
+  );
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -442,7 +440,7 @@ test("an audio file whose first read gets no answer says so, and Retry brings th
     expect(await screen.findByText(/^Dispatch could not read this file/)).toBeVisible();
     expect(view.container.querySelector("audio")).toBeNull();
 
-    getArtifactVersion.mockResolvedValue({
+    getArtifactVersionBytes.mockResolvedValue({
       blob: new Blob(["RIFF"], { type: "audio/wav" }),
       mime: "audio/wav",
       version: 1,
@@ -453,6 +451,6 @@ test("an audio file whose first read gets no answer says so, and Retry brings th
   } finally {
     view.unmount();
     queryClient.clear();
-    getArtifactVersion.mockRestore();
+    getArtifactVersionBytes.mockRestore();
   }
 });

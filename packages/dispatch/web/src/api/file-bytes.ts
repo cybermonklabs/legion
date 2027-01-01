@@ -3,9 +3,7 @@ import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 import { fileKind } from "../lib/file-kind";
 import { api } from "./client";
 import { type PageRead, usePageRead } from "./page-error";
-import type { Artifact, ArtifactVersionContent, Version } from "./types";
-
-type FileBytes = Extract<ArtifactVersionContent, { blob: Blob }>;
+import type { Artifact, Version } from "./types";
 
 type BytesRead = "bytes" | "media";
 
@@ -29,13 +27,10 @@ export function fileBytesQuery(
     queryFn:
       artifactId === undefined || version === undefined
         ? skipToken
-        : async (): Promise<FileBytes> => {
-            const content = await (read === "media"
-              ? api.getArtifactVersion(artifactId, version, { cache: "no-store" })
-              : api.getArtifactVersion(artifactId, version));
-            if (!("blob" in content)) throw new Error("the version answered a document's text");
-            return content;
-          },
+        : () =>
+            read === "media"
+              ? api.getArtifactVersionBytes(artifactId, version, { cache: "no-store" })
+              : api.getArtifactVersionBytes(artifactId, version),
     queryKey: ["artifact", artifactId, "version", version, read],
   });
 }
