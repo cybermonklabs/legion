@@ -1,12 +1,14 @@
 import type { DeliveryCapability } from "@legion/contracts";
 import type { EnvoyPresence, RoleReleaseMode } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
+import type { PathServers } from "../envoy-settings";
 import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { RoleName } from "../native/host";
 import type { RoleMail } from "../native/mail-open";
 import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
+import type { NatsServers } from "../nats-connection";
 import type { NatsTokenFunctions } from "../nats-credential";
 import type { RecordView } from "./records";
 import {
@@ -82,6 +84,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly sessionId: string;
   readonly process: string;
   readonly capabilities: Omit<NativePathCapabilities, "library">;
+  readonly servers: PathServers;
   readonly deliveryModes: DeliveryModes;
   readonly harness: SessionMailHarness;
   readonly told: ToldSilences;
@@ -97,7 +100,7 @@ export interface SessionTransportSetup extends NativePath {
     >
   >;
   readonly replaces?: Replacement | undefined;
-  readonly signIn: (tokens: NatsTokenFunctions | undefined) => SignIn;
+  readonly signIn: (tokens: NatsTokenFunctions | undefined, servers: NatsServers) => SignIn;
   readonly presence: (takes: readonly DeliveryCapability[]) => EnvoyPresence;
   readonly opened: (native: NativeSession) => void;
   readonly roleAnswered?: ((role: RoleName, isHeld: boolean) => void) | undefined;
@@ -340,7 +343,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       session = setup.openSessionMail({
         session: sessionId,
         process: setup.process,
-        signIn: reporting(setup.signIn(given.tokens), reportOf("native", given)),
+        signIn: reporting(setup.signIn(given.tokens, given.servers), reportOf("native", given)),
         presence: () => setup.presence(given.takes()),
         log,
         host: mail.host,
@@ -401,14 +404,17 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
         ...setup.capabilities,
         library: { roleMail: true, sessionMailR7ToR11: true },
       };
+      const { servers } = setup;
       controller = createTransportPath({
         context: undefined,
         capabilities,
+        servers,
         firstConnectionStands: false,
         deliveryModes,
         broker: setup.broker(
           tokenPathRequest({
             capabilities,
+            servers,
             firstConnectionStands: false,
             replaced: native.replaced,
           }),

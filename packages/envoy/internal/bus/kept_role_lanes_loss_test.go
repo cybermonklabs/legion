@@ -4,9 +4,51 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAListOfARolesSubjectsWhoseAnswerIsLostIsAskedForAgainAfterASecond(t *testing.T) {
+	t.Parallel()
+	const role = "list-answer-lost"
+	for _, row := range []struct {
+		name, filter string
+		list         func(context.Context, *Client) error
+	}{
+		{"keep-time lanes", KeptRoleForSubjects(role), func(ctx context.Context, client *Client) error {
+			_, err := client.KeptRoleForLaneSubjects(ctx, role)
+			return err
+		}},
+		{"takeover records", TakeoverSubjectPrefix + role + ".>", func(ctx context.Context, client *Client) error {
+			_, err := client.TakeoverRecords(ctx, role)
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			relay := testnats.StartUnansweredSubjectInfoRelayOn(t, testnats.URL(t), Stream, row.filter)
+			client, err := ConnectOwningStream([]string{relay.URL()}, WithReplicas(1), WithClock(fake))
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			ctx := testwait.Context(t)
+			relay.Arm(1)
+			ended := make(chan error, 1)
+			go func() { ended <- row.list(ctx, client) }()
+			testnats.AwaitSent(t, relay, 1, "the list, which the relay drops", ended)
+			fake.AwaitArmedAt(t, "the wait before the list is asked for again", fake.Now().Add(leaderReadTry.again))
+			fake.Advance(leaderReadTry.again)
+			if err := testwait.Receive(t, "the list, asked for again", ended); err != nil {
+				t.Fatalf("the list whose first answer was lost: %v", err)
+			}
+		})
+	}
+}
 
 func TestAKeepTimeLanesReadUnderTheGuardWhileTheConnectionIsDownAnswersAtOnce(t *testing.T) {
 	t.Parallel()

@@ -2,6 +2,9 @@ package bus
 
 import (
 	"errors"
+	"fmt"
+	"slices"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -42,11 +45,19 @@ func TestASessionThatCameBackStartsWhereItsRecordSays(t *testing.T) {
 						if _, err := consumers.RestartAtFloor(ctx, session, []string{subject}); !errors.Is(err, ErrSessionConsumerNotFound) {
 							t.Fatalf("a restart over the consumer of an earlier stay = %v, want %v", err, ErrSessionConsumerNotFound)
 						}
+						if asked == 6 {
+							if steps, err := consumers.UpdateFilter(ctx, session, []string{subject, "notifications.team.followed-there"}); !errors.Is(err, ErrSessionConsumerNotFound) || foundAConsumer(steps) {
+								t.Fatalf("a new filter for the consumer of an earlier stay = %+v, %v; want %v and no consumer found", steps, err, ErrSessionConsumerNotFound)
+							}
+						}
 					}
 
 					start, err := prepareAt(t, consumers, session, asked, AtOwnStart)
 					if err != nil || !start.Created || start.StartSeq != 4 || start.Unplaced || start.Gap {
 						t.Fatalf("the first registration of this stay = %+v, %v; want a new consumer that starts at 4 without a gap", start, err)
+					}
+					if foundAConsumer(start.Steps) {
+						t.Fatalf("the first registration of this stay found %+v, want the consumer of an earlier stay to count as none", start.Steps)
 					}
 					made := consumerInfo(t, consumers, session)
 					if _, err := prepareAt(t, consumers, session, 2, AtOwnStart); err != nil {
@@ -88,6 +99,54 @@ func requireReadUpTo(t *testing.T, owner *Client, session string, floor uint64) 
 	if read, known, err := owner.SessionReadFloor(testwait.Context(t), session); err != nil || !known || read != floor {
 		t.Fatalf("the session has read up to %d, known %t, %v; want %d", read, known, err, floor)
 	}
+}
+
+// A return that becomes known between two steps of a registration must not leave a consumer that bears the number of
+// the new stay and starts where an earlier one ended.
+func foundAConsumer(steps []SessionConsumerStep) bool {
+	return slices.ContainsFunc(steps, func(step SessionConsumerStep) bool { return step.Kind == ConsumerFound })
+}
+
+func TestAReturnThatBecomesKnownDuringARegistrationCountsAtTheNext(t *testing.T) {
+	t.Parallel()
+	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {
+		for range 6 {
+			publishStored(t, owner, contracts.LegacyAgentSubject("ses_other"), "another session's")
+		}
+		back := SessionReturn{Stay: 8, Start: 3, Log: streamIDOf(t, consumers)}
+		returns := func(unknown int64) *atomic.Int64 {
+			asked := new(atomic.Int64)
+			consumers.SetReturns(func(string) SessionReturn {
+				if asked.Add(1) <= unknown {
+					return SessionReturn{}
+				}
+				return back
+			})
+			return asked
+		}
+		for unknown, asked := int64(0), int64(1); unknown <= asked; unknown++ {
+			session := fmt.Sprintf("ses_back_meanwhile_%d", unknown)
+			returns(1 << 32)
+			if _, err := prepareAt(t, consumers, session, 1, AtOwnStart); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := consumers.Delete(testwait.Context(t), session, nil); err != nil {
+				t.Fatal(err)
+			}
+			during := returns(unknown)
+			if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
+				t.Fatalf("with the return known from question %d on: %v", unknown+1, err)
+			}
+			asked = during.Load()
+			returns(0)
+			if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
+				t.Fatal(err)
+			}
+			if made := consumerInfo(t, consumers, session); made.Config.OptStartSeq != 4 || ConsumerStay(made) != 8 {
+				t.Fatalf("with the return known from question %d of %d on, the next registration leaves a consumer of the stay %d that starts at %d; want stay 8 and start 4", unknown+1, asked, ConsumerStay(made), made.Config.OptStartSeq)
+			}
+		}
+	})
 }
 
 func TestASessionThatCameBackInAnotherLogStartsAtTheOldestMessage(t *testing.T) {

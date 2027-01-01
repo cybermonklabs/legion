@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -244,14 +246,32 @@ func TestATopicThatIsEndedBeforeTheListenerTakesAReturnOverStaysOut(t *testing.T
 			const session = "ses_ends_a_topic"
 			rig, records := newReturnRig(t, session)
 			records.delivery.returned.ctx = nil
+			ends := func(body string) *httptest.ResponseRecorder {
+				answer := httptest.NewRecorder()
+				rig.mux.ServeHTTP(answer, httptest.NewRequest(c.method, c.path, strings.NewReader(body)))
+				return answer
+			}
 			if c.left {
 				rig.subscribe(t, consumerRegistration(session, "epoch-1", topicBeforeTheMove))
 				records.leave(t, rig, session)
+				if c.body != "" {
+					if answer := ends(c.body); answer.Code != http.StatusOK {
+						t.Fatalf("while the other path serves the session, a topic's end was answered %d %s; want %d", answer.Code, answer.Body, http.StatusOK)
+					}
+				}
 			}
 			records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
-			answer := httptest.NewRecorder()
-			rig.mux.ServeHTTP(answer, httptest.NewRequest(c.method, c.path, strings.NewReader(c.body)))
-			if answer.Code != http.StatusOK && answer.Code != http.StatusNoContent {
+			if c.left {
+				records.reads.fail.Store(true)
+				if answer := ends(c.body); answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), listenerwire.CodeBusUnanswered) {
+					t.Fatalf("while nothing says whether the session came back, the topic's end was answered %d %s; want %d %s", answer.Code, answer.Body, http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered)
+				}
+				if answer := ends(strings.ReplaceAll(c.body, session, "ses_stayed")); c.body != "" && answer.Code != http.StatusOK {
+					t.Fatalf("meanwhile the topic's end of a session that never left was answered %d %s", answer.Code, answer.Body)
+				}
+				records.reads.fail.Store(false)
+			}
+			if answer := ends(c.body); answer.Code != http.StatusOK && answer.Code != http.StatusNoContent {
 				t.Fatalf("the topic's end was answered %d %s", answer.Code, answer.Body)
 			}
 			rig.subscribe(t, consumerRegistration(session, "epoch-2"))
@@ -270,7 +290,7 @@ func TestARegistrationThatHearsOfAReturnTooLateIsAskedForAgain(t *testing.T) {
 	records.delivery.returned.ctx = nil
 	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
 	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
-	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, false, nil); err != nil {
+	if _, err := rig.deps.registry.TakeReturn(testwait.Context(t), session, 2, []string{otherTopic}, func() (bool, error) { return false, nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	rig.refusedSubscribe(t, consumerRegistration(session, "epoch-2")).requireRefused(t, http.StatusServiceUnavailable, listenerwire.CodePathUnknown)
@@ -305,6 +325,39 @@ func TestATopicThatIsEndedOnTheWayBackIsAskedForAgain(t *testing.T) {
 	ends(role, http.StatusOK, "", true)
 	records.put(t, session, moveEnded(native.SideLegacy, false))
 	ends(topicBeforeTheMove, http.StatusOK, "", false)
+}
+
+func TestTopicsThatASessionEndedStayOutWhileNothingSaysThatItHadThem(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_ended_all"
+	rig, records := newReturnRig(t, sessionID)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rows.Delete(sessionID); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the listener to see that the row is gone", func() bool { return !tookReturn(rig.deps, sessionID, 2) })
+
+	known := rig.deps.known
+	rig.deps.known = new(session.KnownSessions)
+	if err := records.delivery.takeReturn(testwait.Context(t), rig.deps, sessionID, 2); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+		t.Fatalf("while the known-session records cannot be read the topics are taken over with %v, want %v", err, session.ErrKnownSessionsUnavailable)
+	}
+	rig.deps.known = known
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
+	row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), sessionID)
+	if want := []string{contracts.LegacyAgentSubject(sessionID)}; err != nil || !slices.Equal(row.Topics, want) || row.Stay != 2 {
+		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 2", row, err, want)
+	}
 }
 
 func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {

@@ -600,7 +600,13 @@ func (s *SessionConsumers) prepareAt(ctx context.Context, sessionID string, subj
 	return start, nil, err
 }
 
-func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) ([]SessionConsumerStep, error) {
+	ctx, taken := withConsumerSteps(ctx)
+	err := s.updateFilter(ctx, sessionID, subjects)
+	return taken.steps, err
+}
+
+func (s *SessionConsumers) updateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	if s.fresh != nil {
 		return s.freshUpdateFilter(ctx, sessionID, subjects)
 	}
@@ -608,10 +614,11 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if err != nil {
 		return err
 	}
-	info, err := s.info(ctx, name)
+	info, err := s.infoOfStay(ctx, sessionID, name, s.beginStay(sessionID))
 	if err != nil {
 		return err
 	}
+	stepFound(ctx, info)
 	_, err = s.update(ctx, sessionID, name, info, filters)
 	return err
 }
@@ -1927,16 +1934,10 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	if s.narrowed == nil {
 		return nil
 	}
-	keptFilters := make([][]string, len(filters))
-	for i, filter := range filters {
-		keptFilters[i] = strings.Split(filter, ".")
-	}
-	kept := func(subject string) bool {
-		return subjectCoveredByFilters(strings.Split(subject, "."), keptFilters)
-	}
+	kept := filterCoverage(filters)
 	var dropped []string
-	for _, subject := range append(slices.Clone(config.FilterSubjects), config.FilterSubject) {
-		if subject == "" || kept(subject) {
+	for _, subject := range filterSubjectsOf(config) {
+		if kept(subject) {
 			continue
 		}
 		namedOnly := contracts.GithubNamedOnlyFromWildcard(subject)
@@ -1954,6 +1955,21 @@ func (s *SessionConsumers) droppedFilterSubjects(config jetstream.ConsumerConfig
 	}
 	slices.Sort(dropped)
 	return slices.Compact(dropped)
+}
+
+func filterSubjectsOf(config jetstream.ConsumerConfig) []string {
+	if config.FilterSubject == "" {
+		return slices.Clone(config.FilterSubjects)
+	}
+	return append(slices.Clone(config.FilterSubjects), config.FilterSubject)
+}
+
+func filterCoverage(filters []string) func(subject string) bool {
+	tokens := make([][]string, len(filters))
+	for i, filter := range filters {
+		tokens[i] = strings.Split(filter, ".")
+	}
+	return func(subject string) bool { return subjectCoveredByFilters(strings.Split(subject, "."), tokens) }
 }
 
 // A terminal > covers one or more tokens. Separate filters can cover the shortest
@@ -1978,8 +1994,7 @@ func subjectCoveredByFilters(subject []string, filters [][]string) bool {
 
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
 	if s.fresh != nil {
-		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters)
-		create.Metadata = withStay(sessionConsumerMetadata(current.Metadata[SessionIDMetadataKey]), stayIn(current.Metadata))
+		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters, stayIn(current.Metadata))
 		if strings.HasPrefix(current.Description, filterUpdateMark) {
 			create.Description = current.Description
 		}
@@ -2158,7 +2173,8 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	startSeq = s.returnOf(sessionID).NotBefore(state.id, startSeq)
+	back := s.returnOf(sessionID)
+	startSeq = back.NotBefore(state.id, startSeq)
 	unclamped := startSeq
 	bound, clamped := state, true
 	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
@@ -2184,7 +2200,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 		answer.HandedOut = through
 		config.Metadata = map[string]string{handedOutMetadataKey: strconv.FormatUint(through, 10)}
 	}
-	config.Metadata = withStay(config.Metadata, s.returnOf(sessionID).Stay)
+	config.Metadata = withStay(config.Metadata, back.Stay)
 	made := answer
 	made.Created = true
 	planned := &SessionConsumerCreate{Start: answer, sent: &SentCreate{Plan: made}, s: s, sessionID: sessionID, config: config}
@@ -2480,12 +2496,14 @@ func (s *SessionConsumers) readInfo(ctx context.Context, name string) (*jetstrea
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
 }
 
+type consumerConfigRequest struct {
+	Stream string                    `json:"stream_name"`
+	Config *jetstream.ConsumerConfig `json:"config"`
+	Action string                    `json:"action"`
+}
+
 func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
+	request := consumerConfigRequest{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
 	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err

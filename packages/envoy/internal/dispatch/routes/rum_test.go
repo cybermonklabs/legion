@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 const (
@@ -378,7 +378,7 @@ func answersTheIntakesRefusalAsItsOwnProblem(t *testing.T, forward string) {
 	if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
 		t.Fatal(err)
 	}
-	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType ||
+	if got := response.Header().Get("Content-Type"); got != refusalform.ProblemContentType ||
 		problem.Type != dispatchwire.ProblemType("RUM_INTAKE_REFUSED") || problem.Status != status {
 		t.Errorf("the refusal is %s %s, want the problem of RUM_INTAKE_REFUSED at %d", got, response.Body, status)
 	}

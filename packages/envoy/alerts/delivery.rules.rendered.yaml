@@ -206,3 +206,9 @@ groups:
         annotations:
           owner: catchup
           summary: For 2 minutes a session's mail has waited for a copy that a server could not be asked for.
+      - alert: envoy_catchup_reader_silent
+        expr: sum(increase(envoy_catchup_cases_total{case="reader_silent"}[90s])) > 0
+        for: 2m
+        annotations:
+          owner: catchup
+          summary: For 2 minutes a question for old mail has had no answer, or the consumer catchup-old-mail is not there, so old mail waits.

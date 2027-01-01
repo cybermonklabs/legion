@@ -66,22 +66,31 @@ func TestEachRecordAnswersForItsSession(t *testing.T) {
 	change, err := h.ReadReturn(h.ctx, "ses_back_from_new")
 	require.NoError(t, err)
 	require.Equal(t, []string{topic}, change.Start.Topics)
+	require.False(t, h.ReturnTellsMore("ses_back_from_new", time.Time{}, time.Time{}), "the record names no loss")
+	h.putRecord("ses_back_from_new", closed, went(native.SideLegacy, morning), startsOnTheOldSide, func(r *native.Transfer) {
+		r.Change.Start.Lost = []native.TransferLoss{{Since: morning}}
+	})
+	h.Ask(h.ctx, "ses_back_from_new", nil)
+	require.True(t, h.ReturnTellsMore("ses_back_from_new", time.Time{}, time.Time{}), "a loss that no letter told of")
+	require.False(t, h.ReturnTellsMore("ses_back_from_new", morning, time.Time{}), "a loss that the letter told of")
+	require.False(t, h.ReturnTellsMore("ses_without_a_record", time.Time{}, time.Time{}))
+	require.False(t, h.ReturnTellsMore("ses_open", time.Time{}, time.Time{}))
 	_, err = h.ReadReturn(h.ctx, "ses_open")
 	require.ErrorIs(t, err, sessionpath.ErrNotReturned)
 	require.NotContains(t, h.log.String(), topic)
 }
 
 func TestAReadWithoutAnAnswer(t *testing.T) {
-	served := sessionpath.Answer{Side: sessionpath.Old}
+	served, notKnown := sessionpath.Answer{Side: sessionpath.Old}, sessionpath.Answer{Lack: sessionpath.LacksRead}
 	unread := sessionpath.Answer{Side: sessionpath.Old, Unread: true}
 	for name, row := range map[string]struct {
 		fails         func(context.Context, string) error
 		bucket        bool
 		first, second sessionpath.Answer
 	}{
-		"the store is down":     {down, true, sessionpath.Answer{}, sessionpath.Answer{}},
-		"the right is missing":  {denied, true, served, sessionpath.Answer{}},
-		"the bucket is missing": {nil, false, served, sessionpath.Answer{}},
+		"the store is down":     {down, true, notKnown, notKnown},
+		"the right is missing":  {denied, true, served, notKnown},
+		"the bucket is missing": {nil, false, served, notKnown},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHub(t)
@@ -105,6 +114,15 @@ func TestAReadWithoutAnAnswer(t *testing.T) {
 			require.Equal(t, unread, h.Ask(h.ctx, session, moved("legacy", 0)))
 		})
 	}
+}
+
+func TestAnAnswerThatStandsFromAnEarlierReadSaysThatNothingWasReadNow(t *testing.T) {
+	h := newHub(t)
+	h.makeBucket("one")
+	h.putRecord(session)
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld}, h.Ask(h.ctx, session, nil))
+	h.fails(down)
+	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld, Lack: sessionpath.LacksRead}, h.Ask(h.ctx, session, nil))
 }
 
 func TestAReadThatHangsEndsAfterTwoSeconds(t *testing.T) {

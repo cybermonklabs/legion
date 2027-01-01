@@ -15,7 +15,7 @@ Add its entry to `RowSecurityClasses` in [`row_security_classes.go`](row_securit
 `TestEveryTableIsClassedForRowSecurity` compares the list with the tables, partitions and views that a migrated database holds outside PostgreSQL's own schemas and no extension owns, and plans a join of each keyed table that is not a view to each parent and target that its entry names.
 `TestTheDatabaseHoldsWhatTheGeneratorRenders` compares each generated function, and each generated `create or replace trigger`, with the one that a migrated database holds.
 The triggers of a table are made from its entry.
-After a change of an entry, write them with `go test ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
+After a change of an entry, write them with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 A file that `main` holds stays as it is: the changed function goes into a new migration.
 When a pull request that changes this package is ready for review, the required `ci` runs these three tests and the other checks on two lists in [`BUILD.bazel`](BUILD.bazel), each list in its own small target.
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
@@ -116,6 +116,7 @@ A rollback that runs the down file of `20261223070200` or `20261223070300` must 
 One is the file's own, or the next deploy skips that migration and the columns stay gone.
 The other is that of `20261228150500`, which grants the role the columns of both and can run again, or the role cannot read the columns that the deploy makes.
 A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
+Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
 A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
 A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table, as `20261220171500_issue_list_times.down.sql` does: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
 It deletes the row of a later migration that revokes one of the table's columns too, as `20261228154500_request_invocations.down.sql` does: while that row stays, the next deploy makes the column readable to the role.
@@ -319,7 +320,7 @@ If two tables hold one thing, one of them goes.
 The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHolds` compares the file with the schema.
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
-If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_content.go`), because those migrations never change.
+If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
 
 **A migration drops a table that the key fill walks only while no row of `key_fills` has a `started_at`, or once the table's own row has a `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
@@ -516,7 +517,7 @@ A text match (`search @@ query`) is not leakproof in any form, so a statement of
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
-They run only under an `OwnerRule` that the route declares, and a transaction that they cannot give its role back is rolled back.
+They run only under an `ownerrule.Rule` that the route declares, and a transaction that they cannot give its role back is rolled back.
 A decorator that wraps a transaction must implement `WrappedTx`, or the store cannot find the transaction's viewer and role and runs a rule without switching to the owner.
 `dispatch_app` cannot execute the raw inheritance traversal, because that returns hidden ancestors; `dispatch_issue_inherited_values` returns only values derived for subjects that the viewer can read.
 It can execute `search_upkeep_issue_classes`, which answers keys of issues and so must keep its caller's rights: as its owner it would answer the keys of hidden issues.
@@ -548,7 +549,7 @@ Start the release again once they have ended. End one that does not end by itsel
 - Six functions tell a hidden name from one that nothing has: `dispatch_hidden_projects`, `dispatch_project_hidden_private` and `dispatch_projects_unseen` for a project's key and `dispatch_role_held_hidden` for a role, because an access rule asks for the difference, and `session_title_readable` and `dispatch_session_recorded` for an agent, because the list of agents has to tell an agent without a title from one whose title is hidden, and one that never used Dispatch from one whose entries are hidden. Each answers only about the names that it is given.
 - `dispatch_session_visible`, `dispatch_session_content_visible` and `session_title_readable` take their reader from the settings of the transaction, so a caller cannot name another one. `session_clause_visible` and `session_content_visible` take it as an argument, because servers of earlier builds call them so.
 - A row in `agent_sessions` is no proof that the agent used Dispatch, because a migration gave one to each agent of the listener's list. A rule that asks for a record of an agent asks `dispatch_session_recorded`.
-- The policy of `legion_fences` also hides the fence of a project from a daemon that may not see that project. Such a daemon would read a fence of 0, so its late write would pass, and it could not raise the fence. Move both reads and the raise to an owner rule before a request works as `dispatch_app` (`legion/fence.go`).
+- The policy of `legion_fences` hides the fence of a project from a writer that may not see that project, such as the agent whose token a daemon borrowed. So each check of the fence, and its raise, runs as an owner rule (`legion.OwnerReadsFence`, `legion.OwnerRaisesFence`): a hidden fence would read as 0, and the late write of a replaced daemon would pass.
 - The down files of `20261229080200_projects_cover_all` and `20261229080307_check_result_supersession_keys` fail once the policies are there, which use the function and the columns that they drop.
 - Each function that a request may run as the owner stands in the catalogue of `storetest/request_calls.go` with a call that finds a row, and a test runs each call and refuses one that reads a growing table whole.
 
@@ -706,7 +707,7 @@ In `cache_describe`, `describe_exec` and `exec` Postgres parses a text after it 
 The store refuses such a batch there, and `PoolConfig` and `ConnConfig` refuse a database URL that sets another mode.
 A mode that is an argument of one statement stays allowed, since that statement is a send of its own, but in `simple_protocol` only without other arguments: `pgx` writes those into the text, and its reader of the text can take a string's end for an escape.
 In a batch `pgx` reads such a mode as the first value and not as an option, so on a connection in `simple_protocol` a batch takes no argument at all.
-Write a value that has to stand in the text with `WithLiterals`: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
+A test writes a value that has to stand in the text with `WithLiterals`, which only a build with the tag `testhooks` has: it finds the parameters with PostgreSQL's lexer, and the text that it gives is judged whole.
 Send such a text in `simple_protocol`: it seldom comes twice, and in the pool's mode `Query` would prepare it, which takes one more round trip and pushes a statement that does come again out of the connection's cache.
 
 `pgx` looks each text up among the names of the connection's prepared statements, its own cache's among them.
@@ -798,8 +799,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 5. Before the first limited person, and before the first private project too, whether or not row security is on, make sure of what must be live by then:
 
-   - Every server has run for 7 days a release that notes which projects a run of the command bar read.
-     An older run names only the projects of its own issues, and its author can read it for 7 days, also after losing a project that it read.
+   - Every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note.
+     An older server gives its author such a run for 7 days, also after they lost a project that it read.
 
    - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
@@ -1074,7 +1075,7 @@ A comment that Dispatch's status rule wrote gets no copy, because its vector is 
 A background sweep deletes the copies that an earlier release left unreadable (`store.SweepStaleMeaningVectorCopies`).
 
 Each meaning arm tests a graph hit against its live rows inside the walk, before the walk's limit counts it: the row's owner's current `project_key` must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's access and delete rules must admit it.
-Once a database has switched (`search_upkeep_switched`), a changed text waits in `embedding_queue` alone and its `embeddings` row stays as it was, so each arm, in the present and at a past time, also leaves out a vector for which the queue holds the same `kind` and `id` with another `content_hash` (`meaningVectorTextUnchanged`).
+Once a database has switched (`search_upkeep_switched`), a changed text waits in `embedding_queue` alone and its `embeddings` row stays as it was, so each arm also leaves out a vector for which the queue holds the same `kind` and `id` with another `content_hash` (`meaningVectorTextUnchanged`).
 The test asks for the first `id` from the vector's own on, in the order of `embedding_queue_pkey`, and compares that one.
 With a plain lookup of the `id`, an empty queue and no statistics on `embeddings`, the planner ran the test for each row that the search passed, not once for each vector.
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
@@ -1341,6 +1342,22 @@ To deploy a migration that rewrites the table, such as `20270101053000`, where t
 While a document or comment graph is missing and the arms are on, a search that would walk it leaves that slice out and marks its answer `meaning_partial`.
 It reads a slice whose issue, ask or message graph is missing exactly instead, which takes longer.
 
+### The pages of a phrase after a restart
+
+A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.
+After a restart of the database's machine all of them are on the disk.
+On a copy of production without uploaded files, two such searches then took 12 s with four worker processes, and about 1 s with the pages in memory.
+
+With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, `search_items_search`, the table and the long texts, in this order.
+It reads them with the mode `read` of `pg_prewarm`, which fills the memory of the machine and leaves shared buffers to the graphs.
+It leaves out the relation with which they would exceed `effective_cache_size`, and each one after it.
+It stops after 10 minutes.
+It cannot tell whether the machine restarted or PostgreSQL alone, so it also reads pages that are still in memory.
+
+The pass needs the extension `pg_prewarm`, as the prewarm below does.
+Where Dispatch's login may not create it, the pass logs that and reads nothing.
+At its end it logs `dispatch: read the pages of search_items into the memory of the database's machine`, with the bytes and the seconds.
+
 ### Shared buffers and the prewarm
 
 A walk is fast only while its graph and the rows it reads beside it are in shared buffers: in the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout.
@@ -1348,7 +1365,7 @@ Before you turn `DISPATCH_MEANING_VECTOR_ARMS` on in production, provide the emb
 The prewarm needs the extension `pg_prewarm`, which is not a trusted one.
 Where Dispatch's login may not create it, the pass logs that once and every large graph stays cold, until a superuser runs `create extension pg_prewarm;` in Dispatch's database.
 
-While the switch is off, a search of the present or at a past time whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
+While the switch is off, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
 Such a search starts no hedge, for the reason the boot refuses the hedge beside the switch, and `envoy_dispatch_search_degraded_total` counts none of its marks.
 The header is no part of the HTTP API's contract, and is removed with the switch.
 

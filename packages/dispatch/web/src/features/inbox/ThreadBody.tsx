@@ -59,7 +59,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
-import { withdrawnFromSession } from "../agents/attempts";
+import { failedSend, latestAttempt, withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt, unreadAgentReplyTo } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
 import type { AskFrame } from "../ask-body/AskCompletionCard";
@@ -69,7 +69,6 @@ import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
 import type { ComposerOwner, ReplyParent } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import {
-  acceptedAttemptFailure,
   acceptedTurnText,
   answeredTurnText,
   deliveryCapabilities,
@@ -458,6 +457,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
     <ReadNote>
       {read.failed ? (
         <QueryError
+          error={read.error}
           message={`Could not load this ${noun}.`}
           onRetry={read.retry}
           retrying={read.retrying}
@@ -470,6 +470,7 @@ function FirstReadNote({ noun, read }: { noun: string; read: FirstRead }): React
 }
 
 interface StaleRead {
+  readonly error: unknown;
   readonly retry: () => unknown;
   readonly retrying: boolean;
 }
@@ -588,6 +589,7 @@ function ThreadTurns({
         <div ref={readNoteLeft}>
           <ReadNote>
             <QueryError
+              error={stale.error}
               message="Could not refresh this thread. Showing what was last loaded."
               onRetry={stale.retry}
               retryName="Retry loading this thread"
@@ -772,7 +774,7 @@ function CommentThreadBody({
   const gone = failed?.gone === true;
   const refetch = () => comments.refetch();
   const opening = gone
-    ? { failed: true, retry: refetch, retrying: comments.isFetching }
+    ? { error: failed.error, failed: true, retry: refetch, retrying: comments.isFetching }
     : owner === undefined
       ? firstRead(comments, document)
       : firstRead(comments);
@@ -795,7 +797,7 @@ function CommentThreadBody({
       stale={
         failed === undefined || opening !== undefined
           ? undefined
-          : { retry: refetch, retrying: comments.isFetching }
+          : { error: failed.error, retry: refetch, retrying: comments.isFetching }
       }
       thread={thread}
       turnActions={turnActions}
@@ -1151,12 +1153,17 @@ function AgentThreadBody({
           : undefined;
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
-    const taken = message.deliveries?.filter((attempt) => attempt.accepted_as === "user_turn");
-    const accepted = taken !== undefined && taken.length > 0;
-    const latest = taken?.at(-1);
-    const refused = latest === undefined ? undefined : acceptedAttemptFailure(latest);
+    const taken = message.deliveries
+      ?.filter((tried) => tried.accepted_as === "user_turn" && tried.session_id === sessionId)
+      .at(-1);
+    const latest = latestAttempt(message, sessionId);
+    const ended = latest?.state === "failed" ? latest : taken;
+    const refused = ended === undefined ? undefined : failedSend(message, ended);
+    const noted = withdrawn || taken !== undefined || refused !== undefined;
     const answered =
-      message.deliveries?.some((attempt) => attempt.reply_id != null) === true ||
+      message.deliveries?.some(
+        (tried) => tried.session_id === sessionId && tried.reply_id != null
+      ) === true ||
       replies.some(
         (reply) =>
           reply.in_reply_to === message.id &&
@@ -1165,7 +1172,7 @@ function AgentThreadBody({
       );
     return messageTurn(
       message,
-      withdrawn || accepted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
+      noted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
     );
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);

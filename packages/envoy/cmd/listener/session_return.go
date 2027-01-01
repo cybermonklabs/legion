@@ -62,12 +62,14 @@ func (m *sessionDelivery) readReturn(ctx context.Context, sessionID string, stay
 	return change, err
 }
 
-func accountedFor(known *session.KnownSessions, sessionID string, stay uint64) bool {
-	if known == nil {
-		return false
+func accountedFor(known *session.KnownSessions, sessionID string, stay uint64) func() (bool, error) {
+	return func() (bool, error) {
+		if known == nil {
+			return false, nil
+		}
+		record, held, err := known.Lookup(sessionID)
+		return held && record.Returned != nil && record.Returned.Stay == stay, err
 	}
-	record, held := known.Get(sessionID)
-	return held && record.Returned != nil && record.Returned.Stay == stay
 }
 
 func letterOwed(known *session.KnownSessions, sessionID string, stay uint64) *bus.NoticeIdentity {
@@ -106,6 +108,9 @@ func (m *sessionDelivery) takeReturnBeforeRemoval(ctx context.Context, d *listen
 	last := m.lastSide(sessionID, nil)
 	if last.Side != sessionpath.Old || last.Unread {
 		last = m.askSide(ctx, sessionID, nil)
+		if last.Side == sessionpath.NotOld && last.Lack == sessionpath.LacksRead {
+			return &sideNotKnownError{lack: last.Lack}
+		}
 	}
 	if last.GoesBack && slices.ContainsFunc(topics, func(topic string) bool { return !store.TopicOfRole(topic) }) {
 		return errServedElsewhere
@@ -125,7 +130,7 @@ func (m *sessionRelays) cameBack(sessionID string, changed bool) {
 		return
 	}
 	if known, held := m.cfg.known.Get(sessionID); !changed && held {
-		if done := known.Returned; done != nil && done.Stay == stay && done.Ready && done.Told {
+		if done := known.Returned; done != nil && done.Stay == stay && done.Ready && done.Told && !m.delivery.paths.ReturnTellsMore(sessionID, done.LostSince, done.WentToSince) {
 			return
 		}
 	}

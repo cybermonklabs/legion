@@ -248,8 +248,9 @@ type KnownExpiry struct {
 // back to from the new path. Ready says that the session's project was told that its deliveries reach it again. Letter
 // names the one letter to the session about what may be missing, with LostSince and WentToSince, the two times by which
 // a later letter is another one, and Told says that it was sent or that there is nothing to tell. A letter's identity
-// stands here before it is first sent, so that each listener which sends it sends the same one. It is no part of
-// KnownExpiry, since an earlier build drops what it does not know there and keeps what it does not know beside it.
+// and its two times stand here before it is first sent, so that each listener which sends it sends the same one. It is
+// no part of KnownExpiry, since an earlier build drops what it does not know there and keeps what it does not know
+// beside it.
 type KnownReturn struct {
 	Stay        uint64              `json:"stay"`
 	Ready       bool                `json:"ready,omitempty"`

@@ -127,6 +127,7 @@ func (s *SessionConsumers) beginFreshStay(ctx context.Context, sessionID string)
 	if back.Stay == 0 {
 		return nil
 	}
+	ctx, _ = withConsumerSteps(ctx)
 	sel, err := s.freshCurrent(ctx, sessionID)
 	switch {
 	case errors.Is(err, ErrSessionConsumerNotFound) && !errors.Is(err, ErrSessionConsumerUnsettled):

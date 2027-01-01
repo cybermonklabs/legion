@@ -87,6 +87,7 @@ type known struct {
 
 type found struct {
 	read            Read
+	missing         *native.TransferStart
 	record          bool
 	seq             uint64
 	since, wentBack time.Time
@@ -157,6 +158,15 @@ func (r *Records) Returned(sessionID string) Return {
 		return held.read.Back
 	}
 	return Return{}
+}
+
+// ReturnTellsMore reports whether the last read of the session's record names mail of its return that a letter
+// with the times lost and wentTo did not tell of.
+func (r *Records) ReturnTellsMore(sessionID string, lost, wentTo time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held := r.sessions[sessionID]
+	return held != nil && held.missing != nil && held.missing.TellsMore(lost, wentTo)
 }
 
 // ErrNotReturned says that the session's record names no stay that the session has come back to.
@@ -316,6 +326,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 		}
 		if start := change.Start; change.Side == native.SideLegacy && !got.read.Open && start != nil {
 			got.read.Back = Return{Stay: change.Stay(), Start: start.Seq, Log: start.Log}
+			got.missing = &native.TransferStart{Lost: start.Lost, Back: start.Back}
 			unfinished = start.Back != nil && start.Back.EndOwed != nil
 		}
 	}

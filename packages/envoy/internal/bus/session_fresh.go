@@ -87,7 +87,7 @@ func newFreshSessions(s *SessionConsumers) *freshSessions {
 		Found:       stepFound,
 		FoundNone:   func(ctx context.Context) { takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing}) },
 		Adopt: func(ctx context.Context, sessionID string, info *jetstream.ConsumerInfo) error {
-			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil))
+			return s.client.ConsumerAdoptable(ctx, info.Name, s.freshConfig(info.Name, sessionID, info.Config.OptStartSeq, nil, s.returnOf(sessionID).Stay))
 		},
 	})
 	return fresh
@@ -233,7 +233,7 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 	return filters, nil
 }
 
-func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart, judged *judgedEnd) consumernames.CreateFunc {
+func (s *SessionConsumers) freshCreate(sessionID string, filters []string, stay uint64, result *SessionConsumerStart, lowered *loweredStart, judged *judgedEnd) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 		startSeq := start.Seq
 		var bound sessionStreamState
@@ -257,7 +257,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 		if clamped {
 			startSeq = bound.firstStart()
 		}
-		config := s.freshConfig(name, sessionID, startSeq, filters)
+		config := s.freshConfig(name, sessionID, startSeq, filters, stay)
 		planned := SessionConsumerStart{Created: true, Name: name, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1,
 			FirstSeq: bound.firstSeq, LastSeq: bound.lastSeq}
 		sent := &SentCreate{Plan: planned}
@@ -295,12 +295,12 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 	}
 }
 
-func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, filters []string) jetstream.ConsumerConfig {
+func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, filters []string, stay uint64) jetstream.ConsumerConfig {
 	config := jetstream.ConsumerConfig{
 		Durable:       name,
 		DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq:   startSeq,
-		Metadata:      withStay(sessionConsumerMetadata(sessionID), s.returnOf(sessionID).Stay),
+		Metadata:      withStay(sessionConsumerMetadata(sessionID), stay),
 	}
 	s.applySettings(&config, filters)
 	return config
@@ -387,16 +387,17 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	if err := s.beginFreshStay(ctx, sessionID); err != nil {
 		return SessionConsumerStart{}, err
 	}
+	stay := s.returnOf(sessionID).Stay
 	var result SessionConsumerStart
 	var lowered loweredStart
 	var judged judgedEnd
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
-		Create: s.freshCreate(sessionID, filters, &result, &lowered, &judged),
+		Create: s.freshCreate(sessionID, filters, stay, &result, &lowered, &judged),
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, unplaced, &lowered, &judged),
 		Lower:  startSeq,
 
 		StartDoubted: unplaced != AtOwnStart,
-		Placed:       s.returnOf(sessionID).Stay != 0,
+		Placed:       stay != 0,
 	})
 	s.deleteFinished(sessionID, sel.Deleted)
 	if lowered.unplaced {
@@ -436,6 +437,9 @@ func (s *SessionConsumers) freshSelected(ctx context.Context, sessionID string, 
 func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
+		return err
+	}
+	if err := s.beginFreshStay(ctx, sessionID); err != nil {
 		return err
 	}
 	sel, err := s.freshCurrent(ctx, sessionID)
@@ -488,7 +492,8 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	}
 	var result SessionConsumerStart
 	var judged judgedEnd
-	create, back := s.freshCreate(sessionID, filters, &result, nil, &judged), s.beginStay(sessionID)
+	back := s.beginStay(sessionID)
+	create := s.freshCreate(sessionID, filters, back.Stay, &result, nil, &judged)
 	for conflicts := 0; ; {
 		judged = judgedEnd{}
 		stream := s.joinStreamRead()

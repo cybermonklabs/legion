@@ -483,7 +483,7 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 	publisher.mu.Lock()
 	publisher.failTopics = nil
 	publisher.mu.Unlock()
-	if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = now() where id = $1`, event); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = now() where id = $1`, event); err != nil {
 		t.Fatalf("make the backed-off event due: %v", err)
 	}
 	if _, err := scanBatch(ctx, deps, unfenced{}, instance); err != nil {
@@ -499,16 +499,14 @@ func TestTheLookupPathWritesARowForEachSessionTheEventReached(t *testing.T) {
 	}
 }
 
-// T-1's events are edits, which events_person_words_destinations does not key, so their record holds
-// the subject of its 3,000-byte session. Each role's issue
-// gets a person's comments, whose subjects that index keys, and the issue of the role past the cap
-// gets a person's edit too, which that index does not key. The role past the cap gets its row and
-// its copy of both; only a comment's record leaves its subject out.
+// T-1's events are edits, whose record model.MaxRecordedSubjectBytes does not bound, so it holds the
+// subject of its 3,000-byte session. Each role's issue gets a person's comments, whose record it
+// bounds, and the issue of the role past the cap gets a person's edit too. The role past the cap gets
+// its row and its copy of both; only a comment's record leaves its subject out.
 func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
-	// Incompressible, since an index row compresses a run of one byte under the bound (randRole).
 	far := randRole(3000)
 	seedIssue(t, database, "T-1", new("session:"+far))
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
@@ -532,9 +530,7 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new(key), Type: "comment.created", Actor: alice,
 			Payload: map[string]any{"id": uuid.NewString()}}).ID
 	}
-	// 2,696 bytes is the largest subject events_person_words_destinations takes uncompressed
-	// (measured on PostgreSQL 18), and a person's comment records its role's subject there.
-	atCap := randRole(2696 - len(subjectnamestest.RoleTopic("")))
+	atCap := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")))
 	routeIssue("T-2", 2, atCap)
 	routed := personsComment("T-2")
 	overCap := randRole(len(atCap) + 1)
@@ -1042,7 +1038,7 @@ func TestAnEventSettledAroundAPartialTrySendsOnlyToWhomNothingReached(t *testing
 			`, event.ID, caughtUp); err != nil {
 				t.Fatalf("write the catch-up pass's row: %v", err)
 			}
-			if _, err := database.Pool.Exec(ctx, `update events set next_attempt_at = null where id = $1`, event.ID); err != nil {
+			if _, err := database.Pool.Exec(ctx, `update event_delivery_state set next_attempt_at = null where id = $1`, event.ID); err != nil {
 				t.Fatalf("make the event due: %v", err)
 			}
 
@@ -1131,7 +1127,7 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 			}
 			var open bool
 			var published []string
-			if err := database.Pool.QueryRow(ctx, `select published_at is null, published_destinations from events where id = $1`,
+			if err := database.Pool.QueryRow(ctx, `select published_at is null, published_destinations from event_delivery where id = $1`,
 				event.ID).Scan(&open, &published); err != nil {
 				t.Fatalf("read the event after the late record: %v", err)
 			}
@@ -1150,7 +1146,7 @@ func TestALateRecordLeavesAnEventSettledSinceItsReadOpen(t *testing.T) {
 			if got, want := next.attempted(), []string{contracts.LegacyAgentSubject(settled)}; !slices.Equal(got, want) {
 				t.Errorf("the successor sends to %v, want the settled recipient alone, %v", got, want)
 			}
-			if err := database.Pool.QueryRow(ctx, `select published_at is null from events where id = $1`, event.ID).Scan(&open); err != nil {
+			if err := database.Pool.QueryRow(ctx, `select published_at is null from event_delivery where id = $1`, event.ID).Scan(&open); err != nil {
 				t.Fatalf("read the event after the successor's batch: %v", err)
 			}
 			if open {
@@ -1219,7 +1215,7 @@ func TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten(t *testing.T) {
 		t.Errorf("the late record: %v", err)
 	}
 	var ended int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from events where id = any($1) and published_at is not null`, ids).Scan(&ended); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from event_delivery where id = any($1) and published_at is not null`, ids).Scan(&ended); err != nil {
 		t.Fatalf("read which events ended: %v", err)
 	}
 	if ended != 2 {
