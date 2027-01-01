@@ -593,6 +593,7 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	mark("disable-autovacuum")
 	config := database.Pool.Config().ConnConfig
 	config.RuntimeParams[searchWriteStampsSetting] = "off"
+	config.RuntimeParams["track_functions"] = "pl"
 	seed, err := pgx.ConnectConfig(t.Context(), config)
 	if err != nil {
 		t.Fatalf("connect to seed unrelated comments: %v", err)
@@ -601,6 +602,15 @@ func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	mark("seed-connect")
 	growScopeUnrelatedComments(t, seed.Exec, 1, unrelated)
 	mark("grow-unrelated")
+	if _, err := seed.Exec(ctx, `select pg_catalog.pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush seed function statistics: %v", err)
+	}
+	var stats string
+	if err := seed.QueryRow(ctx, `select coalesce(jsonb_agg(to_jsonb(f) order by f.self_time desc), '[]'::jsonb)::text
+		from pg_catalog.pg_stat_user_functions f where f.schemaname = 'public' and f.calls > 0`).Scan(&stats); err != nil {
+		t.Fatalf("read seed function statistics: %v", err)
+	}
+	t.Logf("scope-seed-functions rows=%d stats=%s", unrelated, stats)
 	return database
 }
 
