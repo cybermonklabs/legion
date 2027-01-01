@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Notices and refusals for an architect name the act and no operation of the `legion` tool, so that an architect who works with commands can follow them too. For example "register a version that Dispatch has" in place of "give register_plan a version that Dispatch has". The notice about a claim that the daemon cannot save now gives the topic of the project's controller.
+  Some notices and refusals for an architect name the act and no operation of the `legion` tool, so that an architect who works with commands can follow these too. Others still name an operation, for example `sign_off`, `request_backward_move` and `withdraw_defect`. For example "register a version that Dispatch has" in place of "give register_plan a version that Dispatch has". The notice about a claim that the daemon cannot save now gives the topic of the project's controller.
 time: 2027-01-01T19:39:05Z
 custom:
   Issue: INFRA-8609
