@@ -203,7 +203,12 @@ func (b *Bus) countDrops(kind Kind, n uint64) {
 func (b *Bus) Connected() bool { return b.Connection() == envoybus.RoomConnected }
 
 // Connection reads this process's connection to the bus. It never waits.
-func (b *Bus) Connection() envoybus.RoomConnection { return b.transport.Connection() }
+func (b *Bus) Connection() envoybus.RoomConnection {
+	if c := b.transport.Connection(); c != envoybus.RoomRenewing {
+		return c
+	}
+	return envoybus.RoomCut
+}
 
 // AwaitRenewal waits while a planned renewal of its login keeps the connection away, which is
 // envoybus.RoomRenewalLimit at most, or until ctx ends.
