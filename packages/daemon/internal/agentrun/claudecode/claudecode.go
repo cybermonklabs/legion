@@ -72,6 +72,8 @@ type Claude struct {
 	over     []turn
 	spent    float64
 	children map[acp.SessionId]bool
+	// jobs counts the background tasks that Claude Code's last list of them named, without the ambient ones.
+	jobs int
 
 	reading sync.Mutex
 	kept    conversation
@@ -118,6 +120,15 @@ func (c *Claude) Capabilities() acp.ClientCapabilities {
 // its background jobs did not end.
 func (c *Claude) Background() []agentrun.Job { return nil }
 
+// Busy says that a background task of Claude Code runs, as its last list of them since this start of the program
+// says (background_tasks_changed). An ambient task, such as a watcher that Claude Code started by itself, does
+// not count: Claude Code says that such a task is no activity.
+func (c *Claude) Busy() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.jobs > 0
+}
+
 // Command starts the adapter, which starts Claude Code when the conversation opens.
 func (c *Claude) Command() agentrun.Command {
 	env := slices.DeleteFunc(slices.Clone(c.settings.Environment), func(entry string) bool {
@@ -139,6 +150,10 @@ func (c *Claude) Command() agentrun.Command {
 
 // Open opens the conversation, and lets Claude Code use each tool without a question.
 func (c *Claude) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
+	// Claude Code sends no list of its background tasks when it starts, so the one of the program before is gone.
+	c.mu.Lock()
+	c.jobs = 0
+	c.mu.Unlock()
 	meta, err := acp.NewMeta(c.meta())
 	if err != nil {
 		return nil, err
@@ -202,6 +217,7 @@ func (c *Claude) meta() map[string]any {
 				{"type": "command_lifecycle"},
 				{"type": "result"},
 				{"type": "system", "subtype": "session_state_changed"},
+				{"type": "system", "subtype": "background_tasks_changed"},
 				{"type": "system", "subtype": "api_retry"},
 			},
 		},

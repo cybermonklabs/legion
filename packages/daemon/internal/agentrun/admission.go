@@ -15,8 +15,8 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 //
 // TurnOpen says that a turn runs or waits for the journal: one that the runner started, or one that the
 // program started by itself (journal.KindProgram), which the runner cannot refuse, only stop. JobsRunning
-// says that a background job of the program runs, as Program.Background gives the jobs. Claude Code's
-// Background gives no jobs yet, so its background jobs do not count here. ResultWaiting says that the end of
+// says that a background job of the program runs: one that Program.Background gives, or one that only
+// Program.Busy says runs, as with Claude Code, which tells the agent itself. ResultWaiting says that the end of
 // a job waits to go into the conversation; the jobs that a person's stop ended, which go in only before the
 // next prompt, do not count. A result that waits after a person's stop counts until the journal can tell a
 // person's stop from the controller's cancel; then such a result will not hold the actor. A result that only
@@ -85,7 +85,7 @@ func (r *runner) admission(change func()) Admission {
 	return Admission{
 		Closed:          r.gate.closed,
 		TurnOpen:        !r.free(),
-		JobsRunning:     len(r.running) > 0,
+		JobsRunning:     len(r.running) > 0 || r.program.Busy(),
 		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
 		WorkOwed:        r.owes() || r.triesAgain(),
 		InputSinceClose: r.gate.input,

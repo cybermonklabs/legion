@@ -436,6 +436,35 @@ func TestTheGateDoesNotCountTheJobsThatAPersonsStopEnded(t *testing.T) {
 	})
 }
 
+// TestTheGateCountsTheBackgroundTasksOfClaudeCode gives the lists of Claude Code's background tasks, which the adapter
+// passes on also while no turn runs: while the last one names a task that is not ambient, a job runs, also while the
+// gate is closed. Such a list starts no turn.
+func TestTheGateCountsTheBackgroundTasksOfClaudeCode(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		gate := r.daemon.orders()
+		list := func(tasks ...map[string]any) {
+			r.agent.Raw(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": append([]map[string]any{}, tasks...), "uuid": "u"})
+			synctest.Wait()
+		}
+		command := map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "sleep 45"}
+		watcher := map[string]any{"task_id": "m1", "task_type": "monitor_mcp", "description": "watch", "ambient": true}
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
+		list(command)
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, JobsRunning: true})
+		list(watcher)
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{Closed: true})
+		openAdmission(t, r)
+		list(command, watcher)
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{JobsRunning: true})
+		list()
+		wantAdmission(t, gate.AdmissionStatus(), agentrun.Admission{})
+		wantPrompts(t, r)
+	})
+}
+
 // TestAStopEndsTheTurnThatRunsWhileTheGateIsClosed stops the turn that runs at the close, by a client, on the
 // agent's socket and by the daemon's cancel: the turn ends, the gate says that nothing runs and that no
 // input came, and no turn starts.

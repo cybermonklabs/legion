@@ -148,8 +148,13 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 			options := opened.Meta.Claude.Options
 			if opened.Cwd != settings.Directory || len(opened.Servers) != 0 || opened.Meta.SystemPrompt.Append != "You are the implementer." ||
 				!options.Strict || options.Permissions != "none" || options.Model != settings.Model ||
-				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 4 {
+				len(options.Plugins) != 2 || options.Plugins[0]["path"] != settings.Plugins[0] || options.Plugins[0]["type"] != "local" || len(opened.Meta.Claude.Raw) != 5 {
 				t.Fatalf("the program got %s", requests[1].Params)
+			}
+			if !slices.ContainsFunc(opened.Meta.Claude.Raw, func(kind map[string]string) bool {
+				return len(kind) == 2 && kind["type"] == "system" && kind["subtype"] == "background_tasks_changed"
+			}) {
+				t.Errorf("the adapter does not pass on Claude Code's list of its background tasks: %s", requests[1].Params)
 			}
 			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
 				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
@@ -159,6 +164,48 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				t.Fatalf("the program got the option %s (%v)", requests[2].Params, err)
 			}
 		})
+	}
+}
+
+// TestBusyFollowsTheListOfBackgroundTasks gives Claude Code's lists of its background tasks, each of which names all
+// that run: a task that is not ambient makes the program busy, and a start of the program forgets the last list,
+// because Claude Code sends none when it starts.
+func TestBusyFollowsTheListOfBackgroundTasks(t *testing.T) {
+	t.Parallel()
+	const (
+		command  = `{"task_id":"b1","task_type":"local_bash","description":"sleep 45"}`
+		subagent = `{"task_id":"a1","task_type":"local_agent","subagent_type":"general-purpose","description":"Look"}`
+		watcher  = `{"task_id":"m1","task_type":"monitor_mcp","description":"watch","ambient":true}`
+	)
+	claude, settings := prepare(t)
+	if claude.Busy() {
+		t.Fatal("the program is busy before Claude Code named a task")
+	}
+	for _, step := range []struct {
+		tasks []string
+		busy  bool
+	}{
+		{[]string{command}, true},
+		{[]string{command, subagent}, true},
+		{[]string{subagent}, true},
+		{[]string{watcher}, false},
+		{[]string{watcher, subagent}, true},
+		{nil, false},
+		{[]string{command}, true},
+	} {
+		list := `{"type":"system","subtype":"background_tasks_changed","tasks":[` + strings.Join(step.tasks, ",") + `],"uuid":"u","session_id":"` + conversation + `"}`
+		if signal := raw(claude, list); !reflect.ValueOf(signal).IsZero() {
+			t.Errorf("the list %s says %+v of the turn, want nothing", step.tasks, signal)
+		}
+		if got := claude.Busy(); got != step.busy {
+			t.Fatalf("after the list %s the program is busy: %t, want %t", step.tasks, got, step.busy)
+		}
+	}
+	if _, err := claude.Open(t.Context(), agentruntest.Connect(t, &agentruntest.Agent{ConfigDir: settings.ConfigDir}), ""); err != nil {
+		t.Fatal(err)
+	}
+	if claude.Busy() {
+		t.Error("a new start of Claude Code has the list of the one before")
 	}
 }
 

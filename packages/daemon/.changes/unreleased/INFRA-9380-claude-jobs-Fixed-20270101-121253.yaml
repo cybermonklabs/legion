@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The turn admission of `internal/agentrun` counts Claude Code's background jobs: `jobsRunning` is true while Claude Code's last `background_tasks_changed` names a task that is not ambient, such as a command or a subagent in the background. Before, it was false while such a job ran, so a daemon could suspend the actor with a frozen job and nothing to wake it. The count starts at zero at each start of Claude Code, which sends no such list when it starts.
+time: 2027-01-01T12:12:53Z
+custom:
+    Issue: INFRA-9380
