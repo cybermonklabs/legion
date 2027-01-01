@@ -118,7 +118,7 @@ func (w *window) headRanks(lenders [][]int) [][]int {
 		}
 		var r []int
 		for _, m := range mates {
-			r = append(append(append(append(r, m), w.sources[m].judged...), w.sources[m].holds...), lenders[m]...)
+			r = append(append(append(r, m), w.sources[m].holds...), lenders[m]...)
 		}
 		out[i] = r
 		if p.Head != "" {
@@ -428,7 +428,6 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 			}
 			addRunRanks()
 			addWithLenders(q.q)
-			addHead(q.q)
 		}
 	}
 	for _, i := range members {
@@ -503,7 +502,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		switch {
 		case w.mayShareRun(members, facts, seen, i):
 			addQueue(i)
-		case !waits:
+		case !waits || slices.ContainsFunc(facts, w.endedStack):
 			add(replayKey{kind: replayEntry, name: name}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
@@ -718,6 +717,10 @@ func (w *window) stackCompletions(facts []replayFact, relevant []bool) [][]Stack
 	return stacks
 }
 
+func (w *window) endedStack(f replayFact) bool {
+	return f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded
+}
+
 func (w *window) staleStackWorlds(i int, inputs []replayFact, worlds []replayWorld, verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
 	if len(worlds) == 0 {
 		return worlds
@@ -725,7 +728,7 @@ func (w *window) staleStackWorlds(i int, inputs []replayFact, worlds []replayWor
 	var stale [maxCompletionFacts]bool
 	masked := false
 	for k, f := range inputs {
-		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded && !w.ownStackLayer(i, f.members[0]) {
+		if w.endedStack(f) && !w.ownStackLayer(i, f.members[0]) {
 			stale[k], masked = true, true
 		}
 	}
@@ -867,6 +870,11 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 		}
 		for _, i := range f.members {
 			changed[i] = true
+			if head := w.prs[i].Head; head != "" {
+				for _, m := range w.atHead[head] {
+					changed[m] = true
+				}
+			}
 		}
 	}
 	touched := func(i int) bool {
