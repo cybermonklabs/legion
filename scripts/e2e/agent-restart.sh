@@ -77,9 +77,11 @@ parent_of() {
 
 # one_daemon PID CONFIG prints PID:START when the process PID runs on and was started with --config CONFIG, a real
 # path. It prints nothing for a process that ended or has another config, and fails for one that runs on whose
-# config nobody can read: its arguments, or the directory of a config that it names by a relative path.
+# config nobody can read: its arguments, the directory of a config that it names by a relative path, or a config
+# path that realpath cannot follow for another reason than that it names no file, such as a directory the script
+# may not enter.
 one_daemon() {
-  local start path i
+  local start path real i
   local -a argv
   start=$(start_of "$1")
   [ -n "$start" ] || return 0
@@ -100,10 +102,20 @@ one_daemon() {
       fi
       path=/proc/$1/cwd/$path
     fi
-    # A path that names no file now is not CONFIG, which does.
-    if [ "$(realpath -e -- "$path" 2>/dev/null)" = "$2" ]; then
-      printf '%s:%s\n' "$1" "$start"
-      return 0
+    # A path that names no file now is not CONFIG, which does. Any other failure may hide CONFIG.
+    if real=$(LC_ALL=C realpath -e -- "$path" 2>&1); then
+      if [ "$real" = "$2" ]; then
+        printf '%s:%s\n' "$1" "$start"
+        return 0
+      fi
+    else
+      case $real in
+        *': No such file or directory' | *': Not a directory') ;;
+        *)
+          [ "$(start_of "$1")" != "$start" ]
+          return
+          ;;
+      esac
     fi
   done
 }
@@ -239,8 +251,8 @@ ready() {
 }
 
 # recover starts the daemon again only where a whole scan finds no daemon of the config, and waits two minutes for a
-# replacement. A scan that is not whole starts nothing, since it may have missed a daemon that runs; it is tried for
-# ten seconds.
+# replacement. A scan that is not whole starts nothing, since it may have missed a daemon that runs; it tries ten
+# scans, one second apart.
 recover() {
   local list tries=0
   until list=$(daemons_of "$config"); do
