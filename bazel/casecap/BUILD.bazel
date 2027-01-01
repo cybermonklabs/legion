@@ -123,7 +123,9 @@ tool_harness_test(
     data = [
         "ast_server_test_helper.py",
         "bun-ast-server.cjs",
+        "bun-table-timeout-inputs.json",
         "bun-timeout-ast.cjs",
+        "bun-timeout-bootstrap.json",
         "bun_timeouts.py",
         "bun_timeouts_test.py",
         "capture_bun_registrations.py",
