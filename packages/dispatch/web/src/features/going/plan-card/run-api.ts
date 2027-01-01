@@ -317,12 +317,19 @@ export async function followChangeRun(
   id: string,
   onEvent: (event: RunEvent) => void,
   signal: AbortSignal,
-  ended: () => Promise<boolean>
+  ended: () => Promise<boolean>,
+  onAway: (away: boolean) => void = () => undefined
 ): Promise<void> {
   const path = `/api/v2/going-runs/${encodeURIComponent(id)}/events`;
   let after: string | undefined;
   let fruitless = 0;
   let last = false;
+  let away = false;
+  const back = () => {
+    if (!away || signal.aborted) return;
+    away = false;
+    onAway(false);
+  };
   while (!signal.aborted) {
     const before = after;
     let finished = false;
@@ -330,6 +337,7 @@ export async function followChangeRun(
       path,
       (event) => {
         if (event.id !== undefined) after = event.id;
+        back();
         const read = runEvent(event);
         if (read === undefined) return;
         finished ||= read.kind === "end";
@@ -338,7 +346,14 @@ export async function followChangeRun(
       signal,
       after
     );
-    if (finished || signal.aborted || last) return;
+    if (finished || signal.aborted || last) {
+      back();
+      return;
+    }
+    if (!away) {
+      away = true;
+      onAway(true);
+    }
     if (await ended()) {
       last = true;
       continue;

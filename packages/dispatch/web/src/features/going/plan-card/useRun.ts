@@ -63,6 +63,7 @@ export interface RunLocal {
   readonly busy: RunBusy | undefined;
   readonly id: string | undefined;
   readonly note: string | undefined;
+  readonly reconnecting: boolean;
   readonly reply: string | undefined;
   readonly running: readonly RunningStep[];
   readonly steps: readonly RunStep[];
@@ -84,6 +85,7 @@ function freshLocal(id: string | undefined): RunLocal {
     busy: undefined,
     id,
     note: undefined,
+    reconnecting: false,
     reply: undefined,
     running: [],
     steps: [],
@@ -129,6 +131,10 @@ export function errorWords(error: unknown, whenSilent: string): string {
 }
 
 const LOST_WORDS = "Lost the connection to Dispatch. Trying again…";
+
+export const RECONNECTING_WORDS = "Reconnecting…";
+
+const RECONNECT_SAID_MS = 2000;
 
 const BUSY_STATUSES: ReadonlySet<number> = new Set([429, 503]);
 
@@ -418,6 +424,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     };
     const update = (change: (current: RunLocal) => Partial<RunLocal>) =>
       setLocal((current) => (current.id === id ? { ...current, ...change(current) } : current));
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    let said = false;
+    const sayReconnecting = (now: boolean) => {
+      said = now;
+      update(() => ({ reconnecting: now }));
+    };
     void followChangeRun(
       id,
       (event) => {
@@ -487,9 +499,18 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
         } catch (error) {
           return runGone(error);
         }
+      },
+      (away) => {
+        clearTimeout(slow);
+        if (away) slow = setTimeout(() => sayReconnecting(true), RECONNECT_SAID_MS);
+        else if (said) sayReconnecting(false);
       }
     ).catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(slow);
+      if (said) sayReconnecting(false);
+    };
   }, [id, queryClient, following]);
 
   const endedReply = run !== undefined && runEnded(run.state) ? (run.reply ?? "") : undefined;
