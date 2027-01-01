@@ -102,10 +102,6 @@ var (
 )
 
 var (
-	TestModelRefused = renamed("TEST_MODEL_REFUSED", http.StatusBadRequest, "INVALID_INPUT", "The Dispatch-Test-Model header names a test model, and the server runs without its test hooks or DISPATCH_TEST_MODELS does not list that model.")
-)
-
-var (
 	CapExceeded = both("CAP_EXCEEDED", http.StatusBadRequest, "A field, a block or a count of the request is past its cap; the error names it and the cap.")
 
 	CapExceededTooLarge = renamed("CAP_EXCEEDED", http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", "A body or document is larger than its size limit: for example an upload, a document, a handoff, a multipart body or a Markdown round-trip body.")

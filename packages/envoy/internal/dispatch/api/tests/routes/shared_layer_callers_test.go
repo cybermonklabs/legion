@@ -53,7 +53,7 @@ func TestACallerForAnotherSessionIsRefusedInTheCodeOfTheAddressCalled(t *testing
 		return fmt.Sprintf("this request's credential acts for a session of its own. %s %s writes into session %s. GET /api/v1/whoami names the credential's session", route.Method, route.Pattern, another)
 	}
 	onlyItself := func(core.ApiRouteForTest) string {
-		return "only the session itself reads its unsubscribe requests and its check-ins and reports its unsubscribe requests"
+		return "only the session itself reads its unsubscribe requests and its check-ins, and reports its unsubscribe requests and the messages it holds"
 	}
 	for _, gate := range []struct {
 		name         string

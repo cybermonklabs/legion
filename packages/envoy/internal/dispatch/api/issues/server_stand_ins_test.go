@@ -48,7 +48,7 @@ func TestAServerWithNoHookSetTakesProductionsSteps(t *testing.T) {
 	named := httptest.NewRequest(http.MethodPost, "/api/v2/definitions", nil)
 	named.Header.Set(graphkit.TestModelHeader, "candidate-x")
 	_, err := graphkit.Of(server).RequestModel(named, reviewer.Model{})
-	if refused, ok := errors.AsType[*apicode.Refused](err); !ok || refused.Code != apicode.TestModelRefused || refused.Input != graphkit.TestModelHeader {
+	if refused, ok := errors.AsType[*apicode.Refused](err); !ok || refused.Code != apicode.InvalidInput || refused.Input != graphkit.TestModelHeader {
 		t.Errorf("a request that names a test model got the error %v, want the refusal of a server without test hooks", err)
 	}
 }

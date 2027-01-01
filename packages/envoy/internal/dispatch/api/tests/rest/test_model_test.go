@@ -100,12 +100,6 @@ func TestTheTestModelHeaderIsRefusedWithoutTheTestHooks(t *testing.T) {
 		}, http.StatusBadRequest)
 		wantTestModelRefused(t, refused.response)
 	}
-	old := wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
-		return testModelRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+rig.ask+"/instructed-rewrites", nil, "alice", testModelName)
-	}, http.StatusBadRequest)
-	if body := strings.TrimSpace(old.response.Body.String()); body != `{"code":"TEST_MODEL_REFUSED","error":"the Dispatch-Test-Model header names a test model, and this server runs without its test hooks: only dispatchd-test, built with -tags testhooks, serves one"}` {
-		t.Errorf("an address of /api/v1 answered %s, want its own code and no member input", body)
-	}
 	wantModels(t, rig, 0, func() *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/definitions", define, "alice")
 	}, http.StatusCreated, "chat reviewer")

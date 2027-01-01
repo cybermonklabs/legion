@@ -14,7 +14,7 @@ func (s *Server) testModel(name string, base reviewer.Model, refused error) (rev
 	}
 	served, listed := s.Deps.TestHooks.Models[name]
 	if !listed {
-		return reviewer.Model{}, core.InputErrorf(TestModelHeader, apicode.TestModelRefused,
+		return reviewer.Model{}, core.InputErrorf(TestModelHeader, apicode.InvalidInput,
 			"the %s header names %q, which DISPATCH_TEST_MODELS does not list", TestModelHeader, name)
 	}
 	base.Model, base.Pace = served.Model, served.Pace

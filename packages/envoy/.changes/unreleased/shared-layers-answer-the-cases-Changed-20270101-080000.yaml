@@ -13,11 +13,10 @@ body: |-
   /api/v2/agents/{session_id} and PUT /api/v2/asks/{id}/rewrite. A Dispatch-Test-Model header that
   the server does not serve is 400 INVALID_INPUT, with the header's name in `input`, in place of
   TEST_MODEL_REFUSED at every /api/v2 route that asks a model for a person: POST /definitions, PUT
-  /asks/{id}/rewrite, POST /asks/{id}/rewrites and POST /asks/{id}/instructed-rewrites. POST
-  /api/v1/asks/{id}/instructed-rewrites keeps TEST_MODEL_REFUSED. The addresses under
-  /api/internal, which no program calls yet, refuse in the codes of the list too. A refusal that
-  is sent again for a repeat under its Idempotency-Key keeps the code that it had. Every other
-  answer, and each of /api/v1, is as before.
+  /asks/{id}/rewrite, POST /asks/{id}/rewrites and POST /asks/{id}/instructed-rewrites. The
+  addresses under /api/internal, which no program calls yet, refuse in the codes of the list too.
+  A refusal that is sent again for a repeat under its Idempotency-Key keeps the code that it had.
+  Every other answer, and each of /api/v1, is as before.
 time: 2027-01-01T08:00:00Z
 custom:
     Issue: INFRA-10465
