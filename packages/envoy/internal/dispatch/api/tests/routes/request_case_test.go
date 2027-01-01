@@ -3,8 +3,10 @@
 package routes_test
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +123,58 @@ func TestAWalkNamesAnIDForTheCaseThatAParameterChooses(t *testing.T) {
 				if asked.Target != "/api/v2/_test/made-up-lists"+want {
 					t.Errorf("the request for the entry with the query %q goes to %s, want the query %q", query, asked.Target, want)
 				}
+			}
+		})
+	}
+}
+
+type madeUpPartsQuery struct {
+	Include string `query:"include"`
+}
+
+// Where the value of a field chooses the case, a walk that asks for an entry sends the entry's name
+// in that field: in the query where the route declares it there, and in the body elsewhere. A
+// request that names another case itself fails the walk.
+func TestAWalkSendsTheNameOfTheCaseThatAValueChooses(t *testing.T) {
+	t.Parallel()
+	const address = "/api/v2/_test/made-up-parts"
+	choose := func(field string) core.CaseChoice {
+		return core.CaseChoice{Fields: []string{field}, Names: []string{"whole", "part"}, Pick: func(_ *http.Request, sent *core.CaseFields, _ func() (model.Viewer, error)) (string, error) {
+			return cmp.Or(sent.Text(field), "whole"), nil
+		}}
+	}
+	for name, row := range map[string]struct {
+		method, field string
+		query         any
+		body, want    any
+		target        string
+	}{
+		"a value of the query": {method: http.MethodGet, field: "include", query: madeUpPartsQuery{}, target: address + "?include=part"},
+		"a value of the body": {method: http.MethodPut, field: "state", body: map[string]any{"kept": "x"},
+			want: map[string]any{"kept": "x", "state": "part"}, target: address},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entry := func(name string) core.Case {
+				return core.Case{Entry: core.RouteRowForTest{Method: row.method, Pattern: "/_test/made-up-parts/" + name, Versions: core.OnlyV2ForAPI}}
+			}
+			table := requestkit.MountRowForTest(core.RouteRowForTest{
+				Method: row.method, Pattern: "/_test/made-up-parts", Versions: core.OnlyV2ForAPI, Query: row.query, By: choose(row.field),
+				Cases: core.Cases{"whole": entry("whole"), "part": entry("part")},
+			})
+			at := slices.IndexFunc(table[0].Entries, func(entry core.CaseEntry) bool { return entry.Name == "part" })
+			asked := testserver.AtPublicAddress(t, table, table[0].Entries[at].Route, address+"/part", row.body)
+			if asked.Target != row.target || !reflect.DeepEqual(asked.Body, row.want) {
+				t.Errorf("the walk asks %s with the body %v, want %s with %v", asked.Target, asked.Body, row.target, row.want)
+			}
+			walk, target, body := &walkOfACase{TB: t}, address+"/part", row.body
+			if row.query != nil {
+				target += "?" + row.field + "=whole"
+			} else {
+				body = map[string]any{row.field: "whole"}
+			}
+			testserver.AtPublicAddress(walk, table, table[0].Entries[at].Route, target, body)
+			if !strings.HasSuffix(walk.said, ", and the walk asks for part") {
+				t.Errorf("a request that names the case whole itself: the walk says %q, want it to fail", walk.said)
 			}
 		})
 	}

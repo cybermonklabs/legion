@@ -124,8 +124,48 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 	served, entry := caseServing(t, table, route)
 	asked, members := AtCase(t, served, entry, target)
 	asked.Body = withMembers(t, route.Method+" "+route.Pattern, body, members)
+	asked = namingCase(t, served, entry, asked)
 	RequireCase(t, served, entry, asked)
 	return asked
+}
+
+// namingCase is asked with the name of entry in a field that the choice of served reads and asked
+// leaves out, where that name makes the request choose entry. A word that asked holds itself stays.
+func namingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
+	t.Helper()
+	if caseFault(served, entry, asked) == "" {
+		return asked
+	}
+	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(served.Query))
+	if err != nil {
+		t.Fatalf("read the query of %s %s: %v", served.Method, served.Pattern, err)
+	}
+	for _, field := range served.By.Fields {
+		named := asked
+		if _, parameter := declared.Field(field); parameter {
+			path, query, _ := strings.Cut(asked.Target, "?")
+			named.Target = path + "?" + strings.Trim(query+"&"+url.Values{field: {entry.Name}}.Encode(), "&")
+		} else {
+			named.Body = withMembers(t, served.Method+" "+served.Pattern, map[string]any{field: entry.Name}, membersOf(t, asked.Body))
+		}
+		if caseFault(served, entry, named) == "" {
+			return named
+		}
+	}
+	return asked
+}
+
+func membersOf(t testing.TB, body any) map[string]any {
+	t.Helper()
+	var members map[string]any
+	encoded, err := json.Marshal(body)
+	if err == nil {
+		err = json.Unmarshal(encoded, &members)
+	}
+	if err != nil {
+		t.Fatalf("read the members of a request's body: %v", err)
+	}
+	return members
 }
 
 // AtCase is the method and the target at which a client asks served for entry in the place of
