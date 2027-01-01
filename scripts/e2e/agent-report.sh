@@ -14,7 +14,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
+# shellcheck source=scripts/e2e/lib/agent-run.sh
+. "$root/scripts/e2e/lib/agent-run.sh"
 
 # The implementer's work as Dispatch records it: attempts, launches and the receipt of each, with its launch.
 work_of() {
@@ -26,14 +27,6 @@ work_of() {
 matched_in() {
   jq --arg rules "$1" '[.[:($rules / " " | length)], ($rules / " ")] | transpose
     | map({(.[1]): (if .[1] == "report" then .[0].same else .[0].requests end)}) | add'
-}
-program_in() {
-  jq -r --arg agents "$1" '[.[] | select(.agent | IN($agents / " " | .[])) | .program]
-    | if index("claude-code") then "claude-code" else unique | join(", ") end'
-}
-got_task() {
-  jq -e '[.[] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch (task start|start-task)\\b"))) | .id] as $starts
-    | any(.[]; .kind == "result" and (.id | IN($starts[])) and (.text | test("(^|\n)dispatch (task start|start-task): ") | not))' >/dev/null
 }
 told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
@@ -367,22 +360,10 @@ hold=${AGENT_REPORT_HOLD:-$hold}
 self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
 
-runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
 work_now() {
   staging read "$issue" work >"$dir/workflow.json" || return 1
-  agents=$(jq -r '[.attempts[] | select(.definition.role == "implementer") | .launches[].agent_key // empty] | unique | join(" ")' "$dir/workflow.json")
+  agents=$(agents_in "$dir/workflow.json")
   work_of "$dir/workflow.json" >"$1"
-}
-staging() { env STAGING_RUN_MANIFEST="$dir/manifest.json" "$AGENT_STAGING" "$@"; }
-# within SECONDS WHAT COMMAND...: repeats the command until it succeeds.
-within() {
-  local until=$((SECONDS + $1)) what=$2
-  shift 2
-  until "$@"; do
-    [ "$SECONDS" -lt "$until" ] || return 1
-    sleep 5
-  done
-  printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
 }
 on() {
   faulty=yes
@@ -399,11 +380,7 @@ on() {
   done
   [ "$case" != other ] || staging on "$issue" dispatch refuse --instead NOBODY-1 || unknown "the fault did not start"
 }
-program_now() { staging read "$issue" agents | program_in "$agents"; }
 works() { work_now "$dir/before.json" && [ -n "$agents" ]; }
-# Before the agent program starts, other programs run in its name.
-runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
-began() { staging read "$issue" conversation | got_task; }
 # look NAME: reads the pod's disk. A report leaves it when nobody needs it any more, so seen.json keeps each one.
 look() {
   local saved running
@@ -418,23 +395,8 @@ looked() { look last && { [ "$case" != refused ] || staging read "$issue" conver
 heard() { looked && work_now "$dir/later.json" && [[ $(judge "$case" "$dir") != *"the worker was told"* ]]; }
 moved() { look end && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 
-[ ! -e "$dir" ] || unknown "$dir is there already"
-issue='' faulty='' read_program='' agents='' rules=''
-finish() {
-  local status=$?
-  trap '' INT TERM HUP
-  if [ -n "$faulty" ] && ! staging off "$issue"; then printf 'the fault is still on for %s\n' "$issue" >&2; fi
-  if [ -e "$dir/manifest.json" ]; then
-    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null || true
-    runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
-  fi
-  exit "$status"
-}
-trap finish EXIT
-
-runner create --case "agent-report-$program-$case" --spec-file "$spec" || unknown "the issue was not made"
-issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
-runner start || unknown "the issue was not started"
+read_program='' agents='' rules=''
+begin_run "agent-report-$program-$case"
 within 3600 "Dispatch has the start of an implementer" works || unknown "no implementer started"
 # A control has no fault for this issue, so it counts from here. A fault comes after the agent has read its task, which it
 # reads from Dispatch.
@@ -475,17 +437,6 @@ fi
 work_now "$dir/later.json" || unknown "Dispatch cannot be read after the fault"
 
 wrong=$(judge "$case" "$dir") || unknown "the observations cannot be read"
-case $wrong in
-  '')
-    if [ -n "$control" ]; then
-      printf 'ok %s %s\n' "$program" "$case"
-    else
-      printf 'ok %s %s, with the fault for %s seconds\n' "$program" "$case" "$hold"
-    fi
-    ;;
-  UNKNOWN*) unknown "$program $case: ${wrong#UNKNOWN }" ;;
-  *)
-    printf 'FAIL %s %s\n%s\n' "$program" "$case" "$wrong" >&2
-    exit 1
-    ;;
-esac
+label="$program $case"
+[ -n "$control" ] || label+=", with the fault for $hold seconds"
+conclude "$label" "$wrong"

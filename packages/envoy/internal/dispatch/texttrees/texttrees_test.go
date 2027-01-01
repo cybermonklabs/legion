@@ -35,7 +35,7 @@ func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	const frame = `{"type":"doc","text":""}`
 	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a", 1000-len(frame)) + `"}`)
 	key := keyOf("A text whose tree this test stores itself.", pmdoc.DisplayLatest)
-	if err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Tree: tree}}); err != nil {
+	if err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Schema: pmdoc.ServedSchema(), Tree: tree}}); err != nil {
 		t.Fatalf("store the tree: %v", err)
 	}
 	stored, err := table.ReadKeys(ctx, []texttrees.Key{key})
@@ -93,7 +93,7 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body); err != nil {
 		t.Fatalf("store the text: %v", err)
 	}
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	var created string
 	if err := database.Pool.QueryRow(ctx,
 		`select created_at::text from text_trees where sum = $1`, sum[:]).Scan(&created); err != nil {
@@ -130,7 +130,7 @@ func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 	if err := table.Store(ctx, pmdoc.DisplayVersion, text); err != nil {
 		t.Fatalf("store the version reading: %v", err)
 	}
-	sum := pmdoc.TextSum(text)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 	var rows int
 	if err := database.Pool.QueryRow(ctx,
 		`select count(*) from text_trees where sum = $1`, sum[:]).Scan(&rows); err != nil {
@@ -234,7 +234,7 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 		trees := make([]texttrees.ModeTree, size)
 		for index := range trees {
 			text := fmt.Sprintf("Round %d, text %d: the *store* lands.", round, index)
-			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Tree: pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)}
+			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Schema: pmdoc.ServedSchema(), Tree: pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(text), text, pmdoc.DisplayLatest)}
 		}
 		reversed := slices.Clone(trees)
 		slices.Reverse(reversed)
@@ -266,7 +266,7 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 
 func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.DisplayMode, version int) (string, bool) {
 	t.Helper()
-	sum := pmdoc.TextSum(text)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 	var table string
 	err := database.Pool.QueryRow(context.Background(), `select tableoid::regclass::text from text_trees
 		where sum = $1 and mode = $2 and version = $3`, sum[:], int16(mode), version).Scan(&table)

@@ -351,6 +351,11 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.afterSettleLock = hook
 }
 
+// SetSettlementHoldForTest sets how long a settlement keeps its document's owner lock before its
+// first change, so that a test can hold one there (AfterSettleLockForTest) for longer than the limit.
+// It is set before the service settles anything, since a settlement reads it unlocked.
+func (s *Service) SetSettlementHoldForTest(hold time.Duration) { s.settlementLimits.hold = hold }
+
 // SettlementApplicationName is the application_name a settlement's transaction shows in
 // pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
 // hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.

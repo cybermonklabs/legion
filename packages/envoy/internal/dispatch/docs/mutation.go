@@ -184,6 +184,13 @@ func withoutPrevious(mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, tra
 	}
 }
 
+func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+	if current.Node() != nil {
+		return current, nil
+	}
+	return treeOfUnshared(doc)
+}
+
 type liveWriteOptions struct {
 	rendered       *renderedTree
 	stamp          *RenderStamp

@@ -7,16 +7,21 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type registryState struct {
@@ -192,5 +197,116 @@ func TestARoleClaimAnswersTheSameAfterUnchangedHeartbeats(t *testing.T) {
 		if !reflect.DeepEqual(u.body, f.body) {
 			t.Errorf("%s was answered %v after unchanged heartbeats and %v after full registrations, want the same answer", u.call, u.body, f.body)
 		}
+	}
+}
+
+// TestAHolderWhoseInterestRecordIsDamagedKeepsItsRole: a listener starts beside the interest record of a
+// role's holder, which the server cannot read. It refuses each registration of the holder with 503, for
+// longer than it takes a silent session to count as gone. The holder's session entry is renewed all the same,
+// so no other session gets the role. A registration by another caller renews nothing. Nor does one that is
+// refused because another writer stores the session's healthy interest record under it, or because the bucket
+// of the interest records is gone.
+func TestAHolderWhoseInterestRecordIsDamagedKeepsItsRole(t *testing.T) {
+	t.Parallel()
+	for _, private := range []bool{true, false} {
+		t.Run(fmt.Sprintf("a listener with a list of private projects: %t", private), func(t *testing.T) {
+			t.Parallel()
+			const role = "damaged-interest-role"
+			url, moment := testnats.URL(t), clocktest.New(time.Now().Add(10*time.Minute).Truncate(time.Millisecond))
+			server, interests := testnats.Start(t)
+			listen := func() *causeRig {
+				rig := newCauseRig(t, url, false, causeRigConfig{
+					interestURL:    interests,
+					storeOptions:   []store.OpenOption{store.WithClock(moment.Now), store.WithEpochClock(moment.Now)},
+					sessionOptions: []session.SessionRegistryOption{session.WithSessionClock(moment.Now)},
+					knownOptions:   []session.KnownSessionsOption{session.WithKnownSessionClock(moment.Now)},
+				})
+				holdRouteBounds(rig.deps)
+				rig.deps.clock = clocktest.WithNow(rig.deps.clock, moment.Now)
+				if private {
+					rig.deps.privateProjects = newPrivateProjects(rig.harness.client.Connection, rig.harness.config.logger)
+					rig.deps.privateProjects.refresh(t.Context())
+				}
+				return rig
+			}
+			withKey := func(sessionID, key string) *ciphertoken.Caller {
+				return &ciphertoken.Caller{Session: sessionID, Person: key + "@example.com", KeyThumbprint: key,
+					ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"INFRA"}}
+			}
+			register := func(rig *causeRig, s *causeSession) *httptest.ResponseRecorder {
+				return rig.send(http.MethodPost, "/v1/interests/subscribe", s.encoded(t, s.body), s.caller)
+			}
+			claim := func(rig *causeRig, s *causeSession) *httptest.ResponseRecorder {
+				return rig.send(http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, s.id, role), s.caller)
+			}
+			holder, other := newCauseSession(t, "damaged_holder", "notifications.team.damaged"), newCauseSession(t, "damaged_other", "notifications.team.damaged")
+			holder.caller, other.caller = withKey(holder.id, "holder"), withKey(other.id, "other")
+			first := listen()
+			requireStatus(t, register(first, holder), http.StatusOK, "the holder's registration")
+			requireStatus(t, claim(first, holder), http.StatusOK, "the holder's claim")
+
+			bucket := func() (natsgo.JetStreamContext, natsgo.KeyValue) {
+				js, err := testnats.Connect(t, server.URL()).JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatalf("jetstream: %v", err)
+				}
+				rows, err := js.KeyValue(bus.InterestBucket)
+				if err != nil {
+					t.Fatalf("open the interest bucket: %v", err)
+				}
+				return js, rows
+			}
+			_, rows := bucket()
+			row, err := rows.Get(holder.id)
+			if err != nil {
+				t.Fatalf("read the holder's interest record: %v", err)
+			}
+			server.FlipStored(t, "KV_"+bus.InterestBucket, row.Value())
+			rig := listen()
+			for gone := moment.Now().Add(contracts.SessionLiveWindow + session.GoneHorizon); moment.Now().Before(gone); {
+				moment.Advance(3 * contracts.SessionHeartbeat)
+				requireStatus(t, register(rig, holder), http.StatusServiceUnavailable, "the holder's registration beside its damaged interest record")
+			}
+			requireStatus(t, register(rig, other), http.StatusOK, "the other session's registration")
+			if answer := claim(rig, other); answer.Code != http.StatusConflict {
+				t.Errorf("the other session's claim of the role is answered %d %s, want %d: the holder registers all the time", answer.Code, answer.Body.String(), http.StatusConflict)
+			}
+			if held, err := rig.deps.registry.RoleClaim(testwait.Context(t), role); err != nil || held.HolderSessionID != holder.id {
+				t.Errorf("the role is held by %q (%v), want %s", held.HolderSessionID, err, holder.id)
+			}
+
+			renewed := func() (times [2]int64) {
+				for i, s := range []*causeSession{holder, other} {
+					entry, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), s.id)
+					if err != nil || !found {
+						t.Fatalf("read the session entry of %s: found %t, %v", s.id, found, err)
+					}
+					times[i] = entry.UpdatedAt
+				}
+				return times
+			}
+			before := renewed()
+			moment.Advance(contracts.SessionHeartbeat)
+			stranger := *holder
+			stranger.caller = withKey(holder.id, "stranger")
+			requireStatus(t, register(rig, &stranger), http.StatusForbidden, "a registration of the holder's session by another caller")
+			passes := 0
+			rig.deps.consumers.beforeRegister = func() {
+				passes++
+				if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: other.id, MachineID: "test-machine"}, []string{fmt.Sprintf("notifications.team.outrun-%d", passes)}); err != nil {
+					t.Errorf("store the other session's interest record under its registration: %v", err)
+				}
+			}
+			requireStatus(t, register(rig, other), http.StatusServiceUnavailable, "the other session's registration while another writer stores its interest record")
+			rig.deps.consumers.beforeRegister = nil
+			js, _ := bucket()
+			if err := js.DeleteKeyValue(bus.InterestBucket); err != nil {
+				t.Fatalf("delete the interest bucket: %v", err)
+			}
+			requireStatus(t, register(rig, holder), http.StatusServiceUnavailable, "the holder's registration without the interest bucket")
+			if after := renewed(); after != before {
+				t.Errorf("registrations refused for other causes moved the times of the session entries of the holder and the other session from %v to %v", before, after)
+			}
+		})
 	}
 }
