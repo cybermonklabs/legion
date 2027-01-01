@@ -922,10 +922,10 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		t.Fatalf("begin a repeatable read transaction: %v", err)
 	}
 	_, err = repeatable.Exec(ctx, earlierBuildAdmit, uuid.NewString())
+	_ = repeatable.Rollback(ctx)
 	if message := requireSQLState(t, "a registration with no fence protocol at REPEATABLE READ, with no fence", err, sqlstate.FenceActivationIsolation); !strings.Contains(message, "repeatable read") {
 		t.Errorf("the refusal %q does not name the level, repeatable read", message)
 	}
-	_ = repeatable.Rollback(ctx)
 	pruned := uuid.NewString()
 	if _, err := rig.Database.Pool.Exec(ctx, earlierBuildAdmit, pruned); err != nil {
 		t.Fatalf("a registration with no fence protocol at READ COMMITTED, with no fence: %v, want it admitted", err)
