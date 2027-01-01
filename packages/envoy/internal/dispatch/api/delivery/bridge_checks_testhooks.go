@@ -66,8 +66,6 @@ var CheckStatesSettlerOwedIssuesForTest = (*checkStatesSettler).owedIssues
 
 func CheckStatesSettlerPoolForTest(v *checkStatesSettler) *store.Pool { return v.pool }
 
-var CheckStatesSettlerReadBacklogForTest = (*checkStatesSettler).readBacklog
-
 func CheckStatesSettlerRefusedForTest(v *checkStatesSettler) *refusedIssues { return &v.refused }
 
 var CheckStatesSettlerRetryAfterForTest = (*checkStatesSettler).retryAfter

@@ -282,6 +282,7 @@ export function textOf(
       open: [...facts.lacking.open].sort(),
       saved: [...facts.lacking.saved].sort(),
       due: facts.lacking.due,
+      lost: [...facts.lacking.lost].sort(),
     },
     burst:
       facts.burst.at === now

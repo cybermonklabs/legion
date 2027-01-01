@@ -246,7 +246,7 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 			}
 			for _, holder := range issue.RoleHolders {
 				if _, err := w.tx.Exec(ctx, `
-					insert into issue_role_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
+					insert into issue_role_session_holders (issue_key, role, session, recorded_at) values ($1, $2, $3, $4)
 				`, issue.Key, holder.Role, holder.Session, issue.CreatedAt); err != nil {
 					return fmt.Errorf("the %s of issue %s: %w", holder.Role, issue.Key, err)
 				}
@@ -419,7 +419,7 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	if err := graphstore.Caused(ctx, w.tx, blockWrite, graphstore.NoEvent); err != nil {
 		return fmt.Errorf("record what its block index stated: %w", err)
 	}
-	if err := refs.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
+	if err := refsindex.WriteDocumentWindows(ctx, w.tx, id, rendered, offsets); err != nil {
 		return fmt.Errorf("write its windows: %w", err)
 	}
 	replacement, err := refs.PlanReplace(ctx, w.tx, "artifact", id, text.Refs(located), &at)
