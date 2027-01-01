@@ -104,11 +104,10 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 	defer stop()
 
 	want := []string{
-		"notifications.dispatch.issue.T-1.ask.answered",
+		"notifications.dispatch.issue.TT.T-1.ask.answered",
 		"notifications.agent.session-asker",
 		"notifications.agent.session-named",
 		subjectnamestest.RoleTopic("answer-reviewer"),
-		"notifications.dispatch.issue.TT.T-1.ask.answered",
 	}
 	waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event) != nil })
 	var copies []contracts.Envelope
@@ -140,21 +139,19 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				"session:session-asker", "session:session-follower", "session:session-named", "role:answer-reviewer",
 			},
 			want: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
 				"notifications.agent.session-named",
 				subjectnamestest.RoleTopic("answer-reviewer"),
-				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 		{
 			name: "no named party",
 			want: []string{
-				"notifications.dispatch.issue.T-1.ask.answered",
+				"notifications.dispatch.issue.TT.T-1.ask.answered",
 				"notifications.agent.session-asker",
 				"notifications.agent.session-follower",
-				"notifications.dispatch.issue.TT.T-1.ask.answered",
 			},
 		},
 	} {

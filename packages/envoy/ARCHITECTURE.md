@@ -218,6 +218,17 @@ The four share one module, which pins their dependency versions, and one image; 
   Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
 
+- When a session wakes over a handover, its sign-in reads the record of the former reader once, and notes as `former_handled` the highest number of the log that this reader has handled or has confirmed in its own mailbox.
+  Where that record cannot be read, the sign-in is `unavailable`.
+  An event of a topic has the same number of the log in each mailbox, so the session's own copy of one at or below `former_handled` says `maybe` where it would say `no`: the former reader can have handled the event in another mailbox.
+  A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of another log counts for nothing.
+  `maybe` is no proof: the former reader can still have an event below that number open, or may never have got it.
+  `no` is none either, since a message that the former reader had handled counts only once the service has its receipt.
+  Apart from copies that name the session, at most 16 such messages reach both agents without a word.
+  Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
+  What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
+  `former_handled` goes out once the session's own place has reached it.
+
 - A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
   Handovers count together only if they stood together: on a way of two or more each one is read a second time at the end, and a list on the way that is being written and leads elsewhere is brought to its end first.
@@ -341,11 +352,16 @@ The four share one module, which pins their dependency versions, and one image; 
   A message that a listener handed over is judged by the name that it was first published on too, and one that does not tell that name goes only to a session that may see every project.
   `logread` reads the log in order, `copywrite` writes the conditional copies, and `state` keeps the rows, marks, places, claims, notes and loss values and says what a list entry changes in a row.
   `owner` claims the slices of one process and ends those of a dead one, and `followers` answers who follows a topic.
+  `slice` runs one slice under one claim: what a takeover reads and proves before the first copy, then the copies, the rows and the log place.
+  `look` says whether the log and the mailboxes still hold what fan-out knows from its own work, and `signkey` judges the note with which a confirmed loss stops every slice.
+  `oldlog` gives the sessions that are behind their mail, beside the slice's main reading.
+  `notice` wakes absent sessions, and `metrics` serves how late each slice is and why one stands still.
   No program runs these packages yet.
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A higher number in a mailbox never proves that a message was served: only the message's own copy for that stay does, under whatever log identity it stands, or a gap of the same stay and log that covers it.
   A `project_removed` word is proved by its own id alone, and one that is missing is written behind whatever stands, so the newest entry of a mailbox can name a lower number than an earlier one.
-  A copy that the server refuses for good, or whose mailbox cannot be read, holds its session: nothing more is written for it until the caller has established its state again.
+  A copy that the server refuses for good holds its session: nothing more is written for it until the caller has established its state again.
+  A newest entry that stands and that nobody can read holds nothing: the next copy goes behind it, and a gap tells the session.
   Once an entry of another log stands in a mailbox, a process writes behind it only while the session is still its own, because two log identities do not say which log is the later one.
   Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
 
@@ -369,6 +385,9 @@ The four share one module, which pins their dependency versions, and one image; 
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
+  Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
+  The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.
+  Those three internal Cipher packages import no package of Dispatch.
   Access-token issuance, stored expiry, advertised lifetime, validation and introspection share wall time by default.
   A fixture can select one semantic access-lifecycle clock across those owners without moving proof time, unrelated grant lifetimes, database maintenance or I/O cancellation.
   Existing policy, acting-machine admission and subject-token bounds remain separate and apply before the token is stored.
@@ -654,6 +673,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
   A failed or rolled-back commit publishes no room signal.
 
+- A writer of events hands them to the broker once, all of them in one call, as soon as its transaction has committed (`Publish` or `Committed`), because the broker takes that moment as their commit time.
+  A writer with work to do between the two reads `CommitReturned` right after the commit and passes that time to `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
+  A later time makes their live deliveries look faster than they were, or leaves them untimed (`events.LiveDelivery`).
+  Each process sends its events' commit times to every process on one Postgres channel until it is told to stop: a send that the database does not answer gives its connection back late, which the shutdown would read as an answer.
+  It makes one last send once its requests have drained, before its pools close and by the exit deadline, since a drain still commits events.
+
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
   The runs end, because each further run needs another install that changes the schema; once the caller's context has ended, an overtaken run answers the context's error in place of another run.
@@ -784,7 +809,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A change that no single subject can make is a use case (`internal/dispatch/usecases`).
   It opens the transaction and takes the owner's lock, or runs under its caller's where the change is a part of a larger one, as the asks of a closing issue are.
-  It calls each subject and returns the events to publish; it names no table and imports no database driver.
+  It calls each subject and returns the events to publish, with the time when its own commit returned; it names no table and imports no database driver.
   The web server gives it what only a request knows: what the caller may see, and the rules of subjects that have no package yet.
 
 - An issue's close or reopen, heard on the room bus or found by the stored-state reread, makes each document process read current state; the message carries no transition identity.
@@ -1254,16 +1279,16 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   The file of a route that goes moves to `testdata/v1-ended/`.
 
-- `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not.
-  A pull request that adds one says which routes there come nearest and why none of them fits, and names the route that goes for it, and its reviewer decides.
-  `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
-  The file of a route that goes moves to `ended/` beside them, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
+- `internal/dispatch/routes/v2/going/` holds one file for each route of `/api/v2` that is on its way out.
+  Its one line says what takes the route's place: one or more routes of `/api/v2`, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
+  The folder gets emptier until the last of these routes is gone, and a new route needs no file there.
+  The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
   There the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
-  A test refuses a served `/api/v2` route that is in neither folder, a served route of either version that has ended, and an allowed one that is not served and has no such file, so a deleted route does not come back unseen.
-  `internal/dispatch/routes/v2/going-allowed.txt` names the routes that may be in `going/`, the `/api/v1` routes that may still be served, and the addresses below `/api/` of neither version, such as `/api/csp-reports`.
-  Tests refuse any other, also one that `cmd/dispatch` mounts itself, so a new route has to be in `final/`, or below `/api/internal`.
-  A route that goes leaves its line in that list, so only a new name changes the list.
-  `internal/dispatch/api/testdata/v2-address-faults/` names the final routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
+  `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
+  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`: without one, its callers would get a bare `404`.
+  A test also refuses a route that is served and has a file in one of these two, and a new route of `/api/v1`, which is ending.
+  A route that goes leaves its line in that list.
+  A route that is to stay after all leaves the list with its file.
   A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
   `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
@@ -1565,6 +1590,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The access log tells this deadline from a client's close by the context's cause, and an error line that a client's close skips is skipped for it too (`accesslog.ClosedByClient`, and `store.EndedByClient` where the code holds no response).
 
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
+  The boundary writes that 500 and the read deadline's 503 through `internal/dispatch/apirefusal`, in the form of the request's path, because it stands outside the routes and sees no route's form.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
@@ -1650,19 +1676,39 @@ The four share one module, which pins their dependency versions, and one image; 
 - A merger that the import converted from the older workflow waits for the producer whose result binds its pull request.
   At each of its launches that producer's pass must stand, and no task whose result binds the pull request may be under way again or released with no result: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, a release can leave the producer's fix to the next take, and two writers must not work on one branch.
   While that is not so, the merger's task says that it cannot launch, so the daemon waits for the producer and does not launch the merger again.
-  While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
-  A write that can release held work settles the result of each task once (`SettleHeldCI`), so a failure that the merger held starts its fix once the hold has ended: the retirement of the merger's launch, the open of a closed task with its launches' end proof, a plan write, such as one that removes the merger, adds it again or stops the producer from merging by itself, and the merger's own report.
-  The close of the merger's task ends the hold too, but it settles nothing: the open of that task, or the next settlement of the check, starts the fix.
-  A required check that failed at the head of a released task's kept result starts one fix of that task too, and the release leaves that fix to the next take: so the failure still starts its fix when the producer's task was released before the hold ended, whichever of the two tasks opens first.
+  A converted merger holds that producer's work as a generated merger holds the work it merges, as the next item says.
   The next take of the task holds the released fix: the new attempt has its failed check and its findings, the failure names the new attempt, and the new attempt's pass ends the failure round, as for a fix that its team held and then released.
-  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
-  Every failing report of a generated or a converted merger asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.
+  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed, or for a merge conflict at the pull request's current base, returns that producer's work once, as a generated merger's does.
+  Every failing report of a converted merger, and of a generated merger launched on a pull request, asks for that return, and a return names the pull request's head and no pull request: Dispatch refuses another shape with `400`.
   When that producer's launch recorded no GitHub ids of the pull request, as the daemon's import writes it, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
   A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
   The import decides an undecided failing report of a live converted merger by the same rule, its shape included: when the rule refuses the return, the import records the failure of the merger's own attempt alone, without the general rule for task reports, and the producer keeps its pass.
   The import asks that rule before it reads the tasks that the report names, so it takes a report that names the merger's own task, or two producers of one pull request, and fails only the merger for it.
-  The import turns the older workflow's positional return (`return_to`) of a converted merger into the task it names before it asks the rule: with a required check that failed at the pull request's unchanged head, the producer's work goes back and its fix starts, and otherwise only the merger fails; a live report with `return_to` still gets `400`.
+  The import turns the older workflow's positional return (`return_to`) of a converted merger into the task it names before it asks the rule: with a required check that failed at the pull request's unchanged head, or a merge conflict at its current base, the producer's work goes back, a failed check also starts its fix, and otherwise only the merger fails; a live report with `return_to` still gets `400`.
   An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
+
+- A generated merger holds the work it merges, and a merger that the import converted holds the work of the producer whose result binds its pull request, from the merger's launch until its worker has stopped.
+  While the hold lasts, a required check that fails on that work starts no separate fix of it, unless the merger returns the work.
+  The hold does not end when a release closes the merger's task, because the release closes the task before it stops the merger's worker, and that worker can still write to the branch.
+  A merger's pass does not end the hold while its worker runs either, because a converted merger can pass with no merge commit and still push to the branch.
+  A merger with no report holds the work until Dispatch retires its launch, also after a recorded end of the launch, so a failing report that the merger sends before the retirement still returns the work while its task is open.
+  After a release closed the merger's task, a report of the merger is historical and returns nothing, and the hold lasts until the retirement or the open of the task with the launch's end proof.
+  When the merger's pass stands, or a plan cancelled its task, no report of the merger can return the work, and the recorded end of its launch (its `ended_at` or its scope end) ends the hold too.
+  The daemon retires no launch whose report stands, and a plan write does not stop a worker, so for such a merger the recorded end, or the open of its closed task with the launch's end proof, tells Dispatch that the worker stopped.
+  A merger that returned the work holds nothing.
+  Each write that can end the hold settles the held work once (`SettleHeldCI`), so the failure that the merger held starts its fix at the write that ends the hold: the retirement of the launch, the open of a closed task with its end proof, the record of the launch's end, the merger's own report, a plan write, such as one that cancels or removes the merger, and the reopen of the issue.
+  A merger's report reads the hold before the report is recorded, because the report itself can end it.
+  That write tells each running task that depends on the work which fix is active, as a failure that starts its fix at once does.
+  A required check that failed at the head of a released task's kept result starts one fix of that task too, and the release leaves that fix to the next take: so the failure still starts its fix when the producer's task was released before the hold ended, whichever of the two tasks opens first.
+  A required check that fails at the same head before that take goes to the released fix too, and the take holds the fix of each failure.
+  A taken fix that passes at the unchanged head is still the failure's fix: the issue's architect hears that it reported no change, and a checker's pass of the work stands, as for a fix that its team held.
+  A checker that a release took out of a failure round is replaced there by its task's next attempt, also when that attempt checks the repaired work, so the round ends when that attempt reports.
+  A closed issue starts no fix, so a failure that a merger held, or that a required check reported while the issue was closed, starts its fix when the issue, or an ancestor that the write reopens, opens again.
+
+- One rule decides a merger's hold on the work it merges (`HeldWork`), and the workflow read gives its answer on each merger's attempt (`held_work`): the id of the work that the merger holds now, or empty when it holds none.
+  For a converted merger that work is the producer whose result binds its pull request, also after a plan stops that producer from merging by itself, since the merger's worker still writes to that branch.
+  The daemon holds back its CI notice for a pull request only while `held_work` names work on that pull request, by the pull request that the work's report names, else its latest launch's placement, else its plan binding, and while the merger's launch is live there; work that names no pull request holds back nothing.
+  From an older Dispatch that sends no `held_work`, the daemon holds as before: while the merger's current attempt has no report and its launch is live on the pull request.
 
 - A write of the wait graph (a parent, a blocker, a plan's needs, a create, a close, a reopen, a priority) locks the issue trees that it reads, shared, and those that it changes, exclusive (`internal/dispatch/treelocks`).
   A tree is a root issue and every issue below it, and its lock is keyed by the root.
@@ -1822,7 +1868,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
   No statement of the server calls one yet.
 
-- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
+- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that neither it nor `everyRouteOwnerRules` lists is refused at run time.
+  `everyRouteOwnerRules` holds the rules that any route can need, such as the one under which a text's references are written for a writer who does not see what it cites.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
   Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
@@ -1851,6 +1898,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `KeptMembers` (`internal/dispatch/api/core/requestkit/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
+  A kept approval request of `/api/v2` is held to the rule that the next sentence gives for v1.
   A kept plan loses each reference to an issue that its caller no longer sees, and a kept approval request on v1 loses `spec_form`, which names the root of the document's tree (`keptAnswerFor`).
   A kept review of a command run's plan loses what a fresh read of the plan leaves out for its person now, and the route's own judge (`AuthorizeStoredSuccess`) cuts it after it refuses what that read refuses, in that read's order, with the one reading of the person's sight that its rows are judged by.
   It loses a hidden issue in a row's value before or after and its title, and a reason that names one says "Dispatch refused this change."
@@ -2026,6 +2074,19 @@ The four share one module, which pins their dependency versions, and one image; 
   These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
 
+- A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
+  An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
+  That holds while every project is public too, in each answer about an issue and in a kept answer that is repeated.
+  The lists of an issue's events and an events view empty an `issue.*` event in the same way: its `changed` still says that the priorities changed.
+  The rule `idle` of a closed pull request still says that the issue has a priority; neither says which.
+  No copy of an issue's event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.
+  The `/api/v2` issue list filters by what its reader reads, so `advances=none` keeps every issue for a limited member and any other value keeps none.
+  A limited member's write of an issue leaves the issue's own priorities as they are, whatever it names, and so does their undo of a command run.
+  The priorities that an issue takes from its parent follow the parent, also when a limited member moves the issue.
+  A plan stored while its person was a full member goes out without the priorities in what it shows once they are a limited member (`PlanBackend.ReleaseRow`, `PlanBackend.TellKeptForAPI`).
+  The ids that the plan's own arguments name stay.
+  An issue's own rank, P0 to P3, is no strategic priority, and every reader of the issue reads it.
+
 - A document write hands its parsed tree and prepared task-run metadata to version recording in the same document-serialized transaction.
   Recording parses neither the new text nor an earlier version's.
   A version's task runs continue those of the version before it alone, stored or queued by the same write; after a version with text that stores no task runs, it stores none.
@@ -2041,7 +2102,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
-  Two loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
+  Three loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), the count of the lengths of the search items (`search.RunSearchItemLengths`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
   The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write would take one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
   Neither an append nor an insert into the search queue notifies `dispatch_events`, so only that read, and each new connection of the process's listener hub, wakes those readers, the relay of the live feeds among them.
   So the relay nominally reads an event for the open pages within 125 ms of its commit.
@@ -2781,6 +2842,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Writers that share a lock hold each other up only where one of them stands at that lock.
   A write that needs several locks has a place at each of them while it waits for one, but only for the first 10 s of its request's waits (`store.TurnLimits.Release`).
   After that it keeps its place at the busy lock alone, in memory and in Postgres, and takes the others anew once that one is free, so that one stuck issue does not stop the writes of free ones.
+  Where it needs a lock alone that others may share, it leaves Postgres's line for that lock and tries again until nobody has it, because its place there would stop all who share it.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
   `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
@@ -3739,6 +3801,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The registry of claims asks it before each read and each write of a claim (`store.Registry.GuardRoles`), so no route and no loop can forget it; a forward and a keep before each try, and each step of a sweep, ask it themselves, since they touch no claim.
   The listener reads the records on a timer and not by a watch: no event says that nothing has changed, and a listener that is cut off would go on serving.
   An answer serves for ten seconds, counted from the moment its read was sent, because a server that was cut off can give an old value.
+  "The hub has no such stores" is the one answer that silence does not end, as long as the listener has read neither record and still looks.
+  Only JetStream's meta leader can say it, and a stack that runs no role service must not stop its roles with that leader.
+  Silence is a question to which no word of the hub came, whatever ended the wait, or the hub's word that JetStream has no leader (`rolestore.Silent`).
+  Everything else is a sign and ends it for both records, also where silence follows it: no responder, a refused right, a store that is there without a leader, the other stores of the service, and a listener without any connection.
+  A sign stands for its own record until that record is read again as having no such stores.
+  The ten seconds count from the last good answer, so a sign that comes after a longer silence stops every role at once.
+  Each store of the two is judged by itself, so silence from one hides no sign from the other.
+  An installation that is not finished keeps the ten seconds too.
+  A listener that goes by that answer shows no number of a record, so whoever moves a group sees it, and has to wait for it.
   The time between two looks counts from the start of a look, and a listener looks at once when it is connected again, so that no read that fails once stops a role.
   Two reads of one record can be under way at once; then the higher number counts, whichever was asked for later.
   "The hub has no role service" is a positive answer, from the stores themselves, and counts only for a listener that has never read a record; a read that fails or is refused is never that answer.
@@ -4070,7 +4141,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It builds a role's topic there too (`subjectnames.RoleTopic`), under the role's own project or `_` and never under the project of the issue that the message is about, because the listener refuses a Legion role under another project and takes any other role there for a different one.
   A copy's publication id and order key stay in the old form, because two builds that write different forms of one topic can run at once, and a second form there would send a copy twice or let a later message to the role overtake an earlier one.
   A role's kept lane stays in the old form too.
-  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  It keeps an issue's old and project names as two names: Dispatch publishes an issue's event once, under its project's name, and an event that an earlier build sent can have a copy recorded under each.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
   The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
@@ -4884,7 +4955,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
 
-- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), the delivery reconciler (`RecordProductionDeploys`), and `KeepDeployPointer` for any other writer.
+- Each writer of Dispatch's `deploys` table keeps the pair's `current` row of `deploys` in the same transaction, under the deploy writer lock of that repository and program (`lockDeployProgram` in `internal/dispatch/delivery`), and clears the old row before it marks the new one, since `deploys_current_pair` allows one current row to a pair: the deploys routes with an Apply receipt (`RecordReceiptDeploy`) and without one (`RecordDeploy`), and the delivery reconciler (`RecordProductionDeploys`).
+  `linearhistory.ShipLinearly`, which makes the deploys of a test's or a benchmark's repository, inserts them first and marks the newest of each pair in a second transaction (`SwitchDeployPointer`).
   A receipt is stored in the receipt columns of its own `deploys` row, and `deploys_receipt_key` holds one row to each durable key.
   Until an operator runs `envoy-dispatch deploy-pointer switch`, every read of current takes the greatest `(deployed_at, id)` of a pair and receipts are refused; the switch, the row of `release_pass_receipts` under the pass `deploy-pointer-switch` that names the build that threw it, turns on reads of `deploys.current` and receipts together, for every server at once.
   Each read of current tests the switch as a one-time condition of its statement, so PostgreSQL runs only the branch it selects: the list of a repository (`currentDeploysOfRepository`) reads `deploys_current_pair` after the switch and the `distinct on` of today's read before it, where a test of the switch inside a per-row `case` would cost one lookup for each stored row.
@@ -4985,6 +5057,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
+  A release that commits more than five seconds after the start of its check is checked again first (`requests.CheckLife`), and a request through the airlock that leaves more than four seconds after its own (`lastLookAfter`).
   It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
   An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
   Of a yes that a loss overtook, the broker stores only that the project exists and whether it was public, so an older answer that there is no such project, or that it is public, does not count again.
@@ -5044,6 +5117,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
+
+- An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
+  The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).
+  No look waits for an earlier one, so one that hangs hides no end from the next.
+  The first look that counts for a call comes 4 seconds after the call's own check at the latest, so what a request waits before it leaves adds nothing to the ten seconds.
+  A look goes by no answer from before a loss, so no message about the loss has to reach the process that carries the call.
+  A person on hold keeps an open call for up to about 40 seconds: Dispatch sends no note of a hold yet, so a look goes by an answer of up to 30 seconds ago.
+  With such a note, a hold will end the call within ten seconds too.
+  A look that fails ends no call, so a failover of the database cuts none.
+  A call whose grant could not be read for ten minutes ends (`lostContact`), since nobody can say any longer whether it may go on.
 
 - A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.

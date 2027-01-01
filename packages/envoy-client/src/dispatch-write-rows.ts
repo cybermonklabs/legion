@@ -166,20 +166,24 @@ const uploadedDocument = /* @__PURE__ */ lazySchema("uploadedDocument", () => ({
 
 const actor = InboundActorSchema;
 
-const STORE_NOTHING = new WeakSet<z.ZodType>();
+export type WriteRow = Pick<z.ZodType, "safeParse">;
+
+const STORE_NOTHING = new WeakSet<WriteRow>();
 
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
 }
 
-export function rowStores(row: z.ZodType): boolean {
+export function rowStores(row: WriteRow): boolean {
   return !STORE_NOTHING.has(row);
 }
 
 const emptied = /* @__PURE__ */ lazySchema("emptied", () =>
   z.union([z.undefined(), writeObject({ value: z.looseObject({}).nullable() })])
 );
+
+export const UNREAD_ANSWER: WriteRow = { safeParse: (data) => ({ success: true, data }) };
 
 const advance = /* @__PURE__ */ lazySchema("advance", () =>
   z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape)
@@ -394,9 +398,6 @@ export const WRITE_ROWS = {
         predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
       }),
     })
-  ),
-  reportUnsubscribeRequest: /* @__PURE__ */ lazySchema("WRITE_ROWS.reportUnsubscribeRequest", () =>
-    z.unknown()
   ),
   followAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.followAsk", () =>
     writeObject({ session_id: z.string(), since: z.string() })

@@ -21,6 +21,7 @@ import {
   type ModCallArguments,
   type ModRowAttribution,
   type ModRowAttributionAnswer,
+  type ModTurnReason,
 } from "../hooks/mod-protocol"
 import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -307,7 +308,7 @@ interface Claude {
   readonly link?: BridgeLink
   readonly mod?: ModSession
   readonly startTurn: () => string
-  readonly endTurn: () => Promise<void>
+  readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
   readonly changeMod?: () => void
   readonly writeLostRow: () => Promise<void>
@@ -746,12 +747,12 @@ function terminal(around: Around): Claude {
       session.observe({ kind: "turn-start", turnId: turn })
       return turn
     },
-    async endTurn() {
+    async endTurn(reason: ModTurnReason = "answer") {
       if (turn === undefined) throw new Error("the terminal runs no turn")
       const turnId = turn
       turn = undefined
-      await writer.turnEnded(turnId, "answer")
-      session.observe({ kind: "turn-complete", turnId, stopReason: "answer" })
+      await writer.turnEnded(turnId, reason)
+      session.observe({ kind: "turn-complete", turnId, stopReason: reason })
       writer.pointAtTurnEnd(turnId)
     },
     async escapeAsAStepBegins() {

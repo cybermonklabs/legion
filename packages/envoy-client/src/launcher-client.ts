@@ -14,9 +14,6 @@ import {
   type LauncherEndedTurn,
   type LauncherEndReason,
   type LauncherExistingMessage,
-  type LauncherMayStart,
-  LauncherMayStartSchema,
-  type LauncherMustWait,
   type LauncherProof,
   type LauncherRefusal,
   type LauncherStopOutcome,
@@ -37,8 +34,6 @@ export type {
   LauncherEndedTurn,
   LauncherEndReason,
   LauncherExistingMessage,
-  LauncherMayStart,
-  LauncherMustWait,
   LauncherProof,
   LauncherRefusal,
   LauncherStopOutcome,
@@ -622,60 +617,7 @@ export function requestAgent(socket: LauncherSocket): Promise<LauncherAgentIdent
     .send({ v: LAUNCHER_VERSION, id, kind: "agent" })
     .then((line): LauncherAgentIdentity => {
       if (line.state !== "ok") throw new Error(`agent request refused: ${line.state}`);
-      const identity = LauncherAgentIdentitySchema.parse(line);
-      const hasTaskIssue = identity.task_issue !== undefined;
-      const hasAttempt = identity.attempt !== undefined;
-      const hasLaunch = identity.launch !== undefined;
-      const hasBinding = identity.binding_id !== undefined;
-      if (
-        hasTaskIssue !== hasAttempt ||
-        hasTaskIssue !== hasLaunch ||
-        hasTaskIssue !== hasBinding
-      ) {
-        throw new Error(
-          "agent identity: task_issue, attempt, launch and binding_id must come together or be absent together"
-        );
-      }
-      return identity;
-    });
-}
-
-export type StartTaskAnswer =
-  | {
-      readonly state: "may-start";
-      readonly issue: string;
-      readonly task: string;
-      readonly attempt: string;
-      readonly launch: number;
-      readonly binding_id: string;
-    }
-  | { readonly state: "wait"; readonly reason: string }
-  | { readonly state: "none" };
-
-export function requestStartTask(socket: LauncherSocket): Promise<StartTaskAnswer> {
-  const id = randomUUID();
-  return socket
-    .send({ v: LAUNCHER_VERSION, id, kind: "start-task" })
-    .then((line): StartTaskAnswer => {
-      const s = line.state as string;
-      if (s === "may-start") {
-        const parsed = LauncherMayStartSchema.parse(line);
-        return {
-          state: "may-start",
-          issue: parsed.issue,
-          task: parsed.task,
-          attempt: parsed.attempt,
-          launch: parsed.launch,
-          binding_id: parsed.binding_id,
-        };
-      }
-      if (s === "wait") {
-        return { state: "wait", reason: line["reason"] as string };
-      }
-      if (s === "none") {
-        return { state: "none" };
-      }
-      throw new Error(`start-task refused: ${s}${line["code"] ? ` (${line["code"]})` : ""}`);
+      return LauncherAgentIdentitySchema.parse(line);
     });
 }
 
@@ -725,7 +667,6 @@ export interface LauncherClient {
   ): ConversationWatcher;
   stop(conversation: string, turn: string): Promise<StopAnswer>;
   agent(): Promise<LauncherAgentIdentity>;
-  startTask(): Promise<StartTaskAnswer>;
   declareWait(key: string): Promise<DeclareWaitAnswer>;
   destroy(): void;
 }
@@ -832,11 +773,6 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
     agent(): Promise<LauncherAgentIdentity> {
       if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestAgent(socket);
-    },
-
-    startTask(): Promise<StartTaskAnswer> {
-      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
-      return requestStartTask(socket);
     },
 
     declareWait(key: string): Promise<DeclareWaitAnswer> {

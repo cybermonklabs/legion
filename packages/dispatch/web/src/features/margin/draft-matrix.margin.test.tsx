@@ -376,8 +376,8 @@ for (const held of HELD) {
     try {
       const thread = await holdInDetailsThreadA(page, held);
       const reply = replyField(thread);
-      const details = screen.getByRole("dialog", { name: "Details" });
-      await page.user.click(within(details).getByRole("button", { name: "Close" }));
+      const details = screen.getByRole("dialog", { hidden: true, name: "Details" });
+      await page.user.click(within(details).getByRole("button", { hidden: true, name: "Close" }));
       await waitFor(() => expect(details.hidden).toBe(true));
       const away = reply.isConnected ? "the thread view's reply still mounted" : "unmounted";
       await page.user.click(screen.getByRole("button", { name: "Open Details" }));
@@ -824,11 +824,11 @@ for (const held of HELD) {
     const page = await openMargin(true, stoppedCompose(held), "route");
     try {
       await holdInCompose(page, held);
-      await page.user.click(screen.getByRole("button", { name: "Open second issue" }));
+      await page.user.click(screen.getByText("Open second issue"));
       await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
       await page.user.click(screen.getByRole("button", { name: "Compose on the second document" }));
       await screen.findByText(SECOND_DOCUMENT_ANCHOR.quote);
-      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+      await page.user.click(screen.getByText("Back to the first issue"));
       await screen.findByTestId(`margin-comment-${threadA.id}`);
       expect(await composeOnPhone()).toEqual(backOnPhone(held));
     } finally {

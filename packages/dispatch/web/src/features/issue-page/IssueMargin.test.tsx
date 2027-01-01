@@ -798,6 +798,8 @@ test("closing Development hides its rows and keeps the repository box's refused 
     await user.paste("acme");
 
     const development = screen.getByRole("button", { name: MARGIN_SECTION_NAMES.development });
+    expect(development.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+    expect(development.closest("h2")?.textContent).toBe(MARGIN_SECTION_NAMES.development);
     await user.click(development);
     expect(development).toHaveAttribute("aria-expanded", "false");
     expect(box(), "a closed Development still shows the repository's box").toBeNull();

@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A listener on a hub that runs no role service serves its roles while NATS's meta leader is silent.
+  Since the listener reads who serves a role, each claim, release, send and lookup of a role heard
+  "try again" (`503`) from 10 seconds after that leader had gone or stood still, on every stack without a
+  role service, although the streams of the claims and the messages had their leaders.
+  Now the answer that the hub has no stores of the role service holds through a timeout, a lost
+  connection of the listener and JetStream's "temporarily unavailable". Any other answer ends it: then
+  every role hears "try again" from 10 seconds after the last good answer, as before, and at once where
+  that answer is older.
+  The log line `listener has no record that says who serves a group of roles` is a warning while the
+  listener goes on, and says so. `envoy_listener_role_group_stopped` is 0 in that time.
+  A listener that starts while the meta leader is silent still answers "try again" for every role
+  until that leader is back, so restart no listener then.
+time: 2027-01-01T13:00:00Z
+custom:
+  Issue: INFRA-9913
