@@ -106,6 +106,7 @@ go_library(
         "priority_queries.go",
         "priority_side.go",
         "rank_order.go",
+        "read_bounds.go",
         "read_classes.go",
         "reasoning_routes.go",
         "reasoning_write.go",

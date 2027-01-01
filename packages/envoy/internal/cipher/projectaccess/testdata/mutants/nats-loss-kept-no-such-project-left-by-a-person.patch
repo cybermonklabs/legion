@@ -1,0 +1,14 @@
+# nats-loss-kept-no-such-project-left-by-a-person: a person's loss of a project leaves the kept answer that there is no such project.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALossEndsThatThereIsNoSuchProject/a_person_loses_it_once_that_is_kept
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -212,7 +212,7 @@
+ const hideLostProjects = `with named as materialized (select project, person from project_standing
+ 			where (visible or visibility is null) and (project, person) in (
+ 				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
+-					join project_standing kept on kept.project = loss.project and (loss.person in (kept.person, '') or kept.visibility is null)
++					join project_standing kept on kept.project = loss.project and loss.person in (kept.person, '')
+ 				union all
+ 				select kept.project, kept.person from unnest($1::text[], $2::text[]) as loss (person, project)
+ 					join project_standing kept on kept.person = loss.person and loss.project = '')

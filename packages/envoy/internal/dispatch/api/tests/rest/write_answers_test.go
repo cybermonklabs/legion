@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -180,24 +179,28 @@ func TestThePatchStillLocksTheControllerBindingItRechecks(t *testing.T) {
 func TestALensRefusesInvalidInputBeforeReadingItsNodes(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
-	missingLens := graphkit.LensAddressForTest(writeMissingID)
+	missingLens := "dispatch://lens/" + writeMissingID
 	for _, row := range []struct {
 		name, class, code string
-		arguments, added  map[string]any
+		body              map[string]any
 	}{
 		{name: "blank finding with missing on", class: "person-broker", code: "LENS_INPUT",
-			arguments: map[string]any{"on": missingLens, "kind": "trade-off", "findings": []any{"   "}}},
+			body: map[string]any{"on": missingLens, "kind": "trade-off", "findings": []any{"   "}}},
 		{name: "blank finding with missing triggered_by", class: "person-broker", code: "LENS_INPUT",
-			arguments: map[string]any{"on": "dispatch://" + apitest.WriteIssueTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}}},
+			body: map[string]any{"on": "dispatch://" + apitest.WriteIssueTitled, "kind": "trade-off", "triggered_by": missingLens, "findings": []any{"   "}}},
 		{name: "actor mismatch with missing on", class: "person-broker", code: "ACTOR_SESSION_MISMATCH",
-			arguments: map[string]any{"on": missingLens, "kind": "trade-off"},
-			added:     map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-another-lens-writer"}}},
+			body: map[string]any{"on": missingLens, "kind": "trade-off", "actor": map[string]any{"kind": "session", "id": "ses-another-lens-writer"}}},
 		{name: "author visibility with no person and missing on", class: "shared-agent", code: "AUTHOR_NAMES_NOBODY",
-			arguments: map[string]any{"on": missingLens, "kind": "botec", "visibility": "author"}},
+			body: map[string]any{"on": missingLens, "kind": "botec", "visibility": "author"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			arguments := mergeMap(row.arguments, map[string]any{"issue": apitest.WriteIssueTitled})
-			apitest.RequireCall(t, row.name, rig.MakeCall(t, rig.Class(t, row.class), "dispatch_lens", arguments, row.added), apitest.CallRefused(row.code))
+			class := rig.Class(t, row.class)
+			body := row.body
+			if actor := class.Actor(); actor != nil {
+				body = mergeMap(map[string]any{"actor": actor}, body)
+			}
+			call := rig.SendCall(t, class, http.MethodPost, "/api/v2/issues/{key}/lenses", "/api/v2/issues/"+apitest.WriteIssueTitled+"/lenses", body)
+			apitest.RequireCall(t, row.name, call, apitest.CallRefused(row.code))
 		})
 	}
 }
