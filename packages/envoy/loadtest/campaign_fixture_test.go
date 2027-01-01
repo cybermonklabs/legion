@@ -1930,7 +1930,7 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-neighbour-releases", file("neighbour-releases.json", []any{}),
 		"-copy-tier", "db-custom-96-638976", "-hyperdisk-copy-tier", "db-custom-N4-80-655360",
 		"-copy-time", "2h", "-clone", "10m", "-warmup", "30m", "-window", "1h", "-scope-bytes", "3.6e12", "-cold-read-rate", "2e9",
-		"-prewarm-duration", "20m", "-prewarm-at", "5m", "-harness-loadgen", filepath.Join(root, "loadgen"),
+		"-prewarm-duration", "20m", "-prewarm-at", "35m", "-harness-loadgen", filepath.Join(root, "loadgen"),
 		"-degraded-mark-evidence", file("request-lines.log", []byte(evidence)), "-rules-seed-dsn-file", file("seed.dsn", []byte("postgres://example.invalid/seed\n")),
 		"-named-changes", file("named-changes.json", []any{}), "-version-pass", "off", "-server-commit", testFullServerCommit, "-repo", filepath.Join(root, "repository"),
 		"-neighbour-schema-args", file("neighbour-schema-args.json", []string{"-schema-at", testFullServerCommit}),

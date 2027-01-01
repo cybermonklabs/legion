@@ -357,6 +357,42 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 	}
 }
 
+func TestCampaignTakesARestartOnlyInsideItsStepsWindow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		at    string
+		taken bool
+	}{{"1200s", false}, {"1800s", false}, {"1979s", false}, {"1980s", true}, {"2100s", true}, {"3599s", true}, {"3600s", false}} {
+		t.Run(tc.at, func(t *testing.T) {
+			t.Parallel()
+			c := newTestCampaign(t, nil)
+			c.start = append(testDryRunStart(c.start), "-warmup", "1800s", "-prewarm-duration", "1800s", "-prewarm-at", tc.at)
+			c.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.State == jobCreating })
+			}
+			err := c.run(c.start...)
+			if tc.taken {
+				if !errors.Is(err, errFakeCampaignCrash) {
+					t.Errorf("a restart %s into steps of a 1800s warm-up and a 1800s window ended the start with %v, want it taken", tc.at, err)
+				}
+				return
+			}
+			at, parseErr := time.ParseDuration(tc.at)
+			if parseErr != nil {
+				t.Fatal(parseErr)
+			}
+			for _, names := range []string{"-prewarm-at " + at.String(), "-warmup 30m0s", "-prewarm-duration 30m0s", "at least 33m0s, 3m0s past the warm-up, and less than 1h0m0s"} {
+				if err == nil || !strings.Contains(err.Error(), names) {
+					t.Errorf("a restart %s into steps of a 1800s warm-up and a 1800s window ended the start with %v, want a refusal naming %q", tc.at, err, names)
+				}
+			}
+			if len(c.cluster.creates) != 0 {
+				t.Errorf("the refused start made %v", c.cluster.creates)
+			}
+		})
+	}
+}
+
 func TestCampaignScheduledWindowHoldsTheBusiestMinuteEighth(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -601,7 +637,7 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	c := testStoreCampaign(t, table)
 	c.dir, c.now = t.TempDir(), func() time.Time { return testCampaignSnapshot }
 	c.st.Config.Project, c.st.Config.DispatchImage, c.st.Config.Namespace = "example-project", "example.invalid/envoy@sha256:aa", "dispatch-scratch"
-	c.st.Config.PrewarmAt = campaignDuration(5 * time.Minute)
+	c.st.Config.PrewarmAt = campaignDuration(35 * time.Minute)
 	c.st.Config.PrepareArgs, c.st.Config.PublicProjects = []string{"--multiple", "10", "--private-projects", "none"}, "inputs/public-projects.json"
 	c.st.Checks = &campaignChecks{BaseImage: "example.invalid/envoy@sha256:bb"}
 	ready := testCampaignSnapshot.Add(time.Hour)
