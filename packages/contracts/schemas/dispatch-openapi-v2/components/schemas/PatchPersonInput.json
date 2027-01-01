@@ -14,6 +14,16 @@
     "passkeys": {
       "description": "null alone: delete the email's passkeys and clear its passkey confirmation; when either existed, every browser session of the person ends. Unused enrollment links stay.",
       "type": "null"
+    },
+    "registration": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/PersonRegistrationInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "type": "object"

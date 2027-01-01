@@ -6,8 +6,16 @@
       "type": "string"
     },
     "logins_ended": {
-      "description": "Whether the change ended every browser session of the person.",
+      "description": "Whether the change ended every browser session of the person. The removal of an outside person's full registration also ends each personal token and their agents' machine logins; a registration ends none.",
       "type": "boolean"
+    },
+    "member_kind": {
+      "description": "Answered to a registration alone: the kind the person holds now. The removal of a registration names none where the person went with it, since no sign-in ever stamped them.",
+      "enum": [
+        "full",
+        "restricted"
+      ],
+      "type": "string"
     },
     "passkey_link": {
       "$ref": "#/components/schemas/PasskeyLinkAnswer",
