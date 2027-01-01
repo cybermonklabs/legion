@@ -950,8 +950,14 @@ func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	if got := countAtVersion(t, store, 10); got != 3 {
 		t.Errorf("a read at version 10 after the rollback answers %d rows, want the 3 it held", got)
 	}
+	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees add constraint text_trees_legacy_versions check (version < 11) not valid`); err != nil {
+		t.Fatalf("restore the version check left by a faulty rollback: %v", err)
+	}
 	if _, err := store.Pool.Exec(ctx, atEleven); err != nil {
 		t.Errorf("a store at version 11 after the rollback failed: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `alter table public.text_trees drop constraint text_trees_legacy_versions`); err != nil {
+		t.Fatalf("remove the restored version check before the next boot: %v", err)
 	}
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate after the rollback: %v", err)
