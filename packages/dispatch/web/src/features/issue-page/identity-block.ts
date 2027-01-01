@@ -190,9 +190,8 @@ function stickyAncestor(element: Element | null): Element | null {
   return null;
 }
 
-export const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
+const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
 
-/** Publishes the row's height as `--issue-view-row-height` while the row sticks at the top. */
 export function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
   useLayoutEffect(() => {
     const row = ref.current;

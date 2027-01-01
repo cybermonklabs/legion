@@ -24,6 +24,7 @@ import type {
 } from "@legion/contracts";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
+import { SENTENCE_TABLE } from "../../__tests__/sentence-table";
 import { checkStanding } from "../../lib/check-state";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
@@ -43,20 +44,12 @@ import {
   type TreeNode,
 } from "./issue-tree";
 import { useNodeLine } from "./node-line";
+import { nodesInOrder } from "./outline-fixtures";
 import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
-import { filterSignals, presetView } from "./presets";
 import { nameOf, namesOf, nodeLineOf, projectedNames, publishingNames } from "./projection-fixture";
 import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-references";
-import { SENTENCE_TABLE } from "./sentence-table";
 import { blockNodeId, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
-import { treeRows } from "./tree-fold";
-import { decisionBehind, nodesInOrder } from "./tree-keys";
-import {
-  statementCounts,
-  statementStandings,
-  verificationReading,
-} from "./verification-filter/statement-state";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1464,7 +1457,7 @@ test("the issue's own line reads a label after its key, and names nothing in its
     issue: { ...issueDetails([]), title: "1. Ship it now. Then the rest of it." },
   });
   expect(nodeLineOf(root)).toBe(`${KEY} 1. Ship it now.`);
-  const named = renderHook(() => useNodeLine(root, { surface: "node-row-first-line" }), {
+  const named = renderHook(() => useNodeLine(root, { surface: "issue-pin" }), {
     wrapper: publishingNames(new Map([[`dispatch://${KEY}`, "Ship it now"]])),
   });
   try {
@@ -1487,7 +1480,7 @@ test("a collapsed message headline localizes UTC only for the stored session aut
         tree: undefined,
         type: "message",
       },
-      { surface: "node-row-first-line" }
+      { surface: "issue-pin" }
     ).rendered;
   }
   const wrapper = publishingNames(new Map());
@@ -1895,11 +1888,9 @@ test("a person's decision is the answered ask's own node, which carries what it 
   ]);
   expect(nodeOf(root, blockNodeId(SPEC, "r-shaped"))?.gaps).toEqual(["shaped_disagreement"]);
   expect(nodeOf(root, blockNodeId(SPEC, "r1"))?.gaps).toEqual([]);
-  expect(decisionBehind(root, blockNodeId(SPEC, "r-shaped"))?.id).toBe("ask-own");
   expect(placementsOf(root, blockNodeId(SPEC, "d1")).map((one) => one.parent)).toEqual([
     blockNodeId(SPEC, "q1"),
   ]);
-  expect(filterSignals(root, "").decisions.count).toBe(3);
 });
 
 test("a reading sits under the ask or the decision it reads", () => {
@@ -2958,20 +2949,6 @@ test("a requirement block outside the spec is no statement, and the spec's are, 
     expect(nodeOf(root, planned)?.type, read).toBe("requirement");
     expect(nodeOf(root, planned)?.statement, read).toBeUndefined();
     expect(
-      presetView(root, "spec", "").root.children.map((row) => row.id),
-      read
-    ).toEqual([statement]);
-    expect(filterSignals(root, "").spec, read).toEqual({ count: 1 });
-    const body = verificationReading({
-      checks: [],
-      view: presetView(root, "verification", "").root,
-    });
-    expect(
-      body.statements.map((held) => held.node.id),
-      read
-    ).toEqual([statement]);
-    expect(statementCounts(body.statements), read).toEqual({ met: 0, not_met: 0, unknown: 1 });
-    expect(
       placementsOf(root, blockNodeId(VERIFICATION, "c1")).map((one) => one.parent),
       read
     ).toEqual([statement]);
@@ -2986,11 +2963,10 @@ test("a requirement block outside the spec is no statement, and the spec's are, 
   }
 });
 
-test("a check block outside the Verification document draws no state and is counted nowhere", () => {
+test("a check block outside the Verification document draws no state", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const plan = artifact("artifact-plan", "plan-md", "plan.md");
   const checks = artifact("artifact-verification", VERIFICATION, "verification.md");
-  const statement = blockNodeId(SPEC, "r1");
   const verified = blockNodeId(VERIFICATION, "c1");
   const planned = blockNodeId("plan-md", "c9");
   const serves = { serves: `dispatch://${KEY}/spec#b-r1` };
@@ -3021,25 +2997,6 @@ test("a check block outside the Verification document draws no state and is coun
   const root = treeOf(true);
   expect(nodeOf(root, verified)?.state).toBe("passed");
   expect(nodeOf(root, planned)?.state).toBeUndefined();
-  const view = presetView(root, "verification", "");
-  expect(view.root.children.map((row) => row.children.map((child) => child.id))).toEqual([
-    [verified],
-  ]);
-  expect(filterSignals(root, "").verification).toEqual({ count: 1 });
-  const answered = results.checks ?? [];
-  expect(
-    verificationReading({ checks: answered, view: view.root }).statements.map((held) =>
-      held.checks.map((one) => one.node.id)
-    )
-  ).toEqual([[verified]]);
-  expect(statementStandings(root, answered).get(statement)).toEqual({
-    covered: true,
-    state: "met",
-  });
-  expect(treeRows(root).some((row) => row.kind === "node" && row.node.id === planned)).toBe(false);
-  expect(
-    treeRows(root).find((row) => row.kind === "node" && row.node.id === statement)
-  ).toMatchObject({ expanded: false });
 });
 
 function stateOfOneCheck(

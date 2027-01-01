@@ -6,6 +6,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
@@ -23,7 +24,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
 import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import {

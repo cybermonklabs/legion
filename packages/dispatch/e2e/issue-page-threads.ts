@@ -16,7 +16,6 @@ import type {
   MessageWithTrees,
   MyReplyRow,
 } from "../web/src/api/types";
-import { agentRoleWord } from "../web/src/features/issue-page/agent-role";
 import { isViewer } from "../web/src/features/refs/actor";
 import { partyOfAddress } from "../web/src/features/refs/party-mention";
 import { mentionOptions, stoppedRoleOptions } from "../web/src/features/refs/party-options";
@@ -1141,6 +1140,19 @@ export function markOf(
   );
   const plus = reads.events.length === 200 && oldest > reads.lastReadSeq && oldest > 1;
   return count === 0 ? null : `${count}${plus ? "+" : ""}`;
+}
+
+const ROLE_END = /\s*(?:·|\(|\[|—|–|\s-\s|:)/u;
+
+function agentRoleWord(name: string): string {
+  const title = name.trim();
+  if (/^Legion daemon\b/u.test(title)) return title;
+  const role =
+    title
+      .replace(/^Legion\s+/u, "")
+      .split(ROLE_END)[0]
+      ?.trim() ?? "";
+  return role === "" ? title : role;
 }
 
 export function authorName(actor: Actor, project: string): string {

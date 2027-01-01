@@ -16,14 +16,7 @@ import { LinkClickHost } from "../refs/link-open";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { resetMermaidDiagrams } from "../refs/mermaid-diagrams";
 import { answerMermaidRequest, type MermaidRequest } from "../refs/mermaid-render.worker";
-import {
-  NOTHING_PUBLISHED,
-  type PublishedReferences,
-  ReferenceNamesProvider,
-} from "../refs/reference-names";
-import { useKeymapScope } from "../shell/keymap";
-import { issueTree, node } from "./decisions-filter/decisions-fixtures";
-import { IssueTree } from "./IssueTree";
+import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { NODE_REFERENCES_WORDS, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
@@ -32,11 +25,6 @@ import { AppProviders } from "./slots/stage-fixtures";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
-
-function IssueScope(): ReactNode {
-  useKeymapScope("issue");
-  return null;
-}
 
 const MARKED_LINK = "[the **HTTP** rule](https://example.com/x)";
 
@@ -55,72 +43,24 @@ function drawComment(text: string): RenderResult {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-  const root = issueTree([
-    node({
-      author: { id: "alice", kind: "user" },
-      id: "comment-1",
-      text,
-      tree: displayTree(text),
-      type: "comment",
-    }),
-  ]);
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <IssueScope />
         <LinkClickHost />
         <Place />
-        <IssueTree
-          artifacts={new Map()}
-          context={new Set()}
-          filtering={false}
-          focusReveal={false}
-          holdsEscape={false}
-          isClosed={false}
-          onEditing={() => {}}
-          published={NOTHING_PUBLISHED}
-          reveal={undefined}
-          root={root}
-          rootRow
-        />
+        <RowText markdown={text} tree={displayTree(text)} />
       </AppProviders>
     </MemoryRouter>
   );
 }
 
-function commentRow(view: RenderResult): Promise<HTMLElement> {
+function drawnWords(view: RenderResult): Promise<HTMLElement> {
   return waitFor(() => {
-    const drawn = view.container.querySelector<HTMLElement>(
-      '[data-node-row][data-node-id="comment-1"]'
-    );
-    expect(drawn?.querySelector("a[href]"), "the comment's row drew no link").not.toBeNull();
+    const drawn = view.container.querySelector<HTMLElement>(".dispatch-markdown");
+    expect(drawn?.querySelector("a[href]"), "the comment drew no link").not.toBeNull();
     return drawn as HTMLElement;
   });
 }
-
-test("a row's marked link is one stop of the f key", async () => {
-  const user = userEvent.setup();
-  const view = drawComment(MARKED_LINK);
-  try {
-    const row = await commentRow(view);
-    act(() => row.focus());
-    const stops: Element[] = [];
-    for (let press = 0; press < 10; press += 1) {
-      await user.keyboard("f");
-      const on = document.activeElement;
-      if (on === null || stops.includes(on)) break;
-      stops.push(on);
-    }
-    expect(
-      stops
-        .filter((stop) => stop.getAttribute("href") === "https://example.com/x")
-        .map((stop) => stop.textContent),
-      `\`f\` stopped on ${stops.map((stop) => stop.outerHTML).join(", ")}`
-    ).toEqual(["the HTTP rule"]);
-  } finally {
-    view.unmount();
-  }
-});
 
 test("a click on a link stored at an old download address downloads the file and leaves the page open", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
@@ -142,7 +82,7 @@ test("a click on a link stored at an old download address downloads the file and
   const assign = spyOn(window.location, "assign").mockImplementation(() => undefined);
   const view = drawComment(OLD_DOWNLOAD);
   try {
-    const row = within(await commentRow(view));
+    const row = within(await drawnWords(view));
     await userEvent.setup().click(row.getByRole("link", { name: "the file" }));
     expect(view.getByRole("status", { name: "Address" }).textContent).toBe("/");
     await waitFor(() =>
@@ -172,16 +112,15 @@ class DiagramWorker extends EventTarget {
   }
 }
 
-test("a row's diagram gives its Mermaid source line no tab stop, and the f key reaches it", async () => {
+test("a row's diagram gives its Mermaid source line no tab stop", async () => {
   const pageWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
   Object.defineProperty(globalThis, "Worker", { configurable: true, value: DiagramWorker });
   resetMermaidDiagrams();
-  const user = userEvent.setup();
   const view = drawComment(
     `See ${MARKED_LINK}.\n\n\`\`\`mermaid\ngraph TD\n  Start --> Finish\n\`\`\`\n`
   );
   try {
-    const row = await commentRow(view);
+    const row = await drawnWords(view);
     const source = await waitFor(() => {
       const drawn = row.querySelector<HTMLElement>("figure.dispatch-mermaid summary");
       expect(drawn?.textContent, "the row drew no diagram").toBe("Mermaid source");
@@ -190,13 +129,6 @@ test("a row's diagram gives its Mermaid source line no tab stop, and the f key r
     await waitFor(() =>
       expect(source?.getAttribute("tabindex"), "the source line keeps its tab stop").toBe("-1")
     );
-    act(() => row.focus());
-    await user.keyboard("f");
-    expect(document.activeElement?.getAttribute("href")).toBe("https://example.com/x");
-    await user.keyboard("f");
-    expect(document.activeElement, "`f` after the link did not reach the source line").toBe(source);
-    await user.keyboard("{Escape}");
-    expect(document.activeElement, "Escape did not give the row back").toBe(row);
   } finally {
     view.unmount();
     resetMermaidDiagrams();
@@ -217,52 +149,12 @@ test("a row's reference link whose words carry a mark keeps all its words", asyn
   });
   const view = drawComment(MARKED_REFERENCE);
   try {
-    const row = await commentRow(view);
+    const words = await drawnWords(view);
     await waitFor(() =>
-      expect(
-        row.querySelector("[data-node-words]")?.textContent,
-        `the row drew its words as ${row.querySelector("[data-node-words]")?.innerHTML}`
-      ).toBe("the spec rule")
-    );
-  } finally {
-    getIssueSummary.mockRestore();
-    view.unmount();
-  }
-});
-
-test("a row's marked reference link is one stop of the f key", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
-    documents: [
-      { id: "spec", kind: "doc", latest_version: 1, name: "Spec.md", primary: true, slug: "spec" },
-    ],
-    key: "CORE-1",
-    project: "CORE",
-    status: "in_progress",
-    title: "Core one",
-  });
-  const user = userEvent.setup();
-  const view = drawComment(MARKED_REFERENCE);
-  try {
-    const row = await commentRow(view);
-    await waitFor(() =>
-      expect(row.querySelector("[data-dispatch-ref]")?.getAttribute("href")).toBe(
-        "/issues/CORE-1/spec"
+      expect(words.textContent?.trim(), `the row drew its words as ${words.innerHTML}`).toBe(
+        "the spec rule"
       )
     );
-    act(() => row.focus());
-    const stops: Element[] = [];
-    for (let press = 0; press < 10; press += 1) {
-      await user.keyboard("f");
-      const on = document.activeElement;
-      if (on === null || stops.includes(on)) break;
-      stops.push(on);
-    }
-    expect(
-      stops
-        .filter((stop) => stop.getAttribute("href") === "/issues/CORE-1/spec")
-        .map((stop) => stop.textContent),
-      `\`f\` stopped on ${stops.map((stop) => stop.outerHTML).join(", ")}`
-    ).toEqual(["the spec rule"]);
   } finally {
     getIssueSummary.mockRestore();
     view.unmount();

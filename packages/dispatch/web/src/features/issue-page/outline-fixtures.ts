@@ -3,6 +3,7 @@ import type { Comment } from "@legion/contracts";
 import { act } from "@testing-library/react";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { KEY } from "../decision-card/decision-fixture";
+import type { TreeNode } from "./issue-tree";
 
 export function waitInAct(ms: number, first?: () => void): Promise<void> {
   return act(async () => {
@@ -84,3 +85,7 @@ export const TWO_THREADS: readonly Comment[] = [
   readComment("head-b", 3),
   readComment("reply-b", 4, "head-b"),
 ];
+
+export function nodesInOrder(root: TreeNode): TreeNode[] {
+  return [root, ...root.children.flatMap(nodesInOrder)];
+}

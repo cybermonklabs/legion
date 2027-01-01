@@ -1,23 +1,16 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { enterPresses, ONCE } from "../../__tests__/held-enter";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { RowFocus } from "../../components/scroll-box-names";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import { CutWords } from "./CutWords";
-import { measureNearWords } from "./clamp-fixtures";
-import type { NodeFact } from "./issue-tree";
-import { NodeFacts } from "./NodeFacts";
 import { NoTooltips } from "./NoTooltips";
-import { CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
@@ -44,143 +37,6 @@ function draw(children: ReactNode) {
   const view = render(page(children));
   return { ...view, redraw: (inside: ReactNode) => view.rerender(page(inside)) };
 }
-
-function LateLink(): ReactNode {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setShown(true), 0);
-    return () => clearTimeout(timer);
-  }, []);
-  return shown ? (
-    <a data-late="" href="/issues/CORE-3">
-      CORE-3
-    </a>
-  ) : null;
-}
-
-test("CutWords keeps its words' controls out of the tab order, and in it with tabStops, a late link included", async () => {
-  for (const tabStops of [false, true]) {
-    const view = draw(
-      <CutWords className="" tabStops={tabStops} whole={false}>
-        <p>
-          <a data-early="" href="/issues/CORE-2">
-            CORE-2
-          </a>{" "}
-          <LateLink />
-        </p>
-      </CutWords>
-    );
-    try {
-      const late = await waitFor(() => {
-        const found = view.container.querySelector("[data-late]");
-        expect(found).not.toBeNull();
-        return found;
-      });
-      await waitFor(() => {
-        expect(outOfTabOrder(view.container.querySelector("[data-early]"))).toBe(!tabStops);
-        expect(outOfTabOrder(late)).toBe(!tabStops);
-      });
-    } finally {
-      view.unmount();
-    }
-  }
-});
-
-function layOutCut(below: string): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get: () => 600,
-  });
-  const box = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    return this.matches(below) ? new DOMRect(0, 400, 60, 24) : new DOMRect(0, 0, 600, 600);
-  });
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-    box.mockRestore();
-  };
-}
-
-test("a cut statement with a hidden link gives that link no tab stop while cut, and a tab stop once whole", async () => {
-  const restore = layOutCut("[data-hidden]");
-  const near = installIntersectionObserver();
-  const words = Array.from({ length: 100 }, (_unused, at) => `word${at + 1}`).join(" ");
-  const view = draw(
-    <CutWords className="" tabStops whole={false}>
-      <p>
-        <a data-shown="" href="/issues/CORE-2">
-          CORE-2
-        </a>{" "}
-        {words}{" "}
-        <a data-hidden="" href="/issues/CORE-3">
-          CORE-3
-        </a>
-      </p>
-    </CutWords>
-  );
-  try {
-    await measureNearWords(near);
-    const more = await waitFor(() => {
-      const found = view.container.querySelector<HTMLButtonElement>("[data-node-more]");
-      expect(found, "the statement is not cut").not.toBeNull();
-      return found;
-    });
-    const hidden = view.container.querySelector("[data-hidden]");
-    const shown = view.container.querySelector("[data-shown]");
-    expect(outOfTabOrder(hidden), "the link the cut hides keeps a tab stop").toBe(true);
-    expect(shown?.hasAttribute("tabindex"), "the link above the cut lost its tab stop").toBe(false);
-    if (more === null) return;
-    expect(enterPresses(more), "Enter held on more").toEqual(ONCE);
-    act(() => {
-      more.click();
-    });
-    await waitFor(() => {
-      expect(view.container.querySelector("[data-node-more]")?.textContent).toBe(
-        CONTROL_LABELS.read_less
-      );
-    });
-    expect(
-      hidden?.hasAttribute("tabindex"),
-      "the link the cut hid has no tab stop once the words are whole"
-    ).toBe(false);
-    expect(shown?.hasAttribute("tabindex")).toBe(false);
-  } finally {
-    view.unmount();
-    near.restore();
-    restore();
-  }
-});
-
-const COMMAND: NodeFact = { draw: "command", name: "run", value: "bun run e2e" };
-const LATER: NodeFact = { draw: "command", name: "run", value: "bun run test:web" };
-
-test("NodeFacts keeps its copy controls out of the tab order, and in it with tabStops, a late one included", async () => {
-  for (const tabStops of [false, true]) {
-    const view = draw(<NodeFacts facts={[COMMAND]} tabStops={tabStops} />);
-    try {
-      view.redraw(<NodeFacts facts={[COMMAND, LATER]} tabStops={tabStops} />);
-      await waitFor(() => {
-        const controls = [...view.container.querySelectorAll("button")];
-        expect(controls).toHaveLength(2);
-        expect(controls.map(outOfTabOrder)).toEqual([!tabStops, !tabStops]);
-      });
-      const late = document.createElement("a");
-      late.href = "/issues/CORE-3";
-      act(() => {
-        view.container.querySelector("dl")?.append(late);
-      });
-      await waitFor(() => {
-        expect(outOfTabOrder(late)).toBe(!tabStops);
-        expect(late.hasAttribute("tabindex")).toBe(!tabStops);
-      });
-    } finally {
-      view.unmount();
-    }
-  }
-});
 
 test("RowText keeps its links out of the tab order, and in it with tabStops, a late link included", async () => {
   const text = "Read [the notes](https://example.com/notes) before CORE-2.";

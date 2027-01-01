@@ -1,7 +1,6 @@
 import type {
   Actor,
   Artifact,
-  AskResolutionWithTrees,
   Decision,
   DecisionEntry,
   DecisionLink,
@@ -11,7 +10,6 @@ import type {
 import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
-import type { DecisionsAsk } from "./decisions-parts";
 
 export const SPEC_SLUG = "spec";
 
@@ -158,13 +156,6 @@ export function answeredAsk(
     state: "answered",
     ...partial,
   });
-}
-
-export function closing(
-  id: string,
-  resolution: Partial<AskResolutionWithTrees> & { at: string; kind: string }
-): DecisionsAsk {
-  return { id, resolution: { actor: READER_ACTOR, reason: "", ...resolution } };
 }
 
 export function decisionNode(block: string, partial: Partial<TreeNode> = {}): TreeNode {

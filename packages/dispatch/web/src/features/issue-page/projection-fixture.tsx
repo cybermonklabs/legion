@@ -15,14 +15,14 @@ import {
 import { parseNodeReference } from "../refs/routes";
 import { chipName } from "./first-line";
 import type { IssueTreeReads, NodeChip, TreeNode } from "./issue-tree";
-import { lineOrKindWord, useNodeLine } from "./node-line";
+import { useNodeLine } from "./node-line";
 import type { LineNames } from "./one-line";
 import { knownIssueKeys } from "./row-references";
 import { ACTOR, chipNaming, targetNaming } from "./target-naming";
 
 export function nodeLineOf(node: Parameters<typeof useNodeLine>[0]): string {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
+  const view = renderHook(() => useNodeLine(node, { surface: "issue-pin" }), {
     wrapper: ({ children }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     ),
@@ -30,10 +30,6 @@ export function nodeLineOf(node: Parameters<typeof useNodeLine>[0]): string {
   const { line } = view.result.current;
   view.unmount();
   return line ?? "";
-}
-
-export function parentLinkWords(node: Parameters<typeof useNodeLine>[0]): string {
-  return lineOrKindWord(nodeLineOf(node), node.type);
 }
 
 export function Publisher({ published }: { published: PublishedReferences }): ReactNode {

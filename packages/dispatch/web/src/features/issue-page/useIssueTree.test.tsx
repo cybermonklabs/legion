@@ -30,9 +30,9 @@ import {
   useKnownReferences,
 } from "../refs/reference-names";
 import type { TreeNode } from "./issue-tree";
+import { nodesInOrder } from "./outline-fixtures";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
-import { nodesInOrder } from "./tree-keys";
 import { useIssueTree } from "./useIssueTree";
 
 function useKnownReferenceName(reference: string): string | undefined {

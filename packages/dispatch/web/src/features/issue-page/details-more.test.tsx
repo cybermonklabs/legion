@@ -16,7 +16,6 @@ import type {
   DispatchEvent,
   HandoffSummary,
   IssueAskRow,
-  IssueCoverage,
   IssueDetails,
   IssueSteps,
   LegionIssueResponse,
@@ -31,6 +30,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
@@ -50,8 +50,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import * as queries from "../../api/queries";
 import {
-  issueCoverageQuery,
-  issueResultsQuery,
   issueStepsQuery,
   userStateQuery,
 } from "../../api/queries";
@@ -83,7 +81,6 @@ import { dialogOpen } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
   DetailsDrawerPane,
@@ -2829,23 +2826,18 @@ const AGENTS_THREAD: MessageRead = {
   replies: [],
 };
 
-function agentsThreadClient() {
-  const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
-    requirements: [],
-  } as never);
-  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+function agentsThreadClient(): QueryClient {
   const client = readsHeld();
   client.setQueryData(["issue-messages", KEY], [AGENTS_THREAD]);
-  client.setQueryData(issueResultsQuery(KEY).queryKey, { checks: [] } as never);
-  client.setQueryData(["decisions", KEY], { decisions: [], document: null, open_questions: [] });
-  return { client, getIssueCoverage, names };
+  return client;
 }
 
-test("an agents' turn's address opens Details at it once every read the outline lands by has answered", async () => {
-  const coverage = Promise.withResolvers<IssueCoverage>();
+test("an agents' turn's address opens Details at it once the issue's questions, comments and messages have all answered", async () => {
+  const asks = Promise.withResolvers<IssueAskRow[]>();
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  const { client, getIssueCoverage, names } = agentsThreadClient();
-  getIssueCoverage.mockImplementation(() => coverage.promise);
+  const client = agentsThreadClient();
+  client.removeQueries({ exact: true, queryKey: ["asks", KEY] });
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation(() => asks.promise);
   const id = AGENTS_THREAD.message.id;
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ id, key: KEY, kind: "message" })]}>
@@ -2858,11 +2850,11 @@ test("an agents' turn's address opens Details at it once every read the outline 
     await act(async () => {});
     expect(
       screen.queryByTestId("issue-history"),
-      "Details opened at the agents' turn while a read the outline lands by was out"
+      "Details opened at the agents' turn while the issue's questions were out"
     ).toBeNull();
-    expect(getIssueCoverage, "nothing read the outline's coverage").toHaveBeenCalledTimes(1);
+    expect(listIssueAsks, "nothing read the issue's questions").toHaveBeenCalledTimes(1);
 
-    await act(async () => coverage.resolve({ requirements: [] } as never));
+    await act(async () => asks.resolve([]));
     await waitFor(() =>
       expect(
         turnMarked(id),
@@ -2871,14 +2863,14 @@ test("an agents' turn's address opens Details at it once every read the outline 
     );
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, names]) spy.mockRestore();
+    for (const spy of [getIssueEvents, listIssueAsks]) spy.mockRestore();
   }
 });
 
 test("an agents' turn's address draws the history down to it, and each following of it brings it into view again", async () => {
   const log = Array.from({ length: 25 }, (_, index) => claimMade(25 - index, index + 1));
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue(log);
-  const { client, getIssueCoverage, names } = agentsThreadClient();
+  const client = agentsThreadClient();
   const id = AGENTS_THREAD.message.id;
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -2927,7 +2919,7 @@ test("an agents' turn's address draws the history down to it, and each following
     expect(turnMarked(id)).toBe(true);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, names, scrolls, rect]) spy.mockRestore();
+    for (const spy of [getIssueEvents, scrolls, rect]) spy.mockRestore();
     if (port === undefined) Reflect.deleteProperty(root, "clientHeight");
     else Object.defineProperty(root, "clientHeight", port);
   }
@@ -2935,7 +2927,7 @@ test("an agents' turn's address draws the history down to it, and each following
 
 test("the address of an agent's note opens no Details, and that of the daemon's thread beside it does", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  const { client, getIssueCoverage, names } = agentsThreadClient();
+  const client = agentsThreadClient();
   const note: MessageRead = {
     message: {
       ...AGENTS_THREAD.message,
@@ -2970,7 +2962,7 @@ test("the address of an agent's note opens no Details, and that of the daemon's 
     });
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, names]) spy.mockRestore();
+    getIssueEvents.mockRestore();
   }
 });
 
@@ -2994,7 +2986,7 @@ async function readMessagesAgainFromNothing(
   await waitFor(() =>
     expect(
       screen.queryByTestId("issue-history"),
-      "the outline's messages read out again with nothing held left the agents' turn told"
+      "the issue's messages read out again with nothing held left the agents' turn told"
     ).toBeNull()
   );
   await act(async () => answer([AGENTS_THREAD]));
@@ -3036,13 +3028,14 @@ test("a fragment typed at the history's address opens Details again, though the 
   }
 });
 
-test("a closed Details stays closed when the outline's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read the outline lands by is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
+test("a closed Details stays closed when the history's reads answer again for the same following of an agents' turn's address, and after a fragment typed there while a read that places the turn is out, opens once at the turn and stays closed at a later answer of the reads", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   let messages = Promise.withResolvers<MessageRead[]>();
   const listIssueMessages = spyOn(api, "listIssueMessages").mockImplementation(
     () => messages.promise
   );
-  const { client, getIssueCoverage, names } = agentsThreadClient();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const client = agentsThreadClient();
   const hold: DrawerHold = {};
   const id = AGENTS_THREAD.message.id;
   const address = buildIssuePath({ id, key: KEY, kind: "message" });
@@ -3062,27 +3055,27 @@ test("a closed Details stays closed when the outline's reads answer again for th
     await readMessagesAgainFromNothing(client, messages.resolve);
     expect(
       hold.isOpen,
-      "the outline's reads answered again for the same following of the agents' turn's address, and Details opened again after the reader closed it"
+      "the history's reads answered again for the same following of the agents' turn's address, and Details opened again after the reader closed it"
     ).toBe(false);
 
-    const coverage = Promise.withResolvers<IssueCoverage>();
-    getIssueCoverage.mockImplementation(() => coverage.promise);
-    readAgainFromNothing(client, issueCoverageQuery(KEY).queryKey);
+    const asks = Promise.withResolvers<IssueAskRow[]>();
+    listIssueAsks.mockImplementation(() => asks.promise);
+    readAgainFromNothing(client, ["asks", KEY]);
     view.follow(`${address}#reply`);
     await waitFor(() =>
       expect(
         screen.queryByTestId("issue-history"),
-        "a fragment typed while the outline's coverage was out left the agents' turn told"
+        "a fragment typed while the issue's questions were out left the agents' turn told"
       ).toBeNull()
     );
     expect(hold.isOpen, "a fragment typed while a read was out opened Details").toBe(false);
 
-    await act(async () => coverage.resolve({ requirements: [] } as never));
+    await act(async () => asks.resolve([]));
     await waitFor(() => {
-      expect(turnMarked(id), "the coverage answered, and the history marked no turn").toBe(true);
+      expect(turnMarked(id), "the questions answered, and the history marked no turn").toBe(true);
       expect(
         hold.isOpen,
-        "the coverage answered after the fragment typed at the agents' turn's address, and Details stayed shut"
+        "the questions answered after the fragment typed at the agents' turn's address, and Details stayed shut"
       ).toBe(true);
     });
     act(() => hold.open?.(false));
@@ -3096,13 +3089,11 @@ test("a closed Details stays closed when the outline's reads answer again for th
     await readMessagesAgainFromNothing(client, messages.resolve);
     expect(
       hold.isOpen,
-      "a later answer of the outline's reads in the fragment's following opened Details again after the reader closed it"
+      "a later answer of the history's reads in the fragment's following opened Details again after the reader closed it"
     ).toBe(false);
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, listIssueMessages, names]) {
-      spy.mockRestore();
-    }
+    for (const spy of [getIssueEvents, listIssueAsks, listIssueMessages]) spy.mockRestore();
   }
 });
 
@@ -3138,9 +3129,9 @@ test("Back to the history's address from the issue's own address opens Details a
   }
 });
 
-test("Back to the history's address from a comment's address with a row of the outline opens Details again, though the reader closed it there", async () => {
+test("Back to the history's address from a comment's address that is not in the history opens Details again, though the reader closed it there", async () => {
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  const { client, getIssueCoverage, names } = agentsThreadClient();
+  const client = agentsThreadClient();
   const hold: DrawerHold = {};
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: KEY, kind: "activity" })]}>
@@ -3156,7 +3147,7 @@ test("Back to the history's address from a comment's address with a row of the o
     act(() => hold.navigate?.(buildIssuePath({ id: OWN_COMMENT.id, key: KEY, kind: "comment" })));
     act(() => hold.open?.(false));
     await nextFrames(2);
-    expect(hold.isOpen, "the address of a comment with a row of the outline opened Details").toBe(
+    expect(hold.isOpen, "the address of a comment that is not in the history opened Details").toBe(
       false
     );
 
@@ -3164,12 +3155,12 @@ test("Back to the history's address from a comment's address with a row of the o
     await waitFor(() =>
       expect(
         hold.isOpen,
-        "Back to the history's address from a comment's address with a row of the outline left Details shut"
+        "Back to the history's address from a comment's address that is not in the history left Details shut"
       ).toBe(true)
     );
   } finally {
     view.unmount();
-    for (const spy of [getIssueCoverage, getIssueEvents, names]) spy.mockRestore();
+    getIssueEvents.mockRestore();
   }
 });
 
@@ -4071,12 +4062,10 @@ const SPLIT = 40;
 type EarlierPlace = "older" | "pin" | "pointer" | "scroll";
 
 async function readerLeftAPlace(place: EarlierPlace) {
-  const { client, getIssueCoverage, names } = agentsThreadClient();
+  const client = agentsThreadClient();
   const log = place === "older" ? fullPageOfFewEntries(PAGE_SIZE - 1) : claimsNewestFirst(30);
   const older = Promise.withResolvers<DispatchEvent[]>();
   const reads = [
-    getIssueCoverage,
-    names,
     spyOn(api, "getMyState").mockResolvedValue(READ_THROUGH_TWO),
     spyOn(api, "putIssueState").mockResolvedValue({
       dismissed: [],

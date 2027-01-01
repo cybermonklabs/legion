@@ -1,13 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Message } from "@legion/contracts";
-import { screen, waitFor } from "@testing-library/react";
-import { KEY } from "../decision-card/decision-fixture";
-import { conversationPath } from "./decisions-filter/decisions-parts";
 import { historyItem, issueAddress, pathToTarget, presetPath } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
-import { type NodeType, PRESET_ORDER, type Preset } from "./page-words";
-import { drawStage, stubReads } from "./slots/stage-fixtures";
-import { CHORDS } from "./useIssueKeymap";
+import type { NodeType, Preset } from "./page-words";
 
 const messageFixture: Message = {
   author: { id: "alice", kind: "user" },
@@ -157,7 +152,7 @@ test("the issue's own address opens Dashboard unless it names a node or words, a
   }
 });
 
-test("Threads' addresses open Threads, /threads/<id> with its record, and t t opens /threads from every other view", () => {
+test("Threads' addresses open Threads, and /threads/<id> with its record", () => {
   const record = "0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30";
   const list = issueAddress({ key: "CORE-1", kind: "threads" }, "", "", "spec");
   expect(list.preset, "/threads opens another view").toBe("threads");
@@ -175,33 +170,6 @@ test("Threads' addresses open Threads, /threads/<id> with its record, and t t op
     ).toBeUndefined();
   }
   expect(presetPath("CORE-1", "threads")).toBe("/issues/CORE-1/threads");
-  const chord = CHORDS.find(({ keys }) => keys === "t t");
-  if (chord === undefined) throw new Error("the view row binds no t t");
-  for (const view of PRESET_ORDER.filter((preset) => preset !== "threads")) {
-    expect(chord.path("CORE-1", view), `t t on ${view}`).toBe("/issues/CORE-1/threads");
-  }
-});
-
-test("Conversation's address is /conversation from each place that writes it", async () => {
-  const conversation = `/issues/${KEY}/conversation`;
-  expect(presetPath(KEY, "conversation")).toBe(conversation);
-  expect(conversationPath({ reference: `dispatch://${KEY}/spec#b-r1` })).toBe(
-    `${conversation}#b-r1`
-  );
-  for (const chord of CHORDS) {
-    const active = PRESET_ORDER.find((view) => view === chord.tab);
-    if (active === undefined) throw new Error(`the chord ${chord.keys} names no view`);
-    expect(chord.path(KEY, active), `${chord.keys} on its own view`).toBe(conversation);
-  }
-  const reads = stubReads();
-  const view = drawStage("#b-no-such-block", { preset: "conversation" });
-  try {
-    const back = await waitFor(() => screen.getByRole("link", { name: `Back to ${KEY}` }));
-    expect(back.getAttribute("href")).toBe(conversation);
-  } finally {
-    view.unmount();
-    for (const spy of reads) spy.mockRestore();
-  }
 });
 
 test("an address naming an ask or a comment opens the outline, unless it pins a version", () => {
