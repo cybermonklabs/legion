@@ -1233,6 +1233,12 @@ func TaskParentSuperseded(ctx context.Context, read func(context.Context, string
 	return superseded, err
 }
 
+// ErrTaskLogUnusable reports that Dispatch answered a read of an issue's event log with one that a
+// later read would only repeat: a refusal, a gap, or an event the daemon cannot decode.
+var ErrTaskLogUnusable = errors.New("the issue's Dispatch event log cannot be used")
+
+func taskLogUnusable(err error) error { return fmt.Errorf("%w: %w", ErrTaskLogUnusable, err) }
+
 func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (*StatusChangeTo, error) {
 	var events []json.RawMessage
 	if err := walkTaskIssueRawRange(ctx, read, issue, after, through, func(raw json.RawMessage, _ dispatchEvent) error {
@@ -1255,7 +1261,10 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 		start := after
 		page, err := read(ctx, issue, after)
 		if err != nil {
-			return err
+			if dispatch.Unreachable(err) || ctx.Err() != nil {
+				return err
+			}
+			return taskLogUnusable(err)
 		}
 		for _, raw := range page.Events {
 			if after == through {
@@ -1263,18 +1272,18 @@ func walkTaskIssueRawRange(ctx context.Context, read func(context.Context, strin
 			}
 			var event dispatchEvent
 			if err := json.Unmarshal(raw, &event); err != nil {
-				return err
+				return taskLogUnusable(err)
 			}
 			if event.ID <= 0 || event.IssueKey != issue || event.Seq != after+1 {
-				return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+				return taskLogUnusable(fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1))
 			}
 			after = event.Seq
 			if err := observe(raw, event); err != nil {
-				return err
+				return taskLogUnusable(err)
 			}
 		}
 		if after < through && (!page.More || page.Last != after || after == start) {
-			return fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1)
+			return taskLogUnusable(fmt.Errorf("Dispatch history of %s is unavailable at revision %d", issue, after+1))
 		}
 	}
 	return nil

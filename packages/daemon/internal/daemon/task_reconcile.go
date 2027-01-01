@@ -3156,11 +3156,11 @@ func (q *taskIssueQueue) offerListedStatusReplay(ctx context.Context, replay lis
 // applyListedStatusReplay applies the listed status history one event at a time. Each event but the
 // last takes only the stops stored up to it, so a later stop cannot pass an earlier move. The last
 // event applies as its own notification does and takes each stop stored after it, also after the
-// listed revision. Once the worker has passed every event, the next listing at that revision decides
-// what the worker did not take (statusReplayed), as it does after the events.
+// listed revision. The next listing decides what the worker did not take, including when a gap
+// prevented the worker from replaying the whole history.
 func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *listedReplay) error {
 	issue := replay.listed.Issue
-	behind := false
+	relistNeeded := false
 	for len(replay.events) > 0 {
 		hint := replay.events[0]
 		stopThrough := hint.Revision
@@ -3168,6 +3168,12 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 			stopThrough = 0
 		}
 		if err := q.reconcileWithStopLimit(ctx, hint, stopThrough); err != nil {
+			if ctx.Err() == nil && errors.Is(err, intake.ErrTaskLogUnusable) {
+				q.work.log.Warn("the listed status history cannot be replayed, read the issue again",
+					"issue", issue, "event", hint.Event, "revision", hint.Revision, "error", err)
+				relistNeeded = true
+				break
+			}
 			return fmt.Errorf("replay status event %d at revision %d: %w", hint.Event, hint.Revision, err)
 		}
 		if len(replay.events) == 1 {
@@ -3176,7 +3182,7 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 			if err != nil {
 				return fmt.Errorf("read %s after replaying its listed status history: %w", issue, err)
 			}
-			behind = current != nil && current.Behind(replay.listed.Revision)
+			relistNeeded = current != nil && current.Behind(replay.listed.Revision)
 		}
 		replay.events = replay.events[1:]
 	}
@@ -3188,15 +3194,15 @@ func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *li
 	}
 	q.statusReplayed[issue] = max(q.statusReplayed[issue], replay.listed.Revision)
 	q.mu.Unlock()
-	if relist || behind {
+	if relist || relistNeeded {
 		q.work.wakeIssueReconcile(issue)
 	}
 	return nil
 }
 
-// statusReplayedThrough reports whether the worker has passed the listed status history of issue
-// through revision. A listing at that revision then decides the todo itself: the worker took what it
-// could, and a second replay of the same history would change nothing and list the issue again.
+// statusReplayedThrough reports whether the worker has tried to replay the listed status history of
+// issue through revision. The listing at that revision decides the todo itself if the worker
+// finished or Dispatch could not supply a complete history.
 func (q *taskIssueQueue) statusReplayedThrough(issue string, revision int64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
