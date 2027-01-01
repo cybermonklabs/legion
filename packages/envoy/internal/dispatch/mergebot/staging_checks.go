@@ -19,14 +19,15 @@ import (
 
 // StagingCheck is one check run at a staging commit, the newest of its name from its App: its
 // id, its name, the App that posted it, GitHub's status of it (queued, in_progress, completed, …),
-// its conclusion ("" before it completes) and when it completed (zero before, or where GitHub did
-// not say).
+// its conclusion ("" before it completes), when it started and when it completed (zero before, or
+// where GitHub did not say), and the check suite that holds it (zero where GitHub did not say).
 type StagingCheck struct {
-	ID                 int64
-	Name               string
-	App                int64
-	Status, Conclusion string
-	CompletedAt        time.Time
+	ID                     int64
+	Name                   string
+	App                    int64
+	Status, Conclusion     string
+	StartedAt, CompletedAt time.Time
+	Suite                  int64
 }
 
 // githubActionsApp is GitHub Actions' App: a check run of it can be a job of the push's run.
@@ -188,7 +189,8 @@ func (b *Bot) checkWaits() time.Duration {
 // checksJudgement is what the checks of a staging's list at its commit say (spec R21). Failed holds
 // each listed check run that failed there and FailedNames the name of each listed check that failed,
 // a status's included. Waiting names the first listed check that is missing there or still runs, and
-// Running whether a listed check run has started there and not ended. NoResult names each listed
+// Running whether a listed check has started there and not ended: a check run, or a pending status.
+// NoResult names each listed
 // check that ended as no result (cancelled, stale or startup_failure). Succeeded is whether one
 // listed check at least ended with success. Foreign is whether a listed check failed as a status or
 // as a check run of an App other than GitHub Actions: no job of an Actions run explains it.
@@ -281,7 +283,7 @@ func judgeStagingChecks(s mergewindow.Snapshot, list []string, runs []StagingChe
 			switch checkEnd(check) {
 			case checkRuns:
 				wait(name)
-				j.Running = j.Running || !status
+				j.Running = true
 			case checkSucceeded:
 				j.Succeeded = j.Succeeded || !status || len(pins) == 0
 			case checkNoResult:
@@ -343,13 +345,11 @@ func statusCheck(status mergewindow.CommitStatus) StagingCheck {
 	return check
 }
 
-// readStagingChecks reads the checks of the staging's list at its commit and judges them, under the
-// judgment the bot holds for the repository. It answers false where the bot holds no judgment or
-// where the list cannot be read or is empty: the caller waits. A check run that completed before
-// since is an earlier push's, of a test of the same commit that had no result: it counts as missing.
-func (b *Bot) readStagingChecks(ctx context.Context, reads interface {
-	ChecksAt(context.Context, string, string, []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
-}, s Staging, since time.Time) (checksJudgement, bool, error) {
+// readStagingChecks reads the checks of the staging's list at its commit, those of push
+// (readPushChecks), and judges them, under the judgment the bot holds for the repository. It
+// answers false where the bot holds no judgment or where the list cannot be read or is empty: the
+// caller waits.
+func (b *Bot) readStagingChecks(ctx context.Context, reads stagingCheckReads, s Staging, push StagingPush) (checksJudgement, bool, error) {
 	seen, judged := b.latest[s.Repo]
 	if !judged {
 		return checksJudgement{}, false, nil
@@ -358,10 +358,56 @@ func (b *Bot) readStagingChecks(ctx context.Context, reads interface {
 	if !read || len(list) == 0 {
 		return checksJudgement{}, false, nil
 	}
-	runs, statuses, err := reads.ChecksAt(ctx, s.Repo, s.SHA, list)
+	runs, statuses, err := readPushChecks(ctx, reads, s, push, list)
 	if err != nil {
 		return checksJudgement{}, false, err
 	}
-	runs = slices.DeleteFunc(runs, func(run StagingCheck) bool { return !run.CompletedAt.IsZero() && run.CompletedAt.Before(since) })
 	return judgeStagingChecks(seen.snapshot, list, runs, statuses), true, nil
+}
+
+// stagingCheckReads reads the checks at a staging commit (ChecksAt), and the branch of each GitHub
+// Actions check suite there (ActionsSuiteBranches).
+type stagingCheckReads interface {
+	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
+	ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[int64]string, error)
+}
+
+// readPushChecks reads the check runs and statuses of list at the staging commit, of push alone
+// where an earlier push of the staging tested the same commit (pushChecks).
+func readPushChecks(ctx context.Context, reads stagingCheckReads, s Staging, push StagingPush, list []string) ([]StagingCheck, []mergewindow.CommitStatus, error) {
+	runs, statuses, err := reads.ChecksAt(ctx, s.Repo, s.SHA, list)
+	if err != nil || len(s.Pushes) < 2 {
+		return runs, statuses, err
+	}
+	var branches map[int64]string
+	if slices.ContainsFunc(runs, func(run StagingCheck) bool { return run.App == githubActionsApp }) {
+		if branches, err = reads.ActionsSuiteBranches(ctx, s.Repo, s.SHA); err != nil {
+			return nil, nil, err
+		}
+	}
+	runs, statuses = pushChecks(push, runs, statuses, branches)
+	return runs, statuses, nil
+}
+
+// pushChecks keeps, of the check runs and statuses at a staging commit that an earlier push tested
+// too, those of push (spec R21, what must pass on a test branch): the earlier push's stay at the
+// commit, and their results are not the push's, whenever they end. A check run of GitHub Actions is
+// the push's where its check suite is a run on the push's ref (branches, by suite); a check run of
+// another App where it did not start or complete before the push was intended, and a status where
+// GitHub did not set it before then. A time GitHub did not give excludes nothing.
+func pushChecks(push StagingPush, runs []StagingCheck, statuses []mergewindow.CommitStatus, branches map[int64]string) ([]StagingCheck, []mergewindow.CommitStatus) {
+	since := push.IntendedAt
+	if since.IsZero() {
+		since = push.SentAt
+	}
+	before := func(at time.Time) bool { return !at.IsZero() && at.Before(since) }
+	runs = slices.DeleteFunc(slices.Clone(runs), func(run StagingCheck) bool {
+		if run.App == githubActionsApp {
+			branch, found := branches[run.Suite]
+			return !found || branch != push.Ref
+		}
+		return before(run.StartedAt) || before(run.CompletedAt)
+	})
+	statuses = slices.DeleteFunc(slices.Clone(statuses), func(status mergewindow.CommitStatus) bool { return before(status.At) })
+	return runs, statuses
 }

@@ -24,6 +24,10 @@ type StagingReads interface {
 	// App and the newest status of each of names: the checks that judge a GitHub-tested staging
 	// (spec R21).
 	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
+	// ActionsSuiteBranches is the head branch of each GitHub Actions run at the commit sha of repo,
+	// by the run's check suite: a later push of a staging judges only the check runs of its own ref
+	// (pushChecks).
+	ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[int64]string, error)
 	// ActionsRunsOfChecks is the GitHub Actions run and attempt behind each check run of checks at
 	// the commit sha of repo, each run and attempt once: it lists the jobs of each attempt of each
 	// Actions run of the commit, and keeps the run and attempt of a job whose check_run_url names one

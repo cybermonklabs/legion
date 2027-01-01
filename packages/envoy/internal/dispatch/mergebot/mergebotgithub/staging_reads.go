@@ -71,9 +71,10 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 }
 
 // ChecksAt reads, at the commit sha of repo, the newest run of each of names from each App: the
-// largest id of GitHub's listing of every attempt of that name (CheckRunsAt, filter=all). Each name
-// is its own listing, so the runs of other names, however many, cost no page. The statuses are
-// those of names in the commit's combined status, which holds the newest status of each context.
+// largest id of GitHub's listing of every attempt of that name (CheckRunsAt, filter=all), with when
+// it started and its check suite. Each name is its own listing, so the runs of other names, however
+// many, cost no page. The statuses are those of names in the commit's combined status, which holds
+// the newest status of each context, each with when GitHub last set it.
 func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergebot.StagingCheck, []mergewindow.CommitStatus, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -98,7 +99,8 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 			if earlier, found := newest[k]; found && earlier.ID > run.ID {
 				continue
 			}
-			newest[k] = mergebot.StagingCheck{ID: run.ID, Name: k.name, App: k.app, Status: run.Status, Conclusion: run.Conclusion, CompletedAt: run.CompletedAt}
+			newest[k] = mergebot.StagingCheck{ID: run.ID, Name: k.name, App: k.app, Status: run.Status, Conclusion: run.Conclusion,
+				StartedAt: run.StartedAt, CompletedAt: run.CompletedAt, Suite: run.CheckSuiteID}
 		}
 	}
 	runs := slices.Collect(maps.Values(newest))
@@ -112,10 +114,34 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 	var statuses []mergewindow.CommitStatus
 	for _, status := range combined {
 		if slices.Contains(names, status.GetContext()) {
-			statuses = append(statuses, mergewindow.CommitStatus{Context: status.GetContext(), State: status.GetState()})
+			at := status.GetUpdatedAt().Time
+			if at.IsZero() {
+				at = status.GetCreatedAt().Time
+			}
+			statuses = append(statuses, mergewindow.CommitStatus{Context: status.GetContext(), State: status.GetState(), At: at})
 		}
 	}
 	return runs, statuses, nil
+}
+
+// ActionsSuiteBranches is the head branch of each Actions run at the commit sha of repo, of any
+// workflow and event, by the run's check suite. A run GitHub gives no suite or branch is left out.
+func (r Reads) ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[int64]string, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := delivery.ListActionsRunsAt(ctx, r.clock, r.client, owner, name, sha)
+	if err != nil {
+		return nil, err
+	}
+	branches := map[int64]string{}
+	for _, run := range runs {
+		if run.HeadSHA == sha && run.CheckSuiteID > 0 && run.HeadBranch != nil {
+			branches[run.CheckSuiteID] = *run.HeadBranch
+		}
+	}
+	return branches, nil
 }
 
 // ActionsRunsOfChecks is the Actions run and attempt behind each check run of checks at the commit
@@ -123,8 +149,9 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 // the commit, of any workflow and event, and the jobs of each attempt of each run; a job whose
 // check_run_url names one of checks gives its run and attempt (delivery.FetchedJob.CheckRunID).
 // GitHub does not document that a job's id is its check run's, so the match reads that URL alone.
-// A check run that no job names, such as one another App posted, gives none. The newest attempt of
-// a run carries the run's conclusion where the run completed; an earlier attempt carries none.
+// A check run that no job names, such as one another App posted, gives none. Each attempt carries
+// its own conclusion where it completed: the run's for the newest, and GitHub's read of the attempt
+// (delivery.FetchMergeGroupAttempt) for an earlier one.
 func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks []int64) ([]mergebot.GroupRun, error) {
 	if len(checks) == 0 {
 		return nil, nil
@@ -153,8 +180,14 @@ func (r Reads) ActionsRunsOfChecks(ctx context.Context, repo, sha string, checks
 			}
 			if slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool { return job.CheckRunID > 0 && slices.Contains(checks, job.CheckRunID) }) {
 				found := mergebot.GroupRun{ID: run.RunID, Attempt: attempt, HeadSHA: sha}
-				if attempt == last && run.Status == "completed" && run.Conclusion != nil {
-					found.Completed, found.Conclusion = true, *run.Conclusion
+				ended := run
+				if attempt != last {
+					if ended, err = delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run.RunID, attempt); err != nil {
+						return nil, err
+					}
+				}
+				if ended.Status == "completed" && ended.Conclusion != nil {
+					found.Completed, found.Conclusion = true, *ended.Conclusion
 				}
 				out = append(out, found)
 			}

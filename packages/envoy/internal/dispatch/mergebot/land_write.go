@@ -63,6 +63,9 @@ type LandReads interface {
 	// ChecksAt reads, at the commit sha, the newest check run of each of names from each App, and
 	// the newest status of each context, for the GitHub tester's verdict and landing proof.
 	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]StagingCheck, []mergewindow.CommitStatus, error)
+	// ActionsSuiteBranches is the head branch of each GitHub Actions run at the commit sha, by its
+	// check suite, for the landing proof of a later push (pushChecks).
+	ActionsSuiteBranches(ctx context.Context, repo, sha string) (map[int64]string, error)
 }
 
 type HeadCheck struct {

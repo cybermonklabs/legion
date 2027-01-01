@@ -38,6 +38,10 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	answer := map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
+	if run.Event == "push" {
+		// A staging push run's check suite: its id is the run's (actionsChecksAt).
+		answer["check_suite_id"] = run.ID
+	}
 	if run.Event == "pull_request" {
 		answer["pull_requests"] = []any{map[string]any{"number": run.PullNumber,
 			"head": map[string]any{"ref": run.Branch, "sha": run.SHA, "repo": map[string]any{"full_name": runtimeRepo}},
@@ -128,7 +132,8 @@ func (h *mergeBotRuntime) jobs(run runtimeRun, attempt int) []any {
 
 // actionsChecksAt is the check run of each job of each attempt of each Actions run at sha: GitHub
 // Actions (App 15368) posts one check run per job of an attempt, named as the job, with the job's
-// id, status and conclusion, and keeps those of the earlier attempts beside the later ones.
+// id, status and conclusion, and keeps those of the earlier attempts beside the later ones. A check
+// run of a staging push run is in the run's check suite, whose id is the run's.
 func (h *mergeBotRuntime) actionsChecksAt(sha string) []runtimeCheck {
 	var checks []runtimeCheck
 	for _, id := range sortedRuntimeRunIDs(h.runs) {
@@ -141,6 +146,9 @@ func (h *mergeBotRuntime) actionsChecksAt(sha string) []runtimeCheck {
 				item := job.(map[string]any)
 				conclusion, _ := item["conclusion"].(string)
 				check := runtimeCheck{ID: item["id"].(int64), Name: item["name"].(string), Head: sha, Status: item["status"].(string), Conclusion: conclusion}
+				if run.Event == "push" {
+					check.Suite = &runtimeSuite{ID: run.ID}
+				}
 				check.App.ID = 15368
 				checks = append(checks, check)
 			}
@@ -534,7 +542,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		}
 		return 404, []byte(`{}`)
 	case path == runtimeRepoPath+"/actions/runs":
-		// Every Actions run at a commit, of any workflow and event (ActionsRunsOfChecks).
+		// Every Actions run at a commit, of any workflow and event (ActionsRunsOfChecks,
+		// ActionsSuiteBranches).
 		h.startPushRuns()
 		runs := []any{}
 		for _, id := range sortedRuntimeRunIDs(h.runs) {

@@ -133,7 +133,38 @@ func (g *stagingReads) ChecksAt(ctx context.Context, _ string, sha string, names
 		})
 	})
 	statuses = slices.DeleteFunc(statuses, func(status mergewindow.CommitStatus) bool { return !slices.Contains(names, status.Context) })
+	for i := range checks {
+		if checks[i].App == actionsApp && checks[i].Suite == 0 {
+			checks[i].Suite = g.suiteOf(ctx, sha, checks[i].ID)
+		}
+	}
 	return checks, statuses, nil
+}
+
+// suiteOf is the check suite of GitHub Actions' check run id at sha where the test names none: the
+// rig's suite of a run is the run's id, a check run id of a job of run is run*1000 and more
+// (jobCheckRun), and a check run of no run is the newest push run's.
+func (g *stagingReads) suiteOf(ctx context.Context, sha string, id int64) int64 {
+	if id >= 100000 {
+		return id / 1000
+	}
+	runs, _ := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
+	var newest int64
+	for _, run := range runs {
+		newest = max(newest, run.ID)
+	}
+	return newest
+}
+
+// ActionsSuiteBranches answers the branch of each push run at sha by its check suite, the run's id
+// (suiteOf).
+func (g *stagingReads) ActionsSuiteBranches(ctx context.Context, _, sha string) (map[int64]string, error) {
+	runs, err := g.EventRuns(ctx, stagingRepo, sha, mergebot.StagingRunEvent)
+	branches := map[int64]string{}
+	for _, run := range runs {
+		branches[run.ID] = run.Branch
+	}
+	return branches, err
 }
 
 // ActionsRunsOfChecks answers the runs the test set (actionsRuns), else each push run whose job
@@ -249,7 +280,7 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 		run := mergebot.StagingRun{GroupRun: mergebot.GroupRun{ID: int64(i+1) * 100, Attempt: 1}, Branch: call.ref}
 		switch conclusion, ok := push.ended[run.ID]; {
 		case ok:
-			run.Completed, run.Conclusion = true, conclusion
+			run.Completed, run.Conclusion, run.CompletedAt = true, conclusion, push.endedAt[run.ID]
 		case push.completed || push.conclusion != "":
 			run.Completed, run.Conclusion = push.completed, push.conclusion
 		default:

@@ -22,21 +22,25 @@ import (
 // CauseRun is the Actions run and attempt whose failed-test file gave Cause, where that is not the
 // push's run (GitHub's tester keeps the run behind each failed check of its list); the run cause
 // names it.
+// ForeignFailure marks a failed status, or a failed check run of another App, among the listed
+// failures of GitHub's tester: no evidence of the Actions runs clears it or gives it no result, so
+// the group neither lands nor runs again on such evidence.
 type GroupResult struct {
-	Push          StagingPush
-	Attempt       int
-	CauseRun      GroupRun
-	At            time.Time
-	Passed        bool
-	NoResult      bool
-	OutsideCancel bool
-	Stalled       string
-	Cause         Cause
-	NotReady      []StagingLeft
-	RunAgain      []string
-	RunAgainNamed []int
-	PriorUnknown  int
-	SecondRun     SecondRunPlan
+	Push           StagingPush
+	Attempt        int
+	CauseRun       GroupRun
+	At             time.Time
+	Passed         bool
+	NoResult       bool
+	OutsideCancel  bool
+	Stalled        string
+	Cause          Cause
+	NotReady       []StagingLeft
+	RunAgain       []string
+	RunAgainNamed  []int
+	PriorUnknown   int
+	SecondRun      SecondRunPlan
+	ForeignFailure bool
 }
 
 // SecondRunPlan is what runs once more at the same staging commit before the bot judges a failed
@@ -112,6 +116,10 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 		causeRun, attempt = r.CauseRun.ID, max(r.CauseRun.Attempt, 1)
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: causeRun, Attempt: attempt, GroupSHA: s.SHA, At: r.At}, r.Cause)
+	if r.ForeignFailure && (verdict == CauseLands || verdict == CauseRunsAgain) {
+		verdict = CauseSplits
+		record.Verdict = string(verdict)
+	}
 	if r.SecondRun.Due() {
 		return GroupOutcome{SecondRun: r.SecondRun}
 	}
