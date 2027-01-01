@@ -1194,6 +1194,67 @@ test("while a lost start's key is kept, its mode and level are shown and locked,
   }
 });
 
+async function lostWithAutoReview(): Promise<Bar> {
+  const bar = openBar({ savedMode: "auto_review" });
+  const makes = bar.answers.get("POST /api/v2/going-runs");
+  let starts = 0;
+  bar.answers.set("POST /api/v2/going-runs", (body) => {
+    starts += 1;
+    if (starts === 1) throw new TypeError("Failed to fetch");
+    return makes?.(body);
+  });
+  await startRun(bar);
+  return bar;
+}
+
+function startsOf(bar: Bar): Bar["sent"] {
+  return bar.sent.filter((one) => one.method === "POST" && one.path === "/api/v2/going-runs");
+}
+
+const approvalsControl = () => screen.getByRole("button", { name: /^Approvals/u });
+
+test("words typed after a lost answer free the mode, hide Try again, and Enter sends the mode shown with a new key", async () => {
+  const bar = await lostWithAutoReview();
+  try {
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    expect(approvalsControl()).not.toHaveAttribute("aria-disabled");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await bar.user.click(approvalsControl());
+    await bar.user.click(
+      within(screen.getByRole("radiogroup", { name: "Approvals for this conversation" })).getByRole(
+        "radio",
+        { name: /^Ask/u }
+      )
+    );
+    await bar.user.click(box());
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    const [first, next] = startsOf(bar);
+    expect(Reflect.get(next?.body as object, "mode")).toBe("ask");
+    expect(next?.key).not.toBe(first?.key);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words typed after a lost answer and cleared again bring back the lock and Try again with the first send's body and key", async () => {
+  const bar = await lostWithAutoReview();
+  try {
+    await typeWords(bar, "set DEMO-16 to P2 as well");
+    await bar.user.clear(box());
+    await flush();
+    expect(approvalsControl()).toHaveAttribute("aria-disabled", "true");
+    expect(approvalsControl().textContent).toBe("Approvals: Auto-review");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const [first, next] = startsOf(bar);
+    expect(next?.key).toBe(first?.key);
+    expect(next?.body).toEqual(first?.body);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Try again after a start Dispatch refused sends a new request key, and other words can be sent", async () => {
   const bar = openBar();
   let starts = 0;
