@@ -186,7 +186,7 @@ func sightUUIDHits(body string, markers []string) map[string]bool {
 		return nil
 	}
 	lastDash := len(body) - 28
-	for at := 8; at <= lastDash; at++ {
+	for at := 9; at <= lastDash; at++ {
 		dash := strings.IndexByte(body[at:], '-')
 		if dash < 0 || at+dash > lastDash {
 			break
