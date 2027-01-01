@@ -708,6 +708,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
+        "size": "large",
         "seconds": 35,
         "specs": [
             "e2e/edit-size.e2e.ts",
