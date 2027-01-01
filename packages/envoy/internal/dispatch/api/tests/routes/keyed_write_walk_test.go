@@ -514,6 +514,7 @@ func holdToOneLanding(t *testing.T, route core.ApiRouteForTest, inputs []keyedIn
 	var sent []string
 	landed := false
 	for _, input := range inputs {
+		input.make(t, plain)
 		one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
 		if !one.chosen {
 			continue
@@ -911,7 +912,7 @@ func keyedTourInput(mount callerfixture.CallerMount, step testserver.TourStep) k
 				reads:   servers.readsOf(tour.Database),
 				log:     keyedRewriteLogOf(t, tour, mount.Route, request.Path["id"], request.As.Login),
 				request: func(t *testing.T) *http.Request { return tour.Request(t, route, request, key) },
-				chosen:  true, lookedUp: lookedUpCase(mount),
+				chosen:  mount.At == nil || request.Chooses(t, tour, route, mount.At.Entry), lookedUp: lookedUpCase(mount),
 			}
 		},
 	}
