@@ -323,6 +323,13 @@ func projectTarget(version, suffix string) func(*deletedFixture, deletedSubject)
 	}
 }
 
+func artifactsOfItsOwner(f *deletedFixture, s deletedSubject) string {
+	if s.artifact.IssueKey != nil {
+		return "/api/v2/artifacts?issue=" + f.issue
+	}
+	return "/api/v2/artifacts?project=" + f.project
+}
+
 func fixedTarget(target string) func(*deletedFixture, deletedSubject) string {
 	return func(*deletedFixture, deletedSubject) string { return target }
 }
@@ -393,6 +400,8 @@ var deletedRoutes = map[string]deletedRoute{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            bySlug(deletedProjectDocument, "/edits", fixed(walkEdit)),
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         bySlug(deletedProjectDocument, "/versions", fixed(walkVersion)),
 
+	"GET /api/v2/artifacts":                 sentAt(bothDocuments, artifactsOfItsOwner, nil),
+	"POST /api/v2/artifacts":                sentAt(bothDocuments, artifactsOfItsOwner, upload),
 	"GET /api/v1/issues/{key}/artifacts":    sentAt(issueDocument, issueTarget("v1", "/artifacts"), nil),
 	"GET /api/v2/issues/{key}/artifacts":    sentAt(issueDocument, issueTarget("v2", "/artifacts"), nil),
 	"GET /api/v1/projects/{key}/artifacts":  sentAt(bothDocuments, projectTarget("v1", "/artifacts"), nil),
@@ -627,6 +636,7 @@ var deletedListings = map[string]struct {
 	listed listing
 	before bool
 }{
+	"GET /api/v2/artifacts":                        {listedIn("items"), true},
 	"GET /api/v1/issues/{key}/artifacts":           {listedIn(""), true},
 	"GET /api/v2/issues/{key}/artifacts":           {listedIn("items"), true},
 	"GET /api/v1/projects/{key}/artifacts":         {listedIn(""), true},

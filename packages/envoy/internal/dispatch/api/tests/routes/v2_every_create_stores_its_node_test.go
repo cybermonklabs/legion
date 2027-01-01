@@ -56,8 +56,14 @@ func (c createCall) sendAs(t *testing.T, rig *testserver.StoreWriterRig, fixture
 	return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")
 }
 
+func uploadToTheIssueInTheQuery(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, _, pattern string) *httptest.ResponseRecorder {
+	t.Helper()
+	return postCalls["POST /api/v1/issues/{key}/artifacts"].Send(t, rig.Handler, pattern+"?issue="+fixture.issue)
+}
+
 var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
+	"POST /api/v2/artifacts":                        {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"], sendPrepared: uploadToTheIssueInTheQuery},
 	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
 	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
 	"POST /api/v2/issues/{key}/asks":                {postCall: postCalls["POST /api/v1/issues/{key}/asks"]},
