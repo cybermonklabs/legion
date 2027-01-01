@@ -95,6 +95,27 @@ test("two cards that one hook context shows are answered each", async () => {
   expect(run.queuedRuns()).toBe(0)
 })
 
+test("sixteen messages that another session handled leave an idle agent room for a direct message, and start no turn", async () => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  const names = Array.from({ length: 16 }, (_, index) => `quiet-${index + 10}`)
+  const item = { mail: { handled_elsewhere: "yes" } } as const
+  const given = names.map((name) => give(run, THREAD, name, cardTo(THREAD, name), item))
+  for (const quiet of given.slice(4)) expect(await quiet.word()).toBe("handled")
+  await run.until("each of them to reach Codex", () => run.waiting() === names.length)
+  expect(run.queuedRuns()).toBe(0)
+
+  const direct = give(run, THREAD, "m-1", cardTo(THREAD, "card-1"))
+  const queued = await runNext(run, journal)
+  expect(await direct.word()).toBe("handled")
+  expect(queued.message).toContain(wordsOf("card-1"))
+  expect(queued.message).not.toContain("quiet-")
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain(wordsOf("quiet-10"))
+  expect(run.queuedRuns()).toBe(1)
+})
+
 test("a line of Envoy's own starts no turn, and the agent reads it at its next tool use", async () => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })

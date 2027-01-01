@@ -6315,6 +6315,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     session: currentSessionId,
     relayAlone: relayAlone({
       tell(text) {
+        starting = text
         const content = envoyNoticeText({ notice: text })
         const show = () => notifier.notification({ content, session: identity.id })
         untilShown(show, () => stopping).catch((error: unknown) => {

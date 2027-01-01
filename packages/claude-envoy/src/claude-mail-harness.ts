@@ -186,13 +186,12 @@ function createClaudeMailHarness(
   return createMailHarness(host, {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": CLAUDE_STOP_NOT_KNOWN },
     card,
-    line: (identity, text, message, owe) =>
+    line: (identity, text, message) =>
       line(
         { identity, text: "" },
         text,
         (content, mayWrite) => mod.showLine(content, mayWrite, identity.sessionId),
         message,
-        owe,
       ),
     carryOut(message, begin) {
       const { delivery, identity, rendered } = message

@@ -11,7 +11,7 @@ import type {
 
 type Host = SessionMailOpening["host"];
 type GivenMessage = Extract<Parameters<Host["give"]>[0], { readonly kind: "message" }>;
-type GivenItem = Partial<
+export type GivenItem = Partial<
   Pick<GivenMessage, "ciWithoutText" | "from" | "givenAgain" | "givenAt">
 > & {
   readonly mail?: Partial<GivenMessage["mail"]>;
