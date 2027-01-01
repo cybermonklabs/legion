@@ -85,7 +85,7 @@ const bufferedFolds = store.RoomsPoolSize
 
 func (p *PgVersioned) foldRead(ctx context.Context, tx pgx.Tx, room string, version persistence.Version, rows int, bytes int64, what string, cuts *guardedCuts, use func(updateSource) error) error {
 	commit := func() error {
-		if err := store.Commit(ctx, tx); err != nil {
+		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit %s: %w", what, err)
 		}
 		return nil

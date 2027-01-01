@@ -62,9 +62,17 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     An unknown name exits 2. A grant that refuses the question refuses it like any other request.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
+    message limits, age, copies, durables and subjects.
+||||||| ae444f0a6c5
+    more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
+    message limits, age, copies and durables.
+=======
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, owner, byte and
     message limits, age, copies and durables, and readers: for each stream the table does not
     declare and on which apply makes readers, its name and their durables.
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google

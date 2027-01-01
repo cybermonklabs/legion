@@ -74,7 +74,8 @@ that it had not copied.
 It exits 0 when every route met the read limits, 3 when at least one did not, and 4 when the
 harness failed, the step was set aside (report.md then judges its log for the record alone), or
 the logs could not be collected, whatever the routes' verdict. A Dispatch whose GET /api/v2/agents
-takes no "after" answers two of the mix's three pages of that list 400, which fails the route.
+takes no sort=session_id answers two of the mix's three pages of that list 400, which fails the
+route.
 
 The environment:
   LISTS_HARNESS_COMMIT      the 40-hex commit whose loadtest runs; required

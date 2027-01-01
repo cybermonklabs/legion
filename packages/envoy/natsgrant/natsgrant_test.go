@@ -658,6 +658,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
+		{"catchup-answer", natsgrant.CatchupAnswer(), natsgrant.CatchupAnswerInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
 		{"fanout", natsgrant.Fanout(), natsgrant.FanoutInbox, nil},
@@ -1071,8 +1072,13 @@ func TestNamesSystemSubject(t *testing.T) {
 			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
 			"RoleService()":   {"$SYS.REQ.USER.INFO"},
 			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
+||||||| ae444f0a6c5
+=======
 			"Fanout()":        {"$SYS.REQ.USER.INFO"},
 			"Topology()":      {"$SYS.REQ.USER.INFO"},
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -1085,10 +1091,23 @@ func TestNamesSystemSubject(t *testing.T) {
 		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()" || name == "Topology()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer()} {
+		widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+		_, found := natsgrant.NamesSystemSubject(widened)
+		require.True(t, found, "%s with another system request passes", name)
+||||||| ae444f0a6c5
+	widened := natsgrant.RoleStorage()
+	widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+	_, found := natsgrant.NamesSystemSubject(widened)
+	require.True(t, found, "the role storage grant with another system request passes")
+	_, found = natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
+=======
 	for name, grant := range map[string]natsgrant.Permissions{"role storage": natsgrant.RoleStorage(), "fan-out": natsgrant.Fanout()} {
 		grant.Publish = append(grant.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
 		_, found := natsgrant.NamesSystemSubject(grant)
 		require.True(t, found, "the %s grant with another system request passes", name)
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
 	}
 	_, found := natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
 	require.False(t, found, "the role storage grant with the denies of its hub is refused")

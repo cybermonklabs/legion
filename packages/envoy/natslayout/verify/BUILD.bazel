@@ -28,6 +28,8 @@ go_test(
     name = "verify_test",
     size = "small",
     srcs = [
+        "lease_watch_test.go",
+        "live_routes_test.go",
         "native_buckets_test.go",
         "scan_test.go",
         "verify_test.go",

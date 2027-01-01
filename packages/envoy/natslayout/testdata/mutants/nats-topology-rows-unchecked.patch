@@ -14,8 +14,16 @@
 # must fail: TestTopologyInputsRefusesARepeatedSubjectOrAMalformedAlias/alias-token-wildcard
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+@@ -859,19 +859,10 @@
+ 	in.EdgeMachines = slices.Clone(edgeMachines)
+||||||| ae444f0a6c5
+@@ -940,19 +940,10 @@
+ 	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
+=======
 @@ -898,19 +898,10 @@
  	in := Inputs{EdgeMachines: slices.Clone(edgeMachines)}
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
  	for _, row := range rows.Services {
  		service := ContextService{Subject: row.Subject, Local: row.Local, Response: Response{Type: row.Response}}
 -		if err := checkContextService(service); err != nil {
@@ -33,8 +41,32 @@
 -		}
  		in.ContextSourceStreams = append(in.ContextSourceStreams, source)
  	}
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+ 	streams := fanoutReaderStreams()
+@@ -881,9 +872,6 @@
+ 		}
+ 		for _, consumer := range s.Consumers {
+ 			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
+-			if err := checkReader(reader); err != nil {
+-				return Inputs{}, err
+-			}
+ 			in.FanoutReaders = append(in.FanoutReaders, reader)
+ 		}
+||||||| ae444f0a6c5
+ 	streams := fanoutReaderStreams()
+@@ -962,9 +953,6 @@
+ 		}
+ 		for _, consumer := range s.Consumers {
+ 			reader := Reader{Stream: s.Name(), Durable: consumer.Config.Durable}
+-			if err := checkReader(reader); err != nil {
+-				return Inputs{}, err
+-			}
+ 			in.FanoutReaders = append(in.FanoutReaders, reader)
+ 		}
+=======
  	for _, r := range readers {
 @@ -912,9 +903,6 @@
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
  	}
  	for _, r := range readers {
  		reader := Reader{Stream: r.Stream, Durable: r.Consumer.Config.Durable}

@@ -159,7 +159,7 @@ func (s *St) noteLost(mark *rules.WholeWanted) (f fault) {
 		return ""
 	}
 	n := int8(mark.Above.LogSeq)
-	if !s.both() && s.Rs == 0 {
+	if !s.both() && s.Rs == 0 && s.Expired == 0 {
 		f = fault(fmt.Sprintf("WRONG number %d counts as lost in both, and one store at most has lost something", n))
 	} else if s.Nx >= n {
 		f = fault(fmt.Sprintf("TWICE number %d is told as lost for the second time", n))
@@ -176,6 +176,7 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 		Row: s.row(), RowID: modelID(s.Row.I), RowKnown: true, Fanout: s.place(), WholeWanted: s.mark(),
 		LastCount: uint64(s.C.LC), Now: 1, AllSlicesPlaced: true, RecordsCurrent: s.counts(), BackupReached: s.Pl >= s.Back,
 		BothStoresChanged: !s.counts(), Start: r.Start != 0, Whole: r.Whole != 0, OpenLostGap: s.Gap != 0,
+		RowExpired: s.RG == s.G && s.Row.S != 0 && s.Row.S < s.First, Copied: true,
 	}
 	if r.N != 0 && r.End == 0 {
 		facts.Base = &rules.LogPosition{LogID: modelLogs[r.G], LogSeq: uint64(r.N)}
@@ -212,6 +213,16 @@ func (s *St) reconcile(r Req) (moved bool, d rules.ReconcileDecision, f fault) {
 		if d.Entry != nil {
 			c.E = entry
 		}
+		c.setMark(d.WholeWanted)
+		if d.Gap {
+			s.noteGap()
+		}
+		s.put(c)
+		return true, d, f
+	}
+	if d.Entry == nil && s.C.E.I != 0 {
+		c := s.C
+		c.E, c.Prev, c.PG, c.G, c.LC = Ent{}, Ent{}, 0, s.G, int8(d.LastCount)
 		c.setMark(d.WholeWanted)
 		if d.Gap {
 			s.noteGap()

@@ -10,7 +10,13 @@
 # must fail: TestDeclaredRefusesAMalformedStreamOrReaderItIsHanded/reader-presence/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+@@ -677,20 +677,6 @@
+||||||| ae444f0a6c5
+@@ -742,20 +742,6 @@
+=======
 @@ -723,20 +723,6 @@
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
  			return err
  		}
  	}
@@ -28,6 +34,6 @@
 -			return err
 -		}
 -	}
- 	for _, live := range in.CatchupLiveSubjects {
- 		if live == "" {
- 			return errors.New("natslayout: a catch-up live subject is empty")
+ 	return checkCatchupStorage(in)
+ }
+ 

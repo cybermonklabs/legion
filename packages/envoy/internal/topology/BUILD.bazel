@@ -60,7 +60,12 @@ go_test(
         "identity_test.go",
         "isolation_test.go",
         "presence_row_test.go",
+<<<<<<< 48e7fb3826f5a680e76549186d8f994bd7eeabd5
+        "session_records_row_test.go",
+||||||| ae444f0a6c5
+=======
         "readers_test.go",
+>>>>>>> bf974ee12ea206d689edd2f13a297446be38bf88
         "show_internal_test.go",
         "topology_test.go",
         "waiting_items_row_test.go",
