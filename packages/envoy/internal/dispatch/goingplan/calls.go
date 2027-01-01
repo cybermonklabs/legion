@@ -162,10 +162,38 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 	pattern, record, err := callTarget(ctx, lookups, operation, values)
 	nameValues(&shown, lookups, operation, pattern, record)
 	nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
+	if err == nil && record != nil && pattern == operation.Pattern {
+		shown.Before, err = shownMembers(lookups, pattern, call, record)
+	}
 	if err == nil && lookups.Was != nil {
 		shown.Was = lookups.Was(ctx, call)
 	}
 	return shown, err
+}
+
+// shownMembers is what a call row shows of the record its own path reads and its call writes: the
+// member the record is called by and each member the call writes, as the record holds them. An
+// approval and the write compare it with the record again.
+func shownMembers(lookups Lookups, pattern string, call goingapi.Call, record json.RawMessage) (json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(record, &members) != nil {
+		return json.RawMessage("null"), nil
+	}
+	names := slices.Collect(maps.Keys(call.Body))
+	if lists := lookups.Catalogue.Lists(pattern); len(lists) != 0 {
+		label, _, _ := strings.Cut(lists[0].Label, ".")
+		names = append(names, label)
+	}
+	shown := make(map[string]json.RawMessage, len(names))
+	for _, name := range names {
+		if value, held := members[name]; held {
+			shown[name] = value
+		}
+	}
+	if len(shown) == 0 {
+		return json.RawMessage("null"), nil
+	}
+	return json.Marshal(shown)
 }
 
 func nameValues(shown *Observation, lookups Lookups, operation goingapi.Operation, pattern string, record json.RawMessage) {
@@ -362,6 +390,9 @@ func callTargetVisible(ctx context.Context, lookups Lookups, operation goingapi.
 
 func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string) (string, json.RawMessage, error) {
 	read, found := nearestRead(lookups.Catalogue, operation.Pattern)
+	if lists := lookups.Catalogue.Lists(operation.Pattern); len(lists) != 0 && (!found || read.Pattern != operation.Pattern) {
+		return listedTarget(ctx, lookups, lists[0], operation.Pattern, values)
+	}
 	if !found {
 		return "", nil, nil
 	}
@@ -371,6 +402,37 @@ func callTarget(ctx context.Context, lookups Lookups, operation goingapi.Operati
 	}
 	record, _, err := readTarget(ctx, lookups, path)
 	return read.Pattern, record, err
+}
+
+// listedTarget is the record at pattern whose only read is list, which names its records by that
+// pattern: the item of the list's first page whose member named by the pattern's last placeholder
+// holds that placeholder's value, or no record where the page holds no such item.
+func listedTarget(ctx context.Context, lookups Lookups, list goingapi.Operation, pattern string, values map[string]string) (string, json.RawMessage, error) {
+	path, err := goingapi.Path(list.Pattern, values)
+	if err != nil {
+		return "", nil, nil
+	}
+	page, _, err := readTarget(ctx, lookups, path)
+	if err != nil {
+		return "", nil, err
+	}
+	var listed struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	_ = json.Unmarshal(page, &listed)
+	name := strings.Trim(pattern[strings.LastIndex(pattern, "/")+1:], "{}")
+	want, err := url.PathUnescape(values[name])
+	if err != nil {
+		want = values[name]
+	}
+	for _, item := range listed.Items {
+		var id string
+		if json.Unmarshal(item[name], &id) == nil && id == want {
+			record, err := json.Marshal(item)
+			return pattern, record, err
+		}
+	}
+	return pattern, nil, nil
 }
 
 func nearestRead(catalogue *goingapi.Catalogue, pattern string) (goingapi.Operation, bool) {
@@ -582,7 +644,7 @@ func sameCallSinceShown(row Row, now Observation, plan Plan, landings []Landing)
 	}
 	for _, landing := range landings {
 		effect := landing.Effect
-		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || effect.Item != row.Item {
+		if landing.Plan != plan.Number || landing.Row >= row.Number || effect == nil || !segmentPrefix(row.Item, effect.Item) {
 			continue
 		}
 		for member, value := range effect.After {
