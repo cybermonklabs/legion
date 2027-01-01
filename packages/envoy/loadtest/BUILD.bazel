@@ -4433,6 +4433,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "open-docs",
     "prepare",
     "prepare-deadlock-stops",
+    "prepare-index-builds",
     "prepare-m1-life",
     "prepare-multiplied-resume-failed",
     "prepare-ready-tier",

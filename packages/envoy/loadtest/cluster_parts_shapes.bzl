@@ -20,6 +20,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-m1-life",
     "prepare-copy-stops",
     "prepare-deadlock-stops",
+    "prepare-index-builds",
     "prepare-ready-tier",
     "prepare-fill-rules",
     "prepare-fill-rules-open",
