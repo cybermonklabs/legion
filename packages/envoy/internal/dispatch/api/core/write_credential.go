@@ -15,12 +15,12 @@ import (
 type WriteCredentialKey struct{}
 
 type WriteCredential struct {
-	Check    sync.Mutex  `json:"-" dispatch:"private"`
-	Mu       sync.Mutex  `json:"-" dispatch:"private"`
-	Resolved time.Time   `json:"-" dispatch:"private"`
-	Stored   bool        `json:"-" dispatch:"private"`
-	Ended    bool        `json:"-" dispatch:"private"`
-	Header   http.Header `json:"-" dispatch:"private"`
+	Check  sync.Mutex  `json:"-" dispatch:"private"`
+	Mu     sync.Mutex  `json:"-" dispatch:"private"`
+	Asked  time.Time   `json:"-" dispatch:"private"`
+	Stored bool        `json:"-" dispatch:"private"`
+	Ended  bool        `json:"-" dispatch:"private"`
+	Header http.Header `json:"-" dispatch:"private"`
 }
 
 type WriteCredentialRefusal struct {
@@ -30,6 +30,11 @@ type WriteCredentialRefusal struct {
 func (e *WriteCredentialRefusal) Error() string { return e.Err.Error() }
 
 func (e *WriteCredentialRefusal) Unwrap() error { return e.Err }
+
+// EndsWrite keeps docs.UnderTransactionSchema from running the write again after an install of the
+// block schema. The refusal has already dropped the answer that the write's idempotency key would
+// keep, so a second run that stored the write would leave the key without one.
+func (e *WriteCredentialRefusal) EndsWrite() bool { return true }
 
 func WriteCredentialOf(ctx context.Context) *WriteCredential {
 	held, _ := ctx.Value(WriteCredentialKey{}).(*WriteCredential)
@@ -46,7 +51,7 @@ func (s *Server) AskCredential(r *http.Request, question func() error) error {
 	}
 	if held := WriteCredentialOf(r.Context()); held != nil {
 		held.Mu.Lock()
-		held.Resolved = asked
+		held.Asked = asked
 		held.Mu.Unlock()
 	}
 	return nil

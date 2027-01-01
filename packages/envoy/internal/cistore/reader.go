@@ -98,7 +98,7 @@ func ReadCheckWaitHead(ctx context.Context, client *bus.Client, owner, repo, num
 		state = held.HeadRecords[0]
 	}
 	pending := waitsOnAnEnd(state)
-	if !found || stoppedAt(state, time.Now().UnixMilli()) || (!pending && !hasCheckRunID(state)) {
+	if !found || stoppedAt(state, time.Now().UnixMilli()) || (!pending && !hasCheckRunID(observedRuns(state, currentRuns(state)))) {
 		return Summary{}, false, errors.New("current CI attempt is unknown")
 	}
 	return SummaryOf(state), pending, nil
