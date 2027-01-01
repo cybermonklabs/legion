@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestARunAskedLongAgoStillActsBehindTheProxy works a run asked an hour ago whose grant is the
@@ -29,9 +30,7 @@ func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest); err != nil {
 		t.Fatalf("give the run the grant of the proxy's assertion: %v", err)
 	}
-	if _, err := pool.Exec(t.Context(), `update going_runs set created_at = created_at - interval '1 hour' where id = $1::uuid`, run); err != nil {
-		t.Fatalf("date the run an hour back: %v", err)
-	}
+	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 hour' where id = $1::uuid`, run)
 	testserver.RunPlanner(t, w.Server)
 	if plan := w.Reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) == 0 {
 		t.Fatalf("the run asked an hour ago planned %+v; want the new issue", plan)
