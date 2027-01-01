@@ -40,9 +40,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		if restart == ownerRanOut {
-			return intake.Result{}, e.askRootRanOut(ctx, tx, *issue, fact)
-		}
 		died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
