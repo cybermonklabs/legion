@@ -11,19 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	readerGrantVersion                   = 20261224052013
-	readerGrantFile                      = "20261224052013_dispatch_reader_columns.up.sql"
-	readerTaskRunStartsGrantVersion      = 20261226015608
-	readerRunReportsGrantVersion         = 20261227104800
-	readerIssueListGrantVersion          = 20261228150000
-	readerReplacedTextsGrantVersion      = 20261228183200
-	readerReplayKeyCopiesVersion         = 20261230101500
-	readerNewestOnMainAtTheCutoversMerge = 20261226082000
-	searchUpkeepFirstVersion             = 20261224030000
-	searchUpkeepLastVersion              = 20261224030651
-)
-
 var readerFormerReplayGrants = []string{
 	"dpop_proofs.htu",
 	"message_send_request_keys.send_request_key",
@@ -33,6 +20,33 @@ var readerFormerReplayGrants = []string{
 	"request_keys.recovery",
 	"request_keys.request_digest",
 	"request_keys.response",
+}
+
+var readerTaskTakeReplayWithheld = []string{
+	"workflow_task_return_refusals.issue_key",
+	"workflow_task_return_refusals.refusal",
+	"workflow_task_return_refusals.request_id",
+	"workflow_task_return_refusals.return_digest",
+	"workflow_task_return_refusals.team_project",
+	"workflow_task_return_refusals.team_run",
+	"workflow_task_take_requests.event_id",
+	"workflow_task_take_requests.refusal",
+	"workflow_task_take_requests.return_digest",
+}
+
+var readerPendingCIWithheld = []string{
+	"workflow_task_ci_failures.event_cursor",
+	"workflow_task_pending_ci_failures.check_id",
+	"workflow_task_pending_ci_failures.ci_result_id",
+	"workflow_task_pending_ci_failures.event_cursor",
+	"workflow_task_pending_ci_failures.head",
+	"workflow_task_pending_ci_failures.issue_key",
+	"workflow_task_pending_ci_failures.job_name",
+	"workflow_task_pending_ci_failures.log_url",
+	"workflow_task_pending_ci_failures.repo",
+	"workflow_task_pending_ci_failures.round",
+	"workflow_task_pending_ci_failures.serial",
+	"workflow_task_pending_ci_failures.source",
 }
 
 var dispatchReaderNeverRead = slices.Concat([]string{
@@ -63,7 +77,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}, readerFormerReplayGrants, readerFormerInvocationGrants)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
 
 var readerFormerInvocationGrants = []string{
 	"request_invocation_steps.physical_key",
@@ -72,7 +86,7 @@ var readerFormerInvocationGrants = []string{
 	"request_invocations.invocation_id",
 }
 
-var readerTaskWorkflowWithheld = []string{
+var readerTaskWorkflowWithheld = slices.Concat([]string{
 	"qualified_need_activation.fence",
 	"workflow_run_report_acceptances.original_reply",
 	"workflow_run_report_acceptances.request_digest",
@@ -82,7 +96,7 @@ var readerTaskWorkflowWithheld = []string{
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
-}
+}, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
 
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
@@ -525,6 +539,106 @@ func TestTheReadRoleRunsTheOperatorsReads(t *testing.T) {
 			t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", query, err)
 		}
 		readerSQL(t, tx, query)
+	}
+}
+
+func TestTheReadLoginCannotReadPendingCIFailures(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := openTestStore(t)
+	seedContentProjects(t, st)
+	execFixture(t, ctx, st, "set the source issues' project visibility", `update public.projects
+		set visibility = case key when 'SEEDA' then 'public' else 'private' end
+		where key in ('SEEDA', 'SEEDB')`)
+	execFixture(t, ctx, st, "seed the task slots", `insert into public.workflow_task_slots (issue_key, task_key, task_id)
+		values ('KEYCASE-1', 'build', 'build'), ('KEYCASE-2', 'build', 'build')`)
+	execFixture(t, ctx, st, "seed the source attempts", `insert into public.workflow_task_attempts
+		(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+		values ('KEYCASE-1', 'build', 'build', gen_random_uuid(), 'SEEDB', 'reader-plan', 1, '{}'),
+		       ('KEYCASE-2', 'build', 'build', gen_random_uuid(), 'SEEDA', 'reader-plan', 1, '{}')`)
+	execFixture(t, ctx, st, "seed the failure rounds", `insert into public.workflow_task_failure_rounds
+		(issue_key, inputs, members, failed, reports)
+		select issue_key, array[id], array[id], array[id], '{}' from public.workflow_task_attempts
+		where issue_key in ('KEYCASE-1', 'KEYCASE-2')`)
+	execFixture(t, ctx, st, "seed both pending failures", `insert into public.workflow_task_pending_ci_failures
+		(issue_key, source, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor)
+		select fixture.issue_key, a.id, r.id, 'example/reader', repeat('a', 40), fixture.check_id,
+		       1, fixture.check_id, fixture.log_url, fixture.job_name, 101
+		from (values
+			('KEYCASE-1', '101', 'https://ci.example.test/jobs/public', 'public build'),
+			('KEYCASE-2', '102', 'https://ci.example.test/jobs/private', 'private build')
+		) fixture(issue_key, check_id, log_url, job_name)
+		join public.workflow_task_attempts a on a.issue_key = fixture.issue_key
+		join public.workflow_task_failure_rounds r on r.issue_key = fixture.issue_key`)
+
+	type failure struct {
+		IssueKey, CheckID, LogURL, JobName string
+	}
+	fixtures := []failure{
+		{"KEYCASE-1", "101", "https://ci.example.test/jobs/public", "public build"},
+		{"KEYCASE-2", "102", "https://ci.example.test/jobs/private", "private build"},
+	}
+	const query = `select issue_key, check_id, log_url, job_name
+		from public.workflow_task_pending_ci_failures where issue_key = $1`
+	read := func(who string, q readerQuerier, issue string) ([]failure, error) {
+		t.Helper()
+		rows, err := q.Query(ctx, query, issue)
+		var got []failure
+		if err == nil {
+			got, err = pgx.CollectRows(rows, pgx.RowToStructByPos[failure])
+		}
+		if refusal := ReadSQLState(err).PgError(); refusal != nil {
+			t.Logf("%s reading pending failures for %s: SQLSTATE %s (%s)", who, issue, refusal.Code, refusal.Message)
+		} else {
+			t.Logf("%s reading pending failures for %s: rows=%+v error=%v", who, issue, got, err)
+		}
+		return got, err
+	}
+	for _, fixture := range fixtures {
+		if got, err := read("fixture owner", st.Pool, fixture.IssueKey); err != nil || !slices.Equal(got, []failure{fixture}) {
+			t.Fatalf("fixture owner read %+v (%v), want exactly the seeded failure %+v", got, err, fixture)
+		}
+	}
+
+	login := "pending_ci_reader_" + randomDatabaseSuffix(t)
+	password := randomDatabaseSuffix(t)
+	execFixture(t, ctx, st, "create the direct reader login",
+		"create role "+login+" login nosuperuser nocreaterole nobypassrls password "+QuoteLiteral(password))
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, st, login) })
+	execFixture(t, ctx, st, "give the direct reader its production role",
+		"grant dispatch_reader to "+login+" with inherit true, set false")
+	config := st.Pool.Config().ConnConfig.Copy()
+	config.User, config.Password = login, password
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("connect as %s: %v", login, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+
+	var current, session string
+	var member, superuser, bypass, owner bool
+	if err := conn.QueryRow(ctx, `select current_user, session_user,
+		pg_has_role(current_user, 'dispatch_reader', 'usage'), r.rolsuper, r.rolbypassrls,
+		pg_has_role(current_user, c.relowner, 'member')
+		from pg_catalog.pg_roles r, pg_catalog.pg_class c
+		where r.rolname = current_user and c.oid = 'public.workflow_task_pending_ci_failures'::regclass`).
+		Scan(&current, &session, &member, &superuser, &bypass, &owner); err != nil {
+		t.Fatalf("check the direct reader login: %v", err)
+	}
+	if current != login || session != login || !member || superuser || bypass || owner {
+		t.Fatalf("direct reader effective=%q session=%q inherits dispatch_reader=%t superuser=%t bypassrls=%t owner member=%t",
+			current, session, member, superuser, bypass, owner)
+	}
+	var visibleIssue string
+	if err := conn.QueryRow(ctx, `select key from public.issues where key = 'KEYCASE-1'`).Scan(&visibleIssue); err != nil || visibleIssue != "KEYCASE-1" {
+		t.Fatalf("direct reader %s read public issue %q (%v), want KEYCASE-1", login, visibleIssue, err)
+	}
+	for _, fixture := range fixtures {
+		got, err := read(login, conn, fixture.IssueKey)
+		if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			t.Errorf("direct reader %s read pending failures for %s: rows=%+v error=%v, want SQLSTATE %s",
+				login, fixture.IssueKey, got, err, pgerrcode.InsufficientPrivilege)
+		}
 	}
 }
 

@@ -31,12 +31,12 @@ test("rule 11: list_too_large to an older try of a replaced list ends its newer 
   saveAll(rig);
   rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
   const older = rig.last("list");
-  const newer = rig.advance(5_000).last("list");
+  const newer = rig.advance(10_000).last("list");
   expect(newer.call).toBeGreaterThan(older.call);
   beat(rig, { ...known(), log_id: "l2", list_seq: null, list_write: null });
   expect(rig.last("list").call).toBe(newer.call);
   answerTo(rig, older, { refusal: { code: "list_too_large" } });
-  expect(rig.now).toBe(5_000);
+  expect(rig.now).toBe(10_000);
   expect(rig.last("list").request).toMatchObject({ request: { start: true } });
 });
 

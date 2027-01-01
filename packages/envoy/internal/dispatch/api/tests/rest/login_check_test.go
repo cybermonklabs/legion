@@ -11,12 +11,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
@@ -113,10 +113,11 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	handler = testserver.BesideRows(served, handler, testserver.MadeUpRows(served)...)
 	bob := "bob"
-	writes, table := 0, append(api.ServerRoutesForTest(served), testserver.MadeUpRoutes()...)
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet })
+	writes, table := 0, append(testserver.ServedRoutes(served), testserver.MadeUpRoutes()...)
 	for _, route := range core.RoutesAndEntries(table) {
 		if route.Method == http.MethodGet {
 			continue
@@ -151,6 +152,9 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}
+		}
+		if !testserver.MadeUp(route) {
+			visits.Add(route)
 		}
 	}
 	if writes == 0 {
