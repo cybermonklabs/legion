@@ -114,12 +114,16 @@ func (read ListedNativeStepRead) twins(ctx context.Context, q store.Queryer, cur
 		limits = append(limits, cursor)
 	}
 	rows, err := q.Query(ctx, `
-		select i.key, k.task_id, k.task_key, k.plan_id, k.id::text, k.started_at
+		select i.key, twin.task_id, twin.task_key, twin.plan_id, twin.id::text, twin.started_at
 		from jsonb_to_recordset($1::jsonb) b(issue text, task text, started timestamptz, id uuid)
 		join issues i on i.key = b.issue
-		join workflow_task_attempts k on k.issue_key = i.key and k.task_id = b.task
-		where (k.started_at, k.id) < (b.started, b.id) and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and `+listedNativeStepTwin+`
-		order by i.key, k.started_at, k.id
+		cross join lateral (
+			select k.task_id, k.task_key, k.plan_id, k.id, k.started_at from workflow_task_attempts k
+			where k.issue_key = i.key and k.task_id = b.task and (k.started_at, k.id) < (b.started, b.id)
+				and `+listedNativeStepVisible+` and `+listedNativeStepRan+` and `+listedNativeStepTwin+`
+			offset 0
+		) twin
+		order by i.key, twin.started_at, twin.id
 	`, limits, read.visibleProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read historical twins of listed native steps: %w", err)
