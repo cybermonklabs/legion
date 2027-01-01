@@ -14,7 +14,7 @@
 --   from jsonb_array_elements(legacy->'claims') with ordinality x(e, o))) where jsonb_typeof(legacy->'claims') = 'array';
 -- update task_workflow_continuations set legacy = jsonb_set(legacy, '{claims}', (select coalesce(jsonb_agg(e - 'failure_cause' order by o), '[]'::jsonb)
 --   from jsonb_array_elements(legacy->'claims') with ordinality x(e, o))) where jsonb_typeof(legacy->'claims') = 'array';
--- delete from schema_version where version = 20261231195755;
+-- delete from schema_version where version = 20270101030743;
 -- commit;
 update task_workflow_imports m set legacy = jsonb_set(m.legacy, '{claims}', (
   select coalesce(jsonb_agg(case when c.token is null then x.e else x.e || jsonb_build_object('failure_cause', c.failure_cause) end

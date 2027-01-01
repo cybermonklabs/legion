@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const taskImportClaimFailureCauseVersion = 20261231195755
+const taskImportClaimFailureCauseVersion = 20270101030743
 
 // The staged source of an import whose payload is not frozen yet, and each continuation source, takes
 // the cause the release before recorded for each of its claims; a source imported or with its payload
