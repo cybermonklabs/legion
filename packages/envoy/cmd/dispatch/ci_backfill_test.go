@@ -851,7 +851,7 @@ func TestTheBackfillWantsAContextHeldBehindAReceiptOnlyUnderAnotherSpelling(t *t
 				return "ci/shown"
 			})
 			rig.github.head(sha, &fakeHead{statuses: statuses})
-			code, out := rig.run("--statuses-only", "--steady-hour", "acme=5400")
+			code, out := rig.run("--statuses-only")
 			if code != 0 {
 				t.Fatalf("the backfill exited %d:\n%s", code, out)
 			}

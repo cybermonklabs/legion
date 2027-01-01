@@ -33,9 +33,10 @@ Six things start a read:
 - **A marker**, which the listener sends in place of an object that is too large for the hub.
   A commit status is read by its context at the commit.
 
-- **A recorded gap in the CI lane** that no covered loss range holds ([What a covered range proves](#what-a-covered-range-proves)), which holds each commit status from before it at the current head of an open pull request.
+- **A recorded gap in the CI lane**, which holds each commit status from before it at the current head of an open pull request.
   A newer status may have been lost in the gap, so the record counts the old one for nothing until something newer than the gap proves it.
   The repair reads each such status by its context, with the number `12` as its `need`; the recovery's own reads carry `11`.
+  It reads them also where a covered loss range holds the gap, though the record then counts those statuses whole ([What a covered range proves](#what-a-covered-range-proves)).
   These reads wait while the gap can still grow and until the receipts of its range are matched.
   A gap can no longer grow once the intake has applied a copy that was published after the loss was last seen (`gap_to`), or once a fetch of the intake found nothing: the pass closes the gap in the first case, the intake in the second.
   Where every copy that nothing had read has expired and none comes, a gap ends with the next copy, since an empty stream alone does not end it.

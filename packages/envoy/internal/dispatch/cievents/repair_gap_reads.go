@@ -19,20 +19,14 @@ const gapCanGrow = `exists (select 1 from ci_event_gaps g where g.closed_at is n
 
 const receiptsUnmatched = `exists (select 1 from ci_loss_recovery l where l.phase = 'waiting' and l.stream_epoch = ` + presentEpoch + `)`
 
-// gapReads marks the reads of the newest recorded gap, as main marks them. Only the statuses that the
-// newest gap that counts (ci_gap_counts) holds are owed reads: a covered gap holds no status, and the
-// gap end of an older gap that counts is no later than the newest gap's, so the statuses it holds are
-// some of those the newest gap holds, under the same read times.
 var gapReads = `with newest as materialized (
 	select g.id, g.gap_to from ci_event_gaps g where not ` + gapCanGrow + ` order by g.gap_to desc, g.id desc limit 1
-), counting as materialized (
-	select g.gap_to from ci_event_gaps g where ci_gap_counts(g) and not ` + gapCanGrow + ` order by g.gap_to desc, g.id desc limit 1
 ), held as materialized (
-	select o.repo, o.head_sha, c.context from counting
+	select o.repo, o.head_sha, c.context from newest
 	cross join (select distinct lower(h.repo) as repo, h.head_sha from pull_request_heads h where h.state = 'open') o
 	join ci_commit_statuses c on lower(c.repo) = o.repo and c.head_sha = o.head_sha
 	where c.state is not null
-		and coalesce(ci_status_proved_at(c.newer_at, c.status_read_at, true) < counting.gap_to, true)
+		and coalesce(ci_status_proved_at(c.newer_at, c.status_read_at, true) < newest.gap_to, true)
 ), owed as materialized (
 	select h.context from held h
 	where exists (select 1 from ci_repair_needs n
