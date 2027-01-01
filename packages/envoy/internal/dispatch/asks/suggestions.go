@@ -129,7 +129,7 @@ update write_suggestions ws
   join lateral (
     select r.from_kind
       from refs r
-     where r.to_kind = p.suggested_kind and r.to_id = p.suggested_id and r.created_at > p.created_at
+     where r.to_kind = p.suggested_kind and r.to_id collate "C" = p.suggested_id and r.created_at > p.created_at
        and (
          (r.from_kind = 'artifact' and exists(select 1 from artifacts a where a.id::text = r.from_id
             and (a.issue_key = p.source_issue_key or a.id = p.source_artifact_id)))
