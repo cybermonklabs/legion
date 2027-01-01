@@ -326,14 +326,15 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 }
 
 // windowReadinessRepo is the repository a readiness read covers: its trunk, the pull requests whose
-// task owns them (taskSubjects), and the head branches of its open pull requests (chainHeads), so a
-// pull request based on one of them is read as a layer of a chain made by hand (rulesRef).
+// task owns them (taskSubjects), and its open pull requests' chains made by hand as the window
+// reads them (hands, mergewindow.ReadHandTopology), so a pull request the window reads as a layer
+// of such a chain is read under the rules of the trunk the window gives it (rulesRef).
 type windowReadinessRepo struct {
 	windowRepo
 	trunk         string
 	taskSubjects  map[int]windowReadinessTaskSubject
 	mergedReviews map[int]*mergewindow.GitHubReadiness
-	chainHeads    map[string]bool
+	hands         mergewindow.HandTopology
 }
 
 type windowReadinessTaskSubject struct {
@@ -375,44 +376,25 @@ func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, tr
 		return scope, err
 	}
 	rows.Close()
-	heads, err := r.pool.Query(ctx, `
-		select distinct h.head_ref from (
-			select distinct on (number) number, head_ref, state
-			from pull_request_heads where lower(repo) = $1
-			order by number, event_at desc nulls last, checked_at desc nulls last, repo collate "C"
-		) h
-		where h.state = 'open' and h.head_ref <> ''`, repo.full)
-	if err != nil {
-		return scope, err
-	}
-	defer heads.Close()
-	for heads.Next() {
-		var ref string
-		if err := heads.Scan(&ref); err != nil {
-			return scope, err
-		}
-		if scope.chainHeads == nil {
-			scope.chainHeads = make(map[string]bool)
-		}
-		scope.chainHeads[ref] = true
-	}
-	return scope, heads.Err()
+	scope.hands, err = mergewindow.ReadHandTopology(ctx, r.pool, repo.full)
+	return scope, err
 }
 
-// rulesRef is the branch whose rules p is judged under: its GitHub stack's trunk; the repository's
-// trunk where p is based on the head branch of another of its open pull requests, as a layer of a
-// chain made by hand, which the merge bot makes a GitHub stack right before it merges it
-// (mergewindow.PullRequest.HandTrunk); or else its own base branch. It is empty where p's stack
-// was not read. The window takes the rules only where their branch is the trunk it gives p, so a
-// chain that lands elsewhere is not judged by them.
+// rulesRef is the branch whose rules p is judged under: its GitHub stack's trunk; the trunk of the
+// chain made by hand p is a layer of, which the merge bot makes a GitHub stack right before it
+// merges it, resolved from the same facts and by the same rules as the window's
+// (mergewindow.HandTopology.TrunkOf); or else its own base branch. It is empty where p's stack was
+// not read. The window takes the rules only where their branch is the trunk it gives p, so a chain
+// that lands elsewhere is not judged by them.
 func (repo windowReadinessRepo) rulesRef(p windowGitHubPull) string {
 	switch {
 	case p.StackUnread:
 		return ""
 	case p.Stack != nil:
 		return p.Stack.BaseRef
-	case repo.trunk != "" && p.BaseRef != repo.trunk && repo.chainHeads[p.BaseRef]:
-		return repo.trunk
+	}
+	if trunk := repo.hands.TrunkOf(mergewindow.PullRequest{Number: p.Number, BaseRef: p.BaseRef, StackKnown: true}); trunk != "" {
+		return trunk
 	}
 	return p.BaseRef
 }
