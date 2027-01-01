@@ -47,7 +47,7 @@ export function AskOwnerLink({
     const link = (
       <Link
         aria-label={cardTitle ? name : undefined}
-        className={`flex ${minWidth} items-baseline gap-2 text-sm ${linkText} ${linkHoverText} ${className}`}
+        className={`flex ${minWidth} items-baseline gap-x-2 text-sm ${linkText} ${linkHoverText} ${className} row-tight:flex-wrap row-tight:gap-x-0`}
         data-inbox-owner={marker}
         title={fitStrip || cardTitle ? name : undefined}
         to={buildIssuePath(
@@ -64,13 +64,17 @@ export function AskOwnerLink({
           </span>
         ) : (
           <>
-            <span className="shrink-0 font-semibold" {...timing}>
+            <span className="shrink-0 font-semibold row-tight:shrink" {...timing}>
               {key}
             </span>
             {cardTitle ? (
               <CardHeaderIssueTitle title={title} />
             ) : (
-              <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
+              <TruncatedText
+                className={`${sizedByKey ? "w-0 grow" : ""} row-tight:w-0 row-tight:min-w-full`}
+              >
+                {title}
+              </TruncatedText>
             )}
           </>
         )}

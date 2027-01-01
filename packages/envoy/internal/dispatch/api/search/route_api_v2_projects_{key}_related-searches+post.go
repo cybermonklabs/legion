@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -35,8 +36,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for "+
 			"a project that does not exist, and for a private project the caller may not read, with one body for both.",
 			contracts.IssueTitleMax, relatedExcludeLimit, SearchOwnWindowBudgetDescription(core.RelatedVectorArmsLead)),
-		Handler:  (&Server{Server: s}).postRelatedSearchV2,
-		Resource: "related-searches", Kind: routing.KindComputation, DelegationRead: true,
+		Handler:    (&Server{Server: s}).postRelatedSearchV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		Resource:   "related-searches", Kind: routing.KindComputation, DelegationRead: true,
 		Query: relatedSearchV2Query{},
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: RelatedRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},

@@ -99,13 +99,18 @@ _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.t
 
 _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
 
+_TREE_FIRST_PAINT_TEST = "web/src/features/conversation-tree/tree-first-paint.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(
         ["web/src/**"],
         exclude = _GENERATED,
     ),
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
@@ -162,6 +167,7 @@ web_test_shards(
             _SIGN_OUT_TEST,
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
+            _TREE_FIRST_PAINT_TEST,
         ],
     ),
     small = [
@@ -253,8 +259,20 @@ test_suite(
         ":bun_test_web_inbox",
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
+        ":bun_test_web_tree_first_paint",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_first_paint",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_FIRST_PAINT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
     ],
 )
 
@@ -1573,6 +1591,7 @@ _REAL_SERVER_DATA = [
     "e2e/migrate-database.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     "//scripts/e2e/lib:held-port.py",
 ]
 
@@ -2443,7 +2462,7 @@ _CROSS_BUILD_PHASES = [
             ":e2e_group_inputs",
             "//packages/envoy/scripts:dispatch_%s_release" % build,
             "//packages/contracts:dist",
-        ],
+        ] + (["//packages/envoy/scripts:dispatch_covered_migrations"] if build == "earlier_page" else []),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_PG_DIGEST": "$(rlocationpath :cross-build-%s-pg.sha256)" % build,
@@ -2455,7 +2474,9 @@ _CROSS_BUILD_PHASES = [
             "DISPATCH_E2E_REQUIRE_ALL_CASES": "1",
         } if suffix in _CROSS_BUILD_EARLIER_PAGE or suffix == "_safe_delete" else {}) | ({
             "DISPATCH_E2E_TERMINAL_CASE": "1",
-        } if suffix in _CROSS_BUILD_TERMINAL else {}),
+        } if suffix in _CROSS_BUILD_TERMINAL else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_COVERED_MIGRATIONS": "$(rlocationpath //packages/envoy/scripts:dispatch_covered_migrations)",
+        } if build == "earlier_page" else {}),
         overlay = ":e2e_cross_build_closure",
         tags = [
             "cpu:2",
@@ -2576,6 +2597,7 @@ genrule(
     srcs = [
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
+        "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
     ],
     outs = ["layout-postgres.tar"],
     cmd = " ".join([
@@ -2583,6 +2605,7 @@ genrule(
         '"$(location //bazel/postgres:bin_postgres)"',
         '"$(location //packages/envoy:dispatch_e2e_binaries)/dispatch"',
         '"$(location :web_dist)"',
+        '"$(location //packages/envoy/internal/dispatch/store/kepttriggers:drop.sql)"',
         '"$@"',
     ]),
     tools = [

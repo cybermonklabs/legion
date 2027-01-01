@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type line struct {
@@ -232,10 +233,7 @@ func (c *capped) add(text string, limit int) {
 	end := 0
 	for end < len(text) {
 		r, size := utf8.DecodeRuneInString(text[end:])
-		units := 1
-		if r > 0xffff {
-			units = 2
-		}
+		units := dispatchtext.RuneUnits16(r)
 		if c.units+units > limit {
 			c.over = true
 			break
