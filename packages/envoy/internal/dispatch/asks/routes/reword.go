@@ -133,10 +133,11 @@ func (h *Routes) dryRunHandOn(r *http.Request, id, named string) error {
 	if err := RefuseNobodyAsked(named); err != nil {
 		return err
 	}
-	if _, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) }); err != nil {
+	login, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) })
+	if err != nil {
 		return err
 	}
-	return h.Kit.PreflightHandOn(r.Context(), id)
+	return h.unreadRefused(r.Context(), &named, h.Kit.PreflightHandOn(r.Context(), id, login))
 }
 
 // EditV2 rewords an ask or hands it on, on /api/v2. With the query dry_run=true it checks the edit

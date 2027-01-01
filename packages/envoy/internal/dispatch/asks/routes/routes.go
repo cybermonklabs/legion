@@ -71,9 +71,9 @@ type Kit interface {
 	// plans on the ask's owner, as the edit and the uploads would, without storing any of them. Each
 	// upload is one more picture after the edit's pictures, which uploads requires to be set.
 	PreflightReword(ctx context.Context, id string, input EditAskInput, editor asking.Editor, uploads []AskPictureUpload) error
-	// PreflightHandOn checks that the stored ask id may be handed to another person, as handing it on
-	// would, without storing anything.
-	PreflightHandOn(ctx context.Context, id string) error
+	// PreflightHandOn checks that the stored ask id may be handed to the person login, as handing it
+	// on would, without storing anything.
+	PreflightHandOn(ctx context.Context, id, login string) error
 
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)

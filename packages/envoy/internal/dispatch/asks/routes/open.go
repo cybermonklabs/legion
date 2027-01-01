@@ -110,7 +110,7 @@ func (h *Routes) dryRunOpen(r *http.Request, owner Owner, input CreateAskV2Input
 	if err != nil {
 		return err
 	}
-	return h.Kit.PreflightOpen(r.Context(), ask, actor)
+	return h.unreadRefused(r.Context(), opening.AskedOf, h.Kit.PreflightOpen(r.Context(), ask, actor))
 }
 
 // Create opens an ask on /api/v1.

@@ -58,8 +58,8 @@ func (k AskKit) planAskPictures(ctx context.Context, q core.Queryer, owner core.
 }
 
 // PreflightOpen checks the ask's current owner, the place under, after and responds_to name in its
-// issue's conversation tree, its anchor and the people it names, in the order opening reads them,
-// without calling the writer.
+// issue's conversation tree, the person it would wait on, its anchor and the people it names, in the
+// order opening reads them, without calling the writer.
 func (k AskKit) PreflightOpen(ctx context.Context, ask asking.NewAsk, actor model.Actor) error {
 	pool, err := k.ReadyPool()
 	if err != nil {
@@ -69,10 +69,15 @@ func (k AskKit) PreflightOpen(ctx context.Context, ask asking.NewAsk, actor mode
 	if err := core.OpenOwnerRefusal(ctx, pool, owner, core.RefusedWhenClosed); err != nil {
 		return err
 	}
+	var under *asks.Under
 	if ask.Under != nil && ask.Owner.IssueKey != nil {
-		if _, err := conversationkit.PlaceAskUnder(ctx, pool, *ask.Owner.IssueKey, *ask.Under, uuid.NewString(), k.Clock().Now()); err != nil {
+		if under, err = conversationkit.PlaceAskUnder(ctx, pool, *ask.Owner.IssueKey, *ask.Under, uuid.NewString(), k.Clock().Now()); err != nil {
 			return err
 		}
+	}
+	opening := asks.New{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, Author: actor, AskedOf: ask.AskedOf, Under: under}
+	if err := asks.RefuseUnreadOpening(ctx, pool, opening); err != nil {
+		return err
 	}
 	if ask.Quote != nil {
 		if err := conversationkit.Of(k.Server).PreflightAskAnchor(ctx, pool, owner, ask.Quote, actor); err != nil {
@@ -123,9 +128,9 @@ func (k AskKit) PreflightReword(ctx context.Context, id string, input askroutes.
 	return uses.RefuseRewording(ctx, pool, stored.Ask, edit, editor)
 }
 
-// PreflightHandOn checks that the stored ask may be handed to another person, without calling the
-// writer.
-func (k AskKit) PreflightHandOn(ctx context.Context, id string) error {
+// PreflightHandOn checks that the stored ask may be handed to the person login, as handing it on
+// would, without calling the writer.
+func (k AskKit) PreflightHandOn(ctx context.Context, id, login string) error {
 	pool, err := k.ReadyPool()
 	if err != nil {
 		return err
@@ -134,7 +139,10 @@ func (k AskKit) PreflightHandOn(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return asking.RefuseHandingOn(stored.Ask)
+	if err := asking.RefuseHandingOn(stored.Ask); err != nil {
+		return err
+	}
+	return asks.RefuseUnreadHandOn(ctx, pool, stored.Ask, login)
 }
 
 // preflightStoredAsk reads the ask that a dry run edits, and refuses it where its owner is not open.
