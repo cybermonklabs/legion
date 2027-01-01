@@ -126,7 +126,7 @@ func TestAnAgentsDeliveryRankHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testi
 	if !hook.Ran.Load() {
 		t.Fatalf("the rank read nothing of what its caller sees, so nothing was taken from it: %d %s", lost.Code, lost.Body)
 	}
-	apitest.AssertRankRouteRefusal(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
+	apitest.RequireRefused(t, lost, http.StatusNotFound, "PROJECT_NOT_FOUND")
 }
 
 // A read of a project's controller holds the project to the grants of the snapshot it reads the
