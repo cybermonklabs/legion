@@ -385,7 +385,7 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 			if row.key != "" {
 				sending.Header.Set(contracts.IdempotencyKeyHeader, row.key)
 			}
-			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []string{http.MethodPost})))
+			sending = sending.WithContext(accesslog.WithObserver(sending.Context(), accesslog.NewObserver(registry, []accesslog.TimedRoute{{Method: http.MethodPost}})))
 			refused := httptest.NewRecorder()
 			handler.ServeHTTP(refused, sending)
 			if refused.Code != http.StatusServiceUnavailable {

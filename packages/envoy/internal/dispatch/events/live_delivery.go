@@ -159,6 +159,7 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 	}
 	for _, path := range DeliveryPaths {
 		d.seconds[path] = histogram.Series([2]string{"path", string(path)})
+		histogram.Declare([2]string{"path", string(path)})
 		d.beforeStart.Declare([2]string{"path", string(path)})
 		d.unstamped.Declare([2]string{"path", string(path)})
 		d.untimed.Declare([2]string{"path", string(path)}, [2]string{"reason", string(UntimedBeforeCommit)})
