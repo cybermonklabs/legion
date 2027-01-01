@@ -93,6 +93,51 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 	}
 }
 
+func TestTheNewestItemsOfAnAuthorPassNoNewerItemOfTheOthers(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	ctx := t.Context()
+	issue := apitest.CreateInteractionIssue(t, handler, "RAUTHOR", "Ledger survey", "")
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body, created_at)
+		select $1, jsonb_build_object('kind', 'user', 'id', case when n <= $2::int * 2 then 'bob' else 'alice' end), 'A routine remark ' || n,
+		       now() - interval '1 day' + n * interval '1 second'
+		  from generate_series(1, $2::int * 10) n`, issue.Key, contracts.SearchKindDepth); err != nil {
+		t.Fatalf("write the comments: %v", err)
+	}
+	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze search_items")
+	var want []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(id::text order by created_at desc) from (select id, created_at from comments
+		where author->>'id' = 'bob' order by created_at desc limit $1) newest`, contracts.SearchKindDepth).Scan(&want); err != nil || len(want) != contracts.SearchKindDepth {
+		t.Fatalf("bob's newest comments are %d, %v; want %d", len(want), err, contracts.SearchKindDepth)
+	}
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "-ferry", Author: "bob", Kinds: comments,
+		Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBound)
+	_ = tx.Rollback(context.WithoutCancel(ctx))
+	if err != nil {
+		t.Fatalf("run the read: %v", err)
+	}
+	if got := searchkit.SearchBM25ReadIdsForTest(&read); !slices.Equal(got, want) {
+		t.Errorf("bob's newest comments are %v, want %v", got, want)
+	}
+	text, path := testserver.Bm25ReadOf(t, database, parameters)
+	explain := func() json.RawMessage {
+		return testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters)
+	}
+	requireConditionsReadBounded(t, "bob's read", explain(), len(want))
+	dropSearchIndex(t, database, store.SearchAuthorIndex)
+	apitest.SeedExec(t, database, "the author's index as it was", "create index "+store.SearchAuthorIndex+" on search_items ((author ->> 'id'))")
+	control := explain()
+	explaintest.RequireControlFails(t, "bob's read on the index without the time", "the control", "a read of bob's items from one that passes the newer items of alice", control,
+		func(tb testing.TB) { requireConditionsReadBounded(tb, "the control", control, len(want)) })
+}
+
 func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessage, answered int) {
 	tb.Helper()
 	var items, tests float64
