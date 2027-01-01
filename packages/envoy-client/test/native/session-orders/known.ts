@@ -144,6 +144,7 @@ function waysOf(world: World, calls: ReadonlyMap<number, string>, isHealing: boo
     return [
       connection === state.version,
       list.answeredCall === state.follows.answeredCall,
+      list.changedCall === state.follows.changedCall,
       toldSince(state.follows, list.savedNews),
       receipts === state.receipts,
       isAfterWaits(state, pages, world.now),

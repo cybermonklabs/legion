@@ -4,7 +4,7 @@ import {
   type NativeHeaders,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
-import { headers, type NatsConnection } from "@nats-io/nats-core";
+import { errors, headers, type NatsConnection } from "@nats-io/nats-core";
 import type {
   HostWord,
   SessionMailHost,
@@ -43,6 +43,7 @@ export class Bench {
   presence: Partial<EnvoyPresence> = {};
   saved: Partial<SessionMailOptions> = {};
   save: (news: SessionNews) => Promise<void> = async () => {};
+  wholeList: SessionMailHost["wholeList"] = async () => [];
   onGive: () => void = () => {};
   beforeSignIn: () => Promise<void> = async () => {};
   refresh: (signal: AbortSignal) => Promise<boolean> = async () => true;
@@ -52,7 +53,7 @@ export class Bench {
   #rights = rightsTo("ACME");
   #changed = () => {};
   #connection: (MemoryConnection & NatsConnection) | undefined;
-  #serviceConnection: string | undefined;
+  readonly #serviceConnections = new Map<string, string>();
   readonly #connections = new Map<string, string>();
 
   constructor() {
@@ -86,7 +87,7 @@ export class Bench {
     }
   }
 
-  opening(): SessionMailOpening {
+  opening(session = SESSION): SessionMailOpening {
     const host: SessionMailHost = {
       give: (item) => {
         const isRole = "role" in item;
@@ -106,22 +107,20 @@ export class Bench {
         this.news.push(news);
         await this.save(news);
       },
-      wholeList: async () => [],
+      wholeList: () => this.wholeList(),
     };
     return {
-      session: SESSION,
+      session,
       process: "p1",
       host,
       start: { changes: [], listConfirmedAt: this.startedAt, isNew: true, ...this.saved },
       clock: this.clock,
       random: () => 0,
       log: (_level, text) => this.logs.push(text),
-      presence: () => this.#presence(),
+      presence: () => this.#presence(session),
       signIn: async () => {
         await this.beforeSignIn();
-        const connection = this.hub.connect();
-        this.#connection = connection;
-        this.#listen(this.#rights);
+        const connection = this.dial(session);
         const rights = this.#rights;
         return {
           connection,
@@ -135,6 +134,13 @@ export class Bench {
         };
       },
     };
+  }
+
+  dial(session = SESSION): NatsConnection {
+    const connection = this.hub.connect();
+    this.#connection = connection;
+    this.#listen(this.#rights, session);
+    return connection;
   }
 
   session(): SessionMail {
@@ -166,7 +172,7 @@ export class Bench {
   }
 
   planLive(...faults: readonly LiveFault[]): void {
-    this.service.planLive(this.#serviceConnection ?? "", ...faults);
+    this.service.planLive(this.#serviceConnections.get(SESSION) ?? "", ...faults);
   }
 
   calls(verb: Verb) {
@@ -201,6 +207,10 @@ export class Bench {
     answer(word);
   }
 
+  refuse(): void {
+    this.#connection?.report(new errors.AuthorizationError("'Authorization Violation'"));
+  }
+
   break(): void {
     this.#connection?.break();
   }
@@ -219,24 +229,23 @@ export class Bench {
     this.#changed();
   }
 
-  #listen(rights: CanonicalScope): void {
-    const context = tokenAnswerContextId(rights, SESSION);
-    if (this.#serviceConnection !== undefined) this.service.disconnect(this.#serviceConnection);
-    this.#serviceConnection = this.service.connect(
-      { session: SESSION, program: "p1", rights },
-      (frame) => {
-        const made = headers();
-        for (const [key, value] of frame.headers) made.append(key, value);
-        this.server.publish(frame.subject, frame.body, { headers: made });
-      }
-    );
-    this.#connections.set(context, this.#serviceConnection);
+  #listen(rights: CanonicalScope, session = SESSION): void {
+    const context = tokenAnswerContextId(rights, session);
+    const before = this.#serviceConnections.get(session);
+    if (before !== undefined) this.service.disconnect(before);
+    const connection = this.service.connect({ session, program: "p1", rights }, (frame) => {
+      const made = headers();
+      for (const [key, value] of frame.headers) made.append(key, value);
+      this.server.publish(frame.subject, frame.body, { headers: made });
+    });
+    this.#serviceConnections.set(session, connection);
+    this.#connections.set(context, connection);
   }
 
-  #presence(): EnvoyPresence {
+  #presence(session: string): EnvoyPresence {
     return {
       protocol: 1,
-      session_id: SESSION,
+      session_id: session,
       client_instance_id: "p1",
       instance_missing: false,
       plugin: "test",

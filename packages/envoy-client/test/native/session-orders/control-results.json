@@ -10,6 +10,10 @@
       "test": "FO17: a restored topic that has to wait stays a change, though an earlier follow of it whose answer waits for its save"
     },
     {
+      "id": "65",
+      "test": "rule 4: another program's higher place ends no copy that the host still has"
+    },
+    {
       "id": "78",
       "test": "a stored answer with the topic in later ends the removal too, so the next one and a list with it are told"
     },
@@ -24,6 +28,10 @@
     {
       "id": "182",
       "test": "an end of the mark that no write has begun waits behind that save"
+    },
+    {
+      "id": "221",
+      "test": "rule 12: the page of an older read begins the silence anew, though the newest one is called wrong"
     },
     {
       "id": "274",
@@ -516,16 +524,8 @@
       "depth": 1,
       "start": "a lower list with its fan-out row",
       "status": "found",
-      "statement": "1: a message that the session may see never comes to its end",
-      "order": "a copy is stored, and its live copy is late → all is healed"
-    },
-    {
-      "id": "65",
-      "depth": 2,
-      "start": "a full row",
-      "status": "found",
-      "statement": "4: the library's own check stops a receipt",
-      "order": "another program has handled a copy → the host puts off the oldest → all is healed"
+      "statement": "calls: no read of another mailbox goes at once",
+      "order": "the mailboxes are restored → all is healed"
     },
     {
       "id": "66",
@@ -577,11 +577,11 @@
     },
     {
       "id": "72",
-      "depth": 2,
+      "depth": 1,
       "start": "idle",
       "status": "found",
-      "statement": "removals: the host never hears that the service took a topic off",
-      "order": "the service takes a topic off → heartbeat is answered → all is healed"
+      "statement": "removals: a list calls a topic saved whose removal the host has not saved",
+      "order": "the service takes a topic off → all is healed"
     },
     {
       "id": "73",
@@ -612,8 +612,8 @@
       "depth": 2,
       "start": "idle",
       "status": "found",
-      "statement": "removals: the service never hears that the host has saved a removal",
-      "order": "the service takes a topic off → heartbeat is answered → all is healed"
+      "statement": "removals: a list does not say that the host has saved a removal",
+      "order": "the service takes a topic off → the rights grow → all is healed"
     },
     {
       "id": "77",
@@ -1349,7 +1349,7 @@
       "start": "a refused read whose mail has all come",
       "status": "found",
       "statement": "receipts: a place that was never sent does not go at once",
-      "order": "a gap is stored → a message gets a second number → all is healed"
+      "order": "a copy of another project is stored → a handled message gets a second number → all is healed"
     },
     {
       "id": "177",
@@ -1429,7 +1429,7 @@
       "start": "a put-off message behind a mailbox that came and went",
       "status": "found",
       "statement": "1: mail that the library heard of is not read before a heartbeat helps",
-      "order": "a late live copy comes → a copy comes live → all is healed"
+      "order": "a late live copy comes → a message gets a second number → all is healed"
     },
     {
       "id": "191",
@@ -1670,14 +1670,6 @@
       "status": "found",
       "statement": "calls: a list that another program has overtaken again goes later than its pause",
       "order": "time passes"
-    },
-    {
-      "id": "221",
-      "depth": 5,
-      "start": "a change beside the sign-in that takes its place",
-      "status": "found",
-      "statement": "silence: the host hears of a standstill, and nothing has stood still for two minutes",
-      "order": "time passes → list is refused as malformed → list is answered late → list gets its late answer → time passes"
     },
     {
       "id": "222",

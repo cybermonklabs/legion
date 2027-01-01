@@ -9,8 +9,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
     edits: [
       [
         REFUSED,
-        "  if (next !== undefined) {\n",
-        '  if (attempt.kind === "mail" && attempt.read.moment <= mailbox.readsFrom) {\n    defer(turn, attempt, readAtOnce(lanes.mail, turn.now) ?? lanes.mail);\n    return;\n  }\n  if (next !== undefined) {\n',
+        "  if (isFromBefore || isLeft) {\n",
+        '  if (attempt.kind === "mail" && attempt.read.moment <= mailbox.readsFrom) {\n    defer(turn, attempt, readAtOnce(lanes.mail, turn.now) ?? lanes.mail);\n    return;\n  }\n  if (isFromBefore || isLeft) {\n',
       ],
     ],
     expects: /^calls: after_bad_request \(mail\)/,
@@ -168,8 +168,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
     edits: [
       [
         "mailbox.ts",
-        "const observed = isGap ? state : drop(state, store, [copy]);",
-        'const observed = isGap || !("message_id" in copy) ? state : drop(state, store, [copy]);',
+        "const observed = drop(state, store, [copy]);",
+        'const observed =\n    "message_id" in copy || ("kind" in copy && copy.kind === "gap")\n      ? drop(state, store, [copy])\n      : state;',
       ],
     ],
     expects: /^calls: no read goes over a message that only a dropped copy has shown/,
@@ -214,8 +214,8 @@ export const REFUSED_CONTROLS: readonly Control[] = [
       ],
       [
         "mailbox.ts",
-        "seq <= state.number.seq && !isPassed(state, id)\n",
-        "seq <= state.number.seq && id !== undefined && !isPassed(state, id)\n",
+        "seq <= state.number.seq &&\n      (!isPassed(state, id)",
+        "seq <= state.number.seq &&\n      id !== undefined &&\n      (!isPassed(state, id)",
       ],
     ],
     expects: /^receipts: a receipt leaves out a finished place/,

@@ -30,7 +30,8 @@ import {
   untilReplaced,
 } from "../nats-credential";
 import { type NativeClock, systemClock } from "./clock";
-import type { SignedIn } from "./mail-connection";
+import type { PathNeed, SignedIn } from "./mail-connection";
+import { type OtherPath, OtherPathError, otherPathOf } from "./mail-path";
 
 export interface BrokerSignInOptions {
   readonly env: BrokerEnvironment;
@@ -50,7 +51,7 @@ interface Rights {
 
 export function brokerSignIn(
   options: BrokerSignInOptions
-): (signal?: AbortSignal) => Promise<SignedIn> {
+): (signal?: AbortSignal, need?: PathNeed) => Promise<SignedIn> {
   const { env, session, connectionName, dial = connect } = options;
   const { urls: servers, setting } = options.servers;
   const shared = options.tokens ?? sharedTokenFunctions(env, session);
@@ -65,7 +66,7 @@ export function brokerSignIn(
   const open = async (
     broker: SessionNatsCredential,
     signal: AbortSignal | undefined,
-    isReplaced: () => boolean = () => false
+    isOver: () => boolean = () => false
   ) => {
     await broker.ready({ waitForReady: true, ...(signal === undefined ? {} : { life: signal }) });
     const credential = { kind: "broker", broker } as const;
@@ -86,7 +87,7 @@ export function brokerSignIn(
         {
           credential,
           clock: dialClock(clock),
-          stopped: () => signal?.aborted === true || isReplaced(),
+          stopped: () => signal?.aborted === true || isOver(),
         }
       );
     } catch (error) {
@@ -94,7 +95,7 @@ export function brokerSignIn(
     }
   };
   let hasDropped = false;
-  return async (signal) => {
+  return async (signal, need) => {
     if (usesTokenFile(env)) {
       const connection = await open(sessionNatsCredential(env, session), signal);
       return { connection, rights: undefined, current: () => true };
@@ -102,7 +103,7 @@ export function brokerSignIn(
     for (;;) {
       signal?.throwIfAborted();
       let isOpen = false;
-      const own = tokensOfOneRights(shared, sessionName(session), clock, (token) => {
+      const own = tokensOfOneRights(shared, sessionName(session), clock, need, (token) => {
         if (!isOpen && hasDropped) return;
         if (!isOpen) hasDropped = true;
         shared.drop(token);
@@ -110,10 +111,17 @@ export function brokerSignIn(
       const credential = brokerNatsCredential(env, session, undefined, undefined, own.tokens);
       const current = () => own.areStill(shared.held(sessionName(session)));
       const isReplaced = () => shared.tradeBeforeRedial === true && !current();
+      const otherPath = () => (need === undefined ? undefined : own.otherPath());
       let connection: NatsConnection;
       try {
-        connection = await open(credential, signal, isReplaced);
+        connection = await open(
+          credential,
+          signal,
+          () => isReplaced() || otherPath() !== undefined
+        );
       } catch (error) {
+        const path = otherPath();
+        if (signal?.aborted !== true && path !== undefined) throw new OtherPathError(path);
         if (signal?.aborted !== true && isReplaced()) continue;
         throw error;
       }
@@ -130,10 +138,12 @@ export function brokerSignIn(
         connection,
         rights: own.rights(),
         pathChange: own.pathChange,
+        otherPath: own.otherPath,
         current,
         refresh: own.refresh,
-        follow: (changed) => {
+        follow: (changed, otherPath) => {
           own.onOthers(changed);
+          if (otherPath !== undefined) own.onOtherPath(otherPath);
           return keepNatsCredential(connection, credential, warn);
         },
       };
@@ -145,31 +155,45 @@ function tokensOfOneRights(
   shared: NatsTokenFunctions,
   session: string,
   clock: NativeClock,
+  need: PathNeed | undefined,
   drop: NatsTokenFunctions["drop"]
 ): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
   readonly pathChange: () => bigint | undefined;
+  readonly otherPath: () => OtherPath | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
   readonly onOthers: (tell: () => void) => void;
+  readonly onOtherPath: (tell: () => void) => void;
   readonly refresh: (signal: AbortSignal) => Promise<boolean>;
 } {
   let first: { readonly rights: Rights | undefined } | undefined;
   let onOthers: (() => void) | undefined;
+  let onOtherPath = () => {};
   let pending: Promise<NatsToken> | undefined;
   let newest: NatsToken | undefined;
+  const pathBeside = (token: NatsToken | undefined) =>
+    token === undefined || need === undefined ? undefined : otherPathOf(token.token);
+  const present = () => shared.held(session) ?? newest;
   const trade = async (signal?: AbortSignal, waitForReady?: boolean): Promise<NatsToken> => {
     const request = shared.trade(signal, waitForReady);
     pending = request;
     try {
       newest = await request;
-      return newest;
     } finally {
       if (pending === request) pending = undefined;
     }
+    const other = pathBeside(newest);
+    if (other === undefined) return newest;
+    if (other.kind === "unknown") shared.drop(newest);
+    onOtherPath();
+    throw new OtherPathError(other);
   };
   const areStill = (token: NatsToken | undefined) =>
-    token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
+    token === undefined ||
+    first === undefined ||
+    pathBeside(token) !== undefined ||
+    rightsOf(token)?.text === first.rights?.text;
   const tradeAnew = async (signal: AbortSignal): Promise<boolean> => {
     const called = lastTradeBegun();
     if (pending !== undefined) {
@@ -211,14 +235,18 @@ function tokensOfOneRights(
       },
       held: (name) => {
         const token = shared.held(name);
-        return areStill(token) ? token : undefined;
+        return pathBeside(token) === undefined && areStill(token) ? token : undefined;
       },
       drop,
     },
     rights: () => first?.rights?.scope,
     pathChange: () => {
-      const place = (shared.held(session) ?? newest)?.token.pathPlace ?? undefined;
+      const place = present()?.token.pathPlace ?? undefined;
       return place === undefined ? undefined : BigInt(place);
+    },
+    otherPath: () => {
+      const token = present();
+      return token && otherPathOf(token.token);
     },
     areStill,
     refresh: async (signal) => {
@@ -239,6 +267,9 @@ function tokensOfOneRights(
     },
     onOthers: (tell) => {
       onOthers = tell;
+    },
+    onOtherPath: (tell) => {
+      onOtherPath = tell;
     },
   };
 }

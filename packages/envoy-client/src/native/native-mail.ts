@@ -7,21 +7,24 @@ import { failureText, logLine } from "./mail-log";
 import type { Ended, NativeMailOptions, RoleHolder } from "./mail-options";
 import { MailRoles } from "./mail-roles";
 import { MailWaiters } from "./mail-waiters";
-import { uncovered } from "./mailbox";
+import { uncovered } from "./other-mailboxes";
 import { END_MS, type EndTimes, endTimes, type RoleEvent } from "./role";
 import type { RoleActor } from "./role-actor";
 import {
   hasEnded,
   heartbeatFence,
   heartbeatMail,
+  owesHandled,
   type SessionEvent,
   status,
-  TIME_FOR_ENDS_MS,
 } from "./session";
 import { SessionActor } from "./session-actor";
+import { isEndOpen, TIME_FOR_ENDS_MS } from "./session-ends";
 import type { SessionUnder } from "./session-rights";
 
 export type { Ended, MailWire, NativeMailOptions, RoleHolder } from "./mail-options";
+
+const LATE_ENDS_MS = 30_000;
 
 export class NativeMail {
   readonly #options: NativeMailOptions;
@@ -96,6 +99,7 @@ export class NativeMail {
         beatBy: (at) => this.#heartbeat.on({ kind: "beat-by", at }),
         ready: () => this.#readiness.resolve(),
         endPresence: () => {
+          if (this.#presenceWanted) this.#endPresence();
           this.#presenceWanted = true;
           this.#waiters.look();
         },
@@ -165,10 +169,23 @@ export class NativeMail {
   }
 
   noRights(): void {
+    this.#bar("no-rights");
+    this.#tellSession({ kind: "no-rights" });
+  }
+
+  pathUnknown(reason: string): void {
+    if (!this.#ended) this.#session?.on({ kind: "path-unknown", reason });
+  }
+
+  oldPath(): void {
+    if (this.#ended) this.crash();
+    else this.#bar("old-path");
+  }
+
+  #bar(kind: "no-rights" | "old-path"): void {
     this.#roles.up = false;
     this.#roles.hasRights = false;
-    this.#tellAll({ kind: "no-rights" }, { kind: "no-rights" }, true);
-    this.#tellSession({ kind: "no-rights" });
+    this.#tellAll({ kind: "no-rights" }, { kind }, true);
   }
 
   #connected(kind: "up" | "rights", under: SessionUnder | undefined): void {
@@ -194,30 +211,32 @@ export class NativeMail {
   }
 
   close(withinMs = END_MS): Promise<void> {
-    return this.#stop("close", withinMs);
+    return this.#stop({ kind: "close", withinMs });
   }
 
-  async end(withinMs = END_MS): Promise<Ended> {
-    const stopped = this.#stop("end", withinMs);
+  async end(withinMs = END_MS, why?: "replaced"): Promise<Ended> {
+    const stopped = this.#stop({ kind: "end", withinMs, isReplaced: why === "replaced" });
     if (this.#session !== undefined && !this.#session.session.end?.forever)
       throw new LoggableError("the stop of this session has finished, so it can no longer end");
     await stopped;
-    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session.mailbox) };
+    return { handled: this.#session === undefined ? [] : uncovered(this.#session.session) };
   }
 
-  #stop(kind: "close" | "end", withinMs: number): Promise<void> {
+  #stop(event: Extract<SessionEvent, { kind: "close" | "end" }>): Promise<void> {
     if (this.#ended) return this.#closing ?? Promise.resolve();
-    const end = endTimes(this.#clock.now(), withinMs);
+    const now = this.#clock.now();
+    const last = Math.min(this.#end?.last ?? Infinity, now + event.withinMs);
+    const isReplaced = event.kind === "end" && event.isReplaced === true;
     let actors: readonly RoleActor[] = [];
-    if (this.#end === undefined || end.last < this.#end.last) {
-      this.#end = end;
+    if (last !== this.#end?.last || isReplaced) {
+      this.#end = endTimes(now, last - now, isReplaced);
       this.#roleEnd =
         this.#session === undefined
-          ? end
-          : endTimes(this.#clock.now(), Math.max(0, withinMs - TIME_FOR_ENDS_MS));
+          ? this.#end
+          : endTimes(now, Math.max(0, last - now - TIME_FOR_ENDS_MS), isReplaced);
       actors = this.#roles.hear({ kind: "end" });
     }
-    this.#session?.hear({ kind, withinMs, awaitsRoles: true });
+    this.#session?.hear(event);
     for (const actor of actors) actor.act();
     this.#session?.act();
     this.#waiters.look();
@@ -227,7 +246,8 @@ export class NativeMail {
 
   async #close(): Promise<void> {
     const last = () => this.#end?.last ?? 0;
-    if (this.#roles.hasRights && this.#heartbeat.state.beats > 0) {
+    const hasBeaten = this.#roles.hasRights && this.#heartbeat.state.beats > 0;
+    if (hasBeaten) {
       const rolesBy = () => this.#roleEnd?.last ?? last();
       await this.#waiters.until(() => this.#roles.done(!this.#heartbeat.state.up), rolesBy);
       this.#roles.end();
@@ -235,25 +255,52 @@ export class NativeMail {
         this.#session.on({ kind: "roles-ended" });
         await this.#waiters.until(() => this.#presenceWanted, rolesBy);
       }
-      this.#heartbeat.on({ kind: "end" });
+      this.#endPresence();
       await this.#waiters.until(
         () =>
-          this.#heartbeat.state.ending === "done" &&
-          (this.#session === undefined || hasEnded(this.#session.session, this.#clock.now())),
+          this.#session === undefined
+            ? this.#heartbeat.state.ending === "done"
+            : hasEnded(this.#session.session, this.#clock.now()),
         last
       );
     }
-    if (this.#owesHandled && !(await this.#waiters.until(() => !this.#owesHandled, last)))
-      this.#log(
-        "warn",
-        "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
-      );
+    if (this.#owesHandled) {
+      this.#heartbeat.stop();
+      this.#options.wire.close();
+      if (!(await this.#waiters.until(() => !this.#owesHandled, last)))
+        this.#log(
+          "warn",
+          "session mail: the session ended before handledBefore had its answer, so those ids are not passed on"
+        );
+    } else if (hasBeaten && this.#isEndOpen) {
+      void this.#outlast();
+      return;
+    }
+    this.crash();
+  }
+
+  #endPresence(): void {
+    this.#heartbeat.on({ kind: "end", hurriesUntil: this.#session?.session.end?.last });
+  }
+
+  get #isEndOpen(): boolean {
+    return this.#session !== undefined && isEndOpen(this.#session.session, this.#clock.now());
+  }
+
+  /** The stop is over for the host, and only the connection stays for what is open about the ends. */
+  async #outlast(): Promise<void> {
+    this.#ended = true;
+    this.#roles.end();
+    const by = this.#clock.now() + LATE_ENDS_MS;
+    await this.#waiters.until(
+      () => !this.#isEndOpen,
+      () => by
+    );
     this.crash();
   }
 
   get #owesHandled(): boolean {
-    const session = this.#session?.session;
-    return session?.end?.forever === true && session.awaitsHandled === true;
+    return this.#session !== undefined && owesHandled(this.#session.session);
   }
 
   crash(): void {
