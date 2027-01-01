@@ -44,7 +44,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+writer:
 			_, _ = fmt.Fprintf(w, `{"session_id":%q,"state":"live","machine_id":"m1","host":"m1","capabilities":["btw","steer"],"roles":[]}`, writer)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/routine-v1":
+			w.Header().Set("Envoy-Routine-Delivery", "1")
 			if !answer.Load() {
 				select {
 				case held <- struct{}{}:

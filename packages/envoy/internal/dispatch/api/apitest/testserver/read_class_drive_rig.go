@@ -193,7 +193,10 @@ func DriveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 				topics = apitest.ListenerTopicsMatching(topics, subject)
 			}
 			core.WriteJSON(w, http.StatusOK, map[string]any{"session_id": session, "topics": topics, "updated_at": 1700000000000})
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var request struct {
 				TargetSession string `json:"target_session"`
 			}

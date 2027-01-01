@@ -116,7 +116,10 @@ func NewMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server,
 			_, _ = w.Write([]byte(`{"role":`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte(senderTestSessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+			if r.URL.Path == "/v1/messages/send/routine-v1" {
+				w.Header().Set("Envoy-Routine-Delivery", "1")
+			}
 			var request struct {
 				TargetSession  string `json:"target_session"`
 				Message        string `json:"message"`

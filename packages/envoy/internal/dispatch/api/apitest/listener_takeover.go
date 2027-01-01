@@ -62,7 +62,10 @@ func (l *TakeOverListener) Serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
 		route = TakeOverRegistry
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+	case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/send/routine-v1"):
+		if r.URL.Path == "/v1/messages/send/routine-v1" {
+			w.Header().Set("Envoy-Routine-Delivery", "1")
+		}
 		route = TakeOverSend
 		var request struct {
 			TargetSession  string `json:"target_session"`
