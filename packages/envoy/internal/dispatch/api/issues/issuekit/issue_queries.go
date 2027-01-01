@@ -342,7 +342,7 @@ func SingleReadForm(values []string, key, value string) (bool, error) {
 // (core.RefuseChainPastLimit) in place of a 500; reads keep their own answer.
 func (s *Server) LoadIssue(ctx context.Context, q core.Queryer, key string) (model.Issue, error) {
 	issue, _, err := s.LoadIssueWithProgress(ctx, q, key)
-	return issue, core.RefuseChainPastLimit(s.Log(), err)
+	return issue, core.RefuseChainPastLimit(s.Log(), key, err)
 }
 
 func (s *Server) loadIssues(ctx context.Context, q core.Queryer, keys []string) (map[string]model.Issue, error) {
