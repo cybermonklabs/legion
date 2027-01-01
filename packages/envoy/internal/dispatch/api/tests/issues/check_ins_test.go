@@ -1180,7 +1180,7 @@ func TestAReminderReplayRechecksTheCallersProjectAccess(t *testing.T) {
 	narrow := personTokenListing(t, f, "alice", "PUB")
 	f.clock.Advance(2 * time.Hour)
 	send := func(token, key string) *httptest.ResponseRecorder {
-		return f.recordAs(t, token, f.Issue, view.ID, apitest.AnswersSession, key)
+		return f.recordAs(t, token, f.Issue, "urn:uuid:"+view.ID, apitest.AnswersSession, key)
 	}
 
 	const key = "record-check-in"
@@ -1202,13 +1202,34 @@ func TestAReminderReplayRechecksTheCallersProjectAccess(t *testing.T) {
 
 func TestTheNewSessionDoesNotReplayTheFormerSessionsReminder(t *testing.T) {
 	t.Parallel()
+	for _, visibility := range []struct {
+		name    string
+		private bool
+	}{
+		{name: "public"},
+		{name: "private", private: true},
+	} {
+		t.Run(visibility.name, func(t *testing.T) {
+			t.Parallel()
+			checkReminderReplayAfterReassignment(t, visibility.private)
+		})
+	}
+}
+
+func checkReminderReplayAfterReassignment(t *testing.T, private bool) {
+	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
 	f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "alice")
-	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	if private {
+		testserver.MakeProjectPrivate(t, f.Database, f.Deps, "ANS")
+	}
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.PersonScopedTokenAnswer(caller.Jkt)
-	answer.Person, answer.Projects = "alice", []string{"ANS"}
+	answer.Person = "alice"
+	if private {
+		answer.Projects = []string{"ANS"}
+	}
 	const former, current = "former-check-in-session", "current-check-in-session"
 	answer.Session = apitest.AnswersSession
 	broker.Says(former, answer)
@@ -1223,13 +1244,33 @@ func TestTheNewSessionDoesNotReplayTheFormerSessionsReminder(t *testing.T) {
 		f.Handler.ServeHTTP(response, req)
 		return response
 	}
+	const refusedKey = "former-session-early-reminder"
+	requireStatus(t, "the assigned session records too early", send(former, refusedKey), http.StatusConflict, "CHECK_IN_NOT_DUE")
+	earlyReplay := send(former, refusedKey)
+	requireStatus(t, "the writer can replay its early refusal", earlyReplay, http.StatusConflict, "CHECK_IN_NOT_DUE")
+	if !apitest.Replayed(earlyReplay) {
+		t.Fatalf("the early refusal was not replayed: %s", earlyReplay.Body)
+	}
+
 	f.clock.Advance(2 * time.Hour)
 	const heldKey = "former-session-reminder"
 	requireStatus(t, "the original session records its reminder", send(former, heldKey), http.StatusCreated, "")
 	reassigned := f.send(t, http.MethodPut, checkInTarget(f.Issue), map[string]any{"session_id": apitest.AnswersOther}, "alice")
 	requireStatus(t, "reassign the check-in to another session of Alice", reassigned, http.StatusOK, "")
 	f.clock.Advance(2 * time.Hour)
-	requireStatus(t, "the new session does not replay the old session's reminder", send(current, heldKey), http.StatusCreated, "ANSWER_NOT_KEPT")
+	t.Run("former session's own receipt", func(t *testing.T) {
+		repeat := send(former, heldKey)
+		requireStatus(t, "the writer is no longer assigned", repeat, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+		if apitest.Replayed(repeat) {
+			t.Fatalf("the former session replayed its receipt: %s", repeat.Body)
+		}
+	})
+	t.Run("new session uses the former session's receipt key", func(t *testing.T) {
+		requireStatus(t, "the new session does not replay the old session's reminder", send(current, heldKey), http.StatusCreated, "ANSWER_NOT_KEPT")
+	})
+	t.Run("new session uses the former session's refusal key", func(t *testing.T) {
+		requireStatus(t, "the new session does not replay the old session's early refusal", send(current, refusedKey), http.StatusConflict, "ANSWER_NOT_KEPT")
+	})
 	if got := f.reminderEvents(t, view.ID); got != 1 {
 		t.Fatalf("the refused repeat left %d reminders, want one", got)
 	}
@@ -1525,6 +1566,33 @@ func TestACheckInWriteRepeatAsksAgainForTheIssueAfterThePathCheck(t *testing.T) 
 			}
 			if write.method == http.MethodPost && f.reminderEvents(t, view.ID) != 1 {
 				t.Fatal("the refused repeat or fresh request recorded another reminder")
+			}
+		})
+	}
+}
+
+func TestAMissingCheckInRepeatAsksAgainForTheIssueAfterThePathCheck(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []struct{ name, id string }{
+		{"unknown UUID", "00000000-0000-4000-8000-000000000000"},
+		{"invalid UUID", "not-a-check-in"},
+	} {
+		t.Run(missing.name, func(t *testing.T) {
+			t.Parallel()
+			gate := newStatementGate("insert into request_keys")
+			broker := ciphertokentest.NewStubBroker(t)
+			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{
+				Tracer: gate, BrokerTokens: apitest.StubBrokerTokens(t, broker),
+			})
+			testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+			record := f.provedReminderRecorder(t, broker, "mallory")
+			const key = "missing-check-in"
+			requireStatus(t, "visible issue, absent check-in", record(missing.id, key), http.StatusNotFound, "CHECK_IN_NOT_FOUND")
+			repeat := gate.hold(t, f, "repeat of the absent check-in", func() *httptest.ResponseRecorder { return record(missing.id, key) })
+			requireStatus(t, "a fresh request for the hidden issue", record(missing.id, "fresh-key"), http.StatusNotFound, "ISSUE_NOT_FOUND")
+			requireStatus(t, "the issue is now hidden", repeat, http.StatusNotFound, "ISSUE_NOT_FOUND")
+			if apitest.Replayed(repeat) {
+				t.Fatalf("the repeat exposed the saved refusal: %s", repeat.Body)
 			}
 		})
 	}

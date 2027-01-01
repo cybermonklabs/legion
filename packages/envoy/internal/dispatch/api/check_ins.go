@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -740,6 +741,13 @@ func checkInReminderMissing(id string) error {
 	return core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
 }
 
+func canonicalCheckInReminderID(id string) (string, bool) {
+	if parsed, err := uuid.Parse(id); err == nil {
+		return parsed.String(), true
+	}
+	return access.CanonicalID(id)
+}
+
 func reminderTargetMissing(ctx context.Context, q core.Queryer, issueKey, id string, credential []byte) error {
 	err := findVisibleIssue(ctx, q, issueKey, credential)
 	switch {
@@ -748,6 +756,7 @@ func reminderTargetMissing(ctx context.Context, q core.Queryer, issueKey, id str
 	case err != nil:
 		return err
 	default:
+		core.MarkReadCheckPassed(ctx)
 		return checkInReminderMissing(id)
 	}
 }
@@ -771,18 +780,18 @@ func (s *server) canReplayCheckInReminder(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	ctx, id := r.Context(), input.CheckInID
-	canonical, valid := access.CanonicalID(id)
+	ctx, issueKey, id := r.Context(), r.PathValue("key"), input.CheckInID
+	canonical, valid := canonicalCheckInReminderID(id)
 	if !valid {
-		s.WriteHandlerError(w, r, checkInReminderMissing(id))
+		s.WriteHandlerError(w, r, reminderTargetMissing(ctx, s.Deps.Store.Pool, issueKey, id, credential))
 		return false
 	}
 	var assigned string
 	err = s.Deps.Store.Pool.QueryRow(ctx, `select ci.session_id `+visibleCheckInReminder,
-		canonical, credential, r.PathValue("key")).Scan(&assigned)
+		canonical, credential, issueKey).Scan(&assigned)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		err = reminderTargetMissing(ctx, s.Deps.Store.Pool, r.PathValue("key"), id, credential)
+		err = reminderTargetMissing(ctx, s.Deps.Store.Pool, issueKey, id, credential)
 	case err == nil && assigned != session.ID:
 		err = checkInReminderOtherSession(id)
 	}
@@ -798,7 +807,7 @@ func (s *server) checkInReminderTx(ctx context.Context, issueKey, id string, ses
 	if err != nil {
 		return nil, checkins.Row{}, err
 	}
-	canonical, valid := access.CanonicalID(id)
+	canonical, valid := canonicalCheckInReminderID(id)
 	if !valid {
 		return nil, checkins.Row{}, reminderTargetMissing(ctx, pool, issueKey, id, credential)
 	}
