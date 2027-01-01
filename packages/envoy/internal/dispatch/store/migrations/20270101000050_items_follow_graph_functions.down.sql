@@ -17,4 +17,5 @@ drop function if exists public.comments_fill();
 drop function if exists public.ask_copies(uuid);
 drop function if exists public.comment_copies(uuid);
 drop function if exists public.item_documents(text, text);
+drop function if exists public.item_addresses(text, text);
 delete from public.schema_migrations where version = 20270101000050;

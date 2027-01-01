@@ -2,6 +2,7 @@ package listseed
 
 import (
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -44,5 +45,31 @@ func TestEveryQuestionAndCommentOfTheSeedFollowsTheGraph(t *testing.T) {
 		if rows == 0 {
 			t.Errorf("the seed wrote no %s, so the comparison says nothing of them", kind.name)
 		}
+	}
+}
+
+func TestTheSeedLeavesTheFactsOfHandWrittenRowsAsItFoundThem(t *testing.T) {
+	t.Parallel()
+	for _, had := range []bool{true, false} {
+		t.Run("had them "+strconv.FormatBool(had), func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			if !had {
+				facts.DropHandWrittenRows(t, database.Pool)
+			}
+			for _, refused := range []bool{false, true} {
+				_, err := Seed(t.Context(), database.Pool, Sizes{Sessions: 1, Asks: 5, IssueComments: 1, DocumentComments: 1})
+				if (err != nil) != refused {
+					t.Fatalf("the seed ended with %v, and a second seed of a database is refused", err)
+				}
+				var has bool
+				if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_namespace where nspname = 'by_hand')`).Scan(&has); err != nil {
+					t.Fatal(err)
+				}
+				if has != had {
+					t.Errorf("after a seed that ended with %v the database has them: %t, before: %t", err, has, had)
+				}
+			}
+		})
 	}
 }

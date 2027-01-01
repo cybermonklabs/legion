@@ -2035,6 +2035,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
+  A new row of a person whom an item names takes its times from that item: where `read_through` is a microsecond before `replied_at`, as `threads.Record` writes them, the trigger `user_threads_item_time` puts the stored item's time in both, whatever time the server gave.
+  It refuses the row where the item is not stored yet, so a writer stores the item first.
   A mention that an edit adds gives no part.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.
