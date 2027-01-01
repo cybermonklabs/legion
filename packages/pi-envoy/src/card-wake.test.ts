@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { NoDisplayOutcome } from "@legion/envoy-client/host/records";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 
 import {
@@ -12,6 +13,7 @@ import {
   twoCards,
   wakeMessage,
 } from "../test/card-wake-host";
+import { recordEntry } from "../test/stored-records";
 import {
   STARTUP_CARD_CAP_MS,
   STARTUP_TURN_CAP_MS,
@@ -968,5 +970,136 @@ describe("unreadCards", () => {
     expect(count(reply("stop"), cardEntry("later"), reply("stop"))).toBe(0);
     expect(count(reply("stop"), user, reply("toolUse"))).toBe(0);
     expect(unreadCards([cardEntry("owed"), user, reply("stop")], owed)).toBe(0);
+  });
+});
+
+describe("a start on a conversation with messages from before", () => {
+  const OWN = "ses_own";
+  const PARENT = "ses_parent";
+  const entry = (type: string, fields: object) => ({ type, id: crypto.randomUUID(), ...fields });
+  const reply = (fields: object) =>
+    entry("message", { message: { role: "assistant", content: [], ...fields } });
+  const answer = reply({ stopReason: "stop" });
+  const cutOff = reply({
+    stopReason: "aborted",
+    errorMessage: "Previous OMP process exited before completing the turn.",
+  });
+  const exit = entry("custom", { customType: "session_exit", data: { kind: "signal" } });
+  const activation = entry("custom", { customType: "session_activation" });
+  const quit = reply({ stopReason: "aborted", errorMessage: "Request was aborted" });
+  const wokeBefore = entry("custom_message", wakeMessage(oneCard).message);
+  const mail = (details: object, sessionId = OWN) => {
+    const envoyIdentity = { sessionId, source: "agent", eventId: "event-a" };
+    return entry("custom_message", {
+      customType: "envoy-message",
+      details: { envoyIdentity, ...details },
+    });
+  };
+  const card = (sessionId?: string) =>
+    mail({ envoyCard: "card-a", handOver: "run-active", wake: "fold" }, sessionId);
+  const identity = (attempt: number, sessionId = OWN) => ({
+    sessionId,
+    source: "dispatch",
+    person: {
+      resource: "message" as const,
+      id: "message-a",
+      target: `session:${sessionId}`,
+      mode: "steer" as const,
+      attempt,
+    },
+  });
+  const sent = (attempt = 1, sessionId = OWN) =>
+    recordEntry(sessionId, "acceptance-attempt", {
+      identity: identity(attempt, sessionId),
+      acceptedAt: 1,
+    });
+  const line = () =>
+    entry("message", { message: { role: "user", content: "words", tag: "message-a" } });
+  const ended = (outcome: NoDisplayOutcome) =>
+    recordEntry(OWN, "completion", { identity: identity(1), confirmation: "confirmed", outcome });
+  const takenBack = ended({ kind: "withdrawn", shown: false, reason: "a Stop took it back" });
+  const notKnown = ended({
+    kind: "stop-not-known",
+    shown: false,
+    answer: {
+      kind: "dispatch-answer",
+      resource: "message",
+      id: "message-a",
+      attempt: 1,
+      confirmedAt: 1,
+    },
+  });
+  const typedHere = entry("message", { message: { role: "user", content: "go on" } });
+
+  const wakes: readonly [string, readonly unknown[], string | undefined][] = [
+    ["a card that the program wrote as it stopped", [answer, exit, card(), cutOff], oneCard],
+    ["a person's message that was typed", [answer, sent(), line(), cutOff], oneCard],
+    ["two messages, with one wake", [answer, card(), sent(), line(), exit], twoCards],
+    ["one whose turn an error ended", [card(), reply({ stopReason: "error" })], oneCard],
+    ["one whose wake the program's stop cut off", [card(), cutOff, wokeBefore, cutOff], oneCard],
+    ["one whose turn a quit cut off", [answer, card(), exit, quit, activation], oneCard],
+    ["a Retry after a Stop", [answer, sent(), takenBack, sent(2), line()], oneCard],
+    ["one that was answered", [card(), sent(), line(), answer, exit], undefined],
+    [
+      "one after which the model called a tool",
+      [card(), reply({ stopReason: "toolUse" }), cutOff],
+      undefined,
+    ],
+    ["one whose turn a person ended", [card(), reply(interrupted), exit], undefined],
+    ["one of a turn that a Stop ended", [exit, activation, card(), quit, exit], undefined],
+    ["a card that starts no turn", [answer, mail({ handOver: "inert" }), exit], undefined],
+    ["a card that a fork has from its parent", [answer, card(PARENT)], undefined],
+    ["a typed message that a fork has from its parent", [sent(1, PARENT), line()], undefined],
+    ["one that a Stop took back", [answer, sent(), takenBack, line()], undefined],
+    ["one whose outcome a Stop called not known", [answer, sent(), line(), notKnown], undefined],
+    ["a line that a person typed in Oh My Pi", [answer, typedHere, exit], undefined],
+  ];
+  test.each(wakes)("%s", async (_, branch, words) => {
+    const host = cardWakeHarness();
+    host.branch.push(...branch);
+    host.setIdle(true);
+    host.wake.resumed(host.context, OWN);
+    await host.fire();
+    await host.fire();
+    expect(host.sent).toEqual(words === undefined ? [] : [wakeMessage(words)]);
+  });
+
+  test("the turn that the start brings comes first, and a message that it reads gets no wake", async () => {
+    const host = cardWakeHarness();
+    host.branch.push(answer, card());
+    host.setIdle(true);
+    host.markUnsent();
+    host.wake.resumed(host.context, OWN);
+    await host.fire();
+    expect(host.sent).toEqual([]);
+    host.startTurn();
+    await host.fire();
+    expect(host.sent).toEqual([]);
+  });
+
+  test("a message whose start never gets its turn is woken for once Legion gives the turn up", async () => {
+    const host = cardWakeHarness();
+    host.branch.push(answer, card());
+    host.setIdle(true);
+    host.markUnsent();
+    host.wake.resumed(host.context, OWN);
+    await host.fire();
+    host.clearMark();
+    await host.fire();
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
+  test("a message that the start's own turn did not get to read is woken for after it", async () => {
+    const host = cardWakeHarness();
+    host.branch.push(answer, card());
+    host.wake.resumed(host.context, OWN);
+    host.run();
+    await host.fire();
+    host.message(host.reply({ stopReason: "error" }));
+    expect(host.sent).toEqual([]);
+    host.setIdle(true);
+    host.end();
+    await host.fire();
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
   });
 });
