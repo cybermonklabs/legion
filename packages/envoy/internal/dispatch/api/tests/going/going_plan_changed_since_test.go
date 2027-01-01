@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,9 +11,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type changedSinceCase struct {
@@ -192,6 +197,47 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 			apitest.ApplyCommandRows(t, client, fresh.Run, []int{0})
 			c.done(t)
 		})
+	}
+}
+
+// TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock: an approved rename waits for its
+// run's write lock, which another write holds, and the document is renamed meanwhile. The row reads
+// the document once it holds the lock, so it shows the name now and waits for approval again, and
+// the rename made meanwhile stands.
+func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	document := "/api/v2/artifacts/" + testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n").ID
+	path, client := w.Propose(t, "rename the tide notes", apitest.CommandCall(t, http.MethodPatch, document, map[string]any{"name": "tide-table.md"}))
+	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+	holder, err := w.Db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(t.Context()) }()
+	if err := apiMoveGoing.LockGoingWrites(t.Context(), holder, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	row, answered := run.Rows[0], make(chan error, 1)
+	go func() {
+		_, err := client.Call(context.WithoutCancel(t.Context()), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		answered <- err
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	changedSinceWrite(t, w, "rename the document while the row waits for its run", http.MethodPatch, document, map[string]any{"name": "harbour-notes.md"}, http.StatusOK)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	apitest.RequireAgentCode(t, testwait.Receive(t, "the row once its run's write lock is free", answered), apicode.AgentRowWaits.FrameName())
+	var read struct{ Name string }
+	if err := json.Unmarshal(changedSinceWrite(t, w, "read the document", http.MethodGet, document, nil, http.StatusOK), &read); err != nil || read.Name != "harbour-notes.md" {
+		t.Fatalf("the document is named %q (%v), want the rename made while the row waited to stand", read.Name, err)
+	}
+	if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || !changedSinceMember("name", "harbour-notes.md")(fresh.Rows[0]) {
+		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again with the name now", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Before)
 	}
 }
 

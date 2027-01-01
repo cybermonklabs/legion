@@ -177,15 +177,15 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 	}
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the write of a command run's approved row")
-	var sights goingplan.Sights
-	if goingplan.IsCall(request.Tool) && !Of(a.S).goingKeptCall(request.Arguments) {
-		sights = a.goingRowSights(ctx, request)
-	}
 	release, err := Of(a.S).serializeGoingWrites(ctx, request.Run)
 	if err != nil {
 		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer release()
+	var sights goingplan.Sights
+	if goingplan.IsCall(request.Tool) && !Of(a.S).goingKeptCall(request.Arguments) {
+		sights = a.goingRowSights(ctx, request)
+	}
 	pool := a.S.Deps.Store.Pool
 	caller, refused := a.authorizeCallOn(ctx, pool, request, false)
 	if refused != nil {
