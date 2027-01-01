@@ -548,7 +548,7 @@ func TestAVersionWrittenForARunNamesTheBlocksItChanged(t *testing.T) {
 		t.Fatalf("record alice's run: %v", err)
 	}
 	apitest.RunWindowAhead(t, database, run.ID)
-	edited := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/spec/edits", map[string]any{
+	edited := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]any{
 			{"op": "replace", "find": "The first words.", "with": "The second words."},
 			{"op": "delete", "block": "dropped"},

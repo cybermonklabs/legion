@@ -75,10 +75,8 @@ var ValidBodies = map[string]string{
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           `{"text_sha256":"0000"}`,
 	"POST /api/v1/artifacts/{id}/versions":                         `{"summary":"A named version"}`,
 	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": `{"prevented_by":[],"dry_run":true}`,
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          `{"summary":"A named version"}`,
 	"PUT /api/v1/me/documents/{id}/read":                           `{"version":1}`,
 	"POST /api/v1/projects/{key}/artifacts":                        `{"name":"notes.md","content":"# Notes\n"}`,
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        `{"summary":"A named version"}`,
 }
 
 func AnswerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
