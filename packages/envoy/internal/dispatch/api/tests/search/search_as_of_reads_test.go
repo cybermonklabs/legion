@@ -1056,6 +1056,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 
 func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int, inputsHeld bool) (json.RawMessage, []int64) {
 	t.Helper()
+	setup := searchWindowPhase(t, "sampler-setup")
 	ctx := t.Context()
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -1124,7 +1125,10 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			reads = append(reads, send(fence.catalogBlocks))
 		}
 	}
+	setup()
+	executeMessage := searchWindowPhase(t, "sampler-sql-message")
 	results, err := store.ConnForTest(tx).PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	executeMessage()
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
@@ -1148,6 +1152,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 	var chosen json.RawMessage
 	var work []explaintest.Node
 	fewest := math.Inf(1)
+	decodePlans := searchWindowPhase(t, "sampler-counted-plan-decode")
 	for _, answer := range explained {
 		plan := explaintest.OnePlan(t, explainMessageValue(t, results[answer], what))
 		if countedRuns == 1 {
@@ -1170,6 +1175,7 @@ func explainSearchSamplesWithPlannerFence(t *testing.T, database *store.Store, s
 			chosen, fewest = plan, blocks
 		}
 	}
+	decodePlans()
 	if fenced {
 		t.Logf("the counted runs of the %s read %v blocks of the catalogs", what, catalogReads)
 	}
@@ -1319,7 +1325,9 @@ func (sampler cutReadsSampler) armBlocks(t *testing.T, statement explaintest.Sta
 	const warmups, countedRuns = 1, 2
 	database := sampler.database
 	plan, catalogReads := explainSearchSamplesWithPlannerFence(t, database, statement, *searchkit.SearchMeaningScanForTest, "analyze, buffers, verbose, timing off", "meaning statement", warmups, countedRuns, sampler.inputsHeld)
+	decodeSelected := searchWindowPhase(t, "sampler-selected-plan-decode")
 	tree := apitest.NewSearchPlanTree(t, plan)
+	decodeSelected()
 	catalog := newPlanIndexCatalog(database)
 	arms, found := tree.MeaningArms(t, catalog)
 	if !found {
