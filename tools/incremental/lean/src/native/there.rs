@@ -3,10 +3,10 @@
 //! its tools are of the image that the request names. So its record is the command and the digests of these inputs, and no recorder
 //! has to see it.
 
-use super::{Input, Made, Step, VERSION, object_files, on, output_of};
+use super::{Input, Linked, Made, Step, VERSION, object_files, on, output_of};
 use crate::compile::{THERE, away};
 use crate::project::{Lib, Project, sha256};
-use incremental::message::{Answer, Asked, Output, Question};
+use incremental::message::{Answer, Asked, Question};
 use incremental::{Error, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -139,8 +139,10 @@ pub(crate) fn request(
     Ok(json!({"kind": kind, "target": step.name, "name": name, "args": args, "inputs": inputs, "is_new": is_new}))
 }
 
-/// Says beside the place of a step's file that the service has it, and removes one that lies there from another result.
-pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<BTreeMap<String, Output>> {
+/// Says beside the place of a step's file that the service has it, and removes one that lies there from another result. What it
+/// gives is the note, what the step left there, and where another build put its own note there meanwhile, why the record can not
+/// hold.
+pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<Linked> {
     let (part, kind) = step.made.names();
     let there = there_file(&step.output);
     if let Some(dir) = there.parent() {
@@ -152,7 +154,16 @@ pub(crate) fn takes(project: &Project, step: &Step, digest: &str) -> Result<BTre
     }
     let new = crate::ended::beside(project, &there, "new");
     std::fs::write(&new, format!("{part}\t{digest}\n")).map_err(|error| on(&new, error))?;
-    std::fs::rename(&new, &there).map_err(|error| on(&there, error))?;
+    // As for a file that a step makes here ([`super::run`]): the note is read before it goes to its place, where another build
+    // can put its own, and the store keeps it only where it reads these bytes there.
+    let left = crate::compile::left_in(&new).map_err(|error| on(&new, error))?;
+    let look = crate::compile::renamed(&new, &there).map_err(|error| on(&there, error))?;
+    let missing = look.is_none().then(|| format!("its file {} was written by somebody else", there.display()));
     incremental::clock::settle(std::slice::from_ref(&there));
-    Ok(BTreeMap::from([(THERE.to_owned(), output_of(project, kind, &there)?)]))
+    Ok(Linked {
+        outputs: BTreeMap::from([(THERE.to_owned(), output_of(project, kind, &there)?)]),
+        left: BTreeMap::from([(THERE.to_owned(), left)]),
+        missing: missing.into_iter().collect(),
+        ..Linked::default()
+    })
 }
