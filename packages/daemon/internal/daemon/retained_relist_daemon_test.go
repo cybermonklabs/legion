@@ -313,7 +313,6 @@ func (r relistDaemonRig) await(t *testing.T, what string, within time.Duration, 
 	}
 }
 
-// refuseNoMore makes the test database take the move from now on.
 func (r relistDaemonRig) refuseNoMore(t *testing.T) {
 	t.Helper()
 	if _, err := r.st.Pool().Exec(context.Background(), `delete from relist9179_refusing`); err != nil {

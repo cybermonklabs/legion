@@ -842,6 +842,39 @@ func TestAnOwedPassRetriesAtItsBackoffThoughAnotherPassEndsAfterItsFailure(t *te
 	}
 }
 
+// TestAnOwedPassKeepsItsRetryWhenAPassThatPaysNothingMakesTheRestLonger: the owed pass fails, and 1.5 s later a pass
+// of another fact that began after the failure, took 1.4 s and pays nothing ends; that pass makes the measured rest
+// 2.8 s. The retry still comes 2 s after the failure, the wait the failure set, and no line says the wait reached its
+// cap.
+func TestAnOwedPassKeepsItsRetryWhenAPassThatPaysNothingMakesTheRestLonger(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	first := r.next("the try of count 1, which fails")
+	r.armedAt("the retry, the rest after the failure", first.at.Add(2*time.Second))
+	r.clock.Advance(1500 * time.Millisecond)
+	other := r.passed("intake.ControllerTick", 1400*time.Millisecond, 0)
+	if due, _ := r.timer.due(); due.rest != 2800*time.Millisecond {
+		t.Fatalf("the rest after a pass of 1.4 s that began 0.1 s after the failure is %s, want 2.8s", due.rest)
+	}
+	r.quiet()
+	r.appliedAt("the retry 2 s after the failure, though a later pass made the rest 2.8 s", first.at.Add(2*time.Second), other)
+	r.quiet()
+	r.unarmed("the timer once the retry paid the count")
+	r.end()
+	if lines := linesOf(t, r.logs, owedPassCappedMsg); len(lines) != 0 {
+		t.Fatalf("the loop wrote %d lines %q for a wait of 2 s: %s", len(lines), owedPassCappedMsg, r.logs.String())
+	}
+}
+
 // TestAnOwedPassDueWhenTheDaemonStopsIsNotApplied: a pass is owed and its rest has passed when the daemon's context
 // ends, before the owed pass's loop starts. The loop returns without a try: no owed pass begins after the daemon stops.
 func TestAnOwedPassDueWhenTheDaemonStopsIsNotApplied(t *testing.T) {
