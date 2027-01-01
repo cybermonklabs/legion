@@ -20,6 +20,8 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -500,7 +502,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	response.Rows = append(response.Rows, rows...)
 	reader := s.ReadDisplayTrees(ctx, read.trees)
 	for _, gate := range gates {
-		core.RegisterApprovalGateTrees(reader, gate)
+		documentkit.RegisterApprovalGateTrees(reader, gate)
 	}
 	reader.Resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
@@ -645,14 +647,14 @@ func scanMyReplyRow(ctx context.Context, scanned pgx.Row, origins text.Origins) 
 		if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply author: %w", err)
 		}
-		body = core.ShownCommentBody(ctx, row.Reply.Author, body)
+		body = conversationkit.ShownCommentBody(ctx, row.Reply.Author, body)
 	}
 	if rootAuthor != nil {
 		row.RootAuthor = &model.Actor{}
 		if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
 			return displaymodel.MyReplyRow{}, false, fmt.Errorf("decode my reply root author: %w", err)
 		}
-		subject = core.ShownCommentBody(ctx, *row.RootAuthor, subject)
+		subject = conversationkit.ShownCommentBody(ctx, *row.RootAuthor, subject)
 	}
 	row.Subject, row.SubjectPiece = refs.FirstLine(subject, origins)
 	if len(anchor) > 0 {
@@ -682,7 +684,7 @@ func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymo
 	queueMyReplyAnswers(b, page, answered, origins)
 	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(issueKeys) != 0 {
-		gates = core.QueueApprovalGates(ctx, b, issueKeys)
+		gates = documentkit.QueueApprovalGates(ctx, b, issueKeys)
 	}
 	return gates, delivery.QueueSessionTitles(b, sessions)
 }

@@ -87,11 +87,39 @@ func (r ciFixRound) requireFixHolds(t *testing.T, after string) workflowstore.Ta
 	return view
 }
 
+func TestRepositoryCorrectionKeepsTheRunningCIFixWithItsFailure(t *testing.T) {
+	t.Parallel()
+	r := newCIFixRound(t, testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true}))
+	old := apitest.TaskAttemptIn(t, r.Workflow(t), r.fix)
+	if old.FixCheck != "build" || old.LatestLaunch() == nil || old.LatestLaunch().Session == "" {
+		t.Fatalf("the original fix did not have a running worker on the failed build: %+v", old)
+	}
+	const corrected = "acme/gadgets"
+	r.ServeRepositoryRead(corrected)
+	apitest.WantStatus(t, "correct the issue repository", r.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"repo": corrected}), http.StatusOK)
+	view := r.Workflow(t)
+	next := apitest.TaskAttemptIn(t, view, apitest.TaskSlotIn(t, view, "work").Attempt)
+	if next.ID == old.ID || next.FixCheck != "build" || next.Report != nil || !next.Current ||
+		len(view.CIFailures) != 1 || view.CIFailures[0].Fix != next.ID || view.CIFailures[0].Repository != apitest.SettlementRepo ||
+		len(view.FailureRounds) != 1 || !slices.Contains(view.FailureRounds[0].Members, next.ID) {
+		t.Fatalf("the replacement lost the build failure's fix: attempt=%+v failures=%+v rounds=%+v", next, view.CIFailures, view.FailureRounds)
+	}
+	launched := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch the replacement fix in the corrected repository",
+		r.Call(t, http.MethodPut, "/runs/"+next.ID+"/launches/1"+apitest.DurableReportBind, r.Daemon, report.Binding{
+			BindingID: uuid.NewString(), TeamRun: r.Team, ReadinessRevision: r.LaunchRevision(t, next.ID), Repository: corrected,
+		}), http.StatusOK))
+	if launched.Placement == nil || launched.Placement.Repository != corrected || launched.Placement.PullRequest != 0 {
+		t.Fatalf("replacement fix placement = %+v, want %s without the old pull request", launched.Placement, corrected)
+	}
+}
+
 // TestATesterPassDuringACIFixLeavesTheFixAndItsRoundOpen fails the required job at the head that
 // work reported while test and review of work run. The tester's own pass, and then the review's,
 // do not settle the failed job: each check's decision is a pass, but the round stays open with the
 // fix as work's current, unreported attempt until the fix reports, and only then does it close.
 func TestATesterPassDuringACIFixLeavesTheFixAndItsRoundOpen(t *testing.T) {
+	t.Parallel()
 	r := newCIFixRound(t, testserver.NewTaskSettlementFixture(t,
 		map[string]any{"id": "work", "role": "implementer", "merges": true},
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
@@ -153,6 +181,7 @@ func TestAFailedCIFixRetriesTheImplementationWithItsOwnReport(t *testing.T) {
 // attempt and its one launch alone; once a fix has reported a new head, a failure at the old head
 // starts nothing either.
 func TestAFailureAtASupersededRevisionStartsNothing(t *testing.T) {
+	t.Parallel()
 	requireNothing := func(t *testing.T, f testserver.TaskSettlementFixture, before workflowstore.TaskWorkflow, current string) {
 		t.Helper()
 		lint := testserver.FailedBuild()
@@ -169,6 +198,7 @@ func TestAFailureAtASupersededRevisionStartsNothing(t *testing.T) {
 		}
 	}
 	t.Run("work already implementing", func(t *testing.T) {
+		t.Parallel()
 		f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true},
 			map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 		work := f.Take(t, "work", f.Team)
@@ -191,6 +221,7 @@ func TestAFailureAtASupersededRevisionStartsNothing(t *testing.T) {
 		requireNothing(t, f, before, returned)
 	})
 	t.Run("a fix reported a new head", func(t *testing.T) {
+		t.Parallel()
 		r := newCIFixRound(t, testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true}))
 		r.ReportFor(t, r.fix, r.fixBinding, r.implementer,
 			report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: apitest.LifecycleNextHead, Body: "{}"})
@@ -209,6 +240,7 @@ func TestAFailureAtASupersededRevisionStartsNothing(t *testing.T) {
 // fix, its round and the running checks stay as they were, and the fix and the checks still finish
 // the round.
 func TestRemovingTheImplementationDuringItsCIFixNeedsADisposition(t *testing.T) {
+	t.Parallel()
 	f := testserver.NewTaskSettlementFixture(t)
 	const first = ":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#test}\nTest the change.\n:::\n\n" +
 		":::plan_task{#review}\nReview the change.\n:::\n"

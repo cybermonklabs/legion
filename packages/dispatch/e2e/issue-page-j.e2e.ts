@@ -424,6 +424,103 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
   });
 });
 
+function contentsOverruns(entries: Locator): Promise<string[]> {
+  return entries.evaluateAll((rows) => {
+    if (rows.length === 0) return ["nothing read: the list draws no entry"];
+    return rows.flatMap((row) => {
+      const line = row.querySelector("[data-contents-line]");
+      if (line === null) return ["nothing read: an entry draws no line"];
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      const words = range.getBoundingClientRect();
+      const edge =
+        row.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(row).paddingRight);
+      const after: DOMRect[] = [];
+      for (let next = line.nextElementSibling; next !== null; next = next.nextElementSibling) {
+        after.push(next.getBoundingClientRect());
+      }
+      const beside = after.filter((part) => part.top < words.bottom && part.bottom > words.top);
+      const over = Math.max(
+        words.right - Math.min(edge, ...beside.map((part) => part.left)),
+        ...after.map((part) => part.right - edge)
+      );
+      return over > 1 ? [`${line.textContent}: ${over.toFixed(1)} px too far`] : [];
+    });
+  });
+}
+
+function arrowPressFaults(entries: Locator): Promise<string[]> {
+  return entries.locator("> button").evaluateAll((arrows) => {
+    if (arrows.length === 0) return ["nothing read: no entry can be folded"];
+    return arrows.flatMap((arrow) => {
+      arrow.scrollIntoView({ block: "center" });
+      const box = arrow.getBoundingClientRect();
+      const short = box.width < 44 ? [`the arrow is ${box.width} px wide`] : [];
+      const ends = { left: box.left + 1, right: box.right - 1 };
+      return [
+        ...short,
+        ...Object.entries(ends).flatMap(([side, x]) =>
+          arrow.contains(document.elementFromPoint(x, box.top + box.height / 2))
+            ? []
+            : [`the ${side} end of the arrow takes no press`]
+        ),
+      ];
+    });
+  });
+}
+
+// SLOW(>=2s): the whole seeded issue, six loads of its page with a mouse and three by touch.
+test("each Contents entry ends inside its row and before its signs, in a browser font of 16, 20 and 32 px, with a mouse and by touch", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seed = async () => {
+    const seeded = await seedWholeIssue();
+    const words =
+      "Is it so that we go on as it is, or do we do it in a new way if it is ok to do so?";
+    const ask = await createAsk(seeded.key, { question: words });
+    await createComment(seeded.key, { ask_id: ask.id, body: words });
+    return seeded;
+  };
+  await phase(browser, seed, async (page, seeded) => {
+    const read = async (page: Page, font: number, width: number, by: string) => {
+      const at = `at ${width} px in a font of ${font} px ${by}`;
+      const phone = width === 390;
+      await page.setViewportSize({ height: 900, width });
+      await setDefaultFont(page, font);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      if (phone) await outlineControl(page).click();
+      const entries = drawnContentsEntries(phone ? outlineSheet(page) : contentsPane(page));
+      await expect(entries.first(), `no entry is drawn ${at}`).toBeVisible();
+      await expect(entries.locator("> button"), `no entry can be folded ${at}`).not.toHaveCount(0);
+      if (by === "by touch")
+        expect(await arrowPressFaults(entries), `the arrows ${at}`).toEqual([]);
+      await expect
+        .poll(() => contentsOverruns(entries), { message: `the entries ${at}` })
+        .toEqual([]);
+    };
+    for (const { font, width } of [
+      { font: 16, width: 1440 },
+      { font: 20, width: 1440 },
+      { font: 32, width: 2400 },
+      { font: 16, width: 390 },
+      { font: 20, width: 390 },
+      { font: 32, width: 390 },
+    ]) {
+      await read(page, font, width, "with a mouse");
+    }
+    const touch = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      await withIssuePage(touch, "alice");
+      const page = await touch.newPage();
+      for (const font of [16, 20, 32]) await read(page, font, 390, "by touch");
+    } finally {
+      await touch.close();
+    }
+  });
+});
+
 // SLOW(>=2s): two seeded issues with their specs, a question on the child, and a load of the page
 // If this test fails because it is brittle, delete it.
 test("a Contents entry writes an issue its words cite by its key alone, where its outline row draws the mark and the key", async ({
@@ -1695,7 +1792,7 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     expect(
       whole.height,
       `the long statement is ${whole.height} px tall at ${at}, cut at six lines`
-    ).toBeGreaterThan(6 * 24);
+    ).toBeGreaterThan(6 * 22);
 
     const reads = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);

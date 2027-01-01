@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/searchbound"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -231,6 +232,8 @@ type DispatchArgs struct {
 	TerminationGracePeriodSeconds *int               `pulumi:"terminationGracePeriodSeconds,optional"`
 	MigrateDeadlineSeconds        *int               `pulumi:"migrateDeadlineSeconds,optional"`
 
+	ListenerAlarms *ListenerAlarmsArgs `pulumi:"listenerAlarms,optional"`
+
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
 	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
@@ -279,6 +282,11 @@ type DispatchArgs struct {
 	AzureEmbedKeepWarmInterval   *string            `pulumi:"azureEmbedKeepWarmInterval,optional"`
 	AzureEmbedKeepWarmDeployment pulumi.StringInput `pulumi:"azureEmbedKeepWarmDeployment,optional"`
 	AzureEmbedTokensPerMinute    *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+
+	AzureRerankEndpoint   pulumi.StringInput `pulumi:"azureRerankEndpoint,optional"`
+	AzureRerankDeployment pulumi.StringInput `pulumi:"azureRerankDeployment,optional"`
+	RerankTimeout         *string            `pulumi:"rerankTimeout,optional"`
+	RerankEverySearch     *bool              `pulumi:"rerankEverySearch,optional"`
 
 	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
 	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
@@ -459,6 +467,9 @@ func dispatchOutageIssueProjects(projects []string) ([]string, error) {
 }
 
 func dispatchSeededInput(args *DispatchArgs) (string, bool) {
+	if input, ok := args.ListenerAlarms.seededInput("listenerAlarms"); ok {
+		return input, true
+	}
 	for _, value := range []struct {
 		input string
 		value string
@@ -669,6 +680,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
+	if args.RerankTimeout != nil && bus.HoldsSeed(*args.RerankTimeout) {
+		return "rerankTimeout", true
+	}
 	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
 		return "azureChatApiVersion", true
 	}
@@ -875,13 +889,39 @@ type dispatchAzure struct {
 	tokensPerMinute  int
 	audience         string
 	keepWarmInterval string
+	rerankTimeout    time.Duration
+	rerankEvery      *bool
 }
 
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
+	if args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureRerankEndpoint", "the endpoint enables Azure reranking", []dispatchInput{
+			{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+			{"rerankTimeout", args.RerankTimeout != nil},
+			{"rerankEverySearch", args.RerankEverySearch != nil},
+		}); err != nil {
+			return dispatchAzure{}, err
+		}
+	} else {
+		if args.AzureRerankDeployment == nil {
+			return dispatchAzure{}, core.InputErrorf("azureRerankDeployment", "azureRerankDeployment is required with azureRerankEndpoint")
+		}
+		if args.RerankTimeout == nil {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout is required with azureRerankEndpoint")
+		}
+		timeout, err := time.ParseDuration(strings.TrimSpace(*args.RerankTimeout))
+		if err != nil || timeout <= 0 || timeout >= searchbound.Statement {
+			return dispatchAzure{}, core.InputErrorf("rerankTimeout", "rerankTimeout must be a positive Go duration below %s; Dispatch refuses a longer one at boot", searchbound.Statement)
+		}
+		if !keyless {
+			return dispatchAzure{}, core.InputErrorf("azureTenantId", "azureRerankEndpoint requires the shared federated sign-in: azureTenantId and azureClientId")
+		}
+		azure.rerankTimeout, azure.rerankEvery = timeout, args.RerankEverySearch
+	}
+	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil && args.AzureRerankEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint, azureChatEndpoint or azureRerankEndpoint", "the Azure sign-in is shared and needs an Azure service that reads it", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1291,6 +1331,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
+		{"listenerAlarms", args.ListenerAlarms != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
 		{"terminationGracePeriodSeconds", args.TerminationGracePeriodSeconds != nil},
 		{"connectionBudget", args.ConnectionBudget != nil},
@@ -1326,6 +1367,10 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureEmbedKeepWarmDeployment", args.AzureEmbedKeepWarmDeployment != nil},
 		{"azureEmbedTokensPerMinute", args.AzureEmbedTokensPerMinute != nil},
 		{"azureEmbedKeySecret", args.AzureEmbedKeySecret != nil},
+		{"azureRerankEndpoint", args.AzureRerankEndpoint != nil},
+		{"azureRerankDeployment", args.AzureRerankDeployment != nil},
+		{"rerankTimeout", args.RerankTimeout != nil},
+		{"rerankEverySearch", args.RerankEverySearch != nil},
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
 		{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1939,6 +1984,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.ClusterOnly != nil && *args.ClusterOnly {
 		return newDispatchClusterOnlySettings(args)
+	}
+	if err := args.ListenerAlarms.check("listenerAlarms"); err != nil {
+		return dispatchSettings{}, err
 	}
 	if err := refuseDispatchHostname(args.Hostname); err != nil {
 		return dispatchSettings{}, err

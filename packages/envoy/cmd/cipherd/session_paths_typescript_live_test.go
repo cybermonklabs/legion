@@ -67,9 +67,8 @@ func (p pathSession) startHost(t *testing.T, broker *brokerProcess, keepsRefused
 	}
 	config, err := json.Marshal(map[string]any{
 		"broker": "http://" + broker.Addr, "hub": p.hub, "session": p.name,
-		"keyFile":       write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
-		"identityFile":  write("identity", []byte(p.podToken(t))),
-		"nativeSubject": "test.native." + p.name + ".x", "keepsRefusedToken": keepsRefusedToken, "clockRate": max(p.clockRate, 1),
+		"keyFile":      write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})),
+		"identityFile": write("identity", []byte(p.podToken(t))), "keepsRefusedToken": keepsRefusedToken, "clockRate": max(p.clockRate, 1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +128,7 @@ func (h *pathHost) admittedOn(t *testing.T, path string, after int) (int, []path
 		return -1
 	})
 	if publishes := *events[at].PublishesNative; publishes != (path == "native") {
-		t.Fatalf("the host was admitted with a token for %s, and the hub took its publish on a subject of the native grant: %t", path, publishes)
+		t.Fatalf("the host was admitted with a token for %s, and the hub took its heartbeat: %t", path, publishes)
 	}
 	return at, events
 }

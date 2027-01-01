@@ -168,10 +168,8 @@ func requirementNodePointers(tree *Node) []requirementNodePointer {
 }
 
 // CheckRequirementNodes refuses a write whose plan tasks' serves name a requirement node that the
-// same task did not name in prior. This build reads such an address and adds none: it refuses every
-// new one, as it refuses a qualified need, unless the process creates what the next release creates
-// (CreateStagedForTest); the next release drops that condition. Past it, resolve is given the ids of
-// the new nodes, once, and answers the issue of the document written and the ids among them of the
+// same task did not name in prior and that resolve does not hold. resolve is given the ids of the
+// new nodes, once, and answers the issue of the document written and the ids among them of the
 // requirements of that issue's conversation tree or of an issue above it, of whichever project, that
 // the writer may read. A node resolve does not hold is refused in the same words whatever the reason.
 func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue string, held map[string]bool, err error)) error {
@@ -196,9 +194,6 @@ func CheckRequirementNodes(tree, prior *Node, resolve func(ids []string) (issue 
 	at := func(pointer requirementNodePointer) string {
 		return fmt.Sprintf("typed block %q %s attribute %q points at %s", "plan_task", TypedBlockIDAttribute(pointer.block), planServes, pointer.ref)
 	}
-	if !createsStaged() {
-		return fmt.Errorf("%w: %s; this Dispatch build reads but cannot introduce a requirement of a conversation tree", ErrBlockPointer, at(introduced[0]))
-	}
 	issue, held, err := resolve(ids)
 	if err != nil {
 		return err
@@ -221,11 +216,34 @@ func rolePlanTask(node *Node) bool {
 	return strings.TrimSpace(role) != "" && strings.TrimSpace(steps) == "" && owner == ""
 }
 
+// BlockTarget is what a pointer's target was found to be. Unsettled is the refusal of a pointer
+// that Types does not admit while a newer version of Document can still change them, and nil
+// where they are final: no later index can make a pointer that they do not admit valid.
 type BlockTarget struct {
 	Types       []string
 	Document    string
 	Issue       string
 	InIssueTree bool
+	Unsettled   error
+}
+
+// Admits reports whether the types found for target are ones the pointer may name. A block with
+// no type is one that no index lists, which no pointer may name; an issue has none to compare.
+func (p BlockPointer) Admits(target BlockTarget) bool {
+	if p.Target.Kind == "issue" {
+		return true
+	}
+	_, refused := p.refusedType(target)
+	return !refused && len(target.Types) != 0
+}
+
+func (p BlockPointer) refusedType(target BlockTarget) (string, bool) {
+	for _, typ := range target.Types {
+		if !slices.Contains(p.Targets, typ) {
+			return typ, true
+		}
+	}
+	return "", false
 }
 
 type BlockWriting struct {
@@ -234,6 +252,9 @@ type BlockWriting struct {
 	Ancestors []string
 }
 
+// CheckBlockPointers checks each pointer that tree adds to prior. A pointer that no later index
+// can make valid is refused before any target's Unsettled is answered, wherever it stands in the
+// tree: Unsettled asks for the same write again, which that pointer would fail again.
 func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWriting, map[string]BlockTarget, error)) error {
 	pointers := blockPointers(tree, true)
 	if len(pointers) == 0 {
@@ -261,22 +282,26 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 	if err != nil {
 		return err
 	}
+	var unsettled error
 	for _, pointer := range introduced {
 		at := func() string {
 			return fmt.Sprintf("typed block %q %s attribute %q points at %s",
 				pointer.BlockType, TypedBlockIDAttribute(pointer.Block), pointer.Attribute, pointer.Ref)
 		}
 		target, holds := found[text.TargetID(pointer.Target)]
-		if !holds {
-			if pointer.Target.Kind == "issue" {
-				return fmt.Errorf("%w: %s, which names no accessible issue", ErrBlockPointer, at())
-			}
-			return fmt.Errorf("%w: %s, which no document holds", ErrBlockPointer, at())
+		if !holds && pointer.Target.Kind == "issue" {
+			return fmt.Errorf("%w: %s, which names no accessible issue", ErrBlockPointer, at())
 		}
-		for _, typ := range target.Types {
-			if !slices.Contains(pointer.Targets, typ) {
-				return fmt.Errorf("%w: %s, a %q block; it points only at %s",
-					ErrBlockPointer, at(), typ, strings.Join(pointer.Targets, ", "))
+		if !pointer.Admits(target) {
+			if target.Unsettled == nil {
+				if typ, refused := pointer.refusedType(target); refused {
+					return fmt.Errorf("%w: %s, a %q block; it points only at %s",
+						ErrBlockPointer, at(), typ, strings.Join(pointer.Targets, ", "))
+				}
+				return fmt.Errorf("%w: %s, which no document holds", ErrBlockPointer, at())
+			}
+			if unsettled == nil {
+				unsettled = target.Unsettled
 			}
 		}
 		switch {
@@ -302,7 +327,7 @@ func CheckBlockPointers(tree, prior *Node, resolve func([]BlockPointer) (BlockWr
 				ErrBlockPointer, at(), target.Document, writing.Document)
 		}
 	}
-	return nil
+	return unsettled
 }
 
 func CheckIssueTies(tree, prior *Node, issue func() (string, error)) error {

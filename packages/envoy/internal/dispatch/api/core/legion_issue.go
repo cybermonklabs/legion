@@ -116,7 +116,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		(!current.Recorded || current.State.Phase == legion.PhaseUnrecorded || current.State.Phase == legion.PhaseHeld ||
 			(current.State.Phase == legion.PhaseAdmitted && current.State.Slot == nil)) {
 		var managed bool
-		err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, detail.Parent, detail.Labels, detail.Project).Scan(&managed)
+		err := tx.QueryRow(ctx, LegionManagedStatusOfRowSQL, detail.Parent, detail.Labels, detail.Project).Scan(&managed)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}

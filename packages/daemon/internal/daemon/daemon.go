@@ -275,7 +275,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			return err
 		}
 	}
-	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project); err != nil {
+	if err := st.RetireObsoleteWorkAtBoot(boot, cfg.Project, plan.clock.Now()); err != nil {
 		abandonStart()
 		return err
 	}
@@ -343,6 +343,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
+		workflow.modelTotalsJoined = o.modelTotalsJoined
 		workflow.taskConfirmedApplied, workflow.beforeAdmissionMove = o.taskConfirmedApplied, o.beforeAdmissionMove
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
@@ -363,6 +364,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.waitsOnChildren = workflow.waitsOnChildren
+		plan.exitAwaits = workflow.exitAwaits
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.retireBoundReports = workflow.retireBoundReports
@@ -371,7 +373,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		if workflow.taskIssues != nil {
-			plan.checkProcessStart = workflow.checkArchitectProcessStart
+			plan.checkProcessStart = workflow.checkProcessStart
 			plan.orderProcessStart = workflow.orderArchitectStart
 			plan.taskStartDue = workflow.taskStartDue
 		}
@@ -389,7 +391,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		plan.architectLaunchesFailing = workflow.architectLaunchesFailing
+		plan.roleFailed = workflow.roleFailed
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			abandonStart()
@@ -453,10 +455,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 		claimApps.OutsideTask = workflow.outsideTaskLease
-		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
-			abandonStart()
-			return err
-		}
 	}
 	s, err = openSupervision(boot, cfg, log, *plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {
@@ -495,19 +493,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	s.reportCapabilities()
 	if workflow != nil {
+		workflow.taskIssues.beforeSnapshot = o.beforeTaskSnapshot
 		workflow.logCapabilities = func() { s.reportCapabilities() }
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
-		err := workflow.repairOpenChecks(repairing)
-		cancelRepairing()
-		if err == nil {
-			err = bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
-				readinessAttempt(func(attempt context.Context) error {
-					return workflow.connect(attempt, cfg, plan.nats)
-				}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
-		}
+		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
+			readinessAttempt(func(attempt context.Context) error {
+				return workflow.connect(attempt, cfg, plan.nats)
+			}, bootTimeoutOf(probing), plan.nats.credential.WaitsOut))
 		if err == nil && plan.roleService != nil {
 			err = plan.askRoleService(probing, cfg.EnvoyURL, st.Pool(), log)
 		}
@@ -559,6 +553,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.outboxNow != nil {
 			workflow.outbox.now = o.outboxNow
 		}
+		st.PublishArchitectFailures(workflow.limits.LaunchFailures, workflow.queueArchitectFailure)
 		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err

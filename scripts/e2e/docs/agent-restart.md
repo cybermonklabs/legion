@@ -1,0 +1,21 @@
+# agent-restart.sh
+
+The script shows on staging that Legion notices by itself when an agent is stuck.
+It judges what the store refused and which notices the daemon wrote, and never what an agent answers.
+
+Call it as `scripts/e2e/agent-restart.sh --program NAME --case save-failure --spec-file FILE --run-dir DIR`, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue.
+`FILE` asks for work that keeps the implementer busy for at least 15 minutes.
+
+In the case `save-failure`, the store that keeps the agent's conversation outside its pod refuses each write while the agent works.
+It does so for 30 seconds, and nobody may be told of that.
+It then does so for 3 minutes.
+Within 2 minutes after the first refusal, the architect of the issue must get one notice that names the agent and gives the word of the store.
+No second notice may come, and nobody else may be told.
+
+`AGENT_RESTART_FAULT` is an absolute executable of the staging environment.
+It starts and ends the refusals for one issue, and it reads what the store refused and who was told; the head of the script has its calls.
+
+The script exits 0 when the case holds and 1 when it does not.
+It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
+`scripts/e2e/agent-restart.sh --self-test` gives the judge a good run and one run for each fault that it must name.
+Each run starts with the same check.

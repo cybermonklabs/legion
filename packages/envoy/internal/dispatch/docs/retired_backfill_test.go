@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -169,11 +170,8 @@ func preStoreDocument(t *testing.T, database *store.Store, service *Service, slu
 func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, pass, waiter string, run func(context.Context, *store.Store) (R, error)) (R, error) {
 	t.Helper()
 	ctx := t.Context()
-	call := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := call.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backend %s runs on: %v", pass, err)
-	}
+	application := "retirement-" + document
+	call := storetest.SingleConnectionNamed(t, database, application)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the retirement: %v", err)
@@ -196,13 +194,14 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 		answer, err = run(ctx, call)
 		returned <- err
 	}()
+	pid := storetest.LockWaitingBackend(t, database, application, returned)
 	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, returned); answered {
 		t.Fatalf("%s returned (%v) before %s, on backend %d, queued behind the owner lock of %s", pass, early, waiter, pid, document)
 	}
 	if running := statementOf(t, database, pid); !strings.Contains(running, "as owner_lock") {
 		t.Fatalf("%s, on backend %d, waits behind the owner lock of %s running %q, want the owner lock's statement", waiter, pid, document, running)
 	}
-	if _, err := RetireDocument(ctx, holder, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, holder, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s while %s waits on its owner lock: %v", document, waiter, err)
 	}
 	if err := holder.Commit(ctx); err != nil {
@@ -220,7 +219,7 @@ func retireCommitted(t *testing.T, database *store.Store, document string) {
 		t.Fatalf("begin the retirement of %s: %v", document, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := RetireDocument(ctx, tx, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+	if _, err := RetireDocument(ctx, tx, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
 		t.Fatalf("retire %s: %v", document, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -18,8 +18,14 @@ See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
 While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+So does a write of marks for each item and each reply of an agent that it names and, from an agent or a personal token, for an agent that it marks.
+A repeated write of marks is asked all that a first one is asked about what it names, whether its kept answer is a success or a refusal.
+The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project, or `409 KEY_COMMITTED` after a lost answer.
+That is the person at their own sign-in, or the agent or personal token that removed it; everybody else gets `404`, as for a document that never was.
+After a lost answer Dispatch no longer knows which personal token removed it, so that token gets `404` too.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+One's own marks must pass the rule above first, whoever repeats them.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
@@ -38,7 +44,8 @@ A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer see
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
-A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A repeat of a failed sync of a project's architecture sources whose answer is not stored, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A sync that names a source the project does not have keeps its `404 SOURCE_NOT_FOUND`, as any other write keeps a 4xx.
 One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
 A repeat under that key receives the refusal again and never writes the handoff after a later settle.
 
@@ -79,7 +86,9 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
+A replay of a stored issue create asks again whether the caller still sees the issue's project, and answers 404 `NOT_FOUND` where it does not, for the same reason.
+It does not ask whether the caller may still create issues there, such as where the `issue-create` scope of its credential is bound to another project.
+Where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential that holds neither the `person` nor the `issue-create` scope gets 403 `ISSUE_CREATE_SCOPE_REQUIRED` before Dispatch looks its key up.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
@@ -119,6 +128,7 @@ A document that is no longer a project's owns no receipt, so the settle of an ow
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
+The `410` and the `404` of an address that no route serves name no key either: nothing looked the key up, and an earlier attempt may have reached a build that still had the route.
 
 `PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
 Where the write moves another issue too, that issue's event names in `cause` the issue that the reason was given on, and a reader who may not see that issue gets neither.

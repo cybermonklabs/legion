@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -53,7 +54,7 @@ func TestAV2NodeRouteAnswersAnIssueItsReaderMayNotSeeAsOneNobodyFiled(t *testing
 		}), http.StatusCreated},
 		{"a finding", post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "A finding."}), http.StatusCreated},
 		{"a pointer", post(apitest.NodePath(lens.Address, "pointers"), map[string]any{
-			"kind": graphstore.TupleHasKind, "action": core.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": graphstore.LensKindPreMortem,
+			"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": graphstore.LensKindPreMortem,
 		}), 0},
 		{"a settle", state(graphstore.StateSettled), http.StatusOK},
 		{"an overtaken", state(graphstore.StateOvertaken), http.StatusOK},

@@ -44,7 +44,7 @@ func (silentRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{}, context.DeadlineExceeded
 }
 
-func (silentRoles) LastSeen(string) int64 { return 0 }
+func (silentRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 type recipientDeadline struct {
 	mu       sync.Mutex

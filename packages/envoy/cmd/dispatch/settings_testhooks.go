@@ -14,13 +14,17 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -38,6 +42,7 @@ type bootTestSettings struct {
 	MigrateTestRetryBudget    time.Duration
 	DeliveryShortHolds        bool
 	DeliveryStandbyReports    bool
+	CIOverdueAfter            time.Duration
 	SafeDeleteHooks           *safedeletehooks.Switches
 	CoverageStatementTimeout  time.Duration
 	OIDCGiveUp                clock.Deadline
@@ -125,12 +130,6 @@ var testSettingRows = []setting{
 		Description: "Set to `1` so a test process runs the delivery reconcile's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window."},
 	{Name: "DISPATCH_TEST_MIGRATE_WAIT_ONCE", Required: "no",
 		Description: "Set to `1` to make `migrate wait` report the result of its first database check without applying `--timeout`. The test that starts the command must bound the process."},
-	// kept for one release: decisions-step
-	{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
-		Description: "Set to `1` to skip both phases of the decisions step in a test: the backfill in `migrate` or step-off boot and the serving process's catch-up tick. This lets the test driver use `envoy-dispatch backfill-graph-store` to make the first change."},
-	// kept for one release: decisions-step
-	{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
-		Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_VERSION_PASS_INTERVAL", Default: "`30s`", Required: "no",
 		Description: "Wait before the version pass's first call and after each call in a test process, instead of the 30 seconds before the first call and the 2 or 30 seconds after each that a deployment waits; a positive Go duration."},
 	{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
@@ -159,12 +158,12 @@ var testSettingRows = []setting{
 		Description: "How often a test process's webhook redelivery sweep runs, in place of the two minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment."},
+	{Name: "DISPATCH_TEST_CI_OVERDUE_AFTER", Default: "`10m` for the quiet wait, `2m` for each grace", Required: "no",
+		Description: "Shortens each wait of a test process's CI repair to this: the quiet a head keeps before its quiet-head read, the least wait between two reads of one object, and the grace after a proof and after a completed job before the owed object is read; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_LEASE_INTERVAL", Required: "no",
 		Description: "Paces leased background loops in a test process, including their first tick and lease retries, except loops with their own interval setting. A positive Go duration."},
 	{Name: "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", Default: "`1h`", Required: "no",
 		Description: "How long a test process's delivery reconcile leaves an open pull request of a fork's parent, which Dispatch learned from the fork's commit and no event reaches, after its last read before it reads it again, in place of the hour a deployment leaves it; a positive Go duration, for an end-to-end test only and never a real deployment."},
-	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", Default: "the delivery reconcile's interval after each pass's start: `5m`, or `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL`", Required: "no",
-		Description: "When each delivery reconcile pass of a test process ends, instead of the interval after its start; the CI-results repair keeps a fifth of the interval measured from the pass's start. Accepts an RFC 3339 moment or `none` for no end. A test that waits for a complete pass sets its own give-up moment, so a short interval does not interrupt the pass. The interval stays the loop's period. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
 		Description: "How often a test process runs the maintenance sweep and the separate delivery resume loop, in place of the production interval of one minute. A positive Go duration."},
 	{Name: "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", Default: "`1m`", Required: "no",
@@ -174,6 +173,8 @@ var testSettingRows = []setting{
 		Description: "Absolute transaction-ID age above which a test process freezes an HNSW heap. A positive int64, never in a deployment."},
 	{Name: "DISPATCH_TEST_HNSW_FREEZE_INTERVAL", Default: "`1h`", Required: "no",
 		Description: "Fixed cadence of a test process's HNSW freeze pass, with its first tick at startup. A positive Go duration at most `1h`, never in a deployment."},
+	{Name: "DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", Default: "`" + hnswfreeze.LockTimeout.String() + "`", Required: "no",
+		Description: "The lock timeout of a test process's HNSW freeze VACUUM: how long it waits behind another session's lock on a heap before it logs `lock_not_taken`, in place of the 30 seconds a deployment waits. A positive Go duration in whole milliseconds, at most `30s`, never in a deployment."},
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
@@ -185,7 +186,9 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_BOOT_REPAIR_RETRY", Default: "`1m`", Required: "no",
 		Description: "How long a test process waits between attempts at unfinished leased boot repairs, in place of one minute; a positive Go duration. Between rounds of the one-shot repairs this is the first wait, and the wait doubles after each round up to 64 times it."},
 	{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
-		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain."},
+		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of what the stop grace leaves after the document service's fourteen-second budget and a five-second reserve: the default `11s` is that drain at a deployment's thirty-second stop grace, and `DISPATCH_TEST_STOP_GRACE` makes it shorter. A positive Go duration of at most that drain, for an end-to-end test whose request holds the drain."},
+	{Name: "DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND", Default: "`25s`", Required: "no",
+		Description: "The write budget of a test process's whole HTTP answer, measured from its response header, in place of 25 seconds. Accepts a positive Go duration of at most `25s`. Downloads, event frames and upgraded sockets keep their own bounds."},
 	{Name: "DISPATCH_TEST_DELIVERY_COMMIT", Default: "every delivery write commits", Required: "no",
 		Description: "What a test process does inside the transaction of every write that makes a delivery - a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry - after its write batch and before its commit: `hold` logs one line `test hold: delivery write held before commit` naming the post and blocks until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; `rollback` fails there, so the write rolls back. Unset, every such write commits. For an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_POOL_BUDGET", Required: "no",
@@ -197,6 +200,8 @@ var testSettingRows = []setting{
 		Description: "How long each health probe a test process's shutdown runs to learn whether its database has stopped answering may take, in place of the two seconds a deployment's probe takes at most, with an eighth of it between two probes (a deployment's 250 ms at `2s`); a positive Go duration of at most `2s`, the store's own bound on a health probe, which bounds every probe whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits three failed probes out before the process exits."},
 	{Name: "DISPATCH_TEST_BOOT_PROBE_TIMEOUT", Default: "`30s`", Required: "no",
 		Description: "How long the first probe of the database at a test process's start may take before the process says that it retries, in place of the thirty seconds a deployment allows; a positive Go duration of at most `30s`, so a longer one is refused at boot; for an end-to-end test whose database does not answer that probe."},
+	{Name: "DISPATCH_TEST_STOP_GRACE", Default: "`30s`", Required: "no",
+		Description: "The stop grace a test process's shutdown fits in, in place of the thirty seconds a deployment's runtime allows between SIGTERM and SIGKILL. It sets two things: the exit deadline, five seconds before the grace ends, that the shutdown work which takes one is given (the NATS exit, the lease exit, the events outbox wait and the access log drain), and, unless `DISPATCH_TEST_HTTP_DRAIN` is set, how long the process waits for the requests in flight: what the grace leaves after the document service's fourteen-second budget and that reserve. Nothing in the process stops it when the grace ends; that is the runtime's SIGKILL, which a test process does not get. A positive Go duration longer than `19s` and at most `30s`, so a longer one, or one that leaves the drain no time, is refused at boot; for an end-to-end test that holds a write through the shutdown, which waits the grace out."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", Default: "`5s` for the keyword fill, `2s` for search upkeep and the embedding queue", Required: "no",
 		Description: "How long a test process's search holds may each take to be released as the process stops: the keyword fill's, in place of the five seconds (the hold's renewal interval) a deployment allows, and search upkeep's and the embedding queue's, in place of the two seconds a deployment allows each, a longer value being cut to two seconds for them; a positive Go duration of at most `5s`, the keyword fill's renewal interval, which bounds every release of its hold whatever the value, so a longer one is refused at boot; for an end-to-end test whose database stops answering at shutdown, which waits the releases out."},
 	{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
@@ -292,17 +297,17 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DB_SIZE_INTERVAL", &boot.DBSizeInterval},
 		{"DISPATCH_TEST_DB_SIZE_RETRY", &boot.DBSizeRetry},
 		{migrateTestRetryBudgetSetting, &boot.MigrateTestRetryBudget},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
 		{"DISPATCH_TEST_VERSION_PASS_INTERVAL", &boot.VersionPassInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
+		{"DISPATCH_TEST_CI_OVERDUE_AFTER", &boot.CIOverdueAfter},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", &boot.SuggestionOutcomePeriod},
 		{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL", &boot.HNSWFreezeInterval},
+		{"DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", &boot.HNSWFreezeLockTimeout},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
@@ -315,8 +320,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", &boot.IndexBuildOverdue},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", &boot.IndexBuildOverdueEvery},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
+		{"DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND", &boot.HTTPWholeAnswerBound},
 		{"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", &boot.ShutdownProbe},
 		{"DISPATCH_TEST_BOOT_PROBE_TIMEOUT", &boot.BootProbe},
+		{"DISPATCH_TEST_STOP_GRACE", &boot.StopGrace},
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_GITHUB_RATE_PUBLISH_PERIOD", &boot.GitHubRatePublishPeriod},
@@ -333,10 +340,13 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
 	}
+	if lock := boot.HNSWFreezeLockTimeout; lock > hnswfreeze.LockTimeout || (lock > 0 && lock%time.Millisecond != 0) {
+		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT=%q (expected whole milliseconds, at most %s: the freeze sends its lock timeout to Postgres in whole milliseconds, and the setting may only shorten production's wait)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT")), hnswfreeze.LockTimeout))
+	}
 	threshold, _, err := integerSetting(env, "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
 	problems.invalid("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD", err)
 	boot.HNSWFreezeThreshold = threshold
-	problems.invalid("DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE", &boot.DeliveryReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", &boot.CIReconcilePassDeadline))
 	problems.invalid("DISPATCH_TEST_INTAKE_TAKE_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", &boot.IntakeTakeDeadline))
 	problems.invalid("DISPATCH_TEST_ROOM_QUERY_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", &boot.RoomQueryDeadline))
@@ -406,13 +416,23 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.RetiredIndexes = entries
 		}
 	}
-	if boot.HTTPDrain > httpDrainBeforeDocuments {
-		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, a deployment's drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), httpDrainBeforeDocuments, stopGrace, documentShutdownTimeout))
+	grace := shutdownGrace(boot.StopGrace)
+	if grace > stopGrace || grace <= shutdownAfterDrain {
+		problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), shutdownAfterDrain, documentShutdownTimeout, shutdownExitReserve, stopGrace))
+		grace = stopGrace
 	}
-	if boot.DefineBound > core.DefineBound {
+	if drain := httpDrainWithin(grace); boot.HTTPDrain > drain {
+		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, the drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_DRAIN")), drain, grace, documentShutdownTimeout))
+	}
+	if boot.HTTPWholeAnswerBound > httpanswer.WholeBound {
+		problems.invalid("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND", fmt.Errorf("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND=%q (expected at most %s)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HTTP_WHOLE_ANSWER_BOUND")), httpanswer.WholeBound))
+	}
+	if boot.DefineBound > graphkit.DefineBound {
 		problems.invalid("DISPATCH_TEST_DEFINE_BOUND", fmt.Errorf("DISPATCH_TEST_DEFINE_BOUND=%q (expected at most %s, a deployment's bound on one Define: a test shortens it, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), core.DefineBound))
+			strings.TrimSpace(env.get("DISPATCH_TEST_DEFINE_BOUND")), graphkit.DefineBound))
 	}
 	if boot.ShutdownProbe > store.HealthProbeTimeout {
 		problems.invalid("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT=%q (expected at most %s, a deployment's probe: the store's own bound on a health probe, which bounds every probe whatever the setting)",
@@ -442,7 +462,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_POOL_BUDGET", err)
 	boot.PoolBudget = int(budget)
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE")); raw != "" {
-		if search, err := api.LoadGoingFrozenSearch(raw); err != nil {
+		if search, err := requestkit.LoadGoingFrozenSearch(raw); err != nil {
 			problems.invalid("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE", fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE=%q: %w", raw, err))
 		} else {
 			boot.GoingFrozenSearch = search
@@ -457,8 +477,6 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
 		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
-		// kept for one release: decisions-step
-		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
 		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 		{"DISPATCH_TEST_MERGE_BOT_FAST", &boot.MergeBotFast},

@@ -48,7 +48,6 @@ type Writes struct {
 	queue       []Step
 	afterWrites []Step
 	sealed      bool
-	atOnce      bool
 	batch       *store.WriteBatch
 	now         *time.Time
 	conditions  []func() error
@@ -71,16 +70,6 @@ func (w *Writes) Holds(tx pgx.Tx) bool {
 func (w *Writes) Sealed() bool {
 	return w != nil && w.sealed
 }
-
-// Seal closes a queue that holds no write yet, so that Write runs each write at once.
-//
-// kept for one release: decisions-step
-func (w *Writes) Seal() { w.sealed, w.atOnce = true, true }
-
-// AtOnce reports whether Seal closed the queue, so that Write runs each write at once.
-//
-// kept for one release: decisions-step
-func (w *Writes) AtOnce() bool { return w.atOnce }
 
 // Queue holds step until Commit or Send runs the queue, in the order of the calls.
 func (w *Writes) Queue(step Step) error {

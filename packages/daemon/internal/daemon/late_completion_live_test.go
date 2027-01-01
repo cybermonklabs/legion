@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -240,6 +241,9 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		proof = newLiveProof(t, "scripts/e2e/late-completion.sh")
 	}
 	if inputs == nil {
+		if err := sqlcheck.Load(t.Context(), proof.st.Pool()); err != nil {
+			t.Fatalf("load the current SQL fences before booting the retained database: %v", err)
+		}
 		st, dsn := storeOfTheReleaseBefore(t)
 		proof.st, proof.cfg.PostgresDSN = st, dsn
 	}
@@ -541,6 +545,54 @@ func (r *lateCompletionLive) testFacts() report.Facts {
 
 func (r *lateCompletionLive) testing() map[string]any {
 	return map[string]any{"op": "handoff_complete", "summary": lateTestSummary, "verdict": "pass", "report": r.report("test")}
+}
+
+const handoffReportMarker = "Task report identity: "
+
+type handoffReportIdentity struct {
+	Run          string `json:"run"`
+	Launch       int    `json:"launch"`
+	BindingID    string `json:"binding_id"`
+	AfterReceipt string `json:"after_receipt,omitempty"`
+	Phase        string `json:"phase"`
+	Branch       string `json:"branch,omitempty"`
+}
+
+func taskReportIdentity(t *testing.T, task string) (*handoffReportIdentity, string) {
+	t.Helper()
+	var binding *handoffReportIdentity
+	var carried string
+	for line := range strings.SplitSeq(task, "\n") {
+		if text, ok := strings.CutPrefix(strings.TrimSpace(line), handoffReportMarker); ok {
+			if binding != nil {
+				t.Fatal("one task contained multiple report identities")
+			}
+			var got handoffReportIdentity
+			if err := json.Unmarshal([]byte(text), &got); err != nil || got.Run == "" || got.Launch <= 0 || got.BindingID == "" || got.Phase == "" {
+				t.Fatalf("the delivered task did not carry a complete report identity: %v", err)
+			}
+			binding, carried = &got, text
+		}
+	}
+	return binding, carried
+}
+
+func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
+	t.Helper()
+	binding, carried := taskReportIdentity(t, call.task)
+	if binding != nil {
+		call.input["task_report"] = json.RawMessage(carried)
+	}
+	return binding
+}
+
+func requireHandoffReportInputs(t *testing.T, setup string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if os.Getenv(name) == "" {
+			t.Fatalf("%s is unset; see %s", name, setup)
+		}
+	}
 }
 
 func (r *lateCompletionLive) unimportedClaimIsRefused() {

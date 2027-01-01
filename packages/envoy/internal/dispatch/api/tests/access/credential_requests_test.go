@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -262,7 +263,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
 			answered := apitest.DecodeBody[map[string]any](t, response)
-			fixed := core.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
+			fixed := access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
 			want := map[string]any{
 				"type": dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), "title": apicode.IssuerUnavailable.Title(), "status": float64(http.StatusServiceUnavailable),
 				"detail": fixed, "code": apicode.IssuerUnavailable.Name(), "error": fixed,
@@ -546,6 +547,30 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 	}](t, response)
 	if body.Code != "AGENT_SECRETS_UNAVAILABLE" {
 		t.Fatalf("code = %q, want AGENT_SECRETS_UNAVAILABLE", body.Code)
+	}
+}
+
+func TestARevokeThatTheBrokersAddressRedirectsIsNotReportedAsDone(t *testing.T) {
+	t.Parallel()
+	const revoke = "POST /v1/launcher-credentials/cred1/revoke-by-approver"
+	elsewhere, broker := apitest.NewFakeBrokerRig(t), apitest.NewFakeBrokerRig(t)
+	broker.HeaderByRoute[revoke] = http.Header{"Location": {elsewhere.Server.URL}}
+	handler := testserver.NewCredentialTestHandler(t, broker.Server.URL)
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		broker.StatusByRoute[revoke] = status
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPost, "/api/v1/machine-logins/cred1/revoke"},
+			{http.MethodDelete, "/api/v2/machine-logins/cred1"},
+		} {
+			before := len(elsewhere.RelaysSince(0))
+			response := apitest.DispatchRequest(t, handler, route.method, route.path, nil, "alice")
+			if response.Code < http.StatusMultipleChoices {
+				t.Errorf("%s %s answers %d %s after the broker's address sent a %d, want no success", route.method, route.path, response.Code, response.Body, status)
+			}
+			for _, relay := range elsewhere.RelaysSince(before) {
+				t.Errorf("%s %s: a %d took %s with Authorization %q to another address", route.method, route.path, status, relay.Route, relay.Headers.Get("Authorization"))
+			}
+		}
 	}
 }
 

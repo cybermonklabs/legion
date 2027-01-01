@@ -2,10 +2,12 @@ package copyrules
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func bodyOf(payload string) contracts.Envelope {
@@ -124,5 +126,103 @@ func TestAnEnvelopeTheStreamCannotStoreHasNoFinishedBody(t *testing.T) {
 	item.ExpectsReply = "maybe"
 	if size, tooLarge, err := FinishedBody(item); err == nil {
 		t.Errorf("FinishedBody of an envelope whose expects_reply cannot be written = %d, %t, nil; want an error", size, tooLarge)
+	}
+}
+
+func copyWithBody(text string) native.CopyBody {
+	return native.CopyBody{
+		FirstAt: 1, PublicationDigest: strings.Repeat("a", 64), Publisher: native.CopyPublisherAgent,
+		OriginSubject: "notifications.team.finished-text", Body: text,
+	}
+}
+
+func bodiesTheCodecsWrite(t *testing.T, text string) (ofCopy, ofAnswer json.RawMessage) {
+	t.Helper()
+	item := copyWithBody(text)
+	stored, err := item.Encode(native.SessionMailCopyKindMessage)
+	if err != nil {
+		t.Fatalf("a stored copy of the text %q: %v", text, err)
+	}
+	var fields struct{ Body json.RawMessage }
+	if err := json.Unmarshal(stored, &fields); err != nil {
+		t.Fatal(err)
+	}
+	answered, err := native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: strings.Repeat("a", 32), Result: &native.SessionMailPage{
+		MailboxID: "m", LogID: "l", Through: map[string]native.SessionPlace{"ses_a": {Seq: 1, LogID: "l", LogSeq: 1}},
+		Copies: []native.SessionMailCopy{{
+			Session: "ses_a", Seq: 1, LogID: "l", LogSeq: 1, ListSeq: 1, MessageID: strings.Repeat("a", 64), Kind: native.SessionMailCopyKindMessage,
+			HandledElsewhere: native.SessionHandledElsewhereNo, FirstAt: 1, PublicationDigest: item.PublicationDigest, Publisher: item.Publisher,
+			OriginSubject: item.OriginSubject, Body: text,
+		}},
+	}})
+	if err != nil {
+		t.Fatalf("an answer with the text %q: %v", text, err)
+	}
+	var answer struct {
+		Result struct {
+			Copies []struct{ Body json.RawMessage }
+		}
+	}
+	if err := json.Unmarshal(answered, &answer); err != nil || len(answer.Result.Copies) != 1 {
+		t.Fatalf("the answer %s holds %d copies (%v), want one", answered, len(answer.Result.Copies), err)
+	}
+	return fields.Body, answer.Result.Copies[0].Body
+}
+
+func TestATextCountsTheBytesThatTheCodecsWriteForIt(t *testing.T) {
+	t.Parallel()
+	texts := []string{
+		"", "{\"a\":\"b\",\n\"c\":\"d\"}", "{\r\n\t\"a\": 1 }", `{"a":"<b> & \u2028 \ud800 \\ \""}`,
+		"\u0080", "\u00e9", "\u2028\u2029", "\ufeff", "\ufffd", "\U0001f600",
+	}
+	for c := range rune(0x80) {
+		texts = append(texts, "a"+string(c)+"b")
+	}
+	for _, text := range texts {
+		ofCopy, ofAnswer := bodiesTheCodecsWrite(t, text)
+		if size, tooLarge := FinishedText([]byte(text)); size != int64(len(ofCopy)) || size != int64(len(ofAnswer)) || tooLarge {
+			t.Errorf("FinishedText(%q) = %d, %t; a stored copy holds %d bytes for it and an answer %d, and neither is too large", text, size, tooLarge, len(ofCopy), len(ofAnswer))
+		}
+	}
+}
+
+func TestTheCodecTakesEachTextWithinTheBoundAndNoOther(t *testing.T) {
+	t.Parallel()
+	const over = "body exceeds its encoded byte limit"
+	for _, row := range []struct {
+		name, text string
+	}{
+		{"letters", strings.Repeat("m", MaxFinishedBody-2)},
+		{"line feeds", strings.Repeat("\n", (MaxFinishedBody-2)/2)},
+		{"quotation marks", strings.Repeat(`"`, (MaxFinishedBody-2)/2)},
+		{"less-than signs", strings.Repeat("<", MaxFinishedBody-2)},
+		{"line separators and a letter each", strings.Repeat("\u2028m", (MaxFinishedBody-2)/4) + "mm"},
+		{"control characters", strings.Repeat("\x01", (MaxFinishedBody-2)/6) + "mm"},
+	} {
+		size, tooLarge := FinishedText([]byte(row.text))
+		if _, err := copyWithBody(row.text).Encode(native.SessionMailCopyKindMessage); err != nil || size != MaxFinishedBody || tooLarge {
+			t.Errorf("a text of %s: %d bytes, too large %t, and the codec says %v; want the %d of the bound and a copy", row.name, size, tooLarge, err, MaxFinishedBody)
+		}
+		size, tooLarge = FinishedText([]byte(row.text + "m"))
+		if _, err := copyWithBody(row.text + "m").Encode(native.SessionMailCopyKindMessage); err == nil || !strings.HasSuffix(err.Error(), over) || size != MaxFinishedBody+1 || !tooLarge {
+			t.Errorf("a text of %s and a letter: %d bytes, too large %t, and the codec says %v; want one past the bound and %q", row.name, size, tooLarge, err, over)
+		}
+	}
+}
+
+func TestAByteThatIsNoUTF8CountsAsItStandsAndMakesNoCopy(t *testing.T) {
+	t.Parallel()
+	if _, err := copyWithBody("a\xffb").Encode(native.SessionMailCopyKindMessage); err == nil || !strings.HasSuffix(err.Error(), "not UTF-8") {
+		t.Errorf("a copy of a text that is no UTF-8: %v, want it refused as not UTF-8", err)
+	}
+	empty, err := copyWithBody("").Encode(native.SessionMailCopyKindMessage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("\xff\n", native.CopyBodyMaxBytes)
+	size, _ := FinishedText([]byte(text))
+	want := fmt.Sprintf("an encoding of %d bytes, past %d", int64(len(empty)-len(`""`))+size, native.CopyBodyMaxBytes)
+	if _, err := copyWithBody(text).Encode(native.SessionMailCopyKindMessage); err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("a copy of %d bytes that are no UTF-8, each before a line feed: %v, want %q", len(text)/2, err, want)
 	}
 }

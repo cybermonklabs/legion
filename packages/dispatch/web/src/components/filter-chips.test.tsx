@@ -40,7 +40,7 @@ test("each narrowing that is on is one chip named Remove <its text> filter, whos
     ]);
     const author = screen.getByRole("button", { name: "Remove Author alice filter" });
     expect(author).toHaveAttribute("data-control", "chip");
-    expect(author).toHaveAttribute("aria-pressed", "true");
+    expect(author).not.toHaveAttribute("aria-pressed");
     expect(author.textContent).toContain("Author alice");
     await user.click(author);
     expect(removed).toEqual(["alice"]);
@@ -68,7 +68,6 @@ test("a chip whose body differs from its name shows that text and is still named
       "title",
       "Showing: Last week · 2 of 3 issues"
     );
-    expect(chip).toHaveAttribute("aria-pressed", "true");
   } finally {
     view.unmount();
   }

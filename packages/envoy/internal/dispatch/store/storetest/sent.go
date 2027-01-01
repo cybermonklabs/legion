@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -21,6 +23,8 @@ import (
 )
 
 const PoolPing = "-- ping"
+
+const writeOracleMark = "/* dispatch write oracle */"
 
 type SentStatements struct {
 	mu             sync.Mutex
@@ -106,6 +110,15 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 	}
 	number, err := strconv.ParseInt(string(value), 10, 64)
 	return number, err == nil
+}
+
+// Analyze runs s again under explain analyze, with the values it was sent with, and answers its plan as JSON.
+func (s SentStatement) Analyze(ctx context.Context, conn *pgconn.PgConn) ([]byte, error) {
+	result := conn.ExecParams(ctx, "explain (analyze, format json) "+s.SQL, s.values, s.oids, s.formats, nil).Read()
+	if result.Err != nil {
+		return nil, result.Err
+	}
+	return result.Rows[0][0], nil
 }
 
 var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
@@ -221,6 +234,17 @@ func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
 	return trips
 }
 
+// Savepoints is the name of each savepoint that a statement of its own opened, in the order sent.
+func (r *SentStatements) Savepoints() []string {
+	var names []string
+	for _, statement := range r.Statements() {
+		if name, opened := strings.CutPrefix(statement.SQL, "savepoint "); opened {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 func (r *SentStatements) Blind() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -321,6 +345,7 @@ type sendingConn struct {
 	nextPreparedID uint64
 	listedPrepared []uint64
 	ran            bool
+	unlisted       bool
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
@@ -604,6 +629,10 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 		c.record(portal.SentStatement)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
+		if strings.HasPrefix(head.query, writeOracleMark) {
+			c.rows, c.maxColumn, c.resultBytes, c.unlisted = 0, 0, 0, true
+			return
+		}
 		c.record(SentStatement{SQL: head.query})
 	case kind == 'V' && head.kind == 'F':
 		c.record(SentStatement{SQL: functionCallSQL(head.function)})
@@ -673,6 +702,10 @@ func (c *sendingConn) record(statement SentStatement) {
 }
 
 func (c *sendingConn) endTrip(kind RoundTripKind) {
+	if c.unlisted {
+		c.unlisted = false
+		return
+	}
 	c.trip.Kind = kind
 	c.recorder.mu.Lock()
 	c.recorder.trips = append(c.recorder.trips, c.trip)

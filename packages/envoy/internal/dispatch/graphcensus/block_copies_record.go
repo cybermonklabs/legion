@@ -96,7 +96,7 @@ func (r *CopiesRun) keepFirstState(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	tx, err := beginCensus(ctx, r.conn, "graph_tuples")
+	tx, err := beginCensus(ctx, store.SnapshotsOn(r.conn), "graph_tuples")
 	if err != nil {
 		return err
 	}
@@ -277,7 +277,7 @@ func (r *CopiesRun) compare(ctx context.Context, report CopiesReport) (CopiesRep
 	if _, err := r.conn.Exec(ctx, `update graph_copies_run set compared_at = null where compared_at is not null`); err != nil {
 		return report, fmt.Errorf("take back the record of an earlier comparison of the copies: %w", err)
 	}
-	tx, err := beginCensus(ctx, r.conn, "graph_tuples")
+	tx, err := beginCensus(ctx, store.SnapshotsOn(r.conn), "graph_tuples")
 	if err != nil {
 		return report, err
 	}

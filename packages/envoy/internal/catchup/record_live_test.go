@@ -285,6 +285,7 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 		slept
 		ended
 		refused
+		endsLast
 	)
 	type happens struct {
 		at time.Duration
@@ -305,6 +306,7 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 		"none but a refused write 46 s ago":              {[]happens{{10 * s, refused}}, never},
 		"one 51 s ago and then 60 s asleep":              {[]happens{{5 * s, stored}, {5 * s, slept}}, never},
 		"one 51 s ago with 60 s asleep until its answer": {[]happens{{5 * s, storedAcrossASleep}}, never},
+		"one 54 s ago and one 56 s ago that ends last":   {[]happens{{0, endsLast}, {2 * s, stored}}, looksAt},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -313,6 +315,7 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 			began := store.clock.Now()
 			r := startReplicaThatNeedsHeartbeats(t, store.url, store.clock, true)
 			var happening atomic.Int64
+			held := make(chan *natsgo.Msg, 1)
 			_, err := store.admin.Subscribe("$KV."+native.PresenceBucket+".*.*", func(write *natsgo.Msg) {
 				answer := fmt.Appendf(nil, `{"stream":%q,"seq":1}`, presenceStream)
 				switch event(happening.Load()) {
@@ -320,6 +323,9 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 					r.waits.sleep(t, sleeps)
 				case refused:
 					answer = []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+				case endsLast:
+					held <- write
+					return
 				}
 				_ = write.Respond(answer)
 			})
@@ -337,6 +343,8 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 				}
 				return record.StoredAt.Sub(began)
 			}
+			var unconfirmed []*natsgo.Msg
+			var unanswered []<-chan asked
 			for _, event := range row.events {
 				passUntil(event.at)
 				happening.Store(int64(event.is))
@@ -351,8 +359,15 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 					_, _, err := session.postBeat(t, "a1")
 					require.NoError(t, err)
 					r.awaitOutcomes(t, "unavailable", 1)
+				case endsLast:
+					unanswered = append(unanswered, session.begin(t, "a2"))
+					unconfirmed = append(unconfirmed, testwait.Receive(t, "the write that ends last", held))
 				}
 			}
+			for _, write := range unconfirmed {
+				confirm(t, write)
+			}
+			requireAllStand(t, unanswered)
 			happening.Store(int64(stored))
 			passUntil(firstTry)
 			passUntil(looksAt)

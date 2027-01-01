@@ -11,6 +11,7 @@ The hub gives that login the grant `natsgrant.SessionMove`, and the sign-in serv
 The sign-in service must offer the native path to the session, and the session's program must have said that it can run it.
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
 Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
+Before a session that follows `notifications.envoy.github_rate.…` moves, the stack must run a release whose mail service delivers that lane.
 Open no move while the alarm for a listener's scan of these records fires: a listener that has not seen the record of a session can make a consumer for it beside the new side.
 
 First run the command with `--check`.
@@ -31,6 +32,13 @@ A session that follows a controller's notice lane stays while the log holds mess
 Each count holds only for the moment of its read, and nothing stops a daemon that goes on writing to the lane during the move.
 So first upgrade each daemon that writes to it, and then wait until its messages have expired.
 
+## Several moves at the same time
+
+Move at most three sessions at the same time, each with its own run of the command.
+A session counts from the start of its move until its program has changed to the new path, which can be later than the end of the move.
+For that long the session's client goes on asking the listener for its old path, and each time the listener refuses it with `path_elsewhere`.
+That is about 27 refusals in 10 minutes for one session, and the alarm `envoy_registration_refused` fires above 100 for one cause: three sessions stay below it, and four do not.
+
 ## A move
 
 Run the same command without `--check`.
@@ -50,6 +58,14 @@ The output lists the topics that the new path refuses.
 A name with other characters than those of an ordinary topic stands in quotes, and each character outside plain ASCII is written as an escape.
 The new side starts after the place that the output names.
 `place: unknown` means that no server record gave the place: the new side starts at the oldest kept message, and messages may be missing.
+
+Where the hub names an end of the log before the session's place, the command waits about 2 minutes, with `--check` too, and says so.
+A server of the hub can answer with an old state of the log, and only later answers show whether the log lost messages.
+If it did lose them, the output says `place: unknown`.
+
+With three copies of the log, a server can move the old consumer past messages on its topics without a delivery, for example on a topic that the session added later.
+Then the new side starts right before the first of them, so the session can get messages from before it followed that topic.
+If the hub lost messages and the log has grown past the session's place since, the output does not say that messages are missing.
 
 You can stop the command at any time, and run the same command again: it goes on from the record.
 Before it ends, a stopped run reads the record once more and says what stands there.
@@ -77,6 +93,14 @@ Act on the reason, and then let the session follow the topic again.
 Only the run that stored the place names these topics.
 
 The command turns back by itself where it cannot read the place and the topics for 15 minutes, where the log was replaced, and where a topic or a role came in that stands against the move.
+
+## Alarms
+
+| Alarm | What it says | What to do |
+| --- | --- | --- |
+| `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, or a record has not said which side serves its session. | The listener's log line `the record of a session's moves holds the session back` names the session. Run the same command again, and act on its reasons. |
+| `envoy_session_move_went_back` | In the last hour a session went back to the old path. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
+| `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
 
 ## Reasons
 

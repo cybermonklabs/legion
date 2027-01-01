@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -96,7 +97,7 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			}
 		}
 
-		var told core.GoingRosterForTest
+		var told going.GoingRosterForTest
 		if answer := reader.read(agentwire.ReadRoster, `{}`); json.Unmarshal(answer.Body, &told) != nil {
 			t.Fatalf("%s's run is told of the agents: %d %s", reader.login, answer.Status, answer.Body)
 		}

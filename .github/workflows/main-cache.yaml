@@ -15,7 +15,7 @@ permissions:
 
 # Pushes to main share one group that cancels nothing in progress: one runs, the newest waits, and
 # GitHub drops a waiting run that a newer push replaces (Find the comparison base measures from the
-# newest main commit whose run passed, so the dropped range is still tested).
+# newest main commit whose run passed or published a selection, so the dropped range is still tested).
 concurrency:
   group: legion-main-cache
   cancel-in-progress: false
@@ -24,7 +24,7 @@ jobs:
   select:
     runs-on: ubuntu-24.04
     cache-mode: read
-    # actions: read lists this workflow's passed runs on main (Find the comparison base).
+    # actions: read lists this workflow's runs on main and reads their jobs (Find the comparison base).
     permissions:
       contents: read
       actions: read
@@ -49,27 +49,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Reserve the merge checkout directory
+      - name: Check out the pull request merge commit
         if: &pull-request github.event_name == 'pull_request'
         working-directory: .
-        run: mkdir .worktrees
-
-      - name: Check out the pull request merge commit
-        if: *pull-request
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
-        with:
-          path: .worktrees/source
-          # The full worktree needs the head's blobs before it can run CI.
-          fetch-depth: 1
-          persist-credentials: false
+        # The root's commit is the fetch's have, so GitHub sends only what the merge changes.
+        run: |
+          for i in 1 2 3; do git fetch --no-tags --depth=1 --negotiation-tip=HEAD origin "$GITHUB_SHA" && break; ((i < 3)) || exit 1; sleep 15; done
+          helper=$(git show "$GITHUB_SHA:.github/scripts/ci-merge-checkout.sh")
+          bash -c "$helper"
 
       - name: Find the comparison base
         env:
           PUSH_HEAD: ${{ github.event.after }}
           PUSH_BEFORE: ${{ github.event.before }}
           REF_PROTECTED: ${{ github.ref_protected }}
-          # Lists this workflow's runs on main that passed.
+          # Lists this workflow's runs on main and reads their jobs.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -103,8 +98,7 @@ jobs:
           fi
           # A replaced, failed or cancelled run may not have tested its range. A successful
           # run also cannot anchor the inventory check if its tree lacks a checker input.
-          # Use the newest passed first-parent commit with those inputs. Otherwise test every
-          # target and use the push's before commit for the inventory comparison.
+          # Use the newest passed first-parent commit with those inputs. Otherwise test every target.
           declare -A first_parent_chain=()
           while read -r commit; do first_parent_chain[$commit]=1; done < <(git rev-list --first-parent "$base")
           tested=
@@ -129,10 +123,15 @@ jobs:
             done
             (( listed == 100 )) || break
           done
+          last_pass=$base
           if [[ -n "$tested" ]]; then
-            if [[ "$tested" != "$base" ]]; then
-              printf 'The range starts at %s, the newest passed main commit with inventory inputs, not the push base %s.\n' "$tested" "$base"
-              base=$tested
+            last_pass=$tested
+            answer=$(bash .github/scripts/main-cache-base.sh "$base" "$tested" "$RUNNER_TEMP/carried-targets.txt")
+            mapfile -t bases <<< "$answer"
+            selection_base=${bases[0]} select_all=${bases[1]:-}
+            if [[ "$selection_base" != "$base" ]]; then
+              printf 'The range starts at %s, not the push base %s; the newest pass is %s.\n' "$selection_base" "$base" "$tested"
+              base=$selection_base
             fi
           elif [[ -z "$select_all" ]]; then
             select_all="no passed main run in the pages read (1 to $page) has inventory inputs at the push base or a first-parent ancestor"
@@ -140,14 +139,17 @@ jobs:
           if [[ -n "$select_all" ]]; then
             printf '::warning::Test every target: %s.\n' "$select_all"
           fi
+          inventory_base=$(bash .github/scripts/main-cache-inventory-base.sh "$PUSH_BEFORE" "$tested")
           kind=merged-range
           registry_mode=merged-range
-          printf 'Testing %s against %s (%s)\n' "$head" "$base" "$kind"
+          printf 'Testing %s: select from %s, compare with %s (%s)\n' "$head" "$base" "$last_pass" "$kind"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
+            printf 'LEGION_PASSED_SHA=%s\n' "$last_pass"
+            printf 'LEGION_INVENTORY_BASE_SHA=%s\n' "$inventory_base"
             printf 'LEGION_BASE_KIND=%s\n' "$kind"
             printf 'REGISTRY_MODE=%s\n' "$registry_mode"
-            printf 'REGISTRY_BASE_SHA=%s\n' "$base"
+            printf 'REGISTRY_BASE_SHA=%s\n' "$last_pass"
             printf 'REGISTRY_HEAD_SHA=%s\n' "$head"
             printf 'BEP_DIR=%s/bazel-bep\n' "$RUNNER_TEMP"
             printf 'TESTED_SHA=%s\n' "$head"
@@ -226,7 +228,7 @@ jobs:
 
       - name: Verify the Alpine tools mirror
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: python3 -I .github/scripts/alpine-tools-mirror.py check-ci --base "$LEGION_BASE_SHA"
+        run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "${LEGION_PASSED_SHA:-$LEGION_BASE_SHA}"
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -462,7 +464,8 @@ jobs:
       - name: Check test inventory beside Build and test
         id: inventory-beside-build
         background: true
-        timeout-minutes: 11
+        # A pull request that changes a checker runs the base's and then its own, each within the limit below.
+        timeout-minutes: 22
         env:
           # Beside Build and test it shares the runner's CPUs: it took 160 to 232 s in trials where the
           # same check took 123 to 140 s alone. A checker of the comparison base that predates this
@@ -472,6 +475,8 @@ jobs:
           LEGION_INVENTORY_OWN_OUTPUT_BASES: 'true'
         run: |
           set -euo pipefail
+          # Build and test gets the processors first (inventory-priority.sh).
+          bash "$GITHUB_WORKSPACE/.github/scripts/inventory-priority.sh" $$ 150 || echo '::warning::The test inventory keeps normal priority.'
           if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then
             echo 'The previous step checked the test inventory.'
             exit 0
@@ -529,6 +534,17 @@ jobs:
             exec bash bazel/check-inventory.sh
           )
 
+      - name: Name the graph's inputs
+        run: exec bash -e .github/scripts/ci-steps/graph-key.sh
+
+      - name: Restore the Bazel graph
+        if: env.LEGION_GRAPH_KEY
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dispatch-graph
+          key: ${{ env.LEGION_GRAPH_KEY }}${{ env.LEGION_BASE_SHA }}
+          restore-keys: ${{ env.LEGION_GRAPH_KEY }}
+
       - name: Select affected targets with bazel-diff
         id: affected
         if: >-
@@ -545,18 +561,7 @@ jobs:
         if: ${{ always() && env.LEGION_CI_COMPARISON != '' }}
         env:
           LEGION_SELECT_OUTCOME: ${{ steps.affected.outcome }}
-        run: |
-          set -euo pipefail
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-            source "$RUNNER_TEMP/main-comparison.sh"
-          else
-            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
-          fi
-          ci_comparison_close
-          if [[ ${LEGION_MAIN_COMPARISON:-} == true && "$LEGION_SELECT_OUTCOME" == success ]]; then
-            ci_comparison_verify_bazel
-            printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-          fi
+        run: exec bash -e .github/scripts/ci-steps/release-comparison.sh
 
       - name: Divide the selection into parts
         id: parts
@@ -567,11 +572,20 @@ jobs:
             printf '::error::The selected targets do not have a verified completion marker for this commit.\n' >&2
             exit 1
           fi
+          affected=$RUNNER_TEMP/affected-targets.txt carried=$RUNNER_TEMP/carried-targets.txt
+          if [[ -s $carried && $(< "$affected") != '//...' ]]; then
+            printf 'Run again %s packages that did not pass at %s.\n' "$(wc -l < "$carried")" "$LEGION_BASE_SHA"
+            LC_ALL=C sort -u -o "$affected" -- "$affected" "$carried"
+          fi
           mkdir "$RUNNER_TEMP/selection"
-          parts=$(python3 .github/scripts/main-cache-parts.py divide "$RUNNER_TEMP/affected-targets.txt" "$RUNNER_TEMP/selection/parts")
-          for name in LEGION_BASE_SHA LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
-            printf '%s=%s\n' "$name" "${!name:?}"
-          done > "$RUNNER_TEMP/selection/run.env"
+          parts=$(python3 .github/scripts/main-cache-parts.py divide "$affected" "$RUNNER_TEMP/selection/parts")
+          {
+            printf 'LEGION_BASE_SHA=%s\nLEGION_SELECTION_BASE_SHA=%s\nLEGION_SELECTION_ATTEMPT=%s\nLEGION_PARTS=%s\n' \
+              "${LEGION_PASSED_SHA:?}" "${LEGION_BASE_SHA:?}" "$GITHUB_RUN_ATTEMPT" "$parts"
+            for name in LEGION_BASE_KIND REGISTRY_MODE REGISTRY_BASE_SHA REGISTRY_HEAD_SHA TESTED_SHA LEGION_SELECTION_COMPLETE; do
+              printf '%s=%s\n' "$name" "${!name:?}"
+            done
+          } > "$RUNNER_TEMP/selection/run.env"
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
@@ -927,6 +941,7 @@ jobs:
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
             else
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
+                '--remote_download_regex=.*testlogs/.*/(test|attempt_[0-9]+)[.]outputs/([^/]+[.][^/]+/)?casecap/go-(cases|[0-9]+)[.]jsonl$' \
                 --test_tag_filters=-manual --test_size_filters="$test_sizes" --test_timeout=60,300,900,4200 \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
@@ -1001,93 +1016,19 @@ jobs:
           [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
           TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
           export TESTLOGS
-          python3 -I - <<'PY'
-          import hashlib
-          import json
-          import os
-          import shutil
-          from pathlib import Path
-          from concurrent.futures import ThreadPoolExecutor
-          from urllib.parse import unquote, urlsplit
-
-          dest = Path(os.environ['BEP_DIR'])
-          outputs = Path(os.environ['TESTLOGS']).resolve().parents[1]
-          reports = {'test.log', 'test.xml'}
-
-          def report_key(identity):
-              return (identity['label'], *(identity.get(key, 1) for key in ('run', 'shard', 'attempt')))
-
-          failed = set()
-          attempts = []
-          report_keys = set()
-          repeated_keys = set()
-          with (dest / 'bep.json').open() as events:
-              for line in events:
-                  try:
-                      event = json.loads(line)
-                  except json.JSONDecodeError:
-                      if line.endswith('\n'):
-                          raise
-                      print('::warning::Bazel stopped before it wrote the last build event.')
-                      break
-                  summary = event.get('testSummary')
-                  if summary and summary.get('overallStatus') != 'PASSED':
-                      failed.add(event['id']['testSummary']['label'])
-                  result = event.get('testResult')
-                  if result:
-                      identity = event['id']['testResult']
-                      key = report_key(identity)
-                      if key in report_keys:
-                          repeated_keys.add(key)
-                      report_keys.add(key)
-                      attempts.append((identity, result))
-
-          def collect(entry):
-              identity, result = entry
-              label = identity['label']
-              package, sep, target = label.removeprefix('//').partition(':')
-              relative = Path(package) / target
-              if (not label.startswith('//') or not sep or not target
-                  or relative.is_absolute() or '..' in relative.parts):
-                  return
-              logs = ('testlogs', *relative.parts)
-              failed_attempt = label in failed or result.get('status') != 'PASSED'
-              root = dest / ('failed-tests' if failed_attempt else 'test-reports')
-              run, shard, attempt = (identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
-              if not all(isinstance(n, int) and n >= 1 for n in (run, shard, attempt)):
-                  return
-              # Only the first unsharded attempt uses the historical unsuffixed path.
-              suffix = Path(f'run-{run}-shard-{shard}-attempt-{attempt}') if (run, shard, attempt) != (1, 1, 1) else Path()
-              if report_key(identity) in repeated_keys:
-                  suffix /= hashlib.sha256(identity.get('configuration', {}).get('id', '').encode()).hexdigest()
-              xml = None
-              for output in result.get('testActionOutput', []):
-                  name = output.get('name')
-                  if name not in reports or (name == 'test.log' and not failed_attempt):
-                      continue
-                  uri = output.get('uri', '')
-                  report = root / relative / suffix / name
-                  parsed = urlsplit(uri)
-                  copied = False
-                  if parsed.scheme == 'file' and not parsed.netloc:
-                      source = Path(unquote(parsed.path)).resolve()
-                      # A test that sets its own build options has its logs in another configuration's folder.
-                      if source.is_relative_to(outputs) and source.relative_to(outputs).parts[1:len(logs) + 1] == logs and source.is_file():
-                          report.parent.mkdir(parents=True, exist_ok=True)
-                          shutil.copyfile(source, report)
-                          copied = True
-                  if not copied:
-                      print(f'::warning::No {name} available for {label} (run {run}, shard {shard}, attempt {attempt})')
-                      continue
-                  if name == 'test.xml':
-                      xml = (uri, report.relative_to(dest).as_posix())
-              return xml
-
-          # Copy independent XML reports concurrently and keep logs for failed attempts.
-          with ThreadPoolExecutor(max_workers=12) as workers:
-              xml_index = dict(row for row in workers.map(collect, attempts) if row is not None)
-          (dest / 'test-xml-index.json').write_text(json.dumps(xml_index, sort_keys=True) + '\n')
-          PY
+          collector=.github/scripts/ci-collect-test-reports.py
+          collector_ref=$LEGION_BASE_SHA
+          collector_entry=$(git ls-tree "$collector_ref" -- "$collector")
+          if [[ -z "$collector_entry" ]]; then
+            # The change introducing the collector can use only its reviewed blob.
+            collector_ref=$TESTED_SHA
+            if [[ $(git rev-parse --verify "$collector_ref:$collector") != 7b310f554fa22186b01a8ee4b065dfff17f7894f ]]; then
+              echo '::error::The comparison base has no report collector and the tested collector differs from the reviewed file.'
+              exit 1
+            fi
+          fi
+          git show "$collector_ref:$collector" > "$RUNNER_TEMP/ci-collect-test-reports.py"
+          python3 -I "$RUNNER_TEMP/ci-collect-test-reports.py"
 
       - name: Check for slow test cases
         if: *report

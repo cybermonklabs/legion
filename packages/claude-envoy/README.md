@@ -701,7 +701,7 @@ its log names the file.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
   A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
-  tools its role uses (`docs/deployment.md`, "Implementer on Codex").
+  tools its role uses.
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
@@ -826,11 +826,12 @@ It reads both rosters the moment it reads the app server's exit and prints wheth
 For each DELETE of a thread's session, it prints when, relative to the stop and the exit, and the plugin process that sent it: a plugin server, or a standby (`--codex-standby`), named as the waiting standby when it had published its entry before the stop and as the late standby when it started after the exit.
 A Together run confirms its order when the live entries of each thread's own plugin server were in place before the first thread record was written.
 A Together run always runs the stop and its check, so a thread still listed after the stop fails it whatever its order.
-A Together attempt that passes its checks but cannot confirm its order is UNKNOWN, and the run makes another attempt.
+A Together run that passes its checks but cannot confirm its order is UNKNOWN, and plays again in a new home.
 A thread counts as listed at the exit when it is in the listener's `GET /v1/sessions` then, because Dispatch's list is a copy that lags it.
-On every version, a Held attempt that passes its checks with no thread listed at the exit is UNKNOWN, and the run makes another attempt.
+On every version, a Held run that passes its checks with no thread listed at the exit is UNKNOWN, and plays again in a new home.
+A run plays three times at most, in CI too, and is UNKNOWN only where the last play is.
 An app server still running ten seconds after the stop is Codex's own hang: the case stops it by its PID, prints that attempt as UNKNOWN and makes another attempt, and a second hang leaves the run UNKNOWN.
-A run makes at most four attempts, and only its last attempt is judged.
+The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
@@ -1017,7 +1018,7 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+under either runtime. The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
@@ -1262,6 +1263,7 @@ A server that shares its session's socket hands out requests only while the sess
 It knows that it shares once another server has asked for its socket or had the one that it wanted, or another mod has posted to it while it had one; before that it compares nothing, so a terminal that is alone with its session gets its messages whatever its mod names.
 While a request waits for the two sessions to be the same, the server reads the file every 250 ms (`MOD_APART_READ_MS`), so the request goes out soon after a slow start hook has written it.
 After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`src/mod-holder.ts`).
+A request that still waits then goes out when the mod connects again or at the next of the reads every 5 s, so up to a few seconds after a start hook that ran longer than that.
 Only a post that names a session gives a mod the server: while no mod has it, every other post gets 428 (`MOD_STATUS_UNNAMED`), a result and a save of a line aside, and the mod then connects again and names its session.
 A server gives a mod up that two looks in a row find gone, which is 15 to 20 s after its last request, as where a terminal was closed.
 One such look is not enough, and each request of the mod starts the count again, so a mod keeps its server after the computer slept.

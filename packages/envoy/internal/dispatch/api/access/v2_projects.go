@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"encoding/json"
 
 	"fmt"
@@ -11,11 +12,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -130,9 +134,8 @@ func (s *Server) createProjectV2(w http.ResponseWriter, r *http.Request) {
 }
 
 type PatchProjectV2Input struct {
-	DefaultAssignee *string `json:"default_assignee"`
-	// kept for one release: steps-write-admits
-	GatedSteps        *[]string       `json:"gated_steps" enum:"decisions,criteria,spec"`
+	projects.Patch
+	DefaultAssignee   *string         `json:"default_assignee"`
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	ProvenSessions    *bool           `json:"proven_sessions"`
 	Actor             *model.Actor    `json:"actor"`
@@ -189,18 +192,19 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx, err := s.Begin(r.Context())
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if body.ProvenSessions != nil {
+			if err := lockProvenSessions(ctx, tx, key); err != nil {
+				return err
+			}
+		}
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if body.ProvenSessions != nil {
-		if err := lockProvenSessions(r.Context(), tx, key); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	var events []model.Event
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)

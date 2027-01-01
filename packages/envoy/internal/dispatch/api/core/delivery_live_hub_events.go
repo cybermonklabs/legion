@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -88,7 +90,7 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 
 func (h *DeliveryHub) readEvents(g *hubGeneration) {
 	if err := h.takeEvents(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, func(heard *hubHeard) { heard.events = true })
+		h.retryRead(g, "dispatch: delivery live hub could not read the event log; retrying", err, &g.inbox.heard.events)
 	}
 }
 
@@ -141,16 +143,23 @@ func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	h.dirtyAllLocked(g, now, deliveryMarkEventsReset)
 }
 
+var hubPayloadEvents = map[string]func(h *DeliveryHub, g *hubGeneration, event model.Event, payload json.RawMessage, now time.Time){
+	"issue.created":          (*DeliveryHub).applyIssueLocked,
+	"issue.updated":          (*DeliveryHub).applyIssueLocked,
+	"issue.closed":           (*DeliveryHub).applyIssueLocked,
+	"project.access_changed": (*DeliveryHub).applyAccessLocked,
+}
+
 func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.Event, error) {
 	newest, newestAt := log.taken.Newest()
 	rows, err := h.Server.Deps.Store.Pool.Query(ctx, `
-		select id, created_at, type, issue_key, actor, case when type like 'issue.%' or type = 'project.access_changed' then payload end
+		select id, created_at, type, issue_key, actor, case when type = any($6) then payload end
 		from events
 		where id > $1 and id not in (select unnest($2::bigint[]))
 		  and ($3::bigint = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
 		order by id
 		limit $5
-	`, log.position, log.taken.IDs(), newest, newestAt, deliveryLivePage)
+	`, log.position, log.taken.IDs(), newest, newestAt, deliveryLivePage, slices.Collect(maps.Keys(hubPayloadEvents)))
 	if err != nil {
 		return nil, fmt.Errorf("read the events above %d: %w", log.position, err)
 	}
@@ -180,47 +189,53 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.hooks.note(deliveryHubNote{what: "event", eventID: event.ID})
 }
 
-func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
-	var issueKey string
-	if event.IssueKey != nil {
-		issueKey = *event.IssueKey
+func (h *DeliveryHub) applyIssueLocked(g *hubGeneration, event model.Event, payload json.RawMessage, now time.Time) {
+	key, after, decided := issueEventP0(event.Type, payload)
+	if key == "" && event.IssueKey != nil {
+		key = *event.IssueKey
 	}
-	switch event.Type {
-	case "issue.created", "issue.updated", "issue.closed":
-		stored, _ := event.Payload.(json.RawMessage)
-		key, after, decided := issueEventP0(event.Type, stored)
-		if key == "" {
-			key = issueKey
-		}
-		_, before := g.p0[key]
-		if !decided {
-			after = before
-		}
-		if after {
-			g.p0[key] = struct{}{}
-		} else {
-			delete(g.p0, key)
-		}
-		if decided {
-			for _, view := range g.views {
-				if view.p0Heard != nil {
-					view.p0Heard[key] = after
-				}
+	_, before := g.p0[key]
+	if !decided {
+		after = before
+	}
+	if after {
+		g.p0[key] = struct{}{}
+	} else {
+		delete(g.p0, key)
+	}
+	if decided {
+		for _, view := range g.views {
+			if view.p0Heard != nil {
+				view.p0Heard[key] = after
 			}
 		}
-		h.dirtyIssueLocked(g, key, before || after, now)
+	}
+	h.dirtyIssueLocked(g, key, before || after, now)
+}
+
+func (h *DeliveryHub) applyAccessLocked(g *hubGeneration, _ model.Event, payload json.RawMessage, now time.Time) {
+	var access model.ProjectAccessEventPayload
+	if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
+		h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
+		h.dirtyBoardsShowingLocked(g, access.Project, now)
+	}
+}
+
+func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
+	if apply := hubPayloadEvents[event.Type]; apply != nil {
+		payload, _ := event.Payload.(json.RawMessage)
+		apply(h, g, event, payload, now)
+	}
+	switch event.Type {
 	case "issue.claimed", "issue.released":
-		_, p0 := g.p0[issueKey]
-		h.dirtyIssueLocked(g, issueKey, p0, now)
+		var key string
+		if event.IssueKey != nil {
+			key = *event.IssueKey
+		}
+		_, p0 := g.p0[key]
+		h.dirtyIssueLocked(g, key, p0, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
-	case "project.access_changed":
-		var access model.ProjectAccessEventPayload
-		payload, _ := event.Payload.(json.RawMessage)
-		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
-			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
-			h.dirtyBoardsShowingLocked(g, access.Project, now)
-		}
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin
@@ -255,7 +270,7 @@ func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, dec
 	case issue.Status == "done":
 		return issue.Key, false, true
 	case !issue.NoResolvedPriority:
-		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
+		return issue.Key, IsPriorityZero(issue.ResolvedPriority), true
 	case issue.Priority != nil:
 		return issue.Key, *issue.Priority == 0, true
 	default:

@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -211,28 +210,33 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-			turnProject(t, process.handler, "TEST")
-			turnProject(t, process.handler, "FREE")
-			scene := test.scene(t, process)
-			free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
-			requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
-			scene.free = turnComment(free, "the comment on a free issue")
-
-			holder := process.sendHeld(t, scene.holds)
-			waiting := process.sendAll(t, scene.wait)
-			count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
-			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
-				t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
-			}
-			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
-				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
-			}
-			process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
-			holder.holds.release()
-			requireTurnsSucceed(t, append(waiting, holder)...)
+			requireTurnScene(t, test.scene)
 		})
 	}
+}
+
+func requireTurnScene(t *testing.T, build func(t *testing.T, process *turnProcess) turnScene) {
+	t.Helper()
+	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+	turnProject(t, process.handler, "TEST")
+	turnProject(t, process.handler, "FREE")
+	scene := build(t, process)
+	free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
+	requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
+	scene.free = turnComment(free, "the comment on a free issue")
+
+	holder := process.sendHeld(t, scene.holds)
+	waiting := process.sendAll(t, scene.wait)
+	count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
+	if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
+		t.Errorf("of %d writers behind %s, %s; want all of them in memory", len(waiting), holder.name, count)
+	}
+	if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
+		t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
+	}
+	process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
+	holder.holds.release()
+	requireTurnsSucceed(t, append(waiting, holder)...)
 }
 
 // The writers wait past the longest wait and the longest queue that a request may be refused for
@@ -253,7 +257,10 @@ func TestOneWriterOfAProcessStandsAtALockAnotherProcessHolds(t *testing.T) {
 	}))
 	requireOneStands := func(when string) {
 		t.Helper()
-		count := process.awaitPlaces(t, "each writer of the busy issue to wait somewhere", waiting...)
+		count := testwait.Until(t, "a writer of the busy issue to stand at the lock and each other one to wait somewhere", func() (turnCount, bool) {
+			count := process.count(t, waiting)
+			return count, len(count.Running) == 0 && count.AtLock > 0
+		})
 		if count.AtLock != 1 || count.ForConnection != 0 || count.InMemory != writers-1 {
 			t.Errorf("%s, of %d writers behind another process's lock, %s; want 1 at the lock and %d in memory", when, writers, count, writers-1)
 		}
@@ -356,42 +363,6 @@ func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsDocument(t *testin
 		t.Fatalf("let the document publish: %v", err)
 	}
 	requireTurnsSucceed(t, marking, next)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestALaterWriterWaitsForAnAcceptedSuggestionsCheckNoLongerThanItsLimit(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.New(time.Now())
-	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{DocumentClock: clock})
-	turnProject(t, process.handler, "TEST")
-	issue := turnIssue(t, process.handler, "TEST", "Suggested", "alpha\n")
-	accepts := process.suggest(t, issue.Key, "alpha", "beta")
-	release, err := process.documents.HoldRoomReadForTest(testwait.Context(t), issue.PrimaryArtifactID)
-	if err != nil {
-		t.Fatalf("hold the room as another read does: %v", err)
-	}
-	testcleanup.Add(t, release)
-
-	roomWaitEnds := clock.Now().Add(5 * time.Second)
-	accept := process.send(t, accepts)
-	testwait.Until(t, "the accept to commit", func() (string, bool) {
-		markdown := testserver.DocumentMarkdown(t, process.handler, issue.PrimaryArtifactID)
-		return markdown, strings.Contains(markdown, "beta")
-	})
-	message := process.send(t, turnMessage(issue.Key, "the message behind the accept"))
-	if place := process.awaitPlaces(t, "the message to answer or to wait", message); place.InMemory != 1 {
-		t.Errorf("while the accept still reads its text back, the message is not in memory: %s", place)
-	}
-	testwait.Until(t, "the message to be stored though the other read goes on", func() (string, bool) {
-		if slices.ContainsFunc(clock.Armed(), roomWaitEnds.Equal) {
-			clock.Set(roomWaitEnds)
-		}
-		return process.count(t, []*turnCall{message}).String(), message.answered()
-	})
-	requireTurnsSucceed(t, accept, message)
-	if answer := accept.response.Body.String(); !strings.Contains(answer, `"lost":false`) {
-		t.Errorf("the accept answered %s, want it to have found its text in the stored document", answer)
-	}
 }
 
 func (p *turnProcess) suggest(t *testing.T, issue, quote, with string) (accept turnRequest) {

@@ -39,14 +39,12 @@
               "launcher",
               "--connect",
               "tcp://192.0.2.250:13371",
-              "--token-file",
-              "/var/run/legion/launcher/LAUNCHER_TOKEN",
               "--sandbox",
               "legion-legion-controller",
+              "--roles-dir",
+              "/var/run/legion/roles",
               "--role",
               "controller",
-              "--private-dir",
-              "/var/run/legion/private",
               "--microvm",
               "--metadata-workload-pool",
               "example-project.svc.id.goog",
@@ -96,29 +94,33 @@
                 "name": "issue"
               },
               {
-                "mountPath": "/var/run/legion/launcher",
+                "mountPath": "/var/run/legion/home/.config",
+                "name": "config"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/controller/launcher",
                 "name": "launcher-controller",
                 "readOnly": true
               },
               {
-                "mountPath": "/var/run/legion/private",
-                "name": "private-controller"
-              },
-              {
-                "mountPath": "/var/run/legion/state",
-                "name": "state-controller"
-              },
-              {
-                "mountPath": "/home/legion/.config",
-                "name": "config"
-              },
-              {
-                "mountPath": "/var/run/legion/gh",
+                "mountPath": "/var/run/legion/roles/controller/gh",
                 "name": "gh-controller",
                 "readOnly": true
               },
               {
-                "mountPath": "/var/run/legion/workload-identity",
+                "mountPath": "/var/run/legion/roles/controller/private",
+                "name": "private-controller"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/controller/state",
+                "name": "state-controller"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/.homes",
+                "name": "role-homes"
+              },
+              {
+                "mountPath": "/var/run/legion/roles/workload-identity",
                 "name": "workload-identity-token",
                 "readOnly": true
               },
@@ -217,14 +219,14 @@
                 {
                   "key": "github-renames",
                   "path": "renames.txt"
-                },
-                {
-                  "key": "prepush-repositories",
-                  "path": "prepush-repositories.txt"
                 }
               ],
               "secretName": "legion-legion-controller-controller-boot"
             }
+          },
+          {
+            "emptyDir": {},
+            "name": "role-homes"
           },
           {
             "name": "workload-identity-token",

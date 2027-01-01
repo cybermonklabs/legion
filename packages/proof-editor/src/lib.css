@@ -354,7 +354,26 @@
   top: auto;
   bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   transform: translateX(-50%);
+  flex-wrap: wrap;
+  justify-content: center;
   max-width: calc(100vw - 24px);
+}
+
+.dispatch-action-bar[data-touch="true"] button {
+  white-space: nowrap;
+}
+
+.dispatch-action-bar > [role="status"] {
+  max-width: 40ch;
+  padding-inline: 4px 8px;
+}
+
+.milkdown .ProseMirror .selectedCell {
+  background-color: color-mix(in oklab, Highlight 40%, transparent);
+}
+
+.milkdown .ProseMirror .selectedCell *::selection {
+  background-color: transparent;
 }
 
 span[data-dispatch="ask"] {

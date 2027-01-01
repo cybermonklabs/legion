@@ -104,8 +104,7 @@ func TestEveryEngineWriteIsAGatedWrite(t *testing.T) {
 	gated := open(sent)
 	failures := make(roundFailures, 1)
 	const kind engine.Kind = "test.gate"
-	owners := finalFactOwners(t, kind)
-	e := newEngine(t, engine.Config{Pool: gated.PG(), Project: "p", Owners: owners, Log: slog.New(failures),
+	e := newEngine(t, engine.Config{Pool: gated.PG(), Project: "p", Log: slog.New(failures),
 		Messages: []engine.MessageHandler{{Kind: pingKind, Owner: "test",
 			Handle: func(ctx context.Context, tx pg.Tx, _ engine.Key, _ []byte) error {
 				return insert(ctx, tx, "written", "message")
@@ -126,7 +125,7 @@ func TestEveryEngineWriteIsAGatedWrite(t *testing.T) {
 	if err := fact(e, "queued before"); !errors.Is(err, pg.ErrNoEpoch) {
 		t.Fatalf("a queued task before the take = %v, want %v", err, pg.ErrNoEpoch)
 	}
-	if err := fact(engine.Alone(owners), "alone before"); !errors.Is(err, pg.ErrNoEpoch) {
+	if err := fact(engine.Alone(), "alone before"); !errors.Is(err, pg.ErrNoEpoch) {
 		t.Fatalf("a task under Alone before the take = %v, want %v", err, pg.ErrNoEpoch)
 	}
 	stop := pump(t, e)
@@ -151,7 +150,7 @@ func TestEveryEngineWriteIsAGatedWrite(t *testing.T) {
 	if err := fact(e, "queued after"); err != nil {
 		t.Fatalf("a queued task after the take: %v", err)
 	}
-	if err := fact(engine.Alone(owners), "alone after"); err != nil {
+	if err := fact(engine.Alone(), "alone after"); err != nil {
 		t.Fatalf("a task under Alone after the take: %v", err)
 	}
 	stop = pump(t, e)

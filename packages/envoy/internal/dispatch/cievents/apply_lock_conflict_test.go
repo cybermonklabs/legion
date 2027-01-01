@@ -27,7 +27,7 @@ var lockConflicts = []struct{ name, code string }{
 
 func raising(code string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+		_, err := storetest.ConnOf(tx).Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 		return err
 	}
 }
@@ -257,7 +257,7 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			pid := tx.Conn().PgConn().PID()
+			pid := store.BackendPID(tx)
 			applyCtx, cancel := context.WithCancel(ctx)
 			type answer struct {
 				result Result
