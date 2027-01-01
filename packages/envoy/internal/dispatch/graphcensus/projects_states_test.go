@@ -67,6 +67,27 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 	}
 }
 
+func TestTheGoneNodeOfARetiredDocumentIsNoFindingAndTheBackfillLeavesItGone(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedGoneRow(t, database, time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+		select id, now(), now() from artifacts where ref_key = 'GONE-1/notes-md'
+	`); err != nil {
+		t.Fatalf("retire the document: %v", err)
+	}
+	requireComplete(t, ctx, database, "before the backfill")
+	if _, err := Backfill(ctx, database, &bytes.Buffer{}); err != nil {
+		t.Fatalf("run the backfill: %v", err)
+	}
+	requireComplete(t, ctx, database, "after the backfill")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	if err != nil || !held || node.State != graphstore.StateGone {
+		t.Fatalf("after the backfill the retired document's node is %+v (held %t, %v), want it gone", node, held, err)
+	}
+}
+
 func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -107,7 +128,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 		t.Fatalf("seed a document with no node: %v", err)
 	}
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	nodes, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}
@@ -158,7 +179,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	}
 	insertDocument("bob", first)
 	kind := objectKindOf(t, graphstore.KindArtifact)
-	nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, kind.start, backfillBatch)
+	nodes, err := readObjectNodes(ctx, database, kind, kind.start, backfillBatch)
 	if err != nil || len(nodes) != 1 {
 		t.Fatalf("read the document naming no node: %d node(s), %v; want 1", len(nodes), err)
 	}

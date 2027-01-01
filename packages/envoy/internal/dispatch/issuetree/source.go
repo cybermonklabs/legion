@@ -225,7 +225,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 			roles.Verification = &doc.ArtifactID
 		case role == "plan" || doc.Slug == "plan-md":
 			roles.Plan = &doc.ArtifactID
-		case role == "decisions" || doc.Slug == "decisions-md":
+		case role == "decisions" || doc.Slug == refs.RetiredDecisionsSlug:
 		default:
 			list = append(list, doc)
 		}
@@ -270,7 +270,7 @@ func visibleDocument(a string) string {
 
 var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
 
-const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
+const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','` + refs.RetiredDecisionsSlug + `'))`
 
 func eligibleBlock(alias, actor string) string {
 	return fmt.Sprintf("octet_length(%s.node_id)<=%d and ", alias, graphstore.MaxAddressBytes) +

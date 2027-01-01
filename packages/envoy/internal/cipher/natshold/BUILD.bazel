@@ -24,6 +24,7 @@ go_test(
         "export_test.go",
         "read_bound_test.go",
         "read_test.go",
+        "read_together_test.go",
         "snapshot_test.go",
     ],
     embed = [":natshold"],

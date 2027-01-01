@@ -60,6 +60,35 @@ func isSessionSwitchComment(comment model.Comment, delivery string) bool {
 		(delivery == "aside" || delivery == "steer") && isSessionSwitchCommand(comment.Body)
 }
 
+var directPostProjectsSQL = `array(
+				with recursive posts (id) as (
+					select c.id where c.direct_session_id is not null and exists (select from hidden_projects)
+					union
+					select substring(quoting.replies_to_block from '^comment/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})#')::uuid
+					from posts
+					join comments quoting on quoting.id = posts.id
+				)
+				select named.key
+				from posts
+				join comments said on said.id = posts.id
+				cross join lateral (
+					select held.project_key
+					from agent_sessions held
+					where held.placed_by_broker and held.id in (
+						said.direct_session_id, substring(said.answer_target from '^session:(.+)$'), said.author -> 'act' ->> 'session',
+						case when said.author ->> 'kind' = 'session' then said.author ->> 'id' end)
+					union all
+					select created.subject_project
+					from events created
+					where created.type = 'comment.created' and created.payload ->> 'id' = said.id::text
+					union all
+					select asked.project_key
+					from asks asked
+					where said.author @> '{"kind": "system", "id": "dispatch-reviewer"}' and asked.id = ` + store.RewrittenAskSQL("said.body") + `
+				) named (key)
+				where named.key is not null
+			)`
+
 func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
 	intent := c.Intent
 	tx, err := c.S.Begin(ctx)
@@ -93,7 +122,9 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var deliveredLater, untried, mentionGone, documentGone, commentDeleted, anyPrivate bool
 	var firstOfPair *string
+	var protected access.ProtectedProjects
 	if err := tx.QueryRow(ctx, `
+		with `+access.HiddenProjectsCTE+`
 		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
 		       `+attemptUntriedSQL("d")+`,
 		       `+commentAttemptMentionGone+`,
@@ -104,11 +135,26 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		       (select earliest.id::text from delivery_intents earliest
 		        where `+attemptTwinOf("earliest")+`
 		          and (earliest.created_at, earliest.id) < (select mine.created_at, mine.id from delivery_intents mine where mine.id = $4)
-		        order by earliest.created_at, earliest.id limit 1)
+		        order by earliest.created_at, earliest.id limit 1),
+		       `+access.ProtectedProjectsSQL("item.project", "item.owner", "item.targets", "item.copied")+`
 		from comment_deliveries d
+		join comments c on c.id = d.comment_id
+		cross join lateral (
+			select e.seq, e.subject_project, e.owner, e.target_project_keys, e.copied_project_keys
+			from events e
+			where exists (select from hidden_projects) and e.type = 'comment.created' and e.payload ->> 'id' = c.id::text
+			  and (e.issue_key = c.issue_key or e.artifact_id = c.artifact_id)
+			union all
+			select 0, m.project_key, m.owner, m.target_project_keys, m.copied_project_keys
+			from messages m
+			where m.id = c.id
+			union all
+			select -1, c.project_key, 'session:' || c.direct_session_id, `+directPostProjectsSQL+`, '{}'
+			order by seq desc limit 1
+		) item (seq, project, owner, targets, copied)
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 	`, intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(
-		&deliveredLater, &untried, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &anyPrivate, &firstOfPair,
+		&deliveredLater, &untried, &mentionGone, &documentGone, &commentDeleted, &c.queuesUnknownSession, &anyPrivate, &firstOfPair, &protected.Keys, &protected.Undecided,
 	); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -136,7 +182,7 @@ func (c *CommentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		connectedOnly: attempt.ConnectedOnly || isSessionSwitchComment(c.Comment, attempt.Delivery), anyPrivate: anyPrivate,
+		connectedOnly: attempt.ConnectedOnly || isSessionSwitchComment(c.Comment, attempt.Delivery), anyPrivate: anyPrivate, protected: protected,
 	}
 	switch {
 	case commentDeleted:
@@ -281,7 +327,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,
 		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
 		project: created.Project, throughRoleService: c.throughRoleService,
-		anyPrivate: state.anyPrivate,
+		anyPrivate: state.anyPrivate, protected: state.protected,
 	}
 	return c.send, nil, nil
 }
@@ -322,7 +368,7 @@ func (c *CommentRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 	}
 	var assigned bool
 	err := c.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *c.Comment.IssueKey)
+		workflow, err := workflowstore.ReadTaskWorkflow(c.S.Deps.WorkflowContext(ctx), tx, *c.Comment.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
 		}
@@ -473,7 +519,7 @@ func (c *CommentRelay) answer(ctx context.Context, outcome SendOutcome, state re
 				if now.Before(state.deadline(c.Intent, c.createdAt(), now)) {
 					outcome, answer.cutoff = (&Server{Server: c.S}).QueueForUnknownSession(ctx, QueuedSend{
 						project: c.send.project, sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
-						anyPrivate: c.send.anyPrivate,
+						anyPrivate: c.send.anyPrivate, protected: c.send.protected,
 					}, c.Intent.DedupeID, c.send.wanted, outcome.failure, state.deadline(c.Intent, c.createdAt(), now))
 					answered.sessionID, answered.resolveError = &session, nil
 					answer.secondarySend = true

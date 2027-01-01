@@ -625,7 +625,7 @@ func TestSearchFiltersNarrowEachLegRatherThanThePageOnTheOneKeywordList(t *testi
 	searchFiltersNarrowEachLegRatherThanThePage(t, oneList, core.SearchKeywordListRows)
 }
 
-func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists core.SearchKeywordListsForTest, depth int) {
+func searchFiltersNarrowEachLegRatherThanThePage(t *testing.T, lists searchkit.SearchKeywordListsForTest, depth int) {
 	t.Helper()
 	handler, _, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Astrolabe survey", "")

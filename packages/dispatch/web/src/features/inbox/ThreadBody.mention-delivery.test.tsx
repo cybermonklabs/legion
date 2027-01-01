@@ -429,6 +429,19 @@ test("a failed post of a direct thread that its agent answered keeps its reason 
   expect(within(list).queryByRole("button", { name: /Retry|instead|again/ })).toBeNull();
 });
 
+test("a post of a direct thread that its agent took once and whose later attempt failed draws the live note and the failure", async () => {
+  openDirectThread([
+    firstPost(
+      mentionAttempt(ROOT, { accepted_as: "user_turn" }),
+      refusedMention(ROOT, { attempt: 2 })
+    ),
+  ]);
+  const list = await drawnDeliveries(() => turnOf(ROOT));
+  await waitFor(() => expect(list).toHaveTextContent(`${MARLIN.title} · failed · ${GATE_REFUSAL}`));
+  expect(within(list).getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(within(turnOf(ROOT)).getByTestId("agent-reply-accepted")).toBeTruthy();
+});
+
 for (const [outcome, attempt, note] of [
   ["its agent accepted", { accepted_as: "user_turn" }, "agent-reply-refused"],
   ["a stop withdrew", { withdrawn_at: new Date().toISOString() }, "agent-reply-withdrawn"],

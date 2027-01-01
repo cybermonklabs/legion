@@ -416,6 +416,10 @@
       "types": "./test/route-answers.ts",
       "bun": "./test/route-answers.ts"
     },
+    "./test/shell-words": {
+      "types": "./test/shell-words.ts",
+      "bun": "./test/shell-words.ts"
+    },
     "./test/stall-proxy": {
       "types": "./test/stall-proxy.ts",
       "bun": "./test/stall-proxy.ts"

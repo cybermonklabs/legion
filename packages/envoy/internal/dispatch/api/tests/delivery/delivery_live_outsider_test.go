@@ -255,6 +255,7 @@ func TestAPageHearsACountOnceForAllItsViews(t *testing.T) {
 
 	mark := world.hub.Mark()
 	page.leave(t, "timeline")
+	page.takeWhatWasSent(t)
 	world.loseFetch(t, 9071)
 	world.hub.WaitFor(t, mark, "the pipeline's read of VAULT's pull request", func(note core.DeliveryHubNoteForTest) bool {
 		return testserver.NoteIs("recompute end")(note) && strings.HasPrefix(core.DeliveryHubNoteViewForTest(&note), core.DeliveryLivePipelineForTest+"|")

@@ -222,14 +222,16 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 	return kept, true, nil
 }
 
-// WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone
-// (contracts.WithoutReferenceProjects), and the message itself where there is none of it.
+// WithoutListenerFields returns a message without what its Dispatch event holds for the servers alone,
+// and the message itself where there is none of it: the list of protecting projects beside the payload
+// (contracts.ProtectedProjectsField), and what contracts.WithoutReferenceProjects takes out of the payload.
 //
-// On an error the message is not to be shown: it can hold what no session may read.
+// On an error the message is not to be shown: it can hold what no session may read, or its list of
+// protecting projects cannot be read (ErrProtectedProjectsUnread).
 func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	var event map[string]json.RawMessage
 	defer recoverCut(&event, &err)
-	if !contracts.MayHoldReferenceProjects(data) {
+	if !contracts.MayHoldReferenceProjects(data) && !bytes.Contains(data, []byte(contracts.ProtectedProjectsField)) {
 		return data, nil
 	}
 	if source, _, sourceErr := roleframe.Field(data, "source"); sourceErr == nil && source != "dispatch" {
@@ -242,6 +244,10 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if event == nil {
 		return data, nil
 	}
+	protected, err := protectedProjects(event)
+	if err != nil {
+		return nil, err
+	}
 	if _, err = roleframe.JSONObject(event["payload"]); err != nil {
 		return nil, err
 	}
@@ -249,9 +255,10 @@ func WithoutListenerFields(data []byte) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if bytes.Equal(payload, event["payload"]) {
+	if protected == nil && bytes.Equal(payload, event["payload"]) {
 		return data, nil
 	}
+	delete(event, contracts.ProtectedProjectsField)
 	event["payload"] = payload
 	return Text{Data: data, Delivery: delivery}.encode(event, func(map[string]json.RawMessage) {})
 }

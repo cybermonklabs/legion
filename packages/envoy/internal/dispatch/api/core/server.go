@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -50,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -1603,6 +1605,38 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 	}
 }
 
+// WriteTreesJSON answers r with body, a list whose texts carry display trees where r asked for them.
+// With trees the body goes out as it is encoded, since one text can repeat its tree in every row and
+// the whole answer is then many times the size of what the server read. It goes out under a 200 that
+// is already sent, so a body that fails on the way ends the connection instead of passing for whole.
+func WriteTreesJSON(w http.ResponseWriter, r *http.Request, body any) {
+	if !texttrees.Wanted(r) {
+		WriteJSON(w, http.StatusOK, body)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	err := encodeJSONLine(w, body)
+	if err == nil {
+		return
+	}
+	if r.Context().Err() == nil || !accesslog.MarkClosedByClient(w) {
+		accesslog.NoteStreamEnd(r.Context(), accesslog.StreamEndWrite)
+		slog.Warn("dispatch: an answer with trees ended before its last byte", "error", err)
+	}
+	panic(http.ErrAbortHandler)
+}
+
+func encodeJSONLine(out io.Writer, body any) error {
+	if err := jsonv2.MarshalWrite(out, body, json.DefaultOptionsV1()); err != nil {
+		return fmt.Errorf("encode JSON: %w", err)
+	}
+	if _, err := io.WriteString(out, "\n"); err != nil {
+		return fmt.Errorf("end the JSON line: %w", err)
+	}
+	return nil
+}
+
 type ErrorBody = apirefusal.ErrorBody
 
 // writeError is the error writer of both API versions: it answers code in the refusal form of the
@@ -1809,6 +1843,13 @@ func (s *Server) Database() Queryer {
 		return RefusedQueryer{Err: err}
 	}
 	return pool
+}
+
+// BeginProjectWrite opens the transaction of a write on project key once the write has its turn.
+func (s *Server) BeginProjectWrite(ctx context.Context, key string) (pgx.Tx, error) {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+	})
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the

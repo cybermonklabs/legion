@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -28,12 +29,13 @@ type QueuedSend struct {
 	urgency                            *string
 	frame                              []byte
 	anyPrivate                         bool
+	protected                          access.ProtectedProjects
 }
 
 func (s *Server) QueueForUnknownSession(
 	ctx context.Context, send QueuedSend, key string, wanted contracts.ExpectsReply, failure string, limit time.Time,
 ) (SendOutcome, error) {
-	frame, err := s.agentFrame(ctx, send.frame, "", send.project, send.anyPrivate)
+	frame, err := s.agentFrame(ctx, send.frame, "", send.project, send.anyPrivate, send.protected)
 	if err != nil {
 		return SendOutcome{failure: queueFailure(failure, err)}, nil
 	}
