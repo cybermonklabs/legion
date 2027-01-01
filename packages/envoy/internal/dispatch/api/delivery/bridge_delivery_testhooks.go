@@ -16,8 +16,6 @@ var CiPassesWithinForTest = ciPassesWithin
 
 type CoveredRepositoryForTest = coveredRepository
 
-type DeployResponseForTest = deployResponse
-
 type MergeBotGroupV2ForTest = mergeBotGroupV2
 
 func MergeBotGroupV2OfForTest(group mergebot.Group, viewer model.Viewer) MergeBotGroupV2ForTest {

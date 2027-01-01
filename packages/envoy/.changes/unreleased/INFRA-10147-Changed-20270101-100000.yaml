@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The command that makes a baseline of the Dispatch migrations no longer needs the files that the newest baseline covers: it takes each one that the checkout lacks from Git history, and stops where `main` lost another migration.'
+time: 2027-01-01T10:00:00Z
+custom:
+  Issue: INFRA-10147
