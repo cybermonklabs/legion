@@ -435,12 +435,14 @@ func (m *Machine) endKeepsTask(kind endKind) bool {
 }
 
 // endReportsOver reports whether an end's write reports the claim's durable state where the write leaves the claim
-// over (ClaimOver): a worker's stop or its own exit on a done issue. The claim then runs no process and never runs
-// again, so the daemon's task observation of that state wakes the issue's task reconcile, which releases a task the
-// claim no longer works. An end that leaves the claim queued on an open issue reports nothing, as before. An
-// architect's and the controller's ends hold no task; a child architect's asked stop reports in any case (ended).
+// over (ClaimOver): a stop of a worker or an architect, or its own exit or another end of its process, on a done
+// issue. The claim then runs no process, and a claim that holds task custody is not launched again on a done issue,
+// so the daemon's task observation of that state wakes the issue's task reconcile, which releases a task the claim no
+// longer works; an architect's claim holds an owner's task so. An end that leaves the claim queued on an open issue
+// reports nothing, as before. The controller's claim has no issue and holds no task; a child architect's asked stop
+// reports in any case (ended).
 func (m *Machine) endReportsOver(kind endKind) bool {
-	if m.claim.Role == claim.RoleArchitect || m.claim.Role == claim.RoleController {
+	if m.claim.Role == claim.RoleController {
 		return false
 	}
 	return kind == stopEnd || kind == askedStopEnd || kind == exitEnd
