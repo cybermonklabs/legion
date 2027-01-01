@@ -990,8 +990,8 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 }
 
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
-	if kind, retired := record.RetiredControllerNotice(row); retired {
-		r.log.Info("outbox: a queued controller notice of a kind this daemon no longer sends is settled unsent",
+	if kind, retired := record.RetiredNoticeOf(row); retired {
+		r.log.Info("outbox: a queued notice of a kind this daemon no longer sends is settled unsent",
 			"row", row.ID, "issue", row.Issue, "notice_kind", kind)
 		return nil
 	}

@@ -2073,14 +2073,32 @@
           "project-resumed",
           "memory-guard-kill",
           "production-check-held",
-          "tree-stalled"
+          "tree-stalled",
+          "held"
         ]
       },
       "migration": "boot: SettleRetiredControllerNotice",
       "reason": "A reminder to the controller. The new daemon deletes it unsent, and what it tells of stands in the store or is over. For a tree where nobody works, the daemon looks at the tree again and tells its architect.",
       "verdict": "no longer needed",
       "basis": "source",
-      "cites": "legion 4faa89a8, packages/daemon/internal/daemon/outbox.go, outbox.run, and packages/daemon/internal/record/outbox_notice_kinds.go, retiredControllerNoticeKinds: the daemon settles each of these kinds unsent. The admission pass fills a free slot by itself, a pause stands in project_pauses, a production check in production_checks, and a kill by the memory guard gets a log line. For tree-stalled: legion 962dd2e0, SettleRetiredControllerNotice."
+      "cites": "legion 4faa89a8, packages/daemon/internal/daemon/outbox.go, outbox.run, and packages/daemon/internal/record/outbox_notice_kinds.go, retiredControllerNoticeKinds: the daemon settles each of these kinds unsent. The admission pass fills a free slot by itself, a pause stands in project_pauses, a production check in production_checks, and a kill by the memory guard gets a log line. For tree-stalled: legion 962dd2e0, SettleRetiredControllerNotice. For held: RetiredNoticeOf settles only one that gives no reason, and the hold stands in the issue's record."
+    },
+    {
+      "id": "boot.outbox.retired-architect-notice",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": [
+          "pr-merged",
+          "checks-red"
+        ]
+      },
+      "migration": "boot: SettleRetiredControllerNotice",
+      "reason": "It tells the architect that a pull request merged, or that a worker was asked to merge the base forward. It asks the architect for nothing. The new daemon deletes it unsent, and still sends a checks-red of an issue in accepting.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "packages/daemon/internal/record/outbox_notice_kinds.go, RetiredNoticeOf, and packages/daemon/internal/daemon/outbox.go, outbox.run: the daemon settles both kinds unsent. The merge and the head stand in pull_requests, and the worker got its own message."
     },
     {
       "id": "boot.outbox.notice-for-an-architect",
