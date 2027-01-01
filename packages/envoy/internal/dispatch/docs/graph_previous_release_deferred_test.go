@@ -14,6 +14,12 @@ import (
 
 func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) {
 	t.Parallel()
+	last := time.Now()
+	phase := func(name string) {
+		now := time.Now()
+		t.Logf("docs deferred phase %s=%v", name, now.Sub(last))
+		last = now
+	}
 	database, service := blockIndexService(t)
 	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
@@ -30,8 +36,10 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatalf("backfill the comments and the route: %v", err)
 	}
 
+	phase("bootstrap")
 	document := writeDocumentThroughTheRequestPath(t, service, database, "deferred", deferredList(deferredItems))
 	settle(t, database, document)
+	phase("request-and-settle")
 	if rows := countRows(t, database, "document_blocks", document); rows != 0 {
 		t.Fatalf("the request wrote %d block rows, want none: the document is past the in-request bound and this test proves nothing", rows)
 	}
@@ -71,6 +79,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	`, document).Scan(&link.toKind, &link.toID); err != nil {
 		t.Fatalf("read the reference the request wrote: %v", err)
 	}
+	phase("read-version-fixture")
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +90,7 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 		t.Fatal(err)
 	}
 
+	phase("previous-release-index")
 	unnamed := func() (blocks, links int) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
@@ -106,12 +116,15 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	if !marked {
 		t.Errorf("the document holds no mark of this build's after the previous release indexed the version, want the mark it cannot clear kept")
 	}
+	phase("check-previous-release-rows")
 	if before := takeStoreCensus(t, database); !before.Refused() {
 		t.Fatalf("the census passes over the rows the previous release left, so this test proves nothing")
 	}
 
+	phase("refusal-census")
 	drainBlockIndex(t, service, "after the previous release indexed the deferred version")
 
+	phase("reconcile")
 	if blocks, links := unnamed(); blocks != 0 || links != 0 {
 		t.Errorf("%d block row(s) and %d link row(s) of the document name no node after this build drained its mark, want none",
 			blocks, links)
@@ -127,7 +140,9 @@ func TestADeferredVersionThePreviousReleaseIndexesReachesTheStore(t *testing.T) 
 	if len(held) != 1 || held[0].ToKind != link.toKind || held[0].ToID != link.toID {
 		t.Errorf("the store states %#v out of %s, want the %s %s:%s the version holds", held, address, link.kind, link.toKind, link.toID)
 	}
+	phase("check-reconciled-rows")
 	census := takeStoreCensus(t, database)
+	phase("final-census")
 	for _, kind := range census.Kinds {
 		for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
 			t.Errorf("the census reads a difference of kind %s at %s: %s", kind.Kind, difference.At, difference.Cause)
