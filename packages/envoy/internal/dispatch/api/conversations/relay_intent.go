@@ -26,7 +26,7 @@ import (
 
 const (
 	intentPastBoundFormat      = "not sent: the relay could not send it within %d hours of its write"
-	intentPastBoundTriedFormat = "delivery may already have been delivered; the relay could not settle it within %d hours of its write"
+	intentPastBoundTriedFormat = "delivery " + rolesend.PossiblyDeliveredWords + "; the relay could not settle it within %d hours of its write"
 	neverSentWhyFormat         = "it could not be sent within %d hours of its write"
 	neverAnsweredWhyFormat     = "no try was answered within %d hours of its write"
 )
@@ -109,7 +109,11 @@ func (s *Server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	if !state.done && state.firstOfPair == "" {
-		intent.FirstTriedAt = state.firstTried
+		intent.FirstTriedAt, intent.HolderAtSend, intent.HolderEpochAtSend = state.firstTried, state.holderAtSend, state.holderEpochAtSend
+		// RelayIntent gives an unreadable intent its cause, which no row holds.
+		if !endUnreadable {
+			intent.LastError = state.lastError
+		}
 	}
 	switch {
 	case state.firstOfPair != "":
@@ -183,13 +187,14 @@ func (s *Server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
 	untried, sendBy := state, beforeClock.Add(limit.Sub(now))
-	try, err := attempt.stampTry(ctx, state, outcome, fence)
+	try, err := attempt.stampTry(ctx, outcome, fence)
 	if err != nil || try == nil {
 		if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 			return model.IntentOutcome{}, undoErr
 		}
 		return model.IntentOutcome{}, err
 	}
+	// intent keeps what the tries before this one left, which rolesend.EarlierCause reads from it.
 	state.firstTried = &try.firstTried
 	now, err = s.relayNow(ctx)
 	if err != nil {
@@ -321,7 +326,7 @@ func (s *Server) endUnsentTry(
 ) (model.IntentOutcome, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
 	defer cancel()
-	if err := attempt.undoStamp(cleanup, untried, try, fence); err != nil {
+	if err := attempt.undoStamp(cleanup, try, fence); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := attempt.undoStopped(cleanup, fence); err != nil {
@@ -337,7 +342,7 @@ func (s *Server) endUnsentTry(
 	processNow := time.Now()
 	if (!now.Before(limit) || !processNow.Before(sendBy)) &&
 		(fence.Deadline == nil || processNow.Before(fence.Deadline())) {
-		return model.IntentOutcome{Retry: true, AwaitsRoleService: true, Error: "the post's send window is being decided again after an unsent try"}, nil
+		return model.IntentOutcome{Retry: true, SendWindowPassed: true, Error: "the post's send window is being decided again after an unsent try"}, nil
 	}
 	return model.IntentOutcome{}, model.ErrFencePassed
 }
@@ -348,8 +353,8 @@ type RelayedAttempt interface {
 	prepare(ctx context.Context, state relayAttemptState) (send resolvedDelivery, instead *RelaySettle, err error)
 	undoStopped(ctx context.Context, fence model.Fence) error
 	refuseStale(ctx context.Context, target ResolvedMention) (instead *RelaySettle, err error)
-	stampTry(ctx context.Context, state relayAttemptState, outcome SendOutcome, fence model.Fence) (*stampedTry, error)
-	undoStamp(ctx context.Context, untried relayAttemptState, try stampedTry, fence model.Fence) error
+	stampTry(ctx context.Context, outcome SendOutcome, fence model.Fence) (*stampedTry, error)
+	undoStamp(ctx context.Context, try stampedTry, fence model.Fence) error
 	// nameHolder has an attempt that names nobody name the holder that Dispatch read before its send.
 	nameHolder(ctx context.Context, tx pgx.Tx) error
 	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
@@ -366,19 +371,22 @@ func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
 }
 
 type relayAttemptState struct {
-	missing       bool
-	done          bool
-	doneState     string
-	doneError     *string
-	heldByOther   bool
-	heldUntil     time.Time
-	firstOfPair   string
-	refuseReason  string
-	claim         AttemptClaim
-	firstTried    *time.Time
-	connectedOnly bool
-	anyPrivate    bool
-	protected     access.ProtectedProjects
+	missing           bool
+	done              bool
+	doneState         string
+	doneError         *string
+	heldByOther       bool
+	heldUntil         time.Time
+	firstOfPair       string
+	refuseReason      string
+	claim             AttemptClaim
+	firstTried        *time.Time
+	lastError         *string
+	holderAtSend      *string
+	holderEpochAtSend *int64
+	connectedOnly     bool
+	anyPrivate        bool
+	protected         access.ProtectedProjects
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
@@ -592,7 +600,8 @@ func keptDeliveryExpired(
 	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, in RelaySettle,
 ) (RelaySettle, error) {
 	role := routeRole(intent.Target)
-	if role == "" || in.attemptState != model.DeliveryStateQueued || in.envelopeID == nil {
+	sent := in.attemptState == model.DeliveryStateSent
+	if role == "" || in.envelopeID == nil || !sent && in.attemptState != model.DeliveryStateQueued {
 		return in, nil
 	}
 	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
@@ -601,9 +610,9 @@ func keptDeliveryExpired(
 		return in, err
 	}
 	in.intentState, in.attemptState, in.envelopeID = model.IntentFailed, model.DeliveryStateFailed, nil
-	kept := rolesend.EarlierCause(intent)
-	in.failure = new(cmp.Or(rolesend.LastingCause(kept), model.KeptDeliveryExpiredError(forwardUnconfirmed)))
-	in.undelivered = new(rolesend.TellExpiry(kept, forwardUnconfirmed))
+	kept, end := rolesend.EarlierCause(intent), rolesend.KeptEnd{Sent: sent, ForwardUnconfirmed: forwardUnconfirmed}
+	in.failure = new(cmp.Or(rolesend.LastingCause(kept), end.Failure()))
+	in.undelivered = new(end.Tell(kept))
 	return in, nil
 }
 
@@ -618,16 +627,15 @@ const settleIntentSQL = `
 
 type stampedTry struct {
 	firstTried time.Time
-	// newCause is whether the stamp changed the intent's last error, which was before.
-	newCause bool
-	before   *string
+	// changed is whether the stamp changed the intent's row.
+	changed bool
 }
 
 const stampTrySQL = `
 		update delivery_intents d
 		set first_tried_at = coalesce(d.first_tried_at, now()),
 		    comment_relay_first_tried_at = coalesce(d.comment_relay_first_tried_at, now()),
-		    last_error = case when $3 then $4 else d.last_error end
+		    last_error = $3, holder_at_send = $4, holder_epoch_at_send = $5
 		where d.id = $1 and d.state = 'pending' and d.first_tried_at is not distinct from $2::timestamptz
 		  and exists (
 		      select 1 from comment_deliveries held
@@ -635,6 +643,8 @@ const stampTrySQL = `
 		        and held.state = 'pending'
 		  )
 		returning d.first_tried_at`
+
+func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
 const markCommentListSQL = `
 		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
@@ -764,6 +774,11 @@ func (s *Server) settlePastBoundIntent(
 		if triedBefore {
 			failure = fmt.Sprintf(intentPastBoundTriedFormat, hours)
 			known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: fmt.Sprintf(neverAnsweredWhyFormat, hours), Own: true}
+			if routeRole(intent.Target) != "" && !state.connectedOnly {
+				hours = int(contracts.DeliveryDuplicateWindow / time.Hour)
+				failure = fmt.Sprintf("delivery "+rolesend.PossiblyDeliveredWords+"; the relay could not settle it within %d hours of its first try", hours)
+				known.Why = fmt.Sprintf("no try was answered within %d hours of its first try", hours)
+			}
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool
@@ -822,7 +837,7 @@ func (s *Server) recordIntentRetry(
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
 	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
-		select att.*, (select first_tried_at from upd) from att`
+		select att.*, upd.first_tried_at, upd.last_error, upd.holder_at_send, upd.holder_epoch_at_send from att left join upd on true`
 }
 
 func intentSendClaimSQL(table, setMore, where, columns, intentParam string) string {
@@ -844,7 +859,7 @@ func intentClaimSQL(table, setMore, where, columns, intentParam string) string {
 			update delivery_intents
 			set claimed_at = (select claimed_at from att)
 			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
-			returning first_tried_at
+			returning first_tried_at, last_error, holder_at_send, holder_epoch_at_send
 		)`
 }
 

@@ -11,6 +11,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
 import { useSending } from "../../hooks/useSending";
+import { ownWords } from "../../lib/own-words";
 import { pageComposer, pageFailedText, pageLineField } from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import { ComposerDeliveryNotices } from "../conversation/ComposerDeliveryNotices";
@@ -29,7 +30,7 @@ import {
 } from "../refs/draft-party-reader";
 import type { MentionOption } from "../refs/party-options";
 import { partyReferenceCandidates } from "../refs/party-references";
-import { ownWords, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
+import { useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type ThreadMessage, threadMessageWrite } from "../threads/thread-message-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { MESSAGE_WORDS } from "./message-words";

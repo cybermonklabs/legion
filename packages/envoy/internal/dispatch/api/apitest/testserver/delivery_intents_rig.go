@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -61,11 +62,28 @@ func RunRelayBeside(t *testing.T, served *api.ServerForTest) *apitest.RecordingO
 
 func runRelayBesideThrough(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher) {
 	t.Helper()
-	RunRelayBesideUntil(served, publisher, func(f func()) { testcleanup.Add(t, f) })
+	RunRelayBesideUntil(t, served, publisher, func(f func()) { testcleanup.Add(t, f) })
 }
 
-func RunRelayBesideUntil(served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
-	apitest.RunOutboxUntil(relayBesideDeps(served, publisher), atEnd)
+// RunRelayBesideUntil runs the outbox of served until atEnd's functions run, woken for each event by a
+// notice hub of its own.
+func RunRelayBesideUntil(t *testing.T, served *api.ServerForTest, publisher outbox.Publisher, atEnd func(func())) {
+	t.Helper()
+	runOutboxOnItsOwnWake(t, relayBesideDeps(served, publisher), atEnd)
+}
+
+func runOutboxOnItsOwnWake(t *testing.T, deps outbox.Deps, atEnd func(func())) {
+	t.Helper()
+	notices := apitest.NewNoticeHub(deps.Store)
+	deps.Events = notices.Hub.Wake(events.EventsChannel)
+	notices.RunUntil(t, atEnd)
+	apitest.RunOutboxUntil(deps, atEnd)
+}
+
+func runRelayOnWake(served *api.ServerForTest, publisher outbox.Publisher, wake <-chan struct{}, atEnd func(func())) {
+	deps := relayBesideDeps(served, publisher)
+	deps.Events = wake
+	apitest.RunOutboxUntil(deps, atEnd)
 }
 
 func relayBesideDeps(served *api.ServerForTest, publisher outbox.Publisher) outbox.Deps {
@@ -227,8 +245,9 @@ func RelayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func
 		with aged as (
 			update delivery_intents
 			set created_at = case when starts_with(last_error, $2) then created_at
-			                      else created_at - interval '25 hours' end,
-			    first_tried_at = first_tried_at - interval '25 hours',
+			                      else created_at - interval '73 hours' end,
+			    first_tried_at = first_tried_at - case when starts_with(last_error, $2) then interval '1 hour'
+			                                           else interval '73 hours' end,
 			    next_attempt_at = now()
 			where post_id = any($1::uuid[]) and state = 'pending'
 			returning event_id)

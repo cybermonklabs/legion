@@ -626,13 +626,13 @@ func agentEventSessionID(e model.Event) (string, error) {
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
 	case model.CommentEventPayload:
-		target = directSessionTarget(payload.DirectSessionID)
+		return directPostSession(payload.DirectSessionID)
 	case model.CommentDeliveryEventPayload:
-		target = directSessionTarget(payload.DirectSessionID)
+		return directPostSession(payload.DirectSessionID)
 	case model.CommentAcceptedEventPayload:
-		target = directSessionTarget(&payload.DirectSessionID)
+		return directPostSession(&payload.DirectSessionID)
 	case model.CommentWithdrawnEventPayload:
-		target = directSessionTarget(&payload.DirectSessionID)
+		return directPostSession(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
@@ -641,12 +641,13 @@ func agentEventSessionID(e model.Event) (string, error) {
 	return route.ID, nil
 }
 
-func directSessionTarget(session *string) string {
+func directPostSession(session *string) (string, error) {
 	if session == nil || *session == "" {
-		return ""
+		return "", fmt.Errorf("ownerless comment event requires the session of a direct post")
 	}
-	return "session:" + *session
+	return *session, nil
 }
+
 func eventOwnerLock(e model.Event) (store.Owner, bool) {
 	if owner := store.OwnerOf(e.IssueKey, e.ArtifactID); owner != nil {
 		return *owner, true

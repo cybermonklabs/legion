@@ -99,6 +99,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20270101082500_drop_search_queue_notifications": {
+			"search_items_queue": {"AccessExclusiveLock"},
+		},
+		"20270101082501_drop_event_notifications": {
+			"events": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
@@ -115,10 +121,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"comments": {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
 	}
 	wantAboveAccessRead["20261230200104_message_bridge"] = map[string][]string{
+		"ask_rewrites":                {"ShareRowExclusiveLock"},
 		"comment_deliveries":          {"ShareRowExclusiveLock"},
 		"comments":                    {"ShareRowExclusiveLock"},
 		"going_request_posts":         {"ShareRowExclusiveLock"},
+		"item_person_mentions":        {"ShareRowExclusiveLock"},
 		"message_deliveries":          {"ShareRowExclusiveLock"},
+		"message_send_request_keys":   {"ShareRowExclusiveLock"},
 		"messages":                    {"ShareRowExclusiveLock"},
 		"post_body_history":           {"ShareRowExclusiveLock"},
 		"user_agent_thread_dismissed": {"ShareRowExclusiveLock"},

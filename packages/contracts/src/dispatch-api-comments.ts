@@ -156,6 +156,7 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...referenceChangesFields,
     ...threadLoginsFields,
     ...carriedBodyFields,
+    left_out: z.string().optional(),
     under: z.string().optional(),
   })
 );
@@ -208,6 +209,7 @@ export const CommentEventPayloadSchema = /* @__PURE__ */ lazySchema(
         thread_logins: threadLoginsFields.thread_logins,
         body_truncated: carriedBodyFields.body_truncated,
         payload_omitted: carriedBodyFields.payload_omitted,
+        left_out: commentEventPayloadFields.left_out,
         under: commentEventPayloadFields.under,
       })
       .passthrough()

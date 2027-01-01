@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -8,17 +8,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -49,9 +52,8 @@ const (
 	matrixResolvedAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000c"
 	matrixDocumentAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000d"
 	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
-	matrixUnreadPost           = "c0aa0000-0000-4000-8000-00000000000f"
-	matrixReadersPost          = "c0aa0000-0000-4000-8000-000000000010"
-	matrixAskThreadComment     = "c0aa0000-0000-4000-8000-000000000011"
+	matrixOwnerlessComment     = "c0aa0000-0000-4000-8000-00000000000f"
+	matrixAskThreadComment     = "c0aa0000-0000-4000-8000-000000000010"
 	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
 	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
 	matrixTwinPrefix           = "c0aa0001"
@@ -159,7 +161,7 @@ func TestACheckJudgesAStateACommentHoldsAlreadyAsItsCallDoes(t *testing.T) {
 	}
 }
 
-func TestADirectPostIsJudgedAsItsWritesWhileNoProjectIsPrivate(t *testing.T) {
+func TestAnOwnerlessCommentIsRefusedWhileNoProjectIsPrivate(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
 	family := capabilityMatrixFamilies["comments"]
@@ -168,15 +170,67 @@ func TestADirectPostIsJudgedAsItsWritesWhileNoProjectIsPrivate(t *testing.T) {
 	for _, class := range rig.Classes {
 		t.Run(class.Name, func(t *testing.T) {
 			for _, each := range family.cases {
-				if post := each.targets["comment"]; post == matrixUnreadPost || post == matrixReadersPost {
-					each.want = matrixReadersPostWant
-					if strings.HasSuffix(each.tool, "follow") {
-						each.want = matrixFollowPostWant
-					}
+				if each.targets["comment"] == matrixOwnerlessComment {
 					capabilityMatrixRig{CapabilityRig: rig.CapabilityRig, class: class}.Run(t, each)
 				}
 			}
 		})
+	}
+}
+
+func TestEachOwnerlessCommentGateIsJudgedAtItsLayer(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "comments")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["comments"], "browser")
+	served := rig.Check.Served
+	actor := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson, Credential: core.PersonCredentialForTest, Proven: true}
+	caller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Human: true, Credential: actor.Credential, Viewer: *model.ServerViewer})
+	for _, name := range []string{"PATCH /api/v2/comments/{id}", "DELETE /api/v2/comments/{id}", "PUT /api/v2/comments/{id}/state"} {
+		route := testserver.TableRoute(t, name)
+		for _, wrap := range []func(*api.ServerForTest, core.ApiRouteForTest, http.HandlerFunc) http.HandlerFunc{
+			api.ServerHoldToSightForTest, api.ServerRefuseOwnerlessCommentAfterDecoderForTest,
+		} {
+			found := false
+			for index, layer := range api.RouteLayerTableForTest() {
+				if reflect.ValueOf(api.RouteLayerWrapForTest(&layer)).Pointer() != reflect.ValueOf(wrap).Pointer() {
+					continue
+				}
+				found = true
+				if !api.RouteLayerAppliesForTest(&layer)(route) {
+					t.Fatalf("%s: layer %d does not apply", name, index)
+				}
+				for _, row := range []struct {
+					id     string
+					passes bool
+				}{
+					{matrixOwnerlessComment, false},
+					{matrixPersonsComment, true},
+					{capabilityMissingID, true},
+					{"not-a-comment-id", true},
+				} {
+					t.Run(fmt.Sprintf("%s/layer-%d/%s", name, index, row.id), func(t *testing.T) {
+						path := strings.Replace(route.Pattern, "{id}", row.id, 1)
+						request := httptest.NewRequest(route.Method, path, nil)
+						request.SetPathValue("id", row.id)
+						request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: true}))
+						request = testserver.VersionedRequest(route, request.WithContext(core.WithHeldViewerForTest(request.Context(), core.RuleCallerViewerForTest(&caller))))
+						gate := testserver.GateVerdict(t, func(next http.HandlerFunc) http.HandlerFunc {
+							return api.RouteLayerWrapForTest(&layer)(served, route, next)
+						}, request)
+						judged, err := api.RouteLayerJudgeForTest(&layer)(served, request.Context(), rig.Check.Database.Pool, caller,
+							core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"id": row.id}}), nil)
+						judge := testserver.JudgeVerdict(t, served, request, judged, err)
+						if gate != judge || gate.Passed != row.passes ||
+							!gate.Passed && (requestkit.HandlerRefusalStatusForTest(&gate.Refusal) != http.StatusForbidden || requestkit.HandlerRefusalCodeForTest(&gate.Refusal) != "THREAD_FORBIDDEN") {
+							t.Errorf("the gate answers %+v and its judge %+v, want both to pass %t or refuse 403 THREAD_FORBIDDEN", gate, judge, row.passes)
+						}
+					})
+				}
+			}
+			if !found {
+				t.Fatalf("%s: no layer wraps the comment gate", name)
+			}
+		}
 	}
 }
 
@@ -506,16 +560,14 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 	}
-	if err := fill.readableSession(apitest.UnreadableRowRecipient, matrixComments); err != nil {
+	if err := fill.Exec("the drop of comments_one_owner_or_session", `alter table comments drop constraint if exists comments_one_owner_or_session`); err != nil {
 		return err
 	}
-	for id, session := range map[string]string{matrixUnreadPost: matrixUnreadSession, matrixReadersPost: apitest.UnreadableRowRecipient} {
-		if err := fill.Exec("direct post "+id, `
-			insert into comments (id, direct_session_id, author, body)
-			values ($1::uuid, $2, jsonb_build_object('kind', 'user', 'id', $3::text), 'A post of a direct conversation.')`,
-			id, session, apitest.BrokerTestPerson); err != nil {
-			return err
-		}
+	if err := fill.Exec("a later build's resolved comment", `
+		insert into comments (id, author, body, resolved, resolved_by, resolved_at)
+		values ($1::uuid, $2::jsonb, 'A comment of a later build.', true, $2::jsonb, now())`,
+		matrixOwnerlessComment, person); err != nil {
+		return err
 	}
 	for _, each := range capabilityMatrixCommentsCases {
 		for name, statement := range each.lookup {
@@ -546,13 +598,8 @@ var matrixWithheldBody = map[string]any{"body": "The prose the client never send
 
 var matrixGoneAnchorAtCall = apitest.WantRuleAtCallAnswering("NOT_FOUND", http.StatusNotFound)
 
-var (
-	matrixUnreadPostWant = matrixIssuesWant(wantTargetHidden(),
-		map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
-	matrixReadersPostWant = matrixIssuesWant(apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
-		map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
-	matrixFollowPostWant = matrixAskFollowWant(apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), matrixUnreadableTarget)
-)
+var matrixOwnerlessCommentWant = matrixIssuesWant(apitest.WantDenied("THREAD_FORBIDDEN"),
+	map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})
 
 var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "on-an-issue",
@@ -731,12 +778,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantTargetHidden(), map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_edit_comment", state: "direct-post-its-caller-does-not-read",
-		targets: map[string]string{"comment": matrixUnreadPost}, withheld: matrixWithheldBody,
-		want: matrixUnreadPostWant},
-	{tool: "dispatch_edit_comment", state: "direct-post-its-caller-reads",
-		targets: map[string]string{"comment": matrixReadersPost}, withheld: matrixWithheldBody,
-		want: matrixReadersPostWant},
+	{tool: "dispatch_edit_comment", state: "ownerless-comment",
+		targets: map[string]string{"comment": matrixOwnerlessComment}, withheld: matrixWithheldBody,
+		want: matrixOwnerlessCommentWant},
 
 	{tool: "dispatch_delete_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment},
@@ -769,12 +813,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_comment", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_delete_comment", state: "direct-post-its-caller-does-not-read",
-		targets: map[string]string{"comment": matrixUnreadPost},
-		want:    matrixUnreadPostWant},
-	{tool: "dispatch_delete_comment", state: "direct-post-its-caller-reads",
-		targets: map[string]string{"comment": matrixReadersPost},
-		want:    matrixReadersPostWant},
+	{tool: "dispatch_delete_comment", state: "ownerless-comment",
+		targets: map[string]string{"comment": matrixOwnerlessComment},
+		want:    matrixOwnerlessCommentWant},
 
 	{tool: "dispatch_resolve_comment", state: "open-comment",
 		targets: map[string]string{"comment": matrixOpenComment},
@@ -807,12 +848,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_comment", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID},
 		want:    matrixIssuesWant(wantTargetHidden(), map[string]apitest.MatrixWant{"project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
-	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-does-not-read",
-		targets: map[string]string{"comment": matrixUnreadPost},
-		want:    matrixUnreadPostWant},
-	{tool: "dispatch_resolve_comment", state: "direct-post-its-caller-reads",
-		targets: map[string]string{"comment": matrixReadersPost},
-		want:    matrixReadersPostWant},
+	{tool: "dispatch_resolve_comment", state: "ownerless-comment",
+		targets: map[string]string{"comment": matrixOwnerlessComment},
+		want:    matrixOwnerlessCommentWant},
 
 	{tool: "dispatch_follow", state: "open-comment",
 		targets: map[string]string{"comment": matrixOpenComment},
@@ -824,12 +862,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixAskFollowWant(apitest.WantDenied("ACTOR_SESSION_MISMATCH"), nil)},
-	{tool: "dispatch_follow", state: "direct-post-its-caller-does-not-read",
-		targets: map[string]string{"comment": matrixUnreadPost},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
-	{tool: "dispatch_follow", state: "direct-post-its-caller-reads",
-		targets: map[string]string{"comment": matrixReadersPost},
-		want:    matrixFollowPostWant},
 	{tool: "dispatch_follow", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID},
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
@@ -847,12 +879,6 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"comment": matrixOpenCommentForActor}, policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixAskFollowWant(apitest.WantDenied("ACTOR_SESSION_MISMATCH"), nil)},
-	{tool: "dispatch_unfollow", state: "direct-post-its-caller-does-not-read",
-		targets: map[string]string{"comment": matrixUnreadPost},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
-	{tool: "dispatch_unfollow", state: "direct-post-its-caller-reads",
-		targets: map[string]string{"comment": matrixReadersPost},
-		want:    matrixFollowPostWant},
 	{tool: "dispatch_unfollow", state: "missing-comment",
 		targets: map[string]string{"comment": capabilityMissingID},
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},

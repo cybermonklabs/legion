@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -117,6 +118,15 @@ func seedRoleAttempts(t *testing.T, database *store.Store, post listenerwire.Dis
 		if err != nil {
 			t.Fatalf("seed %s %s's attempt %+v: %v", post.Kind, post.ID, attempt, err)
 		}
+	}
+}
+
+func replyToAttempt(t *testing.T, database *store.Store, post listenerwire.DispatchPost, attempt int) {
+	t.Helper()
+	reply := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "ses_replied"}, "Done.", &post.ID)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update comment_deliveries set reply_id = $3 where comment_id = $1 and attempt = $2`, post.ID, attempt, reply); err != nil {
+		t.Fatalf("reply to attempt %d of %s %s: %v", attempt, post.Kind, post.ID, err)
 	}
 }
 
@@ -228,9 +238,13 @@ func deliveryReceiptCount(t *testing.T, database *store.Store) int {
 }
 
 func expiredReceipt(post listenerwire.DispatchPost, role string, attempt roleAttempt, failure string) any {
+	var session *string
+	if attempt.session != "" {
+		session = columnValue(attempt.session)
+	}
 	return model.CommentDeliveryEventPayload{
 		CommentID: post.ID, Target: "role:" + role, Attempt: attempt.attempt, Delivery: attempt.delivery,
-		State: model.DeliveryStateFailed, Error: failure,
+		SessionID: session, State: model.DeliveryStateFailed, Error: failure,
 	}
 }
 
@@ -514,12 +528,14 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				state: model.DeliveryStateQueued, failure: sqlNull,
 			}
 			untouched := []roleAttempt{
-				{attempt: 2, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull},
+				{attempt: 2, delivery: "steer", session: "ses_replied", envelope: envelope, state: model.DeliveryStateSent, failure: sqlNull},
 				{attempt: 3, delivery: "steer", session: "ses_kept_holder", envelope: envelope, state: model.DeliveryStateQueued, failure: sqlNull},
 				{attempt: 4, delivery: "steer", session: kind.unpinned, envelope: "another-copy", state: model.DeliveryStateQueued, failure: sqlNull},
 				{attempt: 5, delivery: "steer", session: kind.unpinned, envelope: envelope, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
+				{attempt: 6, delivery: "steer", session: "ses_other_copy", envelope: "another-copy", state: model.DeliveryStateSent, failure: sqlNull},
 			}
 			seedRoleAttempts(t, rig.database, post, role, append([]roleAttempt{carried}, untouched...)...)
+			replyToAttempt(t, rig.database, post, 2)
 			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 			subscription, unsubscribe := rig.broker.Subscribe()
 			defer unsubscribe()
@@ -534,6 +550,48 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 				t.Fatalf("the expiry cursor is %d, want it at the notice's sequence %d", cursor, notice)
 			}
 		})
+	}
+}
+
+func TestAKeptDeliverysExpiryEndsTheSendToTheSessionThatHeldItsRole(t *testing.T) {
+	for _, kind := range keptDeliveryKinds {
+		for _, tc := range []struct {
+			name    string
+			forward bool
+		}{
+			{"no later forward was claimed", false},
+			{"a later forward may have reached a holder", true},
+		} {
+			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
+				rig := newRoleRig(t)
+				role := "kept-delivery-sent-" + kind.post
+				seedIssue(t, rig.database, "T-1", nil)
+				post := seedRolePost(t, rig.database, kind.post, role)
+				moved := keepDelivery(t, rig, role, post)
+				sent := roleAttempt{
+					attempt: 1, delivery: "aside", session: "ses_held_the_role", envelope: envelopeOf(t, moved).EventID,
+					state: model.DeliveryStateSent, failure: sqlNull,
+				}
+				seedRoleAttempts(t, rig.database, post, role, sent)
+				outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+				subscription, unsubscribe := rig.broker.Subscribe()
+				defer unsubscribe()
+				notice := expiryNoticeOf(t, role, moved)
+				notice.ForwardUnconfirmed = tc.forward
+				if err := rig.client.PublishKeptCopyExpiry(context.Background(), notice); err != nil {
+					t.Fatalf("store the expiry notice: %v", err)
+				}
+
+				passExpiries(t, outbox)
+
+				checkKeptDeliverySettledWith(t, rig, subscription, post, role,
+					[]roleAttempt{expiredAttemptWith(sent, rolesend.UnreadCause)}, []roleAttempt{sent}, rolesend.UnreadCause)
+				comments := undeliveredComments(t, rig.database)
+				if len(comments) != 1 || !strings.HasPrefix(comments[0].body, noReadSeen) || !strings.Contains(comments[0].body, lookFirst) {
+					t.Errorf("the undelivered comments are %+v, want one that opens with %q and says %q", comments, noReadSeen, lookFirst)
+				}
+			})
+		}
 	}
 }
 

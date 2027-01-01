@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,7 +33,14 @@ import (
 // an earlier event of its owner is tried long after its creation.
 //
 // LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
-// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+// was tried, nil means that a send may have begun and nothing was recorded after it (rolesend.EarlierCause).
+//
+// HolderAtSend is who held the role of a post for a role when the relay last tried it, by the relay's own read
+// before the send. It is empty where the read found nobody, and nil where the read had no answer, for a post to
+// no role, and in a row of an older build. HolderEpochAtSend is the epoch of that session's claim, which tells one
+// time that the session held the role from another, and nil where the read told none. A try whose answer was lost
+// keeps both through the tries after it. They serve the decision on the comment's other copies alone: they give
+// nobody the right to reply, and no answer names that session as a recipient.
 //
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent (IntentBoundSQL), and the relay sets it where it cannot decode the intent's post,
@@ -41,29 +48,31 @@ import (
 // the first-try time that its claim returns, since an unsent try may have cleared the time that the
 // selection read.
 type DeliveryIntent struct {
-	ID             string
-	PostKind       string
-	PostID         string
-	Target         string
-	Attempt        int
-	EventID        *int64
-	EventOwner     string
-	EventSeq       int64
-	EventCreatedAt *time.Time
-	Addressee      string
-	Reason         string
-	Delivery       string
-	ConnectedOnly  bool
-	DedupeID       string
-	State          string
-	AttemptCount   int
-	NextAttemptAt  *time.Time
-	ClaimedAt      *time.Time
-	FirstTriedAt   *time.Time
-	LastError      *string
-	CreatedAt      time.Time
-	SettledAt      *time.Time
-	PastBound      bool
+	ID                string
+	PostKind          string
+	PostID            string
+	Target            string
+	Attempt           int
+	EventID           *int64
+	EventOwner        string
+	EventSeq          int64
+	EventCreatedAt    *time.Time
+	Addressee         string
+	Reason            string
+	Delivery          string
+	ConnectedOnly     bool
+	DedupeID          string
+	State             string
+	AttemptCount      int
+	NextAttemptAt     *time.Time
+	ClaimedAt         *time.Time
+	FirstTriedAt      *time.Time
+	LastError         *string
+	HolderAtSend      *string
+	HolderEpochAtSend *int64
+	CreatedAt         time.Time
+	SettledAt         *time.Time
+	PastBound         bool
 }
 
 // GivesUp reports PastBound; the relay confirms the bound against its claim before ending the intent.
@@ -90,15 +99,19 @@ func (intent DeliveryIntent) DayEnd() time.Time {
 }
 
 // RetryDeadline is intent's bound, with attemptCreatedAt its attempt row's creation and now the
-// database's clock as a try reads it: the end of its first day (DayEnd) for an intent a relay
-// first tried inside that day, where that comes before its window bound, and its window bound
-// (WindowBound) for any other - a try of an intent whose FirstTriedAt is nil being its first, made
-// now. The relay of a message meant only for a session running now ends it at the
-// end of that day, tried or not (relayAttemptState.deadline in internal/dispatch/api): the longer
-// window would send it to a session it no longer concerns. Pending at its bound, an intent settles
-// failed without another send, tried or not. IntentBoundSQL is this rule on the database, without
-// the earlier end of a message for a running session, which the relay alone knows.
+// database's clock as a try reads it. A role intent with a recorded first try ends
+// RoleMaxTryAge after that try. Other intents end at their first day (DayEnd) when first
+// tried inside it and that precedes their window bound; otherwise they end at WindowBound.
+// A nil FirstTriedAt means the first try is now. The relay of a message meant only for a session
+// running now ends it at the end of that day, tried or not (relayAttemptState.deadline in
+// internal/dispatch/api): the longer window would send it to a session it no longer concerns.
+// Pending at its bound, an intent settles failed without another send, tried or not. IntentBoundSQL
+// is this rule on the database, without the earlier end of a message for a running session, which
+// the relay alone knows.
 func (intent DeliveryIntent) RetryDeadline(attemptCreatedAt, now time.Time) time.Time {
+	if intent.FirstTriedAt != nil && strings.HasPrefix(intent.Target, "role:") {
+		return intent.FirstTriedAt.Add(RoleMaxTryAge)
+	}
 	window := intent.WindowBound(attemptCreatedAt)
 	firstTried := now
 	if intent.FirstTriedAt != nil {
@@ -139,18 +152,29 @@ const IntentMaxRetryAge = 24 * time.Hour
 // sends by this rule.
 const IntentSendWindow = contracts.DeliveryDuplicateWindow
 
+// RoleSendMargin is at least the longest time from a sender's check of RoleMaxTryAge to the moment when the
+// stream holds what that check let go. Each sender proves at compile time that its own waits fit in it
+// (internal/dispatch/envoy, internal/dispatch/outbox).
+const RoleSendMargin = 30 * time.Second
+
+// RoleMaxTryAge bounds the tries of a post or an event's copy for a role, from its first try. The stream drops a
+// repeat of a key for contracts.DeliveryDuplicateWindow, and a try that it stored later would be a second copy.
+// The texts that name the limit say that window.
+const RoleMaxTryAge = contracts.DeliveryDuplicateWindow - RoleSendMargin
+
 // IntentBoundSQL is RetryDeadline over the delivery_intents row named row as the database holds it,
 // so an intent never tried has its window bound: the moment its relay gives it up. Its attempt's
 // creation is read from comment_deliveries, which holds every attempt of every post kind (a
 // message's and a broadcast copy's under its target, by the bridge). least passes over a null, so
 // an attempt that is gone and a first try outside IntentMaxRetryAge shorten nothing.
 func IntentBoundSQL(row string) string {
-	day := `interval '` + strconv.FormatInt(int64(IntentMaxRetryAge/time.Second), 10) + ` seconds'`
-	window := `interval '` + strconv.FormatInt(int64(IntentSendWindow/time.Second), 10) + ` seconds'`
-	return `least(` + row + `.created_at + ` + window + `,
+	day, window := secondsInterval(IntentMaxRetryAge), secondsInterval(IntentSendWindow)
+	return `case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
+		then ` + row + `.first_tried_at + ` + secondsInterval(RoleMaxTryAge) + `
+		else least(` + row + `.created_at + ` + window + `,
 		(select bound_attempt.created_at + ` + window + ` from comment_deliveries bound_attempt
 		 where ` + IntentAttemptSQL(row, "bound_attempt") + `),
-		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end)`
+		case when ` + row + `.first_tried_at < ` + row + `.created_at + ` + day + ` then ` + row + `.created_at + ` + day + ` end) end`
 }
 
 // IntentAttemptSQL is whether the comment_deliveries row named attempt is the one the
@@ -216,8 +240,8 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // failure: another sender holds its attempt, such as one that claimed it after a lapse, before this
 // relay's claim or between that claim and the send.
 //
-// AwaitsRoleService says of a retry that no message left: the role service did not take it, or the
-// send window passed before publication. The carrying event backs off and counts another attempt.
+// AwaitsRoleService says that the role service did not take the message; SendWindowPassed says that
+// the send limit passed before publication. The carrying event backs off and counts another attempt.
 type IntentOutcome struct {
 	Unsent bool
 
@@ -226,6 +250,7 @@ type IntentOutcome struct {
 	Retry             bool
 	Error             string
 	AwaitsRoleService bool
+	SendWindowPassed  bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the

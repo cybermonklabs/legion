@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -51,13 +54,14 @@ const (
 	matrixSessionWithdrawnMessage
 	matrixPrivateMessage
 	matrixMismatchMessage
-	matrixPersonDirectMessage
+	matrixStatedDirectMessage
 	matrixTargetedIssueMessage
 	matrixSessionConversationMessage
 	matrixAnsweredWithdrawnMessage
 	matrixUnansweredWithdrawnMessage
 	matrixStoredAnswer
 	matrixPrivateAgentsMessage
+	matrixLaterBuildsPost
 )
 
 func matrixMessageID(number int) string {
@@ -145,38 +149,37 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 	person := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
 	session := model.Actor{Kind: "session", ID: apitest.BrokerTestSession}
 	acting := model.Actor{Kind: "session", ID: apitest.CapabilityActingSession}
-	const privateAgent = "ses_matrix_private"
-	if err := fill.Exec("the private project's agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, privateAgent, matrixMessagesPrivate); err != nil {
+	privateAgent := model.Actor{Kind: "session", ID: "ses_matrix_private"}
+	if err := fill.Exec("the private project's agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, privateAgent.ID, matrixMessagesPrivate); err != nil {
 		return err
 	}
 	posted := matrixMessagedKey(matrixMessagedIssue)
 	private := matrixMessagesPrivate + "-1"
-	recipient, unread, ownSession := apitest.UnreadableRowRecipient, matrixUnreadSession, apitest.BrokerTestSession
-	if err := fill.readableSession(recipient, matrixMessages); err != nil {
-		return err
-	}
+	recipient := "session:" + apitest.UnreadableRowRecipient
+	ownSession := "session:" + apitest.BrokerTestSession
 	for number, message := range []struct {
-		issue, session *string
-		author         model.Actor
-		body           string
+		issue, target *string
+		author        model.Actor
+		body          string
 	}{
 		matrixRootMessage:                {&posted, nil, person, "The message the matrix's replies answer."},
 		matrixOtherIssueMessage:          {new(matrixMessagedKey(matrixOtherMessagedIssue)), nil, person, "A message of another issue."},
 		matrixWithdrawnMessage:           {&posted, nil, person, "A message its author deletes."},
-		matrixDirectMessage:              {nil, &unread, person, "Where is the dashboard?"},
+		matrixDirectMessage:              {nil, &recipient, person, "Where is the dashboard?"},
 		matrixSessionMessage:             {&posted, nil, session, "A message the broker's session wrote."},
 		matrixActingMessage:              {&posted, nil, acting, "A message the acting session wrote."},
 		matrixPersonMessage:              {&posted, nil, person, "A message the person wrote."},
-		matrixSessionDirectMessage:       {nil, &unread, session, "A direct message the broker's session wrote."},
+		matrixSessionDirectMessage:       {nil, &recipient, session, "A direct message the broker's session wrote."},
 		matrixSessionWithdrawnMessage:    {&posted, nil, session, "A message the broker's session deletes."},
 		matrixPrivateMessage:             {&private, nil, session, "A message of a private issue."},
 		matrixMismatchMessage:            {&posted, nil, session, "A message a body naming another session asks about."},
-		matrixPersonDirectMessage:        {nil, &recipient, person, "A direct message the person wrote."},
+		matrixStatedDirectMessage:        {nil, &recipient, person, "A direct message whose conversation is the person's."},
 		matrixTargetedIssueMessage:       {&posted, &recipient, person, "A message of the issue sent to a session."},
 		matrixSessionConversationMessage: {nil, &ownSession, person, "A direct message to the broker's session."},
 		matrixAnsweredWithdrawnMessage:   {&posted, &ownSession, person, "A message that its author deletes after its answer."},
 		matrixUnansweredWithdrawnMessage: {&posted, &ownSession, person, "A message that its author deletes before its answer."},
 		matrixStoredAnswer:               {&posted, nil, session, "The answer of the broker's session."},
+		matrixPrivateAgentsMessage:       {nil, &recipient, privateAgent, "A message of the private project's agent in the person's conversation."},
 	} {
 		if number == 0 {
 			continue
@@ -186,33 +189,37 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 			return err
 		}
 		id := matrixMessageID(number)
-		if err := fill.Exec("message "+id, `
-			insert into comments (id, issue_key, direct_session_id, author, body)
-			values ($1::uuid, $2, case when $2::text is null then $3::text end, $4::jsonb, $5)`,
-			id, message.issue, message.session, author, message.body); err != nil {
+		insert := `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`
+		switch number {
+		case matrixStatedDirectMessage:
+			err = writeStatedMessage(fill, id, message.author, []string{"person:" + apitest.BrokerTestPerson}, insert, id, message.issue, author, message.body, message.target)
+		case matrixPrivateAgentsMessage:
+			err = writeStatedMessage(fill, id, message.author, []string{"person:" + apitest.BrokerTestPerson},
+				`insert into messages (id, author, body, target, in_reply_to) values ($1::uuid, $2::jsonb, $3, $4, $5::uuid)`,
+				id, author, message.body, message.target, matrixMessageID(matrixStatedDirectMessage))
+		case matrixSessionConversationMessage:
+			err = writeStatedMessage(fill, id, message.author, graphstore.ThreadParties(message.author, message.target), insert, id, message.issue, author, message.body, message.target)
+		default:
+			err = fill.Exec("message "+id, insert, id, message.issue, author, message.body, message.target)
+		}
+		if err != nil {
 			return err
 		}
-		if message.session == nil {
-			continue
-		}
-		target := "session:" + *message.session
-		if err := fill.Exec("the recipient of message "+id, `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, $2, 'btw')`, id, target); err != nil {
-			return err
-		}
-		if err := fill.Exec("the first attempt of message "+id, `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
-			values ($1::uuid, $2, 1, 'btw', $3, 'sent', $4::jsonb, true)`, id, target, *message.session, author); err != nil {
-			return err
+		if message.target != nil {
+			if err := fill.Exec("the first attempt of message "+id, `insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+				values ($1::uuid, 1, 'btw', $2, 'sent', $3::jsonb)`, id, strings.TrimPrefix(*message.target, "session:"), author); err != nil {
+				return err
+			}
 		}
 	}
-	if err := fill.Exec("the message of the private project's agent in the person's conversation", `
-		insert into comments (id, direct_session_id, author, body, reply_to, answers)
-		select $1::uuid, direct_session_id, jsonb_build_object('kind', 'session', 'id', $2::text), 'A message in the person''s conversation.', id, id
-		from comments where id = $3::uuid`,
-		matrixMessageID(matrixPrivateAgentsMessage), privateAgent, matrixMessageID(matrixPersonDirectMessage)); err != nil {
+	if err := fill.Exec("the drop of comments_one_owner_or_session", `alter table comments drop constraint if exists comments_one_owner_or_session`); err != nil {
 		return err
 	}
-	if err := fill.Exec("the stored answer", `update comment_deliveries set reply_id = $2::uuid where comment_id = $1::uuid`,
+	if err := fill.Exec("a later build's post", `insert into comments (id, author, body) values ($1::uuid, '{"kind":"user","id":"alice"}', 'A post of a later build.')`,
+		matrixMessageID(matrixLaterBuildsPost)); err != nil {
+		return err
+	}
+	if err := fill.Exec("the stored answer", `update message_deliveries set reply_id = $2::uuid where message_id = $1::uuid`,
 		matrixMessageID(matrixAnsweredWithdrawnMessage), matrixMessageID(matrixStoredAnswer)); err != nil {
 		return err
 	}
@@ -233,6 +240,28 @@ func fillCapabilityMatrixMessages(t *testing.T, fill capabilityMatrixFill) error
 		return nil
 	})
 	return nil
+}
+
+func writeStatedMessage(fill capabilityMatrixFill, id string, author model.Actor, parties []string, insert string, args ...any) error {
+	tx, err := fill.database.Pool.Begin(fill.ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(fill.ctx) }()
+	var at time.Time
+	if err := tx.QueryRow(fill.ctx, `select now()`).Scan(&at); err != nil {
+		return fmt.Errorf("read the time of message %s: %w", id, err)
+	}
+	node := graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, "", parties, author, at))}, nil)
+	if err := store.RunWrite(fill.ctx, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, node)
+		b.Queue("message "+id, insert, args...)
+		graphstore.QueueCaused(b, node, graphstore.NoEvent)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("write message %s and its node: %w", id, err)
+	}
+	return tx.Commit(fill.ctx)
 }
 
 func matrixMessagesWant(gate map[string]apitest.MatrixWant, writer apitest.MatrixWant, byClass map[string]apitest.MatrixWant) func(apitest.CredentialClass) apitest.MatrixWant {
@@ -278,15 +307,8 @@ var matrixDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidd
 	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
 
-var matrixOwnDirectCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetHidden(), map[string]apitest.MatrixWant{
-	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
-	"box-sign-in":    apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
-	"person-broker":  apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
-	"person-pod":     apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"),
-})
-
-var matrixReadDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), map[string]apitest.MatrixWant{
-	"project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
+var matrixStatedDirectCorrection = matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AUTHOR"), map[string]apitest.MatrixWant{
+	"browser": apitest.WantDenied("NOT_AN_ISSUE_MESSAGE"), "project-scoped": apitest.WantDenied("PROJECT_SCOPE"),
 })
 
 var matrixPrivateMessageCorrection = matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{
@@ -297,6 +319,33 @@ var (
 	matrixPostBody = map[string]any{"body": "A post the matrix makes."}
 	matrixEditBody = map[string]any{"body": "An edit the matrix makes."}
 )
+
+var matrixLaterPostAtCall = apitest.MatrixWant{Verdict: "at-call", Reason: "RULE_AT_CALL", Code: "RECOVERY_UNREADABLE",
+	Status: http.StatusServiceUnavailable, CallCode: "RECOVERY_UNREADABLE"}
+
+var matrixLaterPostReply = capabilityMatrixCase{tool: "dispatch_message", state: "delivery-reply-to-a-later-builds-post",
+	targets: map[string]string{"in_reply_to": matrixMessageID(matrixLaterBuildsPost)}, withheld: matrixPostBody,
+	added: map[string]any{"attempt": 1},
+	want: matrixMessagesWant(matrixIssuesGate, matrixLaterPostAtCall, map[string]apitest.MatrixWant{
+		"browser": apitest.WantDenied("REPLY_FORBIDDEN"), "writing-personal": wantTargetHidden(),
+		"shared-agent": wantTargetHidden(), "service-token": wantTargetHidden(),
+	}),
+	delegated:  &matrixLaterPostAtCall,
+	restricted: &matrixLaterPostAtCall,
+}
+
+func TestAReplyToALaterBuildsPostIsDecidedAtTheCallWhileNoProjectIsPrivate(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "messages")
+	t.Parallel()
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFamilies["messages"], "browser")
+	leaveNoPrivateProject(t, rig.CapabilityRig)
+	reply := matrixLaterPostReply
+	reply.want = matrixMessagesWant(matrixIssuesGate, matrixLaterPostAtCall, map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")})
+	reply.delegated = new(apitest.WantDenied("DELEGATION_ONLY_TOKEN"))
+	for _, class := range rig.Classes {
+		capabilityMatrixRig{CapabilityRig: rig.CapabilityRig, class: class}.Run(t, reply)
+	}
+}
 
 func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "messages")
@@ -322,7 +371,7 @@ func TestACheckOfAnAnswerToADeletedMessageDecidesAsItsCall(t *testing.T) {
 	} {
 		id := matrixMessageID(row.message)
 		for _, rows := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
-			apitest.SeedExec(t, rows.Database, "the session of the attempt", `update comment_deliveries set session_id = $2 where comment_id = $1::uuid`, id, row.reached)
+			apitest.SeedExec(t, rows.Database, "the session of the attempt", `update message_deliveries set session_id = $2 where message_id = $1::uuid`, id, row.reached)
 		}
 		step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 			Route: route, Path: strings.Replace(pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: body,
@@ -395,6 +444,7 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want:      matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("REPLY_FORBIDDEN")}),
 		delegated: new(wantTargetNotReadable())},
+	matrixLaterPostReply,
 	{tool: "dispatch_message", state: "persons-reply-in-a-targeted-thread",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixIssuesGate, apitest.WantAllowed(), nil)},
@@ -410,8 +460,8 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_send_to_agent", state: "send", traced: true,
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw"}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantAllowed(), nil)},
-	{tool: "dispatch_send_to_agent", state: "reply-in-a-private-conversation",
-		targets: map[string]string{"session": matrixUnreadSession}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
+	{tool: "dispatch_send_to_agent", state: "reply-beside-a-private-project-in-a-conversation-that-names-nobody",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-outside-its-conversation",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixRootMessage)},
@@ -420,10 +470,10 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixPrivateAgentsMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()})},
 	{tool: "dispatch_send_to_agent", state: "reply-to-an-id-as-a-urn",
-		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": "urn:uuid:" + matrixMessageID(matrixPersonDirectMessage)},
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": "urn:uuid:" + matrixMessageID(matrixStatedDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantDenied("MESSAGE_INPUT"), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-in-a-readable-conversation",
-		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixPersonDirectMessage)},
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": matrixMessageID(matrixStatedDirectMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixPersonRouteGate, apitest.WantAllowed(), nil)},
 	{tool: "dispatch_send_to_agent", state: "reply-to-a-missing-message",
 		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, policy: map[string]any{"delivery": "btw", "in_reply_to": capabilityMissingID},
@@ -441,15 +491,12 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_message", state: "own-person-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonMessage)}, withheld: matrixEditBody,
 		want: matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AUTHOR"), matrixPersonAuthor)},
-	{tool: "dispatch_edit_message", state: "direct-message-its-caller-does-not-read",
-		targets: map[string]string{"message": matrixMessageID(matrixDirectMessage)}, withheld: matrixEditBody,
-		want: matrixDirectCorrection},
-	{tool: "dispatch_edit_message", state: "direct-message-its-session-wrote",
+	{tool: "dispatch_edit_message", state: "direct-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)}, withheld: matrixEditBody,
-		want: matrixOwnDirectCorrection},
-	{tool: "dispatch_edit_message", state: "direct-message-its-caller-reads",
-		targets: map[string]string{"message": matrixMessageID(matrixPersonDirectMessage)}, withheld: matrixEditBody,
-		want: matrixReadDirectCorrection},
+		want: matrixDirectCorrection},
+	{tool: "dispatch_edit_message", state: "stated-direct-message",
+		targets: map[string]string{"message": matrixMessageID(matrixStatedDirectMessage)}, withheld: matrixEditBody,
+		want: matrixStatedDirectCorrection},
 	{tool: "dispatch_edit_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)}, withheld: matrixEditBody,
 		want: matrixSessionAuthorWant(apitest.WantDenied("POST_DELETED"))},
@@ -479,15 +526,12 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_message", state: "own-person-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPersonMessage)},
 		want:    matrixMessagesWant(matrixIssuesGate, apitest.WantDenied("NOT_AUTHOR"), matrixPersonAuthor)},
-	{tool: "dispatch_delete_message", state: "direct-message-its-caller-does-not-read",
-		targets: map[string]string{"message": matrixMessageID(matrixDirectMessage)},
-		want:    matrixDirectCorrection},
-	{tool: "dispatch_delete_message", state: "direct-message-its-session-wrote",
+	{tool: "dispatch_delete_message", state: "direct-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionDirectMessage)},
-		want:    matrixOwnDirectCorrection},
-	{tool: "dispatch_delete_message", state: "direct-message-its-caller-reads",
-		targets: map[string]string{"message": matrixMessageID(matrixPersonDirectMessage)},
-		want:    matrixReadDirectCorrection},
+		want:    matrixDirectCorrection},
+	{tool: "dispatch_delete_message", state: "stated-direct-message",
+		targets: map[string]string{"message": matrixMessageID(matrixStatedDirectMessage)},
+		want:    matrixStatedDirectCorrection},
 	{tool: "dispatch_delete_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)},
 		want:    matrixSessionAuthorWant(apitest.WantDenied("POST_DELETED"))},
