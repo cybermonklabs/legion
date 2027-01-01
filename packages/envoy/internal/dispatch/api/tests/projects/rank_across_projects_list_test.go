@@ -237,7 +237,7 @@ func testCrossRankLists(t *testing.T) {
 			t.Fatalf("%s offset=3 alone: %v of %d, want %v of %d", version, got, offsetTotal, whole[3:], len(whole))
 		}
 	}
-	if early, earlyTotal := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice")); len(early) != 0 || earlyTotal != 0 {
+	if early, earlyTotal := issuestest.CrossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice")); len(early) != 0 || earlyTotal != 0 {
 		t.Fatalf("v2 as_of before the first issue: %v of %d, want no issue", crossRankRowKeys(early), earlyTotal)
 	}
 	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=priority", nil, "alice"); refused.Code != http.StatusBadRequest {
