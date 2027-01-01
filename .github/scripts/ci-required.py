@@ -149,10 +149,10 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
-# legion-store-check refuses each daemon migration whose SQL, as store.Migrations gives it, its reviewed.json does not
-# list with the sha256 of that SQL without its comment lines. The migrations package holds that SQL, and the store
-# package changes the SQL of one and opens the store that the check reads, so a change to either runs the check before
-# the merge.
+# legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
+# it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
+# package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
+# change to either runs the check before the merge.
 STORE = 'packages/daemon/internal/store'
 STORE_INPUTS = {STORE, STORE + '/migrations'}
 STORE_CHECK = 'packages/daemon/cmd/legion-store-check'

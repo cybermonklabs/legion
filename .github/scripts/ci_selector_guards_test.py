@@ -19,6 +19,8 @@ from pathlib import Path
 
 rules = json.loads(Path(__file__).with_name('bazel-rules.json').read_text())
 Path('query').write_text('\n'.join(sys.argv[1:]) + '\n')
+with Path('queries').open('a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\n')
 pool = re.search(r'set\(([^)]*)\)', sys.argv[-1])[1]
 for package in re.findall(r'//([^\s:]*):\*', pool):
     print(json.dumps({'type': 'SOURCE_FILE', 'sourceFile': {'name': f'//{package}:BUILD.bazel'}}))
@@ -1124,7 +1126,11 @@ class StoreCheckTest(RequiredFixture):
                       result.stderr)
         for workspace in (self.root, self.root / 'base'):
             with self.subTest(workspace=workspace.name):
-                self.assertIn(f'//{self.check}:*', (workspace / 'query').read_text())
+                queries = [json.loads(line)[-1] for line in (workspace / 'queries').read_text().splitlines()]
+                small = [query for query in queries if 'attr(size, "^small$"' in query]
+                self.assertTrue(small, queries)
+                for query in small:
+                    self.assertIn(f'//{self.check}:*', query)
 
 
 class NativeVetTest(RequiredFixture):
