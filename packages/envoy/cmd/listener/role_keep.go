@@ -283,9 +283,6 @@ func (n *keptGapNote) landed(ctx context.Context, client *bus.Client) (bool, err
 			err = json.Unmarshal(next.Data, &first)
 		}
 	}
-	if errors.Is(err, bus.ErrUnreadableSubject) {
-		return false, nil
-	}
 	return err == nil && first.EndID == n.endID, err
 }
 
@@ -296,7 +293,10 @@ func (g *roleKeepGuards) settleNote(ctx context.Context, cfg listenerDeliveryHan
 	}
 	note := held.(*keptGapNote)
 	landed, err := note.landed(ctx, cfg.client)
-	if err != nil {
+	switch {
+	case errors.Is(err, bus.ErrUnreadableSubject):
+		return nil
+	case err != nil:
 		return fmt.Errorf("read whether the gap in role %s's kept-lane cursor is this listener's: %w", lane.role, err)
 	}
 	g.notes.Delete(lane.cursorSubject())
@@ -1239,6 +1239,9 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 	}
 	var holderEpoch uint64
 	for scanned := 0; ; scanned++ {
+		if scanned != 0 {
+			cfg.roleKeepDrains.walks.handed(keptLane, kept)
+		}
 		if scanned >= cfg.keptScanBound() || result.forwarded >= cfg.keptDrainBound() {
 			result.end = roleKeepWorkLeft
 			return result, nil

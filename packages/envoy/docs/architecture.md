@@ -3886,9 +3886,12 @@ seconds of reading (`keptHandoverBound`), and the read of the next expiry notice
 A search that comes to a storage block which the server cannot open gets no answer, wherever it would have
 gone on. So the walk asks from further and further ahead until the server answers
 (`bus.Client.UnreadKeptThrough`), keeps the stretch in `keptWalks` for as long as the same leader leads, and
-reads on behind it. Then the loop reads every kept message that it does not remember from an earlier pass, and
+reads on behind it. Where no kept message that can be read lies behind the stretch, it ends at the stream's last
+message of any subject, and that message takes the place of the newest kept one as the walk's end
+(`keptWalkEnd`). Then the loop reads every kept message that it does not remember from an earlier pass, and
 has the stream count those of each lane (`countUnreadKept`). A lane that lacks none has nothing in the stretch,
-and its drain goes past it. A lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a
+nor has one whose newest message can be read and lies before the first stretch, and its drain goes past it. A
+lane that lacks some gets a gap in its cursor there, at most `keptGapsMax` for a
 lane, those that hold nothing more left out; past that its drain stops at the block. The drains wait for the
 count, and what only looks at a lane does not (`keptLook`): a send of Dispatch's, a daemon's hand-over and the
 scan for wakes take what a walk has listed in the gaps and then read on behind the stretch. A daemon's
@@ -3896,21 +3899,23 @@ hand-over that found no copy, and passed a gap or a stretch that may hold one, i
 lane cannot be read.
 
 At its start a drain takes a message past the cursor's `kept` that the cursor still claims, then what a walk has
-listed inside the gaps, from a gap's start on and only as far as one walk read without a break
-(`nextKeptCopyInGap`). It neither searches nor waits for it. A gap ends once such a walk has read all of it and
-lists nothing more, or once the stream's first message lies behind it. While a message of a gap waits, the
+listed inside the gaps, from a gap's start on and only as far as walks that join one another read without a break
+(`nextKeptCopyInGap`). Where none has, as on a listener that has walked nothing, it asks for that walk and goes on
+without it. A gap ends once such walks have read all of it and list nothing more, or once the stream's first message lies behind it. While a message of a gap waits, the
 sweep's next walk begins at the gap's start (`keptSweepHold`). Each pass of the sweep asks once from each noted
 stretch on. Where the server answers, the walks that went past it count no more, nor does one that still runs,
 and the pass begins at the stream's start.
 
 The write of a gap carries an identity (`end_id`). A listener whose write got no answer looks for it before its
 next pass over the lane, in the first record after the one that the write expected (`keptGapNote`), and writes
-the ERROR line and the count only where the gap is its own.
+the ERROR line and the count only where the gap is its own. Until it can read that record, the sweep takes the
+lane as one with work left.
 
 Where the cursor record of a lane lies in the stretch, a server that has let go of the block's list of subjects
 answers a write as for a lane with no record. So the drain writes a record that expects none
-(`goPastUnreadCursor`), once a walk has read past the last stretch and found no record of the lane there. A
-server that still has the list refuses that write with the old record's sequence (`bus.NamedLastSequence`), and
+(`goPastUnreadCursor`), once walks that have ended, and its own reads behind them, have gone from the last stretch
+to the newest kept message and found no record of the lane there. A walk that still runs is waited for: the record
+can lie in a block that it has yet to come to. A server that still has the list refuses that write with the old record's sequence (`bus.NamedLastSequence`), and
 the drain writes again in its place, with a gap that ends with the stretch of that sequence. The gap of the new
 record names no start. It says that the old record is the lane's newest one at or before a sequence, and the gap
 begins behind that record's `kept`. Where the server named the old record, the drain reads that one alone.
