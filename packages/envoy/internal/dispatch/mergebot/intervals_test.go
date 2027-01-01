@@ -35,3 +35,18 @@ func TestFastIntervalsKeepTheDeploymentsRatios(t *testing.T) {
 		}
 	}
 }
+
+// A landing's clock keeps the bot at the landing's pace only while the repository's mode stages or
+// lands. Step takes no staging step of a repository whose mode is off or print, so once the mode
+// changes to one of them no later step ends the clock.
+func TestTheLandingPaceEndsWhenTheModeNoLongerLands(t *testing.T) {
+	for _, row := range []struct {
+		mode string
+		want time.Duration
+	}{{ModeOff, StepInterval}, {ModePrint, StepInterval}, {ModeLand, LandingInterval}, {ModeDrain, LandingInterval}} {
+		b := &Bot{Modes: Modes{"acme/widgets": row.mode}, landingClocks: map[string]*landingClock{"acme/widgets": {}}}
+		if got := b.stepPace(); got != row.want {
+			t.Errorf("mode %s with a landing clock: step pace %v, want %v", row.mode, got, row.want)
+		}
+	}
+}
