@@ -444,7 +444,6 @@ func (s *sampler) loop(ctx context.Context, window knownWindow, lg *log.Logger) 
 			sm.NATS["pull_requests"] = float64(s.pulls.total.Load())
 			sm.NATS["session_pull_requests"] = float64(s.pulls.sessions.Load())
 		}
-		s.backlogs.read(ctx, s.pulls, nil)
 		s.mu.Lock()
 		if ctx.Err() != nil {
 			s.mu.Unlock()

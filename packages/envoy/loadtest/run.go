@@ -2529,13 +2529,11 @@ func (st *step) startWindowProbes(ctx, winCtx context.Context, p *probes) {
 		if !sleepUntil(ctx, st.winStart) {
 			return
 		}
-		p.smp.backlogs.read(ctx, p.smp.pulls, p.smp.backlogs.start)
 		p.throttleStart = readCPUThrottle(cgroupCPURoot)
 		p.roomsStart = readWindow(ctx, st.cfg.ep)
 		if !st.windowEnd.waitUntil(ctx, st.winEnd) {
 			return
 		}
-		p.smp.backlogs.read(ctx, p.smp.pulls, p.smp.backlogs.end)
 		p.throttleEnd = readCPUThrottle(cgroupCPURoot)
 		p.roomsEnd = readWindow(ctx, st.cfg.ep)
 	})
