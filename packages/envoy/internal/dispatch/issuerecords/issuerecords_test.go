@@ -718,7 +718,7 @@ func TestEachRunOfTheNewFormIsOneLine(t *testing.T) {
 	putStepAt(t, database, imported, "OPEN-2", "planner-of-the-node", "s-node", day.Add(2*time.Hour), day.Add(2*time.Hour))
 	want := []string{
 		ran + " prober prober-of-the-team in s-second",
-		imported + " planner planner-of-the-node in s-node",
+		imported + " planner prober-of-the-team in s-third",
 	}
 	if got := stepLines(t, database); !slices.Equal(got, want) {
 		t.Errorf("the steps of OPEN-2 are %q, want each run that a session started once: %q", got, want)

@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -42,14 +43,14 @@ const (
 )
 
 type formRun struct {
-	id, kind, role, task, agent string
-	sessions                    []string
-	start                       time.Time
-	end                         *time.Time
-	result, commit, report      string
-	model, startCommit          string
-	pull                        int
-	generation                  int64
+	id, kind, role, roleType, task, agent string
+	sessions                              []string
+	start                                 time.Time
+	end                                   *time.Time
+	result, commit, report                string
+	model, startCommit                    string
+	pull                                  int
+	generation                            int64
 }
 
 func (r formRun) session() string { return r.sessions[len(r.sessions)-1] }
@@ -71,15 +72,16 @@ type runsOfBothForms struct {
 }
 
 type formCase struct {
-	name     string
-	form     runForm
-	private  bool
-	key      string
-	run      formRun
-	roleType string
-	running  bool
-	failed   bool
-	passed   bool
+	name      string
+	form      runForm
+	private   bool
+	key       string
+	run       formRun
+	roleType  string
+	firstType string
+	running   bool
+	failed    bool
+	passed    bool
 }
 
 func newRunsOfBothForms(t *testing.T) *runsOfBothForms {
@@ -130,7 +132,7 @@ func (f *runsOfBothForms) cases() []formCase {
 	return []formCase{
 		{name: "older step", form: olderForm, run: step("older", "drafter"), roleType: "implementation"},
 		{name: "older merge", form: olderForm, run: merge("older", 11)},
-		{name: "imported step", form: bothForms, key: "default/imported", run: step("imported", "porter"), roleType: "implementation"},
+		{name: "imported step", form: bothForms, key: "default/imported", run: step("imported", "porter"), roleType: "implementation", firstType: "testing"},
 		{name: "imported merge", form: bothForms, key: "generated/merger/1/default/imported", run: merge("imported", 12), passed: true},
 		{name: "imported step of two results", form: bothForms, key: "default/disputed", run: step("disputed", "arbiter"), roleType: "review", failed: true, passed: true},
 		{name: "ended step", form: newForm, key: "default/ended", run: probe, roleType: "testing"},
@@ -153,7 +155,7 @@ func (f *runsOfBothForms) takeSilent(t *testing.T) {
 	}
 	audit := authored("audit", "auditor", "review")
 	audit["repository"], audit["pull_request"] = formRepo, personPull
-	f.silent = formRun{kind: "step", role: "auditor", task: "audit", pull: personPull, generation: 1,
+	f.silent = formRun{kind: "step", role: "auditor", roleType: "review", task: "audit", pull: personPull, generation: 1,
 		sessions: []string{"session-silent"}, startCommit: apitest.NewHeadCommit}
 	apitest.WriteHead(t, f.Database, formRepo, personPull, apitest.NewHeadCommit, "open", f.Issue.Key)
 	apitest.SeedExec(t, f.Database, "the branch a person opened the pull request on", `
@@ -198,7 +200,7 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 		label = "private-" + label
 	}
 	run.sessions = []string{"session-" + label}
-	run.start = hour.Add(10 * time.Minute)
+	run.start, run.roleType = hour.Add(10*time.Minute), one.roleType
 	if !one.running {
 		ended := hour.Add(40 * time.Minute)
 		run.end, run.result = &ended, "passed"
@@ -239,8 +241,8 @@ func (f *runsOfBothForms) seedNode(t *testing.T, one formCase, run formRun) {
 	}
 	body := map[string]any{"task": run.task, "step": place, "kind": run.kind, "role": run.role, "generation": run.generation,
 		"agent": run.agent, "session": run.session(), "started_at": run.start}
-	if one.roleType != "" {
-		body["type"] = one.roleType
+	if roleType := cmp.Or(one.firstType, one.roleType); roleType != "" {
+		body["type"] = roleType
 	}
 	if one.form == olderForm {
 		body["ended_at"], body["result"] = run.end, run.result
@@ -269,6 +271,9 @@ func (f *runsOfBothForms) seedAttempt(t *testing.T, one formCase, run formRun, p
 		task = one.key
 	}
 	definition := map[string]any{"id": task, "role": run.role, "type": one.roleType, "needs": []string{}}
+	if one.firstType != "" {
+		definition["launch_role_types"] = map[string]any{"1": one.firstType, "2": one.roleType}
+	}
 	if one.private {
 		definition["team_issue"] = f.team.Issue.Key
 	}

@@ -176,7 +176,7 @@ func TestASearchIsRankedByAtMost150OfItsWords(t *testing.T) {
 		{"149 words, and a word with a hyphen", joined(each(digits[:149], "%sq7q"), []string{"y8-y9"}), joined(each(digits[:149], "%sq7q"), []string{"y8"}), 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, c.q)
+			engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, c.q)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,7 +197,7 @@ func TestASearchIsRankedByAtMost150OfItsWords(t *testing.T) {
 	t.Run("statements", func(t *testing.T) {
 		for _, c := range []struct{ words, statements int }{{50, 1}, {51, 2}} {
 			querier := &recordedQuerier{Pool: database.Pool}
-			if _, err := searchkit.ReadSearchEngineForTest(t.Context(), querier, joined(digits[:c.words])); err != nil {
+			if _, err := searchkit.ReadSearchEngine(t.Context(), querier, joined(digits[:c.words])); err != nil {
 				t.Fatal(err)
 			}
 			if len(querier.sent) != c.statements || querier.sent[0] != searchkit.SearchEngineReadingForTest {
@@ -206,7 +206,7 @@ func TestASearchIsRankedByAtMost150OfItsWords(t *testing.T) {
 		}
 	})
 	t.Run("conditions", func(t *testing.T) {
-		engine, err := searchkit.ReadSearchEngineForTest(t.Context(), database.Pool, joined(digits[2:])+` "`+joined(digits[:2])+`" -harbour`)
+		engine, err := searchkit.ReadSearchEngine(t.Context(), database.Pool, joined(digits[2:])+` "`+joined(digits[:2])+`" -harbour`)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -77,6 +77,100 @@ function patchIssue(running: Fake, key: string, body: unknown) {
   return call(running, "PATCH", `/api/v1/issues/${key}`, { body });
 }
 
+function documentPanelFake(): Fake {
+  const scenario = shellScenario();
+  return fake(scenario.endpoints, {
+    ...scenario.world,
+    issues: [
+      ...scenario.world.issues,
+      {
+        key: "CORE-40",
+        project: "CORE",
+        spec: {
+          id: "019a2c02-0000-7000-8000-0000000000aa",
+          text: "# Readable sync log",
+        },
+        title: "Readable sync log",
+      },
+      { key: "CORE-41", project: "CORE", title: "Issue without a document" },
+    ],
+  });
+}
+
+test("the issue document panel lists the visible Spec of each known issue", async () => {
+  const running = documentPanelFake();
+  for (const key of ["CORE-12", "CORE-40"]) {
+    const path = `/api/v1/issues/${key}/artifacts`;
+    const detail = await readIssue(running, key);
+    const artifacts = detail.artifacts ?? [];
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({
+      id: detail.primary_artifact_id,
+      name: "spec.md",
+      ref_key: `${key}/spec`,
+      version_count: 1,
+    });
+    expect(await call(running, "GET", `${path}?versions=latest`)).toEqual({
+      body: artifacts,
+      status: 200,
+    });
+    const allVersions = artifacts.map(({ version_count: _count, ...spec }) => spec);
+    expect(await call(running, "GET", `${path}?include_deleted=false`)).toEqual({
+      body: allVersions,
+      status: 200,
+    });
+  }
+  expect(await call(running, "GET", "/api/v1/issues/CORE-41/artifacts")).toEqual({
+    body: [],
+    status: 200,
+  });
+  expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
+});
+
+test("the issue document panel reads reference counts and reports deliberately unserved reads", async () => {
+  const running = documentPanelFake();
+  for (const key of ["CORE-12", "CORE-40"]) {
+    const path = `/api/v1/issues/${key}/references`;
+    for (const query of ["counts=only&versions=latest", "counts=only"]) {
+      expect(await call(running, "GET", `${path}?${query}`)).toEqual({
+        body: { referenced_by_count: 0, references_count: 0, truncated: false },
+        status: 200,
+      });
+    }
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+
+  const unserved = [
+    "/api/v1/issues/CORE-999999/artifacts?versions=latest",
+    "/api/v1/issues/CORE-999999/references?counts=only&versions=latest",
+    "/api/v1/issues/CORE-12/references?direction=in&versions=latest",
+  ];
+  for (const path of unserved) {
+    const response = await call(running, "GET", path);
+    expect(response.status).toBe(501);
+    expect(response.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  }
+  const { unanswered } = await report(running);
+  expect(unanswered.map((entry) => entry.split(": ", 1)[0])).toEqual(
+    unserved.map((path) => `GET ${path}`)
+  );
+});
+
+test("the issue document panel refuses invalid list and count query values", async () => {
+  const running = documentPanelFake();
+  for (const path of [
+    "/api/v1/issues/CORE-12/artifacts?versions=all",
+    "/api/v1/issues/CORE-12/artifacts?include_deleted=maybe",
+    "/api/v1/issues/CORE-12/references?counts=only&versions=all&versions=latest",
+    "/api/v1/issues/CORE-12/references?counts=only&direction=in",
+  ]) {
+    const response = await call(running, "GET", path);
+    expect(response.status).toBe(400);
+    expect(response.body).toMatchObject({ code: "INVALID_QUERY" });
+  }
+  expect(await report(running)).toEqual({ checked: 4, offContract: [], unanswered: [] });
+});
+
 test("a known issue without a thread has empty comment lists and an empty activity page", async () => {
   const scenario = shellScenario();
   const key = "CORE-9";

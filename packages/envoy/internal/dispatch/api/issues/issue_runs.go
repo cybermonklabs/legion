@@ -151,7 +151,7 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 }
 
 func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
-	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx))
+	steps, err := workflowstore.IssueStepsByWriter(ctx, tx, key, core.RunSeen(ctx), nil)
 	if err != nil {
 		return IssueRuns{}, err
 	}

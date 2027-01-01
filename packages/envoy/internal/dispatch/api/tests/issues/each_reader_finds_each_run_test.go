@@ -23,6 +23,7 @@ type readRun struct {
 	ID         string     `json:"id"`
 	Kind       string     `json:"kind"`
 	Role       string     `json:"role"`
+	Type       string     `json:"type"`
 	Agent      string     `json:"agent"`
 	Session    string     `json:"session"`
 	Generation *int64     `json:"generation"`
@@ -69,6 +70,9 @@ func (f *runsOfBothForms) requireRuns(t *testing.T, where string, read []readRun
 		}
 		if got.Model != run.model || got.StartCommit != run.startCommit {
 			t.Errorf("%s shows the run %q on the model %q from the commit %q, want %q and %q", where, name, got.Model, got.StartCommit, run.model, run.startCommit)
+		}
+		if got.Type != run.roleType {
+			t.Errorf("%s shows the run %q of the type %q, want %q", where, name, got.Type, run.roleType)
 		}
 		if name != "silent" && got.Session != "dispatch" && (got.Agent != run.agent || got.Session != run.session()) {
 			t.Errorf("%s shows the run %q by the agent %q in the session %q, want %q and %q", where, name, got.Agent, got.Session, run.agent, run.session())
@@ -361,6 +365,62 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 				}
 			}
 		}
+	})
+
+	t.Run("timeline", func(t *testing.T) {
+		type timelineRun struct {
+			Session   string     `json:"session_id"`
+			Agent     string     `json:"agent"`
+			StartedAt *time.Time `json:"started_at"`
+			EndedAt   *time.Time `json:"ended_at"`
+			Result    string     `json:"result"`
+		}
+		parent := apitest.CreateIssue(t, f.Handler, map[string]string{"project": f.project(), "title": "The issue above the runs"}, f.insider.Login).Key
+		apitest.SeedExec(t, f.Database, "the issue as a started child", `update issues set parent_key = $2, status = 'in_progress' where key = $1`, f.Issue.Key, parent)
+		for _, reader := range readers {
+			for _, issue := range []string{f.Issue.Key, parent} {
+				var read struct {
+					Timeline struct {
+						Tasks []struct {
+							Runs []timelineRun `json:"runs"`
+						} `json:"tasks"`
+						Children []struct {
+							Runs []timelineRun `json:"runs"`
+						} `json:"child_issues"`
+					} `json:"timeline"`
+				}
+				decode(t, get(t, "/api/v2/issues/"+issue+"?exclude=artifacts&include=timeline", reader.TourCaller), &read)
+				var runs []timelineRun
+				for _, task := range read.Timeline.Tasks {
+					runs = append(runs, task.Runs...)
+				}
+				for _, child := range read.Timeline.Children {
+					runs = append(runs, child.Runs...)
+				}
+				where := "the timeline of " + map[string]string{f.Issue.Key: "the issue", parent: "the issue above it"}[issue] + " for the " + reader.name
+				want := f.seenBy(reader.TourCaller)
+				if len(runs) != len(want) {
+					t.Errorf("%s shows %d runs, want %d", where, len(runs), len(want))
+				}
+				for _, name := range slices.Sorted(maps.Keys(want)) {
+					run, found := want[name], 0
+					for _, got := range runs {
+						if !sameMoment(got.StartedAt, &run.start) {
+							continue
+						}
+						found++
+						if got.Session != run.session() || got.Agent != run.agent || got.Result != run.result || !sameMoment(got.EndedAt, run.end) {
+							t.Errorf("%s shows the run %q by %q in %q, ended at %v with %q, want %q in %q, %v and %q", where, name,
+								got.Agent, got.Session, moment(got.EndedAt), got.Result, run.agent, run.session(), moment(run.end), run.result)
+						}
+					}
+					if found != 1 {
+						t.Errorf("%s shows the run %q %d times, want once", where, name, found)
+					}
+				}
+			}
+		}
+		apitest.SeedExec(t, f.Database, "the issue without an issue above it", `update issues set parent_key = null where key = $1`, f.Issue.Key)
 	})
 
 	open := runsRevision(t)
