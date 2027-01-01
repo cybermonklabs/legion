@@ -135,8 +135,10 @@ func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session
 		if err != nil {
 			return 0, err
 		}
-		if err := i.sessionStands(ctx, session); err != nil {
-			return 0, err
+		if generationRead {
+			if err := i.sessionStands(ctx, session); err != nil {
+				return 0, err
+			}
 		}
 		generationRead = true
 		if left := until.Sub(i.Membership.now()); left > 0 {
