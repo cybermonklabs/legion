@@ -55,7 +55,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   GitHub stack, each based on the head branch of the one below, the lowest based on the default
   branch or on a GitHub stack's layer. A branch that two open pull requests are based on forks a
   chain: no pull request above the fork is a layer of a chain made by hand, so a GitHub stack keeps
-  the layers GitHub shows. Until the stack of a layer is read, a pull request above it in no GitHub
+  the layers GitHub shows. Every layer of a chain has its trunk however long the chain is, but a
+  unit holds at most 30 layers: a layer above the 30th goes with a later group, once layers below
+  it merge. Until the stack of a layer is read, a pull request above it in no GitHub
   stack has no known trunk and waits for that stack. A plain pull request goes in while the group
   then holds at most N, a unit of more layers while it then holds at most N plus half of N
   (12 at N = 8), and a larger unit is a group of its own. The first unit that does not go in closes

@@ -591,7 +591,7 @@ func handTrunk(prs []PullRequest, i int, byHeadRef, based map[string]int, defaul
 		return "", -1
 	}
 	seen := map[int]bool{i: true}
-	for at := i; len(seen) < maxChain; {
+	for at := i; ; {
 		branch := prs[at].BaseRef
 		below, ok := byHeadRef[branch]
 		if !ok || seen[below] || based[branch] > 1 {
@@ -609,7 +609,6 @@ func handTrunk(prs []PullRequest, i int, byHeadRef, based map[string]int, defaul
 			return l.Stack.Trunk, -1
 		}
 	}
-	return "", -1
 }
 
 // HandTopology is a repository's open pull requests as the window reads their chains made by hand
