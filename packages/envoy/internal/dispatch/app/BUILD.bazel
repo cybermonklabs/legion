@@ -34,6 +34,7 @@ go_test(
     ],
     deps = [
         ":app",
+        "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",
     ],

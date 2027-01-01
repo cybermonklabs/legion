@@ -34,8 +34,8 @@ var cutTokenRoutes = []string{"GET /api/v1/issues/{key}/comments", "GET /api/v2/
 
 // aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends sends a cut token with seven forms of as_of to
 // cutTokenRoutes, a case at the address of its route. A route with cases reads the whole query to
-// choose, so there a query that does not decode is 400 INVALID_QUERY. It holds every other route of kind answers to a read in the harness, whose test
-// reads each with a cut token.
+// choose, so there a query that does not decode is 400 INVALID_QUERY. It holds every other route of
+// kind answers to a read in the harness, whose test reads each with a cut token.
 func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)

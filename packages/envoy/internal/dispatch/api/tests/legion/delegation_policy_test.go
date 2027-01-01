@@ -109,7 +109,8 @@ func delegationInventoryProbeAt(t *testing.T, caller *testserver.BrokerCaller, t
 			body = json.RawMessage(`{"body":"Text alone."}`)
 		}
 	}
-	request := caller.Presenting(t, route.Method, path, token, body)
+	asked := testserver.AtPublicAddress(t, table, route, path, body)
+	request := caller.Presenting(t, asked.Method, asked.Target, token, asked.Body)
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	return request
 }
