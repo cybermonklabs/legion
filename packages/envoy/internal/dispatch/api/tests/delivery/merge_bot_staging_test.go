@@ -452,6 +452,42 @@ func TestMergeBotStagingRouteBlanksThePushWorkNamesOfABatchWithAnUnseenMember(t 
 	}
 }
 
+// Each staging gives tested_at, the database time at which the bot stored a passed verdict
+// (merge_bot_stagings.tested_at), as it is stored: null for a staging that did not pass, and null
+// for a passed staging that an earlier build ended without that time, not its end.
+func TestMergeBotStagingRouteAnswersWhenEachStagingsTestPassed(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	members := []mergebot.Member{{Number: 9, Head: "head-nine"}}
+	passed := stagingDayRow(t, db, "acme/widgets", day, members)
+	failed := stagingDayRow(t, db, "acme/widgets", day.Add(time.Hour), members)
+	older := stagingDayRow(t, db, "acme/widgets", day.Add(2*time.Hour), members)
+	apitest.SeedExec(t, db, "verdicts", `update merge_bot_stagings set
+		verdict=case when id=$1 or id=$3 then 'passed' else 'leaves' end,
+		tested_at=case when id=$1 then started_at + interval '50 minutes' end
+		where id in ($1,$2,$3)`, passed, failed, older)
+	report := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")
+	stagings, _ := report["stagings"].([]any)
+	got := make([]map[string]any, 0, len(stagings))
+	for _, item := range stagings {
+		row, _ := item.(map[string]any)
+		tested, present := row["tested_at"]
+		if !present {
+			tested = "absent"
+		}
+		got = append(got, map[string]any{"verdict": row["verdict"], "tested_at": tested})
+	}
+	want := []map[string]any{
+		{"verdict": "passed", "tested_at": "2026-12-07T00:50:00Z"},
+		{"verdict": "leaves", "tested_at": nil},
+		{"verdict": "passed", "tested_at": nil},
+	}
+	if got, want := stagingJSONText(t, got), stagingJSONText(t, want); got != want {
+		t.Errorf("the stagings of the day give\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	t.Parallel()
 	handler, db := testserver.NewTestHandlerWithStore(t)
