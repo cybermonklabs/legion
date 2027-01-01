@@ -1182,6 +1182,11 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
+	"comment_block_texts_owed":               {Class: RowSecurityOpen},
+	"comment_parties_cursor":                 {Class: RowSecurityOpen},
+	"moved_posts_copy":                       {Class: RowSecurityOpen},
+	"comment_acceptances":                    {Class: RowSecurityOpen},
+	"comment_send_request_keys":              {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
@@ -1221,7 +1226,8 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_take_requests":            {Class: RowSecurityOpen},
 	"workflow_task_waits":                    {Class: RowSecurityOpen},
 
-	"check_state_pull_scope_owed":     {Class: RowSecurityServer, Holds: "the issue whose check states are to be read again", Requests: true},
-	"qualified_need_activation":       {Class: RowSecurityNone},
-	"qualified_need_legacy_instances": {Class: RowSecurityNone},
+	"check_state_pull_scope_owed":         {Class: RowSecurityServer, Holds: "the issue whose check states are to be read again", Requests: true},
+	"qualified_need_activation":           {Class: RowSecurityNone},
+	"qualified_need_legacy_instances":     {Class: RowSecurityNone},
+	"user_agent_comment_thread_dismissed": {Class: RowSecurityOpen},
 }

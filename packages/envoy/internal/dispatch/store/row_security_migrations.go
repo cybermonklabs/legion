@@ -599,7 +599,7 @@ func contentMigrationRegistry() RowSecurityList {
 }
 
 func beforeLaterStages(source RowSecurityList) RowSecurityList {
-	return withDeclaredSurfaces(beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeOnePlan(source))))))
+	return withDeclaredSurfaces(beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeCommentActs(beforeJoinedStage(beforeOnePlan(source)))))))
 }
 
 func withDeclaredSurfaces(classes RowSecurityList) RowSecurityList {
@@ -648,7 +648,7 @@ func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	classes = beforeCheckIns(classes)
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed" || kind == roleFailedEventType
+		return kind == "node.changed" || kind == roleFailedEventType || slices.Contains(commentActTypes, kind)
 	}), withoutCheckInEvents(ownerlessEventTypes))
 	classes["events"] = events
 	return classes
