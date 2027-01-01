@@ -1,4 +1,13 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import type {
+  Agent,
+  Comment,
+  CommentRead,
+  IssueDetails,
+  Message,
+  MyReplyRow,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -20,15 +29,6 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
-import type {
-  Agent,
-  Comment,
-  CommentRead,
-  IssueDetails,
-  Message,
-  MyReplyRow,
-  MyReplyThreadRow,
-} from "../../api/types";
 import type { SentRequest } from "../conversation/send-request";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";

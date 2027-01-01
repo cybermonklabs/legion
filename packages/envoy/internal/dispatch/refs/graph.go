@@ -59,8 +59,9 @@ type Query struct {
 	// one of its current blocks, and no block: a citing document is listed by its own edges,
 	// and an ask that cites it from a part by its ask row (asksCitingTheDocument).
 	WholeDocuments bool
-	// Within, on an issue's "in" read, reads the edges that end inside the issue beside those that
-	// end at it (EdgesWithin).
+	// Within, on an issue's "in" read of WithinKinds, reads the edges that end inside the issue beside
+	// those that end at it: at a document, an ask, a comment or a message of the issue, or at a block
+	// of one. Edge.At names where such an edge ends.
 	Within bool
 	list   listRead
 }
@@ -85,7 +86,7 @@ type resolvedEdge struct {
 // off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
 // and its source together, and the source names the excerpt it was recorded for, so an excerpt
 // written to the embedded field any other way carries no source. At is the node within an issue
-// that the edge ends at, which EdgesWithin alone sets.
+// that the edge ends at, which Query.Within alone sets.
 type Edge struct {
 	model.GraphEdge
 	At       *model.GraphNode `json:"-"`
@@ -187,6 +188,9 @@ func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([
 }
 
 func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+	if query.Within {
+		return edgesWithin(ctx, q, who, query)
+	}
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -366,17 +370,19 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		return scanEdgeRows(rows)
 	}
 	var edges []edgeRow
-	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
-	batch.Queue(statement+edgeRowsOrder, args...).Query(func(rows pgx.Rows) error {
+	err = sendEdgeRead(ctx, q, statement+edgeRowsOrder, args, func(rows pgx.Rows) error {
 		edges, err = scanEdgeRows(rows)
 		return err
 	})
+	return edges, err
+}
+
+func sendEdgeRead(ctx context.Context, q BatchQueryer, statement string, args []any, read func(pgx.Rows) error) error {
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(statement, args...).Query(read)
 	restore()
-	if err := q.SendBatch(ctx, batch).Close(); err != nil {
-		return nil, err
-	}
-	return edges, nil
+	return q.SendBatch(ctx, batch).Close()
 }
 
 func scanEdgeRows(rows pgx.Rows) ([]edgeRow, error) {

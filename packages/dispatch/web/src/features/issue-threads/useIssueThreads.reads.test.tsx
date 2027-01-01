@@ -18,14 +18,14 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import {
   act,
   cleanup,
+  within as inside,
   render,
   renderHook,
   screen,
   waitFor,
-  within as inside,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { HttpResponse, http } from "msw";
 import { type ReactNode, use } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -35,8 +35,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import {
   dwellOn,
-  installIntersectionObserver,
   type IntersectionControl,
+  installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -44,7 +44,7 @@ import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { keepAskRefusals } from "../../api/ask-refusals";
-import { api, ApiError, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { accessSensitiveReads, eventRefreshTargets } from "../../api/event-refresh";
 import {
   askThreadQuery,

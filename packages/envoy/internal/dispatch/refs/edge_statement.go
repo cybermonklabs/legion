@@ -176,9 +176,9 @@ func movedBlockIDs(param string) string {
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
-// ones. A removed block keeps its row with no position. A read of the links that an item's blocks
-// hold does not ask for it: a write that removes a block deletes the links that the block held, in
-// the same transaction.
+// ones. A removed block keeps its row with no position. A read that takes the links of an item's
+// blocks from their own table does not ask for it, since a write that removes a block deletes the
+// links that the block held, in the same transaction; the view graph_edges still asks.
 const itemBlockCurrent = `b.position is not null`
 
 // keyedBlockArm is the arm of an "in" read over the current blocks of the node read, of storage
@@ -186,9 +186,10 @@ const itemBlockCurrent = `b.position is not null`
 // ends at one of those blocks, at that block, narrowed by source, the read's filter of a source
 // written over the arm's rows aliased g. It reads the ids once, and then, for each id, every arm
 // of graph_edges that can end at a block of that kind through its own index of targets, keyed by
-// to_kind and to_id (a reply by replies_to_block), each with the view's own rule (migration
-// 20261105014808): a block's pointer while block_ref_listed lists it, and a reply to an ask's part
-// told from one to a comment's block by its prefix. The view's arm over block_refs answers only
+// to_kind and to_id (a reply by replies_to_block). As in the view (migration 20261105014808), a
+// document block's pointer is listed while block_ref_listed lists it, and a reply to an ask's part
+// is told from one to a comment's block by its prefix; a link that an item's block holds is listed
+// without a test of that block (itemBlockCurrent). The view's arm over block_refs answers only
 // the rows that name no node (rowNamesNoNode), and its tuple arm the links of the rows that do
 // (keyedTupleArm), so this reads both, each by the row's target, as the view answers them; and the
 // view answers the store's own relations into the block from the tuples alone, a lens invoked on

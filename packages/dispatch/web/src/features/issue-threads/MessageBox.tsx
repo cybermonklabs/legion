@@ -4,7 +4,7 @@ import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 
-import { api, ApiError } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { heldField, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
