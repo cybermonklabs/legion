@@ -22,9 +22,9 @@ func (r Role) String() string { return r.Project + "." + r.Name }
 //
 // Give hands the host one item and returns at once. The host answers later, or before it returns, by answer,
 // from any goroutine. The first answer to each call counts, and a later one changes nothing. What answer
-// returns is the number of "not now"s of the role, this one among them: from then on the host answers NotNow
-// to each item whose PutOffs is lower. An error counts as a "not now". ctx ends with the session, and not
-// when the role is lost or given up.
+// returns is the number of "not now"s that Item.PutOffs counts, this one among them where it counts: from then
+// on the host answers NotNow to each item whose PutOffs is lower. An error counts as a "not now". ctx ends with
+// the session, and not when the role is lost or given up.
 //
 // A role's message can ask for a delivery mode that the host does not take, and comes without a mark. The host does
 // with it what Item.RecordOnly says.
@@ -57,7 +57,8 @@ type Host interface {
 // answers Handled where its record has the message, and Never where it does not. It is set for no other item.
 //
 // PutOffs is how many "not now"s of the role, or of the session's own mail, the session had taken in when it
-// started this call. A new Session counts from 0, so the host then forgets the number that the one before gave it.
+// started this call. Those of messages with a SessionMessage.GivenAt do not count. A new Session counts from 0, so
+// the host then forgets the number that the one before gave it.
 type Item struct {
 	Role       Role
 	Copy       *Copy
@@ -159,7 +160,7 @@ const (
 	// WordTopicsAnswered says that Word.Topics, which a WordTopicsWait has named, wait no longer.
 	WordTopicsAnswered WordKind = "topics_answered"
 	// WordCallRefused says that the read service refuses a call of the session's own mail as malformed.
-	// Word.Reason is the call: list, mail, receipt or refuse. It comes again only after such a call was taken.
+	// Word.Reason is the call: list, mail, receipt, refuse or read. It comes again only after such a call was taken.
 	WordCallRefused WordKind = "call_refused"
 	// WordRightsWanted says that the session's rights can be older than what the service says of them: another
 	// program of the session has stored its topics under other rights, or a project was taken away. The host asks
@@ -177,13 +178,19 @@ const (
 	// place of such a change. Once a token names this path again the host starts a new session, with the changes that
 	// still have no answer.
 	WordOldPath WordKind = "old_path"
+	// WordSignInRefused says that the session is not let in, since an older connection of it still stands under
+	// another list of projects (ListHeldError). Word.Reason is the first part that differs: projects, access or
+	// identity, and empty where this library knows none of them. The session dials again by itself. The word comes
+	// again only after a connection has stood.
+	WordSignInRefused WordKind = "sign_in_refused"
 )
 
 // Word is one thing that a host is told, once for each time that it becomes true. A word about the session
 // itself has the zero Role. Holder is the other session that has the role: it comes with WordLost where the session
 // may know it, and with WordPending where that session has handed the role back. Since comes with WordStill,
-// WordMailStill and WordTopicsWait, Reason with WordNotAllowed, WordHeartbeatRefused and WordCallRefused, MessageID
-// with WordLastHandled, Topics with WordTopicsWait and WordTopicsAnswered, and Project with WordProjectGone.
+// WordMailStill and WordTopicsWait, Reason with WordNotAllowed, WordHeartbeatRefused, WordCallRefused and
+// WordSignInRefused, MessageID with WordLastHandled, Topics with WordTopicsWait and WordTopicsAnswered, and Project
+// with WordProjectGone.
 type Word struct {
 	Kind      WordKind
 	Role      Role

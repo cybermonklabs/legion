@@ -86,7 +86,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unsubscribeRequests: (client) => client.unsubscribeRequests("session-1", { limit: 1, offset: 0 }),
   reportUnsubscribeRequest: (client) => client.reportUnsubscribeRequest("session-1", "dispatch-1"),
   reportHeldMessages: (client) => client.reportHeldMessages("session-1", 1, "record_unsaved"),
-  listAgents: (client) => client.listAgents(),
+  agentStates: (client) => client.agentStates(["session-1"]),
   whoami: (client) => client.whoami(),
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
@@ -233,6 +233,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueMentions: (client) =>
     client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),
   getReferences: (client) => client.getReferences({ to: "DSP-1" }),
+  readLinksWithin: (client) => client.readLinksWithin("dispatch://DSP-1"),
   writeHandoff: (client) => client.writeHandoff("DSP-1", "implement", { body: "{}", actor }),
   listHandoffs: (client) => client.listHandoffs("DSP-1"),
   latestHandoff: (client) => client.latestHandoff("DSP-1", "implement"),
