@@ -24,7 +24,7 @@ func TestProbeIdleReleaseGatewayClassKindConfigLoads(t *testing.T) {
 		}
 	}
 	path := writeGatewayClassKindConfig(t, filepath.Join(dir, "daemon"), gatewayClassKindFile{
-		project: "GWMARK", namespace: "legion", dsn: "postgres://legion@127.0.0.1:5432/legion", host: "127.0.0.1",
+		project: "GWMARK", namespace: "legion", dsn: "postgres://legion@127.0.0.1:5432/legion", host: "10.0.0.5",
 		image:      "ghcr.io/cybermonklabs/legion-worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		kubeconfig: kubeconfig, kubeContext: "kind-probe", natsURL: "nats://127.0.0.1:4222",
 		dispatchURL: "http://127.0.0.1:18072", envoyURL: "http://127.0.0.1:18073",
