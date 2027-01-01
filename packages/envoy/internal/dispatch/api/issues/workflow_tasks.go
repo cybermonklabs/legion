@@ -100,6 +100,9 @@ func authorizeCurrentTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workfl
 	if err := legionkit.RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
 		return false, err
 	}
+	if err := requireBoundNamedMergerPlacement(workflow, attempt, latest.Placement); err != nil {
+		return false, err
+	}
 	teamIssue := attempt.TeamIssue
 	if teamIssue == "" {
 		teamIssue = target.Issue
@@ -149,7 +152,7 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		attempt := workflow.Attempt(write.Run)
 		if attempt == nil || attempt.TeamRun != team || !write.writer.ProvesProjectDaemon(attempt.TeamProject) ||
 			attempt.Definition.Workspace == nil || *attempt.Definition.Workspace == "issue" ||
-			attempt.Definition.PullRequest != 0 {
+			attempt.Definition.Check != nil || attempt.Definition.PullRequest != 0 {
 			return nil
 		}
 		turn, err := workflow.LaunchTurn(ctx, tx, attempt, number)
@@ -177,7 +180,15 @@ func (s *Server) prepareTaskLaunchHead(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		repository, err = taskLaunchRepository(workflow, workflowstore.PlanTask(attempt.Definition), requested)
+		if source := workflow.MergerSource(attempt); source != nil &&
+			(workflowstore.ResultPullRequest(source) != nil || unchangedNamedMergerSource(attempt, source)) {
+			return nil
+		}
+		repository, err = taskLaunchRepository(workflow, attempt, requested)
+		if err == nil && workflow.Plan != nil && workflow.Plan.MergeMode == workflowstore.ExplicitMerges &&
+			report.DependencyCheckoutRevision(attempt.Definition.DependencyInputs, repository) != "" {
+			repository = ""
+		}
 		return err
 	})
 	if err != nil || repository == "" {

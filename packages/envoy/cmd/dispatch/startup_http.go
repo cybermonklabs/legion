@@ -128,6 +128,7 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 		SigningKeys:      state.signingKey.Fingerprints(),
 		SchemaVersion:    pmdoc.SchemaVersion(),
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		NamedMergeReader: true,
 		EmbedderIdentity: state.embedderIdentity(),
 		FileStore:        state.fileStore != nil,
 	}, state.release.DashboardAssets, state.gate, state.boot.BootProbe))

@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "assigned_checks_pending": {
+      "description": "At least one check assigned to this delivery has not settled.",
+      "type": "boolean"
+    },
     "checks": {
       "items": {
         "$ref": "#/components/schemas/IssueOutstandingCheck"
@@ -26,6 +30,7 @@
     "repository",
     "merge_commit",
     "has_result",
+    "assigned_checks_pending",
     "checks"
   ],
   "type": "object"

@@ -71,6 +71,10 @@
       },
       "type": "array"
     },
+    "named_merges_active": {
+      "description": "Dispatch has activated explicit selection of named merge tasks.",
+      "type": "boolean"
+    },
     "open": {
       "type": "boolean"
     },

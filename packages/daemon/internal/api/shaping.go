@@ -150,6 +150,9 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 				task.Role, task.Agent, task.Model = "", "", ""
 			}
 		}
+		if strip < entryNumber(explicitPlanMergesContract) {
+			taken = withoutExplicitPlanMerges(taken)
+		}
 		return taken, took
 	case AnswerRegister:
 		registration, isRegistration := body.(claim.RegisterResponse)
@@ -897,6 +900,32 @@ func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
 		tasks[i] = task
 	}
 	taken.Plan.Tasks = tasks
+	return taken
+}
+
+func withoutExplicitPlanMerges(taken PlanRegisterResponse) PlanRegisterResponse {
+	if taken.Plan.MergeMode == "" && !slices.ContainsFunc(taken.Plan.Tasks, func(task RegisteredTask) bool {
+		return task.MergeOf != ""
+	}) {
+		return taken
+	}
+	legacy := taken.Plan.MergeMode == ""
+	taken.Plan.MergeMode = ""
+	tasks := make([]RegisteredTask, 0, len(taken.Plan.Tasks))
+	projected := make(map[string]bool)
+	for _, task := range taken.Plan.Tasks {
+		if legacy && task.MergeOf != "" {
+			projected[task.ID] = true
+			continue
+		}
+		task.MergeOf = ""
+		tasks = append(tasks, task)
+	}
+	taken.Plan.Tasks = tasks
+	if taken.Plan.Added != nil && len(projected) != 0 {
+		added := slices.DeleteFunc(slices.Clone(*taken.Plan.Added), func(id string) bool { return projected[id] })
+		taken.Plan.Added = &added
+	}
 	return taken
 }
 

@@ -479,6 +479,8 @@ export function legionToolDescription(host: {
     "Use the report for the phase you worked, even if the task has moved on. " +
     "A custom `step` normally omits `report`. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit. " +
     "If your custom check's brief says to use the issue's working copy for read-only inspection, give `report` as JSON text with `head` set to the commit you checked. The tool sends that commit without opening a task working copy or writing a handoff report.\n\n" +
+    "If a bound implementation or merge requires no change, give `summary` and the assigned `task_report`. " +
+    "Set `report` to the JSON text `{\"unchanged\":true}`. Omit `head`, `pull_request`, `verdict`, `return_to` and `failed_tasks`.\n\n" +
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
@@ -888,7 +890,8 @@ async function completeTaskReport(
   const { phase } = task;
   const { role, sessionID } = runtime.claim;
   const retro = role === "retro" && phase === "step";
-  const body = JSON.parse(args.report ?? "{}");
+  const given = args.report;
+  const body: unknown = JSON.parse(given ?? "{}");
   const pull = reportPullRequest.safeParse(body);
   if (!pull.success) {
     throw new Error(
@@ -912,6 +915,22 @@ async function completeTaskReport(
         };
   const hasMerge = pullRequest?.merge_commit !== undefined;
   const merger = role === "merger" && phase === "step";
+  const unchanged =
+    given !== undefined &&
+    body !== null &&
+    typeof body === "object" &&
+    "unchanged" in body &&
+    body.unchanged === true;
+  if (
+    unchanged &&
+    ("head" in body ||
+      pullRequest !== undefined ||
+      args.verdict !== undefined ||
+      args.return_to !== undefined ||
+      args.failed_tasks !== undefined)
+  ) {
+    throw new Error("An unchanged task report cannot name a head, pull request, verdict or return.");
+  }
   if (
     (phase !== "planning" &&
       phase !== "implementing" &&
@@ -988,6 +1007,8 @@ async function completeTaskReport(
       ...submission,
       ...(rating === undefined || reason === undefined ? {} : { rating, rating_reason: reason }),
     });
+  } else if (pending === undefined && unchanged) {
+    pending = store.save(identity, route, callerInput, { ...submission, body: given });
   } else if (pending === undefined) {
     const env =
       task.issue === undefined

@@ -318,6 +318,8 @@ message_blocks text | the blocks into which a message's text divides, also those
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
 message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
 messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
+named_merge_activation setting | the rollout fence and when plans could start naming merge tasks | nearest qualified_need_activation: the two plan features can be enabled independently
+named_merge_legacy_instances actor | the server processes that could still serve without support for named merge tasks | nearest qualified_need_legacy_instances: a process can support qualified task needs and still lack support for named merge tasks
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one: refused, forced, warned, passed or not checked, with the issues that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read

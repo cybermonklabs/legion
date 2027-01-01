@@ -341,8 +341,6 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
-// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
-// names a slot of the pod's own.
 func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
 	contributors := make(map[string]bool)
 	var collect func(string, bool)
@@ -380,6 +378,9 @@ func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatc
 
 func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLaunch, bool) {
 	d := input.Definition
+	if d.Check != nil {
+		return nil, false
+	}
 	var launch *dispatch.WorkflowLaunch
 	if input.Report != nil {
 		at := slices.IndexFunc(input.Launches, func(launch dispatch.WorkflowLaunch) bool {
@@ -398,6 +399,8 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 		report.IsProducerTask(d.Role, cmp.Or(launch.RoleType, d.Type), d.Attests)
 }
 
+// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
+// names a slot of the pod's own.
 func taskSlotName(agent string) string {
 	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
 		sum := sha256.Sum256([]byte(agent))
@@ -474,20 +477,30 @@ func launchRuns(launch dispatch.WorkflowLaunch) bool {
 }
 
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
-	if attempt.Definition.Role == string(claim.RoleArchitect) {
-		return string(claim.RoleArchitect)
-	}
 	key := taskAgentIdentity(attempt.Definition.Agent)
-	for prior := attempt.Previous; prior != ""; {
-		a, found := taskAttemptOf(snapshot, prior)
-		if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
-			break
+	if attempt.Definition.Role == string(claim.RoleArchitect) {
+		if attempt.Definition.Check == nil {
+			return string(claim.RoleArchitect)
 		}
-		if len(a.Launches) != 0 && a.Launches[len(a.Launches)-1].Agent != "" {
-			key = taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent)
-			break
+		key = string(claim.RoleArchitect)
+	} else if attempt.Definition.Check == nil || attempt.Definition.Agent != "owner" {
+		for prior := attempt.Previous; prior != ""; {
+			a, found := taskAttemptOf(snapshot, prior)
+			if !found || a.Definition.Agent != attempt.Definition.Agent || a.PlanID != attempt.PlanID {
+				break
+			}
+			if len(a.Launches) != 0 && a.Launches[len(a.Launches)-1].Agent != "" {
+				key = taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent)
+				break
+			}
+			prior = a.Previous
 		}
-		prior = a.Previous
+	}
+	if key != "" && attempt.Definition.Check != nil && attempt.Definition.Role != "acceptance" {
+		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil &&
+			taskAgentAuthoredDelivery(snapshot, delivery.Attempt, key) {
+			key = ""
+		}
 	}
 	if key != "" && taskAgentWroteCheckedWork(snapshot, attempt, key) {
 		key = ""
@@ -497,6 +510,46 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	}
 	sum := sha256.Sum256([]byte(attempt.TaskKey))
 	return fmt.Sprintf("task-%x", sum[:12])
+}
+
+func taskAgentAuthoredDelivery(snapshot dispatch.WorkflowSnapshot, source, key string) bool {
+	visited := make(map[string]bool)
+	pending := []string{source}
+	for len(pending) != 0 {
+		id := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if visited[id] {
+			continue
+		}
+		visited[id] = true
+		if taskAgentAuthoredReport(snapshot, id, key) {
+			return true
+		}
+		attempt, found := taskAttemptOf(snapshot, id)
+		if !found {
+			continue
+		}
+		for _, edge := range attempt.Inputs {
+			input, found := taskAttemptOf(snapshot, edge.Attempt)
+			_, produced := taskCheckedWorkLaunch(input)
+			if !found || input.Delivered || !produced {
+				continue
+			}
+			if snapshot.Plan == nil || !slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool {
+				return task.MergeOf != "" && task.MergeOf == input.Definition.ID
+			}) {
+				pending = append(pending, input.ID)
+			}
+		}
+	}
+	return false
+}
+
+func taskAgentAuthoredReport(snapshot dispatch.WorkflowSnapshot, attempt, key string) bool {
+	a, found := taskAttemptOf(snapshot, attempt)
+	return found && a.Report != nil && slices.ContainsFunc(a.Launches, func(launch dispatch.WorkflowLaunch) bool {
+		return a.Report.Launch == launch.Number && a.Report.Session == launch.Session && taskAgentIdentity(launch.Agent) == key
+	})
 }
 
 func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
@@ -1167,16 +1220,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		}
 	}
 	d := attempt.Definition
-	attests := len(d.Attests) != 0
-	attestingProducerRole := attests && report.IsProducerTask(d.Role, cmp.Or(reuseRoleType, c.SessionRun.RoleType, d.Type), nil)
+	checksWork := d.Check != nil || len(d.Attests) != 0
+	attestingProducerRole := len(d.Attests) != 0 && report.IsProducerTask(d.Role, cmp.Or(reuseRoleType, c.SessionRun.RoleType, d.Type), nil)
 	restartForPull := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
-		(binding.PullRequest > 0 && (reviewTask || renamePossible) || binding.Revision != "" && attestingProducerRole)
+		(binding.PullRequest > 0 && (reviewTask || renamePossible) || binding.Revision != "" && (d.Check != nil || attestingProducerRole))
 	if readyProcess && replaceSession == "" && !restartForPull {
 		binding.Session = c.Session
-		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
-			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
-		}
-		if attests {
+		if checksWork || !claim.IsBuiltin(role) && d.RolePrompt == nil {
 			binding.RoleType = taskBindingRoleType(d, cmp.Or(reuseRoleType, c.SessionRun.RoleType))
 		}
 	}
@@ -1235,6 +1285,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if legacyProductionTask(slot.Key) &&
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
 		return store.ErrTaskCustodyChanged
+	}
+	if d.Check != nil {
+		delivery := report.CheckDelivery(d.DependencyInputs)
+		p := confirmed.Placement
+		if delivery == nil || p.PullRequest != 0 || p.RepositoryID != delivery.RepositoryID ||
+			!strings.EqualFold(p.Repository, delivery.Repository) || p.Revision != delivery.Revision ||
+			p.CheckoutRevision != "" && p.CheckoutRevision != delivery.Revision {
+			return store.ErrTaskCustodyChanged
+		}
 	}
 	renamed := attempt.PreparedPlacement == nil && confirmed.Placement.Repository != "" &&
 		(opening != nil && opening.RepositoryID > 0 && opening.PullID > 0 ||
@@ -1359,7 +1418,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	launchSpec.ConfirmedReviewBase = &confirmed.ReviewBase
 	launchSpec.SandboxWorktree = sandboxWorktree
 	if (tmuxRuntime != nil || podWorktrees) && launchSpec.usesTaskWorktree() &&
-		launchSpec.Placement.Revision == "" && launchSpec.ImportedWorktree == "" {
+		cmp.Or(launchSpec.Placement.CheckoutRevision, launchSpec.Placement.Revision) == "" && launchSpec.ImportedWorktree == "" {
 		return fmt.Errorf("task %s has no recorded worktree revision or matching imported workspace", slot.Key)
 	}
 	if podWorktrees && launchSpec.usesTaskWorktree() {
@@ -1501,8 +1560,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return nil
 	}
 	var mismatch runtime.MissingCheckout
-	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision ||
-		confirmed.Placement.Revision == "" && (launchSpec.ImportedWorktree == "" || tmuxRuntime == nil && !podWorktrees) {
+	revision := cmp.Or(confirmed.Placement.CheckoutRevision, confirmed.Placement.Revision)
+	if !errors.As(err, &mismatch) || mismatch.CheckoutMismatchRevision() != revision ||
+		revision == "" && (launchSpec.ImportedWorktree == "" || tmuxRuntime == nil && !podWorktrees) {
 		return errors.Join(err, w.custodyRefusals.refused(ctx, worker, launch, err))
 	}
 	if launch.Session != "" {
@@ -1731,7 +1791,11 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 	}
 	launch.ImportedWorktree = name
 	if launch.Outside && w.defaultBranches != nil {
-		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+		repository := ""
+		if attempt.Definition.MergeOf != "" || attempt.Definition.Check != nil {
+			repository = placement.Repository
+		}
+		repo, err := outsideTaskRepository(snapshot, attempt.Definition, repository)
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
@@ -1864,7 +1928,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 			return "", "", err
 		}
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
+		if launch.Definition.Check != nil || len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
 			roleType = string(resolved.def.Type)
 		}
 	}
@@ -1890,7 +1954,7 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 }
 
 func taskBindingRoleType(task dispatch.WorkflowTask, roleType string) string {
-	if len(task.Attests) != 0 && report.IsProducerTask(task.Role, roleType, nil) {
+	if task.Check == nil && len(task.Attests) != 0 && report.IsProducerTask(task.Role, roleType, nil) {
 		return "review"
 	}
 	return roleType
@@ -1916,7 +1980,17 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		}
 		return b, nil
 	}
+	if attempt.Definition.Check != nil {
+		if delivery := report.CheckDelivery(attempt.Definition.DependencyInputs); delivery != nil {
+			b.Repository, b.Revision = delivery.Repository, delivery.Revision
+		}
+		return b, nil
+	}
 	if legacyProductionTask(slot.Key) {
+		return b, nil
+	}
+	if attempt.Definition.MergeOf != "" {
+		b.Repository = slot.TakeRepository
 		return b, nil
 	}
 	b.Repository, b.PullRequest = attempt.Definition.Repository, attempt.Definition.PullRequest
@@ -1961,6 +2035,12 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		prior := attempt.Launches[len(attempt.Launches)-1]
 		if p := prior.Placement; prior.Number < saved.Launch && prior.EndResult != report.CheckoutMismatch && p != nil {
 			b.Repository, b.Revision, b.PullRequest = p.Repository, p.Revision, p.PullRequest
+			return b, nil
+		}
+	}
+	if snapshot.Plan != nil && snapshot.Plan.MergeMode == dispatch.ExplicitMerges && slot.Serves == nil {
+		if revision := report.DependencyCheckoutRevision(attempt.Definition.DependencyInputs, b.Repository); revision != "" {
+			b.Revision = revision
 			return b, nil
 		}
 	}
@@ -2254,7 +2334,7 @@ func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt disp
 	plan := snapshot.Plan
 	opening := snapshot.OpeningPullRequest
 	if opening == nil || plan == nil || plan.Source != "default" || attempt.PlanID != plan.ID ||
-		definition.Type == "production" ||
+		definition.Check != nil || definition.Type == "production" ||
 		definition.PullRequest > 0 && definition.PullRequest != opening.Number ||
 		definition.Repository != "" && !strings.EqualFold(definition.Repository, opening.Repository) {
 		return nil

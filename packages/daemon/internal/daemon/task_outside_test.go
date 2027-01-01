@@ -458,25 +458,53 @@ func TestOutsideTaskTakesReadyReplacementInsteadOfObservingTheOldGrant(t *testin
 // names the repository, the daemon checks that repository and sends it as the Take's capability.
 func TestOutsideGeneratedDutyTakesOnlyTheRepositoryDispatchNames(t *testing.T) {
 	t.Parallel()
+	testOutsideMergerTakeRepository(t, "generated/merger/1/default/needed", false)
+}
+
+func TestOutsideNamedMergerTakesOnlyTheRepositoryDispatchNames(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"default/deliver", "generated/merger/1/default/needed"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+			testOutsideMergerTakeRepository(t, key, true)
+		})
+	}
+}
+
+func testOutsideMergerTakeRepository(t *testing.T, duty string, authored bool) {
+	t.Helper()
 	r := newBusRig(t)
 	team, run := seedOutsideTaskQueueTeam(t, r)
-	const source, duty, granted = "SOURCE-102", "generated/merger/1/needed", "0c6f1b7e-3d2a-4f6b-9e51-2b7a8c4d9f10"
+	const source, granted = "SOURCE-102", "0c6f1b7e-3d2a-4f6b-9e51-2b7a8c4d9f10"
+	id := duty
+	mode := ""
+	definitions := []map[string]any{{"id": "needed", "role": "implementer", "needs": []string{}, "merges": true}}
+	if authored {
+		mode = "explicit"
+		id = "deliver"
+		definitions = []map[string]any{
+			{"id": "needed", "role": "implementer", "repository": "acme/source"},
+			{"id": id, "block_id": source + "/plan-md#deliver@1", "role": "merger", "merge_of": "needed", "repository": liveRepo},
+		}
+	}
 	var named atomic.Value
 	named.Store("")
 	takes := make(chan dispatch.TaskTake, 2)
 	queue, _ := outsideTaskQueueFixture(t, r, team, run, r.cfg.Project, false, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
 		case cutoverSnapshot(req, source):
-			slot := map[string]any{"id": duty, "key": duty, "role": "merger", "ready": true, "readiness_revision": 9, "cancelled": false}
+			slot := map[string]any{"id": id, "key": duty, "role": "merger", "ready": true, "readiness_revision": 9, "cancelled": false}
+			slots := []any{slot}
 			if repository := named.Load().(string); repository != "" {
 				slot["take_repository"] = repository
+				if authored {
+					slots = append([]any{map[string]any{"id": id, "key": "default/cancelled", "role": "merger", "cancelled": true}}, slots...)
+				}
 			}
 			writeOutsideTaskTestJSON(t, w, map[string]any{
 				"issue": source, "project": "SOURCE", "revision": 9, "repository": liveRepo, "open": true,
-				"plan": map[string]any{"id": "selected", "generation": 1, "source": "plan", "tasks": []map[string]any{
-					{"id": "needed", "role": "implementer", "needs": []string{}, "merges": true},
-				}},
-				"tasks": []any{slot}, "attempts": []any{}, "checks": []any{}, "failure_rounds": []any{},
+				"plan":  map[string]any{"id": "selected", "generation": 1, "source": "plan", "merge_mode": mode, "tasks": definitions},
+				"tasks": slots, "attempts": []any{}, "checks": []any{}, "failure_rounds": []any{},
 				"pull_requests": []any{}, "defects": []any{}, "ci_failures": []any{},
 			})
 			return true
@@ -514,26 +542,37 @@ func TestOutsideGeneratedDutyTakesOnlyTheRepositoryDispatchNames(t *testing.T) {
 		t.Fatalf("the older Dispatch's answer = %+v, want one generated slot and no take repository", older.Tasks)
 	}
 	if _, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", older, duty, check, ctx.Err); !errors.Is(err, store.ErrTaskCustodyChanged) {
-		t.Fatalf("the Take of a generated duty without take_repository = %v, want the custody refusal of a task the daemon cannot find", err)
+		t.Fatalf("the Take without take_repository = %v, want a custody refusal", err)
 	}
 	if len(checked) != 0 || len(takes) != 0 || reserved() != 0 {
 		t.Fatalf("without take_repository the daemon checked %q, sent %d Takes and reserved %d, want none", checked, len(takes), reserved())
 	}
 
-	named.Store("acme/generated")
+	named.Store("acme/source")
 	newer, err := queue.client.WorkflowSnapshot(ctx, source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	grant, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", newer, duty, check, ctx.Err)
+	grant, err := queue.takeOutsideTask(ctx, team, run, "session-authenticated-architect", newer, originalTaskKey(newer, id), check, ctx.Err)
 	if err != nil || grant.Attempt != granted {
-		t.Fatalf("the Take of a generated duty with take_repository = %+v, %v, want attempt %s", grant, err, granted)
+		t.Fatalf("the Take with take_repository = %+v, %v, want attempt %s", grant, err, granted)
 	}
-	if len(checked) != 1 || checked[0] != "merger acme/generated" {
-		t.Fatalf("the daemon checked %q, want the merger role on acme/generated", checked)
+	if len(checked) != 1 || checked[0] != "merger acme/source" {
+		t.Fatalf("the daemon checked %q, want the merger role on acme/source", checked)
 	}
 	take := <-takes
-	if take.Capability == nil || take.Capability.Repository != "acme/generated" || take.Capability.Role != "merger" {
-		t.Fatalf("the Take's capability = %+v, want the merger role on acme/generated", take.Capability)
+	if take.Capability == nil || take.Capability.Repository != "acme/source" || take.Capability.Role != "merger" {
+		t.Fatalf("the Take's capability = %+v, want the merger role on acme/source", take.Capability)
+	}
+	if authored {
+		slot, definition, found := outsideTaskSlot(newer, grant.Task)
+		if !found {
+			t.Fatalf("cannot find the held merger's slot %s", grant.Task)
+		}
+		attempt := dispatch.WorkflowAttempt{TaskKey: grant.Task, TeamIssue: team, Definition: definition}
+		binding, err := taskLaunchBinding(newer, attempt, slot, store.SavedTaskLaunch{}, "merger")
+		if err != nil || binding.Repository != "acme/source" || binding.PullRequest != 0 {
+			t.Fatalf("the merger's launch binding = %+v, %v, want repository acme/source and Dispatch's pull selection", binding, err)
+		}
 	}
 }

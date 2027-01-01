@@ -25,8 +25,8 @@ func IsTaskPlan(tasks []PlanTask) bool {
 	}
 	return slices.ContainsFunc(tasks, func(task PlanTask) bool {
 		return task.Role != "" || task.Type != "" || task.Agent != "" || task.Model != "" ||
-			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.Repository != "" || task.PullRequest != 0 ||
-			task.ChildIssue != "" || len(task.QualifiedNeeds) != 0
+			task.Attests != nil || task.Workspace != nil || task.Merges != nil || task.MergeOf != "" ||
+			task.Repository != "" || task.PullRequest != 0 || task.ChildIssue != "" || len(task.QualifiedNeeds) != 0
 	})
 }
 
@@ -81,6 +81,23 @@ func (p *Plan) CarryTaskSlotKeys(planID string, source *string, generation *int6
 		if continuesUnmarked && prior.BlockID == "" &&
 			reflect.DeepEqual(taskExecutionDefinition(*prior), taskExecutionDefinition(*task)) {
 			task.SlotKey = prior.TaskKey()
+		}
+	}
+	if p.MergeMode != ExplicitMerges && planID == p.ID && generation != nil && *generation == p.Generation {
+		for i := range tasks {
+			merge := &tasks[i]
+			if merge.MergeOf == "" || merge.SlotKey != "" {
+				continue
+			}
+			for _, sourceTask := range tasks {
+				if sourceTask.ID != merge.MergeOf {
+					continue
+				}
+				if source := p.TaskByKey(sourceTask.TaskKey()); source != nil {
+					merge.SlotKey = p.deliverySlotKey(*source)
+				}
+				break
+			}
 		}
 	}
 }
@@ -139,6 +156,9 @@ func transferExecutionDefinition(task PlanTask, bindings map[string]string) Plan
 	task.ID = ""
 	task.Needs = new(rebind(taskNeeds(task)))
 	task.Attests = rebind(task.Attests)
+	if name := bindings[task.MergeOf]; name != "" {
+		task.MergeOf = name
+	}
 	return task
 }
 
@@ -217,7 +237,7 @@ func taskNeeds(task PlanTask) []string {
 	return *task.Needs
 }
 
-func validateTaskPlan(issue string, tasks []PlanTask) error {
+func validateTaskPlan(issue string, tasks []PlanTask, mode string) error {
 	byID := make(map[string]PlanTask, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	pulls := make(map[StepPullRequest]bool)
@@ -225,7 +245,8 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 		if !taskForm.MatchString(task.ID) || byID[task.ID].ID != "" || keys[task.TaskKey()] || task.TaskKey() == PlanningTaskKey {
 			return refusal(ErrPlanInput, "task %q needs a valid, unique id and block identity", task.ID)
 		}
-		if strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) {
+		if strings.HasPrefix(task.BlockID, generatedTaskPrefix) ||
+			strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) && (mode != ExplicitMerges || task.MergeOf == "") {
 			return refusal(ErrPlanInput, "task %s has the key %q, and only a task that Dispatch makes itself has a key that begins with %s",
 				task.ID, task.TaskKey(), generatedTaskPrefix)
 		}
@@ -252,6 +273,34 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 		}
 		byID[task.ID], keys[task.TaskKey()] = task, true
 	}
+	merges := make(map[string]string)
+	for _, task := range tasks {
+		if mode == ExplicitMerges && task.Merges != nil {
+			return refusal(ErrPlanInput, "task %s must name delivery with a merge task", task.ID)
+		}
+		if task.MergeOf == "" {
+			if mode == ExplicitMerges && task.Role == generatedMerger {
+				return refusal(ErrPlanInput, "task %s must name the task it merges in merge_of", task.ID)
+			}
+			continue
+		}
+		source := byID[task.MergeOf]
+		if mode != ExplicitMerges || task.Role != generatedMerger || task.ChildIssue != "" ||
+			task.PullRequest != 0 || len(task.Attests) != 0 || source.ChildIssue != "" ||
+			source.ID == "" || source.Role == generatedMerger || source.MergeOf != "" {
+			return refusal(ErrPlanInput, "task %s cannot merge %q: name one local task that does not merge another task", task.ID, task.MergeOf)
+		}
+		if strings.HasPrefix(task.TaskKey(), generatedTaskPrefix) {
+			duty, ok := generatedTaskOf(task.TaskKey())
+			if !ok || duty.role != generatedMerger || duty.serves != source.TaskKey() || duty.key() != task.TaskKey() {
+				return refusal(ErrPlanInput, "task %s cannot carry slot %q for the delivery of %s", task.ID, task.TaskKey(), source.ID)
+			}
+		}
+		if other := merges[task.MergeOf]; other != "" {
+			return refusal(ErrPlanInput, "tasks %s and %s both merge %s", other, task.ID, task.MergeOf)
+		}
+		merges[task.MergeOf] = task.ID
+	}
 	visiting := make(map[string]bool, len(tasks))
 	visited := make(map[string]bool, len(tasks))
 	var visit func(PlanTask) error
@@ -273,6 +322,9 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 				if (!local && !qualified) || seen[name] {
 					return refusal(ErrPlanInput, "task %s names a missing or duplicate input %q", task.ID, name)
 				}
+				if kind == 1 && other.MergeOf != "" {
+					return refusal(ErrPlanInput, "task %s cannot attest merge task %s", task.ID, other.ID)
+				}
 				seen[name] = true
 				if !local {
 					continue
@@ -291,7 +343,7 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(issue, tasks)
+	return validateTaskMergeWaits(&Plan{Issue: issue, Tasks: tasks, MergeMode: mode}, byID)
 }
 
 const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
@@ -519,21 +571,33 @@ type taskWait struct {
 }
 
 func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
+	if w.Plan.LegacyMergeWaits != nil {
+		return w.Plan.legacyMergeWait(task, w.Issue, input.TaskKey()) != ""
+	}
+	return w.Plan.MergeMode != ExplicitMerges && !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
-	graph := make(map[taskWait][]taskWait, len(tasks))
-	for _, task := range tasks {
+func validateTaskMergeWaits(plan *Plan, byID map[string]PlanTask) error {
+	workflow := TaskWorkflow{Plan: plan}
+	graph := make(map[taskWait][]taskWait, len(plan.Tasks))
+	for _, task := range plan.Tasks {
 		ready := taskWait{id: task.ID}
-		for _, input := range workflow.Plan.sameIssueNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
+		for _, input := range plan.sameIssueNeeds(task) {
+			delivery := plan.MergeMode != ExplicitMerges && !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: delivery})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
 		}
-		if workflow.SeparatelyMerges(task) {
+		if task.MergeOf != "" {
+			source := byID[task.MergeOf]
+			graph[ready] = append(graph[ready], taskWait{id: source.ID})
+			_, checks := mergePlanTasks(plan, source)
+			for _, check := range checks {
+				graph[ready] = append(graph[ready], taskWait{id: check.ID})
+			}
+		}
+		if plan.MergeMode != ExplicitMerges && workflow.SeparatelyMerges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
 			_, checks := mergePlanTasks(workflow.Plan, task)
 			graph[delivered] = append(graph[delivered], ready)
@@ -570,7 +634,7 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
 		visited[wait] = true
 		return nil
 	}
-	for _, task := range tasks {
+	for _, task := range plan.Tasks {
 		if err := visit(taskWait{id: task.ID}); err != nil {
 			return err
 		}
@@ -593,7 +657,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		return nil
 	}
 	workflow := &TaskWorkflow{Plan: selected}
-	if previous.TaskForm() && slices.ContainsFunc(selected.Tasks, defaultMergeNeedsAttempt) {
+	if selected.MergeMode != ExplicitMerges && previous.TaskForm() && slices.ContainsFunc(selected.Tasks, defaultMergeNeedsAttempt) {
 		retained, err := readTaskWorkflowFacts(ctx, tx, issue)
 		if err != nil {
 			return err
@@ -681,8 +745,8 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 
 func (w *TaskWorkflow) syncMergeDutySlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
 	task := w.Plan.TaskByKey(attempt.TaskKey)
-	if task == nil || len(task.Attests) == 0 || w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt ||
-		!w.sourceSeparatelyMerges(*task) {
+	if task == nil || w.Plan.MergeMode == ExplicitMerges || !defaultMergeNeedsAttempt(*task) ||
+		w.TaskResultAttempt(w.Slot(attempt.TaskKey)) != attempt || !w.sourceSeparatelyMerges(*task) {
 		return nil
 	}
 	keys, slugs, defects, merges := []string{attempt.TaskKey}, []string{task.ID}, []string{task.FixesDefect}, []bool{true}
@@ -784,10 +848,9 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 	return err
 }
 
-// TaskReadinessMoved advances the readiness revision of each slot of the plan's issue that the changed tasks reach:
-// the changed tasks, the tasks that need or attest them, and the generated merger and retro checks of the
-// separately merging tasks among them. It answers the id of each slot it moved, in that order: a plan task's
-// id, or a generated task's key, which is its id. A task with no slot moves nothing and is not answered.
+// TaskReadinessMoved advances readiness for the changed tasks and those that depend on them,
+// including named merge prerequisites, legacy merger slots, and retros. It returns the IDs of
+// the slots that exist and moved, with plan tasks before generated duties.
 func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) ([]string, error) {
 	if len(changed) == 0 || !plan.TaskForm() {
 		return nil, nil
@@ -797,8 +860,12 @@ func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []st
 		affected[task] = true
 	}
 	taskID := make(map[string]string, len(plan.Tasks))
+	mergeInputs := make(map[string][]DependencyNode)
 	for _, task := range plan.Tasks {
 		taskID[task.TaskKey()] = task.ID
+		if task.MergeOf != "" {
+			mergeInputs[task.ID] = taskPrerequisites(plan, task)
+		}
 	}
 	for again := true; again; {
 		again = false
@@ -807,7 +874,9 @@ func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []st
 				slices.ContainsFunc(task.Attests, func(in string) bool { return affected[in] }) ||
 				slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool {
 					return need.Issue == plan.Issue && affected[taskID[need.TaskKey]]
-				})) {
+				}) || slices.ContainsFunc(mergeInputs[task.ID], func(input DependencyNode) bool {
+				return input.Issue == plan.Issue && affected[taskID[input.TaskKey]]
+			})) {
 				affected[task.ID], again = true, true
 			}
 		}
@@ -824,16 +893,17 @@ func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []st
 		}
 	}
 	for _, source := range plan.Tasks {
-		workflow := TaskWorkflow{Plan: plan}
-		if !workflow.SeparatelyMerges(source) {
+		if !plan.SeparatelyMerges(source) && (plan.MergeMode == ExplicitMerges || source.Merges == nil || !*source.Merges) {
 			continue
 		}
 		contributions, checks := mergePlanTasks(plan, source)
 		touched := func(task PlanTask) bool { return affected[task.ID] }
 		duty := generatedTask{generation: plan.Generation, serves: source.TaskKey()}
 		if slices.ContainsFunc(contributions, touched) || slices.ContainsFunc(checks, touched) {
-			duty.role = generatedMerger
-			keys = append(keys, duty.key())
+			if plan.MergeMode != ExplicitMerges {
+				duty.role = generatedMerger
+				keys = append(keys, duty.key())
+			}
 			duty.role = generatedRetro
 			keys = append(keys, duty.key())
 		}

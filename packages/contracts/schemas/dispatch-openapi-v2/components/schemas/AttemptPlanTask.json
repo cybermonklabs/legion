@@ -19,6 +19,9 @@
     "block_id": {
       "type": "string"
     },
+    "check": {
+      "$ref": "#/components/schemas/PlanCheck"
+    },
     "child_issue": {
       "type": "string"
     },
@@ -35,6 +38,9 @@
       "$ref": "#/components/schemas/PlanTaskGuidance"
     },
     "id": {
+      "type": "string"
+    },
+    "merge_of": {
       "type": "string"
     },
     "merges": {

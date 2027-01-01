@@ -162,11 +162,11 @@ const (
 	plainImageMarkdown  = "![x](i.png \"t\")\n"
 )
 
-func manifestWithImageAttributes(t *testing.T, change func(held map[string]BlockElementVersions) map[string]BlockElementVersions) []byte {
+func manifestWithImageAttributes(t *testing.T, manifest []byte, change func(held map[string]BlockElementVersions) map[string]BlockElementVersions) []byte {
 	t.Helper()
 	var value BlockSchema
-	if err := json.Unmarshal(SchemaJSON(), &value); err != nil {
-		t.Fatalf("decode the manifest SchemaJSON serves: %v", err)
+	if err := json.Unmarshal(manifest, &value); err != nil {
+		t.Fatalf("decode the manifest: %v", err)
 	}
 	index := slices.IndexFunc(value.Nodes, func(node BlockSchemaNode) bool { return node.Name == "image" })
 	if index < 0 {
@@ -183,6 +183,11 @@ func manifestWithImageAttributes(t *testing.T, change func(held map[string]Block
 //nolint:paralleltest // it installs the process-wide manifest as of the version before.
 func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.T) {
 	const raises = 26
+	restoreCurrent, err := UseManifestForTest(manifestAsOf(t, raises))
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", raises, err)
+	}
+	t.Cleanup(restoreCurrent)
 	for _, name := range []string{"link", "linkTitle"} {
 		attribute := Element{Kind: NodeAttributeElement, Block: "image", Name: name}
 		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises}) {
@@ -256,7 +261,13 @@ func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.
 //
 //nolint:paralleltest // it installs the process-wide manifest.
 func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicturesLink(t *testing.T) {
-	version := SchemaVersion()
+	const version = 26
+	manifest := manifestAsOf(t, version)
+	restoreCurrent, err := UseManifestForTest(manifest)
+	if err != nil {
+		t.Fatalf("install the manifest as of version %d: %v", version, err)
+	}
+	t.Cleanup(restoreCurrent)
 	branches, declared := Element{Kind: AttributeElement, Block: "check", Name: "branches"}.Versions()
 	if !declared || branches.Since >= version || branches.CreatableSince > version {
 		t.Fatalf("check branches = %+v, %t; want it declared, read before version %d and created by it", branches, declared, version)
@@ -285,7 +296,7 @@ func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicture
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			restore, err := UseManifestForTest(manifestWithImageAttributes(t, c.change))
+			restore, err := UseManifestForTest(manifestWithImageAttributes(t, manifest, c.change))
 			if err != nil {
 				t.Fatalf("install the manifest: %v", err)
 			}
@@ -310,7 +321,7 @@ func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicture
 			restore()
 		})
 	}
-	readLater := manifestWithImageAttributes(t, func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
+	readLater := manifestWithImageAttributes(t, manifest, func(held map[string]BlockElementVersions) map[string]BlockElementVersions {
 		held["link"] = BlockElementVersions{Since: version + 1, CreatableSince: version + 1}
 		return held
 	})
@@ -319,21 +330,21 @@ func TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicture
 	}
 }
 
-//nolint:paralleltest // it installs a store's manifest one version below this build's as the process-wide manifest (installStoreManifest).
+//nolint:paralleltest // it installs a store's historical manifest as the process-wide manifest (installStoreManifest).
 func TestAStoreBelowThisBuildInstallsTheNodeAttributesOfItsVersion(t *testing.T) {
-	built := BuiltSchemaVersion()
+	const version = 25
 	var value BlockSchema
-	if err := json.Unmarshal(manifestAsOf(t, built-1), &value); err != nil {
-		t.Fatalf("decode the manifest as of version %d: %v", built-1, err)
+	if err := json.Unmarshal(manifestAsOf(t, version), &value); err != nil {
+		t.Fatalf("decode the manifest as of version %d: %v", version, err)
 	}
 	if err := installStoreManifest(t, value); err != nil {
-		t.Fatalf("install a store at version %d: %v", built-1, err)
+		t.Fatalf("install a store at version %d: %v", version, err)
 	}
-	if got := SchemaVersion(); got != built-1 {
-		t.Errorf("SchemaVersion() over a store at version %d = %d, want %d", built-1, got, built-1)
+	if got := SchemaVersion(); got != version {
+		t.Errorf("SchemaVersion() over a store at version %d = %d, want %d", version, got, version)
 	}
 	if versions, declared := (Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}).Versions(); declared {
-		t.Errorf("a store at version %d installs the image's link at %+v, which this build reads from %d", built-1, versions, built)
+		t.Errorf("a store at version %d installs the image's link at %+v, which version 26 first reads", version, versions)
 	}
 	if _, declared := (Element{Kind: NodeElement, Name: "image"}).Versions(); !declared {
 		t.Error("a store below this build installs no image node")

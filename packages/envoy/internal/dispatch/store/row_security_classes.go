@@ -1230,6 +1230,8 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_waits":                    {Class: RowSecurityOpen},
 
 	"check_state_pull_scope_owed":     {Class: RowSecurityServer, Holds: "the issue whose check states are to be read again", Requests: true},
+	"named_merge_activation":          {Class: RowSecurityNone},
+	"named_merge_legacy_instances":    {Class: RowSecurityNone},
 	"qualified_need_activation":       {Class: RowSecurityNone},
 	"qualified_need_legacy_instances": {Class: RowSecurityNone},
 }

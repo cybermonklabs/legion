@@ -96,6 +96,7 @@ go_test(
         "commits_test.go",
         "dependency_holder_test.go",
         "dependent_plan_batch_test.go",
+        "explicit_merge_conversion_test.go",
         "joined_delivery_test.go",
         "merge_plan_attests_test.go",
         "native_runs_plan_test.go",

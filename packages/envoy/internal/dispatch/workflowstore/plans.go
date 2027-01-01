@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
@@ -38,7 +41,14 @@ var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
 // planFact is the one fact of a plan that a later version replaces whole: its source, its
 // document, its version and its tasks.
-var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
+var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks, attributeMergeMode}
+
+const attributeMergeMode = "merge_mode"
+const attributeExplicitMergeVersion = "explicit_merge_version"
+const ExplicitMerges = "explicit"
+
+// NamedMergesActiveSQL keeps workflow snapshots and new plan selections on the same activation predicate.
+const NamedMergesActiveSQL = `exists(select from public.named_merge_activation where activated_at is not null)`
 
 // PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
 // The Legion daemon writes it under one ID for the run, at the start and at each later version
@@ -69,6 +79,14 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	if err != nil {
 		return Plan{}, nil, err
 	}
+	if write.MergeMode == ExplicitMerges {
+		if err := checkExplicitPlanConversion(ctx, tx, id, write); err != nil {
+			return Plan{}, nil, err
+		}
+		if _, err := tx.Exec(ctx, `select set_config('dispatch.explicit_merge_plan', $1, true)`, id); err != nil {
+			return Plan{}, nil, err
+		}
+	}
 	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
 	written, set, err := putNode(ctx, tx, nodeWrite{
@@ -86,7 +104,29 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if write.PassesOverOwner {
 				return append(slices.Clone(planFact), AttributePlanGroup), nil
 			}
+			if write.MergeMode == ExplicitMerges && version < heldVersion {
+				return nil, ErrTaskStale
+			}
+			if write.MergeMode == ExplicitMerges && version == heldVersion && len(held[AttributeTasks]) != 0 &&
+				len(held[attributeMergeMode]) == 0 {
+				return nil, refusal(ErrPlanInput, "explicit merge tasks require a new selected plan version")
+			}
+			if raw := held[attributeMergeMode]; len(raw) != 0 && write.MergeMode != ExplicitMerges && version > heldVersion {
+				return nil, refusal(ErrPlanInput, "a legacy write cannot replace the explicit merge graph")
+			}
 			if version > heldVersion {
+				if len(held["legacy_merge_slots"]) != 0 && write.MergeMode == "" {
+					var stored []storedPlanTask
+					if err := json.Unmarshal(held[AttributeTasks], &stored); err != nil {
+						return nil, err
+					}
+					if !preservesLegacyMergeGraph(restorePlanTasks(stored), write.Tasks) {
+						return nil, refusal(ErrPlanInput, "a legacy write cannot change the converted merge graph")
+					}
+					if _, err := tx.Exec(ctx, `select set_config('dispatch.validated_legacy_merge_plan', $1, true)`, id); err != nil {
+						return nil, err
+					}
+				}
 				return append(slices.Clone(planFact), attributePlanTextEditReceipt), nil
 			}
 			raw, holdsTasks := held[AttributeTasks]
@@ -114,11 +154,22 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
 		},
+		sets: func(held map[string]json.RawMessage, name string) bool {
+			if name == attributeExplicitMergeVersion {
+				return len(held[AttributeTasks]) != 0 && len(held[attributeMergeMode]) == 0
+			}
+			return true
+		},
 	})
 	var other *nodeOfAnotherIssue
+	state := store.ReadSQLState(err)
 	switch {
 	case errors.As(err, &other):
 		return Plan{}, nil, &OtherIssueError{refusal: ErrPlanOtherIssue, record: "plan " + id, Issue: other.issue, named: write.Issue}
+	case state.Is("23514") && state.PgError().ConstraintName == "workflow_nodes_preserve_selected_merge_tasks":
+		return Plan{}, nil, refusal(ErrPlanInput, "this writer cannot replace the selected merge graph")
+	case state.Is("23514") && state.PgError().ConstraintName == "workflow_nodes_named_merge_reader_activation":
+		return Plan{}, nil, refusal(ErrPlanInput, "%s", state.PgError().Message)
 	case err != nil:
 		return Plan{}, nil, err
 	}
@@ -127,6 +178,159 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 		return Plan{}, nil, err
 	}
 	return plan, set, nil
+}
+
+func preservesLegacyMergeGraph(held, incoming []PlanTask) bool {
+	byKey := make(map[string]PlanTask, len(incoming))
+	for _, task := range incoming {
+		byKey[task.TaskKey()] = task
+	}
+	for _, prior := range held {
+		next, remains := byKey[prior.TaskKey()]
+		if !remains || prior.BlockID != "" && prior.BlockID != next.BlockID ||
+			!slices.Equal(prior.QualifiedNeeds, next.QualifiedNeeds) ||
+			!reflect.DeepEqual(taskExecutionDefinition(prior), taskExecutionDefinition(next)) {
+			return false
+		}
+		delete(byKey, prior.TaskKey())
+	}
+	for _, task := range byKey {
+		if !task.Checking() || task.ProducesWork() || task.ChildIssue != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func checkExplicitPlanConversion(ctx context.Context, q store.Queryer, id string, write PlanWrite) error {
+	held, err := NewestPlan(ctx, q, write.Issue)
+	if err != nil {
+		return err
+	}
+	if !held.TaskForm() || held.MergeMode != "" || *write.Generation != held.Generation {
+		return nil
+	}
+	if id == held.ID && held.Document != nil && write.Document.Version <= held.Document.Version {
+		return nil
+	}
+	if write.CancelAll && len(write.Tasks) == 0 && id == held.ID && held.Source == PlanSourceOwner &&
+		held.Document != nil && write.Document.ArtifactID == held.Document.ArtifactID {
+		return nil
+	}
+	next := Plan{ID: id, Issue: write.Issue, Generation: *write.Generation, MergeMode: ExplicitMerges, Tasks: write.Tasks}
+	var checkCustody []string
+	for _, task := range held.Tasks {
+		key := held.deliverySlotKey(task)
+		if key == "" {
+			continue
+		}
+		source := next.TaskByKey(task.TaskKey())
+		if source == nil || source.TaskKey() != task.TaskKey() || held.ID != id ||
+			source.PullRequest != task.PullRequest || !strings.EqualFold(source.Repository, task.Repository) {
+			return refusal(ErrPlanInput, "keep the selected delivery of task %s in plan %s at merge task %s", task.ID, held.ID, key)
+		}
+		merge := next.mergeOf(*source)
+		if merge == nil || merge.TaskKey() != key {
+			return refusal(ErrPlanInput, "name task %s's selected delivery in the plan and keep its merge slot %s", task.ID, key)
+		}
+		if len(taskNeeds(*merge)) != 0 {
+			checkCustody = append(checkCustody, merge.TaskKey())
+		}
+	}
+	sources := map[string]*Plan{held.Issue: held}
+	for _, task := range held.Tasks {
+		retained := next.TaskByKey(task.TaskKey())
+		if retained == nil {
+			continue
+		}
+		waits, err := legacyDeliveryWaits(ctx, q, sources, held, task)
+		if err != nil {
+			return err
+		}
+		for _, key := range slices.Sorted(maps.Keys(waits)) {
+			issue, _, _ := strings.Cut(key, "/")
+			merger := waits[key]
+			local := issue == held.Issue && slices.ContainsFunc(taskNeeds(*retained), func(id string) bool {
+				input := next.taskByID(id)
+				return input != nil && input.TaskKey() == merger
+			})
+			qualified := slices.ContainsFunc(retained.QualifiedNeeds, func(need TaskNeed) bool {
+				return need.Issue == issue && need.TaskKey == merger
+			})
+			if !local && !qualified {
+				return refusal(ErrPlanInput, "task %s must keep its selected delivery prerequisite %s/%s", retained.ID, issue, merger)
+			}
+		}
+	}
+	if len(checkCustody) == 0 {
+		return nil
+	}
+	var task string
+	err = q.QueryRow(ctx, `select task_id from workflow_task_slots
+		where issue_key = $1 and task_key = any($2::text[]) and not cancelled
+		  and (attempt is not null or result_attempt is not null)
+		order by task_id collate "C" limit 1`, write.Issue, checkCustody).Scan(&task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return refusal(ErrPlanInput, "task %s has a retained attempt with legacy prerequisites; changing its recorded inputs requires a new attempt", task)
+}
+
+func (p *Plan) deliverySlotKey(task PlanTask) string {
+	if p.MergeMode == ExplicitMerges {
+		if merge := p.mergeOf(task); merge != nil {
+			return merge.TaskKey()
+		}
+		return ""
+	}
+	if p.LegacyMergeSlots != nil {
+		return p.LegacyMergeSlots[task.TaskKey()]
+	}
+	if !p.SeparatelyMerges(task) {
+		return ""
+	}
+	return (generatedTask{role: generatedMerger, generation: p.Generation, serves: task.TaskKey()}).key()
+}
+
+func legacyDeliveryWaits(ctx context.Context, q store.Queryer, sources map[string]*Plan, plan *Plan, task PlanTask) (map[string]string, error) {
+	if plan.LegacyMergeWaits != nil {
+		return plan.LegacyMergeWaits[task.TaskKey()], nil
+	}
+	if task.Checking() || task.Joins() {
+		return nil, nil
+	}
+	waits := make(map[string]string)
+	add := func(source *Plan, input *PlanTask) {
+		if input != nil {
+			if key := source.deliverySlotKey(*input); key != "" {
+				waits[source.Issue+"/"+input.TaskKey()] = key
+			}
+		}
+	}
+	for _, id := range taskNeeds(task) {
+		add(plan, plan.taskByID(id))
+	}
+	for _, need := range task.QualifiedNeeds {
+		if need.TaskKey == "" {
+			continue
+		}
+		source, read := sources[need.Issue]
+		if !read {
+			var err error
+			source, err = NewestPlan(ctx, q, need.Issue)
+			if err != nil {
+				return nil, err
+			}
+			sources[need.Issue] = source
+		}
+		if source.TaskForm() {
+			add(source, source.TaskByKey(need.TaskKey))
+		}
+	}
+	return waits, nil
 }
 
 // attributes checks every field the plan write states against its form and answers the write's
@@ -200,9 +404,20 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 	if len(write.Tasks) == 0 && !write.CancelAll {
 		return "", nil, refusal(ErrPlanInput, "tasks is empty: a plan has at least one task")
 	}
+	if write.MergeMode != "" && !IsTaskPlan(write.Tasks) {
+		return "", nil, refusal(ErrPlanInput, "merge_mode applies only to a task plan")
+	}
 	if IsTaskPlan(write.Tasks) {
-		if err := validateTaskPlan(write.Issue, write.Tasks); err != nil {
+		if write.MergeMode != "" && write.MergeMode != ExplicitMerges {
+			return "", nil, refusal(ErrPlanInput, "unknown merge mode %q", write.MergeMode)
+		}
+		if err := validateTaskPlan(write.Issue, write.Tasks, write.MergeMode); err != nil {
 			return "", nil, err
+		}
+		if write.MergeMode != "" {
+			stated = append(stated,
+				textAttribute(attributeMergeMode, write.MergeMode),
+				numberAttribute(attributeExplicitMergeVersion, int64(document.Version)))
 		}
 		if write.Group != "" {
 			switch write.Group {
@@ -388,15 +603,19 @@ type planTextEditReceipt struct {
 
 // planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
-	Issue           string               `json:"issue"`
-	Project         string               `json:"project"`
-	Generation      int64                `json:"generation"`
-	Source          string               `json:"source"`
-	Group           string               `json:"plan_group"`
-	ArtifactID      string               `json:"artifact_id"`
-	Version         int                  `json:"version"`
-	TextEditReceipt *planTextEditReceipt `json:"text_edit_receipt"`
-	Tasks           []storedPlanTask     `json:"tasks"`
+	Issue                string                       `json:"issue"`
+	Project              string                       `json:"project"`
+	Generation           int64                        `json:"generation"`
+	Source               string                       `json:"source"`
+	Group                string                       `json:"plan_group"`
+	MergeMode            string                       `json:"merge_mode"`
+	ExplicitMergeVersion int                          `json:"explicit_merge_version"`
+	LegacyMergeSlots     map[string]string            `json:"legacy_merge_slots"`
+	LegacyMergeWaits     map[string]map[string]string `json:"legacy_merge_waits"`
+	ArtifactID           string                       `json:"artifact_id"`
+	Version              int                          `json:"version"`
+	TextEditReceipt      *planTextEditReceipt         `json:"text_edit_receipt"`
+	Tasks                []storedPlanTask             `json:"tasks"`
 }
 
 // planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
@@ -409,7 +628,11 @@ func planFrom(id string, attributes []byte) (Plan, error) {
 	}
 	plan := Plan{
 		ID: id, Issue: held.Issue, Project: held.Project, Source: held.Source, Group: held.Group,
-		Generation: held.Generation, Tasks: restorePlanTasks(held.Tasks),
+		MergeMode:            held.MergeMode,
+		explicitMergeVersion: held.ExplicitMergeVersion,
+		LegacyMergeSlots:     held.LegacyMergeSlots,
+		LegacyMergeWaits:     held.LegacyMergeWaits,
+		Generation:           held.Generation, Tasks: restorePlanTasks(held.Tasks),
 	}
 	if held.ArtifactID != "" {
 		plan.Document = &PlanDocument{ArtifactID: held.ArtifactID, Version: held.Version}
@@ -424,11 +647,16 @@ func ownerOnlyPlan(tasks []PlanTask) bool {
 	owners := func(role string) func(PlanTask) bool {
 		return func(task PlanTask) bool { return task.Role == role && task.Agent == "owner" }
 	}
-	switch len(tasks) {
-	case 1:
+	if len(tasks) == 1 {
 		return owners("acceptance")(tasks[0]) && tasks[0].Merges != nil && *tasks[0].Merges && tasks[0].PullRequest != 0
-	case 2:
-		return slices.ContainsFunc(tasks, owners("implementer")) && slices.ContainsFunc(tasks, owners("acceptance"))
 	}
-	return false
+	if !slices.ContainsFunc(tasks, owners("acceptance")) {
+		return false
+	}
+	namedMerge := slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.MergeOf != "" })
+	if slices.ContainsFunc(tasks, owners("implementer")) {
+		return len(tasks) == 2 || len(tasks) == 3 && namedMerge
+	}
+	return len(tasks) == 2 && namedMerge &&
+		slices.ContainsFunc(tasks, func(task PlanTask) bool { return task.Role == "acceptance" && task.PullRequest > 0 })
 }

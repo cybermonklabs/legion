@@ -256,3 +256,104 @@ func TestOwnerTaskUsesArchitectIdentityAndKeepsItsAlreadyConfirmedBinding(t *tes
 		}
 	}
 }
+
+func TestAuthoredCheckDoesNotReuseTheAgentThatReportedItsProtectedDelivery(t *testing.T) {
+	t.Parallel()
+	const head = "afc27ea4919b09d87d4eded8c9fd40ff2636f666"
+	producer := dispatch.WorkflowAttempt{
+		ID: "source-attempt", TaskKey: "work", Current: true,
+		Definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Agent: "delivery-worker"},
+		Launches: []dispatch.WorkflowLaunch{
+			{Number: 1, Agent: "delivery-worker", Session: "source-session"},
+			{Number: 2, Agent: "replacement", Session: "replacement-session"},
+		},
+		Report: &report.Receipt{Run: "source-attempt", Launch: 1, Session: "source-session", Status: report.Accepted},
+	}
+	merger := dispatch.WorkflowAttempt{
+		ID: "merger-attempt", TaskKey: "deliver", Current: true,
+		Definition: dispatch.WorkflowTask{ID: "deliver", Role: "merger", MergeOf: "work"},
+		Inputs:     []dispatch.WorkflowInput{{Attempt: producer.ID}},
+	}
+	checker := dispatch.WorkflowAttempt{
+		ID: "checker-attempt", TaskKey: "verify", Current: true,
+		Definition: dispatch.WorkflowTask{
+			ID: "verify", Role: "reviewer", Agent: "delivery-worker",
+			Check: &report.PlanCheck{Block: "protected", Merger: "deliver"},
+			DependencyInputs: []dispatch.WorkflowDependencyInput{
+				{Issue: custodyTestIssue, TaskKey: "deliver", Attempt: producer.ID, Repository: "acme/widgets",
+					Revision: head, Evidence: "protected-finalization", RepositoryID: 123, PullRequest: 7, PullID: 456},
+			},
+		},
+		Inputs: []dispatch.WorkflowInput{{Attempt: merger.ID}},
+	}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Attempts: []dispatch.WorkflowAttempt{producer, merger, checker}}
+	if got := taskAgentKey(snapshot, checker); got == "delivery-worker" || got == "" {
+		t.Errorf("checker kept the agent of the exact producer report: %q", got)
+	}
+	checker.Definition.Agent = "replacement"
+	if got := taskAgentKey(snapshot, checker); got != "replacement" {
+		t.Errorf("checker replaced an agent that did not author the protected work: %q", got)
+	}
+
+	prior := checker
+	prior.ID = "prior-checker-attempt"
+	prior.Current = false
+	prior.Launches = []dispatch.WorkflowLaunch{{Number: 1, Agent: "delivery-worker", Session: "former-checker-session"}}
+	checker.Previous = prior.ID
+	snapshot.Attempts = append(snapshot.Attempts, prior)
+	if got := taskAgentKey(snapshot, checker); got == "delivery-worker" || got == "" {
+		t.Errorf("replacement checker carried forward the original producer's agent: %q", got)
+	}
+
+	input := dispatch.WorkflowAttempt{
+		ID: "joined-input", TaskKey: "first", Definition: dispatch.WorkflowTask{ID: "first", Role: "implementer"},
+		Report:   &report.Receipt{Run: "joined-input", Launch: 1, Session: "former-owner", Status: report.Accepted},
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "owner", Session: "former-owner"}},
+	}
+	snapshot.Plan = &dispatch.WorkflowPlan{MergeMode: dispatch.ExplicitMerges, Tasks: []dispatch.WorkflowTask{input.Definition, producer.Definition, merger.Definition}}
+	snapshot.Attempts[0].Definition.Role = "joiner"
+	snapshot.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: input.ID}}
+	snapshot.Attempts = append(snapshot.Attempts, input)
+	checker.Previous, checker.Definition.Agent = "", "owner"
+	if got := taskAgentKey(snapshot, checker); got == "architect" || got == "" {
+		t.Errorf("checker reused the architect who authored a joined input: %q", got)
+	}
+	snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "deliver-first", Role: "merger", MergeOf: "first"})
+	if got := taskAgentKey(snapshot, checker); got != "architect" {
+		t.Errorf("checker replaced the owner who only authored a separately merged input: %q", got)
+	}
+}
+
+func TestAuthoredOwnerCheckReevaluatesIndependenceOnANewAttempt(t *testing.T) {
+	t.Parallel()
+	const source = "protected-producer"
+	const fallback = "previous-independent-worker"
+	definition := dispatch.WorkflowTask{ID: "verify", Role: "reviewer", Agent: "owner",
+		Check: &report.PlanCheck{Block: "protected", Merger: "deliver"}}
+	prior := dispatch.WorkflowAttempt{ID: "prior-checker", PlanID: "plan", TaskKey: "verify", Definition: definition,
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: fallback, Session: "prior-checker-session"}}}
+	current := dispatch.WorkflowAttempt{ID: "current-checker", PlanID: "plan", TaskKey: "verify", Definition: definition, Previous: prior.ID}
+	current.Definition.DependencyInputs = []dispatch.WorkflowDependencyInput{{
+		Issue: custodyTestIssue, TaskKey: "deliver", Attempt: source, Repository: "acme/widgets",
+		Revision: "afc27ea4919b09d87d4eded8c9fd40ff2636f666", Evidence: "protected-finalization", RepositoryID: 123, PullRequest: 7, PullID: 456,
+	}}
+	producer := dispatch.WorkflowAttempt{ID: source, TaskKey: "work", Definition: dispatch.WorkflowTask{ID: "work", Role: "implementer"},
+		Report:   &report.Receipt{Run: source, Launch: 1, Session: "producer-session", Status: report.Accepted},
+		Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "producer", Session: "producer-session"}}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Attempts: []dispatch.WorkflowAttempt{prior, producer, current}}
+	if got := taskAgentKey(snapshot, current); got != "architect" {
+		t.Errorf("new checker on independent delivery uses %q, want architect", got)
+	}
+	delivery := current.Definition.DependencyInputs[0]
+	current.Launches = []dispatch.WorkflowLaunch{{Number: 1, Agent: fallback, Session: "confirmed-checker",
+		Placement: &report.Placement{Repository: delivery.Repository, Revision: delivery.Revision}}}
+	saved := store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Launch: 1}}
+	binding, err := taskLaunchBinding(snapshot, current, dispatch.WorkflowTaskSlot{}, saved, taskAgentKey(snapshot, current))
+	if err != nil || binding.AgentKey != fallback || binding.Revision != delivery.Revision || binding.PullRequest != 0 {
+		t.Errorf("confirmed checker binding changed: %+v (%v)", binding, err)
+	}
+	snapshot.Attempts[1].Launches[0].Agent = "owner"
+	if got := taskAgentKey(snapshot, current); got == "architect" || got == "" {
+		t.Errorf("new checker on owner-authored delivery uses %q, want an independent worker", got)
+	}
+}

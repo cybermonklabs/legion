@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -155,19 +154,20 @@ func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
 	}
 	selected := snapshot.Plan
 	if selected == nil || selected.ArtifactID == nil || *selected.ArtifactID != id ||
-		selected.Version == nil || *selected.Version != 1 || len(selected.Tasks) != 5 {
-		t.Fatalf("selected documented plan = %+v, want the five tasks of document %s version 1", selected, id)
+		selected.Version == nil || *selected.Version != 1 || selected.MergeMode != dispatch.ExplicitMerges || len(selected.Tasks) != 6 {
+		t.Fatalf("selected documented plan = %+v, want the six tasks of document %s version 1", selected, id)
 	}
 	want := []struct {
 		id, role, agent string
 		needs, attests  []string
-		merges          *bool
+		mergeOf         string
 	}{
-		{id: "a", role: "implementer", agent: "inventory-json", merges: new(false)},
-		{id: "b", role: "implementer", agent: "inventory-cli", merges: new(false)},
-		{id: "j", role: "joiner", agent: "inventory-join", needs: []string{"a", "b"}, merges: new(true)},
+		{id: "a", role: "implementer", agent: "inventory-json"},
+		{id: "b", role: "implementer", agent: "inventory-cli"},
+		{id: "j", role: "joiner", agent: "inventory-join", needs: []string{"a", "b"}},
 		{id: "t", role: "tester", needs: []string{"j"}, attests: []string{"a", "b", "j"}},
 		{id: "r", role: "reviewer", needs: []string{"j"}, attests: []string{"a", "b", "j"}},
+		{id: "m", role: "merger", mergeOf: "j", needs: []string{"t", "r"}},
 	}
 	for _, expected := range want {
 		index := slices.IndexFunc(selected.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == expected.id })
@@ -179,9 +179,9 @@ func checkDocumentedTaskGraph(t *testing.T, live *planRolesLive, root string) {
 			!slices.Equal(task.Needs, expected.needs) || !slices.Equal(task.Attests, expected.attests) {
 			t.Fatalf("task %s = %+v, want role %q, agent %q, needs %v and attests %v", task.ID, task, expected.role, expected.agent, expected.needs, expected.attests)
 		}
-		if !reflect.DeepEqual(task.Merges, expected.merges) {
-			t.Fatalf("task %s did not retain the documented separate-merge choice", task.ID)
+		if task.Merges != nil || task.MergeOf != expected.mergeOf {
+			t.Fatalf("task %s merge source = %q, want %q with no producer merge flag", task.ID, task.MergeOf, expected.mergeOf)
 		}
 	}
-	t.Logf("Dispatch selected five documented tasks at version 1 of %s; J needs A and B, and T and R need J and attest A, B and J", id)
+	t.Logf("Dispatch selected six documented tasks at version 1 of %s, including M delivering J after T and R", id)
 }

@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -13,7 +14,7 @@ import (
 
 // RequiresSourceApproval reports whether the task's start rests on the issue's design approval.
 func (task PlanTask) RequiresSourceApproval() bool {
-	return task.ProducesWork()
+	return report.IsProducerTask(task.Role, task.Type, nil)
 }
 
 // TaskDesignReadinessChanged advances the current slots that depend on a change to the issue's design gate: the

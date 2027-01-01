@@ -23,6 +23,12 @@
     "issue": {
       "type": "string"
     },
+    "merge_mode": {
+      "enum": [
+        "explicit"
+      ],
+      "type": "string"
+    },
     "plan_group": {
       "enum": [
         "owner",
