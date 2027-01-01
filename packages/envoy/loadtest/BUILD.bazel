@@ -1090,6 +1090,7 @@ tool_harness_test(
     ],
     deadline = 60,
     parts = "--parts",
+    shard_count = 3,
     tools = [
         "git",
         "jq",
