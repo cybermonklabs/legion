@@ -28,7 +28,6 @@ import { countOf, waitingOf } from "./dashboard-support";
 import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
-import { expectOpeningLanded } from "./issue-page-g";
 import { detailsRow } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
@@ -52,6 +51,7 @@ import {
   waitingCount,
 } from "./issue-page-p";
 import { settledPlace } from "./issue-views";
+import { expectPageLanded } from "./one-issue-page-landed";
 import { PULL_REQUEST_REPOSITORY, writePullRequestHead } from "./pull-request-heads";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -203,7 +203,7 @@ async function settleHead(page: Page, seeded: HeaderSeed): Promise<void> {
 async function openSettled(page: Page, seeded: HeaderSeed, width: number): Promise<void> {
   await openHead(page, `/issues/${seeded.key}/conversation`, width);
   await settleHead(page, seeded);
-  await expectOpeningLanded(page);
+  await expectPageLanded(page);
 }
 
 interface Box {
@@ -914,6 +914,25 @@ test("s, p and e from a page scrolled up to 800 px bring the status, the priorit
       await expectInViewUnderTheLine(page, titleEditor(page), "the title's editor", at);
       await page.keyboard.press("Escape");
       await expect(titleEditor(page)).toHaveCount(0);
+    }
+  });
+});
+
+// SLOW(>=2s): a load at each of two widths, with the navigation opened and closed
+test("the open navigation lies over the head's first line, and its Close takes a press", async ({
+  browser,
+}) => {
+  await phase(browser, seedHead, async (page, seeded) => {
+    for (const width of [1440, 1024]) {
+      const at = `at ${width} px`;
+      await openSettled(page, seeded, width);
+      await page.getByRole("button", { exact: true, name: "Open navigation" }).click();
+      const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
+      await expect(navigation, `no navigation opened ${at}`).toBeVisible();
+      await navigation
+        .getByRole("button", { exact: true, name: "Close navigation" })
+        .click({ timeout: 10_000 });
+      await expect(navigation, `the navigation stayed open ${at}`).toHaveCount(0);
     }
   });
 });

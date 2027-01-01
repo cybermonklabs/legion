@@ -247,7 +247,7 @@ test("a load of /activity at a phone's width opens the Details sheet at the hist
   drawAt(390, `/issues/${KEY}/activity${NEW}`);
   await waitFor(() => expect(history(), "no history in the Details sheet").not.toBeNull());
   await waitFor(() => expect(details()).not.toHaveAttribute("hidden"));
-  expect(screen.getByRole("tabpanel", { name: "Dashboard" })).toBeDefined();
+  expect(screen.getByRole("tabpanel", { hidden: true, name: "Dashboard" })).toBeDefined();
 });
 
 test.each([

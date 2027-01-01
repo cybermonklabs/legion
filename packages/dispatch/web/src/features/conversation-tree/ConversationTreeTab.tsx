@@ -1398,6 +1398,7 @@ function ReadersTree({
                 <div
                   className="sticky top-[var(--issue-identity-height,0px)] max-h-[calc(100dvh-var(--issue-identity-height,0px))] overflow-y-auto px-3 py-3"
                   data-tree-map-pane=""
+                  tabIndex={-1}
                 >
                   <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
                     {TREE_WORDS.contents}
