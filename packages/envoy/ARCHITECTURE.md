@@ -3954,12 +3954,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
 - A group that the merge bot tested stays open while its landing waits, and the landing goes on from it with no new test.
-  After a time without a merge the bot says what it waits for, in its log and in the staging answer; at 10 minutes the member that it waits for can leave, and a failed landing whose end still waits is discarded, so no wait holds a repository's merges for good.
+  After a time without a merge the bot says what it waits for, in its log and in the staging answer; at 10 minutes the member that it waits for can leave, and a failed landing whose end still waits is discarded.
+  Some waits keep their member, and with it the landing, for as long as their cause lasts: a merge call that GitHub answers with 401, 403 or 404, a merge call that does not reach GitHub, and a merge call of unknown outcome while GitHub does not answer the read that shows whether it merged.
+  Such a cause says nothing about the pull request, so the member does not leave for it, and the bot warns every 10 minutes that the landing stands still.
   The warning of each repository pages on its own: the alarm groups the count of its line by the line's `repo`.
   A pull request that cannot merge leaves the landing alone, and the others merge from the same test.
   Each member's change was tested, so a member that left takes nothing from the others, and a new test would only delay them.
   Dispatch's git worker decides whether a pull request conflicts with the default branch, just before its merge, and a conflict takes that pull request out.
-  GitHub's own conflict result is late and can be wrong, so it stops no merge: a missing one holds the merge call for a short time only, and GitHub's answer to that call counts.
+  GitHub's own conflict result is late and can be wrong, so it stops no merge: the landing never waits for it, and GitHub's answer to the merge call counts.
   The comparison of a merge with the tested change stops nothing either, so it runs with no lease, and the first record of it stands.
 
 - The parts of a GitHub event fail each on its own.
