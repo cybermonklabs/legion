@@ -237,6 +237,7 @@ export class CodexHost {
         "requires_openai_auth = false",
         "request_max_retries = 0",
         "stream_max_retries = 0",
+        "stream_idle_timeout_ms = 3600000",
         `[projects.${JSON.stringify(this.cwd)}]`,
         'trust_level = "trusted"',
         "[tui]",

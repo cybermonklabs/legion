@@ -45,6 +45,8 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
   reportsItsSessions(host, host.dir);
+  // The stand-in model can hold a turn for a whole move.
+  host.environment = { ...host.environment, API_TIMEOUT_MS: "3600000" };
   let now = host;
   let cleared: Host | undefined;
   const requests = (words: string): number => model.requests.filter(({ input }) => JSON.stringify(input.messages).includes(words)).length;

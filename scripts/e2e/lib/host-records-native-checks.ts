@@ -62,7 +62,7 @@ const MAY_BE_MISSING = /may be missing|mail can be missing|stream recreated|list
 /** What a card says of a message that another session has handled, or may have handled. */
 const HANDLED_ELSEWHERE = "Another session has handled this message already.";
 const MAY_BE_A_REPEAT = "This may be a repeat:";
-const ANY_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|may not have reached this session|were not kept|handled was lost`, "i");
+export const ANY_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|may not have reached this session|were not kept|handled was lost`, "i");
 /** A loss of mail or of the conversation's own lines. An outage that the host also tells of is not one. */
 const A_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|were not kept|handled was lost`, "i");
 const timesIn = (words: RegExp, said: readonly string[]): number => said.reduce((count, each) => count + [...each.matchAll(new RegExp(words.source, "gi"))].length, 0);
@@ -94,7 +94,7 @@ export const rowsWith = async (session: NativeSession, id: string, words: string
 export const told = async (session: NativeSession, id = session.id()): Promise<readonly string[]> =>
   [...(await session.rows(id)), ...((await session.heldLines?.(id)) ?? [])].filter((row) => ANY_LOSS.test(row) || (!/^envoy:$/m.test(row) && !row.includes("HOST-RECORDS")));
 
-const lossesIn = (words: RegExp, ...lists: readonly (readonly string[])[]): readonly string[] => lists.flat().filter((said) => words.test(said));
+export const lossesIn = (words: RegExp, ...lists: readonly (readonly string[])[]): readonly string[] => lists.flat().filter((said) => words.test(said));
 
 /** Each line that the host still owes the agent: its records hold it, and no row shows it. */
 async function owedLines(session: NativeSession, id = session.id()): Promise<readonly string[]> {
@@ -358,6 +358,7 @@ export async function endsUnreadOnNative(session: NativeSession): Promise<void> 
     assert.deepEqual(others, { [stays]: { inTheOld: 1, inTheNew: 0 }, [onTheTopic]: { inTheOld: 1, inTheNew: 0 }, [handled]: { inTheOld: 1, inTheNew: 0 }, [next]: { inTheOld: 0, inTheNew: 1 } }, "A message shows again once the person resumes the conversation that they left");
     assert(taken.inTheNew === 1 && taken.inTheOld <= 1, `The message that the new conversation took shows more than once in one of the two: ${JSON.stringify(taken)}`);
     assert(!leftAgain.said.includes("nothing"), "The conversation that the person left shows the message and does not say that another session has, or may have, handled it");
+    if (leftAgain.listedMs !== true) throw new Refusal(`The conversation that the person left never had its own list again: ${JSON.stringify(leftAgain).slice(0, 900)}`);
     assert(leftAgain.turnsOfItsOwn === 0 || leftAgain.said.includes("maybe"), "A message that another session has handled starts a turn in the conversation that the person left");
     if (leftAgain.own.inTheOld !== 1) throw new Refusal(`The conversation that the person left does not get its own new message once after its resume: ${JSON.stringify(leftAgain)}`);
   }

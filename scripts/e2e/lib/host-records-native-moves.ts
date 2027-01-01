@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
-import { asks, follows, inTheMailbox, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { ANY_LOSS, asks, follows, inTheMailbox, lossesIn, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { attempt, LATE_COPY_MS, LONGEST_MOVE_MS, marker, type Ran, ran, rolesTo, type Services, servicesOf } from "./host-records-pi-real-native";
 import { losesProject } from "./host-records-pi-way-back";
 import { claimedRole, type Role } from "./host-records-role";
@@ -38,40 +38,57 @@ async function moves(session: NativeSession, services: Services, to: "native" | 
   note(session, `native-check-to-${to}`, { ...checked });
   assert.equal(checked.code, 0, `The move to ${to} could not start: ${JSON.stringify(checked).slice(0, 2_500)}`);
   const from = Date.now();
-  const moving = begun([], LONGEST_MOVE_MS + 20 * 60_000).then((end) => ({ ...end, tookMs: Date.now() - from }));
+  // Code 75 says that the move stands and the same command has to run again.
+  const whole = async (): Promise<Ran> => {
+    for (let tries = 1; ; tries += 1) {
+      const end = await begun([], LONGEST_MOVE_MS + 40 * 60_000);
+      if (tries === 4 || end.code !== 75) return end;
+      await Bun.sleep(30_000);
+    }
+  };
+  const moving = whole().then((end) => ({ ...end, tookMs: Date.now() - from }));
   moving.catch(() => undefined);
   return { moving };
 }
 
-/** A message waits behind a turn while the session moves, and one more is sent in the move. Each that was taken comes to stand in `sent`. */
-async function movesWithOneWaiting(session: NativeSession, services: Services, to: "native" | "legacy", hasRoles: boolean, sent: string[]): Promise<void> {
+/**
+ * A message waits behind a turn for the whole move, and one more is sent in the move. Each comes to stand in `sent`, and a message that Envoy
+ * refused in `refused`.
+ */
+async function movesWithOneWaiting(session: NativeSession, services: Services, to: "native" | "legacy", role: Role | undefined, sent: string[], refused: string[]): Promise<void> {
   const { relay } = session;
   const goesOn = await session.heldTurn();
   const waiting = marker(`waits-at-the-move-to-${to}`);
+  const seen = async (): Promise<number> => (await rowsWith(session, session.id(), waiting)) + session.requests(waiting);
   try {
     const floor = relay.deliveries.length;
     await relay.agent(session.id(), waiting);
     if (to === "native") await relay.delivery(session.id(), waiting, floor);
     else await inTheMailbox(await storesOf(session), waiting);
     await Bun.sleep(REACHES_MS);
-    if ((await rowsWith(session, session.id(), waiting)) + session.requests(waiting) > 0) throw new Refusal(`The message does not wait behind the turn at the move to ${to}`);
-    sent.push(waiting);
-    const { moving } = await moves(session, services, to, hasRoles);
-    await Bun.sleep(TURN_BESIDE_THE_MOVE_MS);
-    goesOn();
-    const during = marker(`sent-in-the-move-to-${to}`);
+    if ((await seen()) > 0) throw new Refusal(`The message does not wait behind the turn at the move to ${to}`);
+    const { moving } = await moves(session, services, to, role !== undefined);
     let hasEnded = false;
-    void moving.finally(() => {
+    void moving.then(() => undefined, () => undefined).then(() => {
       hasEnded = true;
-    }).catch(() => undefined);
+    });
+    await Bun.sleep(TURN_BESIDE_THE_MOVE_MS);
+    const during = marker(`sent-in-the-move-to-${to}`);
     const taken = await attempt(relay.agent(session.id(), during));
+    const toTheRole = role === undefined || to === "legacy" ? undefined : await attempt(role.send("in-the-move").then((words) => ({ words })));
     const wasInTheMove = !hasEnded;
-    note(session, `native-sent-in-the-move-to-${to}`, { taken, wasInTheMove });
+    note(session, `native-sent-in-the-move-to-${to}`, { taken, toTheRole: toTheRole ?? "no role, or the way back", wasInTheMove });
     const end = await moving;
-    note(session, `native-moved-to-${to}`, { ...end });
+    const waitedToTheEnd = (await seen()) === 0;
+    note(session, `native-moved-to-${to}`, { ...end, waitedToTheEnd });
     assert.equal(end.code, 0, `The move to ${to} did not end well: ${JSON.stringify(end).slice(0, 2_500)}`);
+    assert(!/place: +unknown|may be missing|nobody knows|stays behind/.test(end.out), `The move to ${to} lost something: ${end.out}`);
     if (!wasInTheMove) throw new Refusal(`The move to ${to} had ended before the message that should come in it: ${JSON.stringify(end).slice(0, 600)}`);
+    if (!waitedToTheEnd) throw new Refusal(`The message did not wait behind the turn for the whole move to ${to}`);
+    sent.push(waiting);
     if ("answer" in taken) sent.push(during);
+    else refused.push(during);
+    if (toTheRole !== undefined && "answer" in toTheRole) sent.push(toTheRole.answer.words);
   } finally {
     goesOn();
   }
@@ -134,6 +151,9 @@ async function comesByTheMailbox(session: NativeSession, words: string): Promise
   assert(copies > 0 && frames === 0, `The mailbox alone did not bring ${words}: ${copies} copies and ${frames} frames of the relay`);
 }
 
+const isOnTheRelay = (session: NativeSession): Promise<true> =>
+  until("the relay to know the session", async () => ((await fetch(`${session.rig.listener}/v1/registry/${session.id()}`, { signal: AbortSignal.timeout(10_000) })).status === 200 ? true : undefined), 180_000, session.log);
+
 /** One direct message, one on the followed topic, one of a person and, with a role, one to it. */
 async function eachKind(session: NativeSession, issue: string, role: Role | undefined, label: string, comes: (session: NativeSession, words: string) => Promise<void>, sent: string[]): Promise<void> {
   const direct = marker(`direct-${label}`);
@@ -162,10 +182,11 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
   const { relay, rig } = session;
   const hasRoles = services.nativeServers === undefined;
   const sent: string[] = [];
+  const refused: string[] = [];
   if (hasRoles) await rolesTo(services, "listener");
   session.onRelay(true);
   await session.begin();
-  await until("the relay to know the session", async () => ((await fetch(`${rig.listener}/v1/sessions/${session.id()}`, { signal: AbortSignal.timeout(10_000) })).status === 200 ? true : undefined), 180_000, session.log);
+  await isOnTheRelay(session);
   const host = { id: session.id(), prompt: session.prompt, kill: session.kill, capture: session.capture };
   const role = hasRoles ? await claimedRole(host, relay, rig.listener) : undefined;
   note(session, "native-role-held", { isHeld: role !== undefined });
@@ -178,6 +199,7 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
   await session.stopInOrder();
   session.onRelay(false);
   await session.resume();
+  await isOnTheRelay(session);
   await role?.heldBy(session.id());
   const still = marker("still-on-the-relay");
   await relay.agent(session.id(), still);
@@ -185,11 +207,11 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
   sent.push(still);
   if (hasRoles) await rolesTo(services, "service");
   await Bun.sleep(REACHES_MS);
-  await movesWithOneWaiting(session, services, "native", hasRoles, sent);
+  await movesWithOneWaiting(session, services, "native", role, sent, refused);
   await eachKind(session, issue, role, "on-native", comesByTheMailbox, sent);
   await liveView(session, "native", "native", !hasRoles);
 
-  await movesWithOneWaiting(session, services, "legacy", hasRoles, sent);
+  await movesWithOneWaiting(session, services, "legacy", role, sent, refused);
   if (hasRoles) await rolesTo(services, "listener");
   await eachKind(session, issue, role, "back-on-the-relay", comesByTheRelay, sent);
   await liveView(session, "relay", "the relay after the way back", !hasRoles);
@@ -197,11 +219,15 @@ export async function movesThereAndBack(session: NativeSession): Promise<void> {
   await Bun.sleep(LATE_COPY_MS);
   await asks(session);
   await session.capture("final-native");
-  const counts = Object.fromEntries(await Promise.all(sent.map(async (words) => [words, await rowsWith(session, session.id(), words)] as const)));
-  const found = { hasRoles, counts, told: await told(session) };
+  const countsOf = async (all: readonly string[]): Promise<Record<string, number>> => Object.fromEntries(await Promise.all(all.map(async (words) => [words, await rowsWith(session, session.id(), words)] as const)));
+  const said = await told(session);
+  const found = { hasRoles, counts: await countsOf(sent), refused: await countsOf(refused), unread: sent.filter((words) => session.requests(words) === 0), told: said };
   note(session, "native-there-and-back", found);
   if (relay.failure) throw relay.failure;
-  assert.deepEqual(Object.entries(counts).filter(([, count]) => count !== 1), [], "A message does not show once over the two moves");
+  assert.deepEqual(Object.entries(found.counts).filter(([, count]) => count !== 1), [], "A message does not show once over the two moves");
+  assert.deepEqual(Object.values(found.refused).filter((count) => count > 1), [], "A message that Envoy refused shows more than once");
+  assert.deepEqual(found.unread, [], "No request to the model holds a message that the conversation shows");
+  assert.deepEqual(lossesIn(ANY_LOSS, said), [], "The agent is told of a loss although nothing was lost");
 }
 
 /** A private project is taken from the agent while one of its messages waits behind a running turn. The message never shows, also not after a start. */
@@ -234,7 +260,8 @@ export async function losesAProject(session: NativeSession): Promise<void> {
     const queued = await session.held?.(waits).catch(String);
     note(session, "native-held-by-the-host", { queued: queued ?? "not read on this host" });
     if (before.rows.some((count) => count > 0) || before.asked > 0) throw new Refusal(`A message does not wait behind the turn: ${JSON.stringify(before)}`);
-    toldMs = await project.isTaken(async () => `${JSON.stringify(await session.records(session.id()))}${(await told(session)).join("")}`, session.log);
+    toldMs = await project.isTaken(async () => `${JSON.stringify(await session.records(session.id()))}${(await session.rows(session.id())).join("")}${((await session.heldLines?.(session.id())) ?? []).join("")}`, session.log);
+    if ((await rowsWith(session, session.id(), beside)) > 0) throw new Refusal("The turn ended before the host heard of the loss, so the message did not wait for it");
   } finally {
     goesOn();
   }
@@ -243,6 +270,7 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   await shows(session, beside, 300_000);
   const late = marker("private-and-late");
   await relay.commentIssue(project.issue, late);
+  await until("the log to hold the later private message", async () => ((await stores.entries("ENVOY_NOTIFICATIONS", late).catch(() => [])).length > 0 ? true : undefined), 120_000);
   const later = marker("open-and-later");
   await relay.commentIssue(open, later);
   await shows(session, later, 180_000);
@@ -257,11 +285,12 @@ export async function losesAProject(session: NativeSession): Promise<void> {
   await session.capture("final-native");
   const all = [allowed, waits, beside, late, later, last];
   const counts = Object.fromEntries(await Promise.all(all.map(async (words) => [words, await rowsWith(session, session.id(), words)] as const)));
-  const lines = (await told(session)).filter((row) => row.includes("can no longer see project PRIV")).length;
-  const found = { toldMs, lines, counts, asked: { waits: session.requests(waits), late: session.requests(late) } };
+  const lines = (await session.rows(session.id())).join("\n").split("can no longer see project PRIV").length - 1;
+  const found = { toldMs, lines, counts, asked: { waits: session.requests(waits), late: session.requests(late) }, lineIsRead: session.requests("can no longer see project PRIV") > 0 };
   note(session, "native-lost-project", found);
   if (relay.failure) throw relay.failure;
   assert.deepEqual(counts, { [allowed]: 1, [waits]: 0, [beside]: 1, [late]: 0, [later]: 1, [last]: 1 }, "A private message shows after the project was taken away, or another one does not show once");
   assert.deepEqual(found.asked, { waits: 0, late: 0 }, "The model read a private message after the project was taken away");
-  assert.equal(lines, 1, `The agent reads ${lines} times that the project is gone`);
+  assert.equal(lines, 1, `The conversation says ${lines} times that the project is gone`);
+  assert(found.lineIsRead, "No request to the model holds the line that the project is gone");
 }

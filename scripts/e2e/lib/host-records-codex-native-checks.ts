@@ -41,6 +41,7 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
   const requests = (words: string): number => model.requests.filter(({ whole }) => whole.includes(words)).length;
   const registers = (): Promise<number> => registersForThePodOf(rig.realServices!, { dir: host.dir, id: host.machine }, host.thread);
   const log = (): string => JSON.stringify(host.pluginState().said).slice(-3_000);
+  let first = "";
   return {
     rig,
     relay,
@@ -48,6 +49,7 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
     id: () => host.thread,
     begin: async () => {
       await host.start(undefined, false);
+      first = host.thread;
       await registers();
     },
     resume: () => host.resume(false),
@@ -89,6 +91,10 @@ function codexNative(scenarios: CodexScenarios, dir: string): NativeSession {
       }
       const answeredAfterMs = Date.now() - clearedAt;
       return { session, clearedAt, registeredAt: await registers(), answeredAfterMs };
+    },
+    resumeLeft: async () => {
+      host.thread = first;
+      await host.resume(false);
     },
     oldMayTakeIt: false,
     rows: async (session) => shownRows(host.allRollouts().filter(({ thread }) => thread === session), "").map(({ text }) => text),

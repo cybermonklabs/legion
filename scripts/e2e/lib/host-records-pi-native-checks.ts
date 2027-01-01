@@ -10,6 +10,8 @@ import type { PiScenarios } from "./host-records-pi-scenarios";
 import { type Json, jsonl, Refusal, text, until } from "./host-records-runtime";
 
 const ENDS_MS = 60_000;
+/** The stand-in model can hold a turn for a whole move, and Oh My Pi must not give it up. */
+const UNHURRIED = { PI_STREAM_IDLE_TIMEOUT_MS: "0", PI_STREAM_FIRST_EVENT_TIMEOUT_MS: "0" };
 const TURN_MS = 180_000;
 
 /** Ends the program as a person's machine does, so that it can save and sign off, and then clears what the case started beside it. */
@@ -115,6 +117,5 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
-export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir));
-/** The turn stands until the next login names the smaller list of projects, and Oh My Pi must not give it up. */
-export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, { PI_STREAM_IDLE_TIMEOUT_MS: "0", PI_STREAM_FIRST_EVENT_TIMEOUT_MS: "0" }));
+export const piMovesThereAndBack = (scenarios: PiScenarios, dir: string): Promise<void> => movesThereAndBack(piNative(scenarios, dir, UNHURRIED));
+export const piLosesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => losesAProject(piNative(scenarios, dir, UNHURRIED));
