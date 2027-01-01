@@ -101,7 +101,6 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"every project, of issues alone", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersKindsForTest(p)) = issues }), core.SearchBM25WideForTest},
 		{"BIG", pathSearch("BIG"), core.SearchBM25WideForTest},
 		{"MID", pathSearch("MID"), core.SearchBM25WideForTest},
-		{"SMALL", pathSearch("SMALL"), core.SearchBM25NarrowForTest},
 		{"BIG, for a restricted member who sees it", with(pathSearch("BIG"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = seesBig }), core.SearchBM25WideForTest},
 		{"every project, by an author", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersAuthorForTest(p)) = "alice" }), core.SearchBM25AuthorForTest},
 		{"every project, of an issue status", with(pathSearch(""), func(p *core.SearchParametersForTest) { (*core.SearchParametersStatusForTest(p)) = "triage" }), core.SearchBM25NarrowForTest},
@@ -117,9 +116,17 @@ func TestASearchNarrowedByMoreThanItsProjectsReadsNarrow(t *testing.T) {
 		{"BIG and MID, for a restricted member who sees only SMALL", with(pathSearch("", "BIG", "MID"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = restricted }), core.SearchBM25NarrowForTest},
 		{"BIG and SMALL, for a restricted member who sees only BIG", with(pathSearch("", "BIG", "SMALL"), func(p *core.SearchParametersForTest) { (*core.SearchParametersViewerForTest(p)) = seesBig }), core.SearchBM25WideForTest},
 	} {
-		if got := testserver.SearchPathOf(t, database, row.parameters); got != row.want {
-			t.Errorf("a search of %s reads on path %d, want %d (shares %v)", row.name, got, row.want, shares)
+		for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+			parameters := row.parameters
+			*core.SearchParametersListsForTest(&parameters), *core.SearchParametersWideRowsForTest(&parameters) = lists, 1
+			if got := testserver.SearchPathOf(t, database, parameters); got != row.want {
+				t.Errorf("a search of %s, on one list: %t, reads on path %d, want %d (shares %v)", row.name, lists == oneList, got, row.want, shares)
+			}
 		}
+	}
+	// Only the lists of each kind go by the share: the one list goes by a number of rows, and one row is enough above.
+	if got := testserver.SearchPathOf(t, database, pathSearch("SMALL")); got != core.SearchBM25NarrowForTest {
+		t.Errorf("a search of SMALL reads on path %d, want %d (shares %v)", got, core.SearchBM25NarrowForTest, shares)
 	}
 }
 
@@ -221,7 +228,7 @@ func TestTheProjectShareIsReadForTheSearchItemsTheReadNames(t *testing.T) {
 	if err := tx.QueryRow(ctx, "select current_schema()").Scan(&current); err != nil || current != "path_shadow" {
 		t.Fatalf("current_schema() is %q (%v), want path_shadow, which holds no search_items", current, err)
 	}
-	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil)
+	path, err := core.SearchBM25PathForForTest(ctx, tx, pathSearch("BIG"), *core.NewSearchEngineForTest(core.SearchEngineFieldsForTest{Ranked: "sextant"}), nil, time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}

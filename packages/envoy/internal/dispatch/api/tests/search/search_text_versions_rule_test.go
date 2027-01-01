@@ -652,11 +652,12 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
+	conn := store.ConnForTest(tx)
 	for ranksFirst, statement := range bound {
-		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
+		if _, err := conn.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
 			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
 		}
-		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
+		defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
 	}
 	var batch pgx.Batch
 	for _, query := range queries {
@@ -770,5 +771,3 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	return database
 }
-
-const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`

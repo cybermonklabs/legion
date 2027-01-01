@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -1280,4 +1281,22 @@ func writeStateOfNewProject(t *testing.T, database *store.Store, slug string) st
 	t.Helper()
 	writeInTx(t, context.Background(), database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
 	return writeState(t, database, slug, excerptState{})
+}
+
+func issueTarget(key string) Target {
+	return Target{Kind: "issue", ID: key}
+}
+
+func compareTargets(a, b Target) int {
+	return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+}
+
+func linesOnly(reading, other []string) []string {
+	lines := []string{}
+	for _, line := range reading {
+		if !slices.Contains(other, line) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }

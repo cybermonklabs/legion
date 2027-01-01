@@ -830,15 +830,11 @@ func runtimeInactive(t *testing.T) {
 					done := inactiveStepDone(h.process.Output.String(), recorded)
 					return readWith(done, h.process.Output), done
 				})
-				interval := mergebot.FastIntervals().Staging
-				waitForSteps := 2 * interval
-				recordedAt, counted := time.Now(), inactiveStepsAfter(h.process.Output.String(), recorded)
-				testwait.Until(t, "two staging intervals of later bot steps", func() (withOutput[int], bool) {
+				intervals := mergebot.FastIntervals()
+				want := 1 + int(2*intervals.Staging/intervals.Step) + 1
+				testwait.Until(t, fmt.Sprintf("%d bot steps: the one that recorded the group, two staging intervals of later ones and one more", want), func() (withOutput[int], bool) {
 					steps := inactiveStepsAfter(h.process.Output.String(), recorded)
-					if time.Since(recordedAt) < waitForSteps {
-						counted = steps
-					}
-					return readWith(steps, h.process.Output), time.Since(recordedAt) >= waitForSteps && steps > counted
+					return readWith(steps, h.process.Output), steps >= want
 				})
 			}
 			if *mergeBotRuntimeControl == "inactive-journalled-merge" {

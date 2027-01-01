@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func TestTheReferencesOfStatusCommentsLoadTheirFarEndsInOneRoundTripForOneAndAThousand(t *testing.T) {
+func TestTheReferencesOfStatusCommentsLoadTheirFarEndsInOneRoundTripForOneAndMany(t *testing.T) {
 	t.Parallel()
 	type reading struct{ linked, mentioned [][]string }
 	read := func(t *testing.T, n int) reading {
@@ -31,13 +31,16 @@ func TestTheReferencesOfStatusCommentsLoadTheirFarEndsInOneRoundTripForOneAndATh
 		parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
 		visible := rig.Issue(t, apitest.BrokerTestProject, "Visible issue each status names", nil)
 		hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue each status names", nil)
-		reason := func(i int) []string { return []string{fmt.Sprintf("reason-%04d", i)} }
-		body := "Dispatch changed these issues.\n- " + hidden + " closed " + reason(0)[0] + strings.Repeat(" with its own long reason", 60) +
-			"\n- " + visible + " moved from `in_progress` to `done` (`include_children`)"
-		ids := []string{testserver.StoreLegacyStatusComment(t, rig, parent, body)}
-		storeRoundTripTrees(t, rig.Database, []texttrees.ModeText{{Mode: texttrees.ModeOfKind("comment"), Text: body}})
-		for _, copied := range copyRoundTripUnit(t, rig.Database, roundTripUnit{ids: ids, tokens: reason(0)}, 1, n, reason) {
-			ids = append(ids, copied.ids...)
+		var ids []string
+		var trees []texttrees.ModeText
+		for i := range n {
+			body := fmt.Sprintf("Dispatch changed these issues.\n- %s closed reason-%04d%s\n- %s moved from `in_progress` to `done` (`include_children`)",
+				hidden, i, strings.Repeat(" with its own long reason", 60), visible)
+			ids = append(ids, testserver.StoreLegacyStatusComment(t, rig, parent, body))
+			trees = append(trees, texttrees.ModeText{Mode: texttrees.ModeOfKind("comment"), Text: body})
+		}
+		if err := texttrees.For(rig.Database).StoreModes(t.Context(), trees); err != nil {
+			t.Fatalf("store the display trees of %d status comments: %v", n, err)
 		}
 		var links strings.Builder
 		links.WriteString("The statuses:")
@@ -98,9 +101,9 @@ func TestTheReferencesOfStatusCommentsLoadTheirFarEndsInOneRoundTripForOneAndATh
 			mentioned: warm("/api/v1/references?to="+url.QueryEscape("dispatch://"+visible), false, graphstore.KindArtifact, refs.ItemComment.BlockKind()),
 		}
 	}
-	one, thousand := read(t, 1), read(t, 1000)
-	if !reflect.DeepEqual(one, thousand) {
-		t.Errorf("a warm read sends other round trips after its edges for 1,000 status comments than for one: %d and %d of the links, %d and %d of the mentions",
-			len(thousand.linked), len(one.linked), len(thousand.mentioned), len(one.mentioned))
+	one, many := read(t, 1), read(t, roundTripItems)
+	if !reflect.DeepEqual(one, many) {
+		t.Errorf("a warm read sends other round trips after its edges for %d status comments than for one: %d and %d of the links, %d and %d of the mentions",
+			roundTripItems, len(many.linked), len(one.linked), len(many.mentioned), len(one.mentioned))
 	}
 }

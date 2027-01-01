@@ -704,7 +704,7 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 // (searchRowFilters) inside a window arm's candidate limit. The route says ?status=, ?author= and
 // ?updated_since= narrow every leg of the search (the route files of GET /api/v1/search), and the
 // message arm applies all three inside its ordered, limited candidate select
-// (buildSearchMeaningBody), in every project scope. A filter applied above that limit would let
+// (searchQueryMeaningBody), in every project scope. A filter applied above that limit would let
 // one crowd of windows the filter cuts fill the candidate set, and the message the filter keeps
 // would be answered by nothing at all. A filtered search runs the joined statement whatever
 // project it names (meaningStatementFor), so there is a case here for each filter, unscoped and

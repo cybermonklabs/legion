@@ -24,12 +24,15 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
   A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
 
-- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes.
+- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
   It keeps both legacy polling loops where NATS and a GitHub App key are configured.
   This remains the default until `ci-lane serve`.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
+
+Spec-file result writes use Dispatch's recorded check runs in both serving modes.
+To record new check runs, enable copies on every listener that receives the webhooks and run Dispatch's CI intake.
 
 ## Activations and suspensions
 
@@ -156,8 +159,9 @@ Gather the record this way:
    Every ready or terminating endpoint is one of `replicas`, and every endpoint the Service sends requests to is one of `endpoints`.
 
 4. For each replica, read that pod's own `ENVOY_GITHUB_CI_COPIES` value, from the line the listener logs at its start:
-   `ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` where it is unset or empty.
-   Only `on` copies: an unset or empty value is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
+   `ENVOY_GITHUB_CI_COPIES=on: a copy of each CI delivery, the fields Dispatch reads, is also published on GitHub's lane, …` where it is `on`, and `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` where it is unset or empty.
+   A listener released before the copies held only those fields says `published whole` in both lines; read its value the same way.
+   Only `on` copies: an unset or empty value, or any other value, is `"copies": false`, even where the endpoints, the Service's selector, the pod UIDs and the image all agree with the replicas that copy.
    For example, a ready pod whose start line reads `ENVOY_GITHUB_CI_COPIES unset: …` goes in the record as `{"id": "<replica-2>", "copies": false, "terminating": false}`, and `ci-lane activate` refuses the record, with exit 2 and `receiver <receiver> replica <replica-2> does not copy CI deliveries`, until that pod copies.
 
 Record the activation only where every replica of every path publishes the copies and none is terminating.
@@ -166,13 +170,15 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
-   This changes serving only; copies still arrive and the intake still stores them.
+1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers and the CI reconcile and verify loops.
+   This changes serving only, so copies still arrive and the intake still stores them.
    Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
 3. Only then turn the copies off, or roll the listener back.
+
+With copies off, a spec-file result write for an unrecorded check run returns `503 CHECK_RUN_UNREADABLE`.
 
 ## Recovery
 
@@ -198,7 +204,7 @@ When the copies are to carry every delivery again:
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once both proofs of [Before the first serve](#before-the-first-serve) have passed.
-   This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
+   This switches issue results reads, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
 
@@ -330,6 +336,6 @@ After that test passes, ask the deployment's owner whether it meets proof 2.
 ## An outage nobody planned
 
 No existing alert detects copies that are off.
-A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no CI delivery is published whole on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
+A listener replica whose copies are off logs, at its start, `ENVOY_GITHUB_CI_COPIES unset: no copy of a CI delivery is published on GitHub's lane` (`packages/envoy/cmd/listener/main.go`).
 From the first delivery such a replica takes until a suspension applies, the record can read a head whole while it lacks some of the head's CI, since it cannot know that the lane missed deliveries.
 When you find such a replica, run `ci-lane suspend --generation <N> --id <id>` at once, set `ENVOY_CI_VERIFY=on` again on every serving listener if the lane was serving, and then follow [Recovery](#recovery).

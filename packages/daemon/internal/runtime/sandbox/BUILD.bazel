@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "addresses.go",
         "busy.go",
+        "callers.go",
         "claude_plugins.go",
         "cleanup.go",
         "clients.go",
@@ -71,6 +72,8 @@ go_library(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store/storetext",
@@ -137,6 +140,7 @@ go_test(
         "agent_dirs_test.go",
         "boundary_test.go",
         "busy_test.go",
+        "callers_test.go",
         "claims_reads_test.go",
         "claude_plugins_test.go",
         "cleanup_test.go",
@@ -229,6 +233,7 @@ go_test(
         "names_test.go",
         "no_process_started_test.go",
         "observe_test.go",
+        "omp_rules_test.go",
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
@@ -246,6 +251,7 @@ go_test(
         "pod_wait_test.go",
         "podcontract_test.go",
         "podimage_test.go",
+        "probe_result_test.go",
         "probe_test.go",
         "probe_virtual_test.go",
         "prober_test.go",
@@ -302,7 +308,6 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/bazel.bazelrc",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
-        "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon/cmd/legion",  # keep
         "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
@@ -355,6 +360,8 @@ go_test(
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/omprules",
+        "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
@@ -365,6 +372,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
+        "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",

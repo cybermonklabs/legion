@@ -1,0 +1,14 @@
+# nats-lists-comparison-keeps-a-loss: the comparison finds a list that the log lacks, and asks for no run over the lists that it has already passed.
+# package: ./internal/catchup/lists/
+# must fail: TestALossThatTheComparisonFindsConcernsAllLists
+--- a/packages/envoy/internal/catchup/lists/settle.go
++++ b/packages/envoy/internal/catchup/lists/settle.go
+@@ -320,7 +320,7 @@
+ 			return k.take(ctx, c, r, d)
+ 		}
+ 	}
+-	if !stood && finished.LogID == r.Log.Name {
++	if !stood && !c.holder && finished.LogID == r.Log.Name {
+ 		if err := k.askComparison(ctx, c, r, finished.Number); err != nil {
+ 			return false, err
+ 		}

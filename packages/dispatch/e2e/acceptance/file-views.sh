@@ -47,7 +47,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 title="File views acceptance $(date -u +%Y-%m-%dT%H:%MZ)"
-send POST /api/v1/issues \
+send POST /api/v2/issues \
   "$(jq -cn --arg p "$project" --arg t "$title" --argjson a "$(actor)" '{project: $p, title: $t, actor: $a}')"
 [[ "$status" == 2?? ]] || fail setup "create the issue" "HTTP $status: $(body)"
 key="$(jq -er .key "$work/body")" || fail setup "create the issue" "no key in: $(body)"

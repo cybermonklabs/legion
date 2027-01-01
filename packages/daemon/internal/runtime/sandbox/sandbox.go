@@ -175,6 +175,7 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	callerWake               atomic.Pointer[callerWake]
 	pool                     *warmPool
 	guestBoots               guestBoots
 }
@@ -504,6 +505,9 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 		}); err != nil {
 			return fmt.Errorf("sandbox runtime: %w", err)
 		}
+	}
+	if err := r.watchCallerChanges(); err != nil {
+		return fmt.Errorf("sandbox runtime: %w", err)
 	}
 	running, stop := context.WithCancel(ctx)
 	go r.sandboxes.RunWithContext(running)

@@ -4,11 +4,21 @@ package search_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+func countedCTE(t testing.TB, statement string) string {
+	t.Helper()
+	start, end := strings.Index(statement, "counted as ("), strings.Index(statement, "\ntotals as (")
+	if strings.Count(statement, "counted as (") != 1 || end < start {
+		t.Fatalf("the statement holds no one capped count (counted, then totals):\n%s", statement)
+	}
+	return statement[start:end]
+}
 
 func countIndexMissing(t testing.TB) store.SearchIndexSet {
 	t.Helper()

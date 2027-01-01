@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
@@ -489,4 +490,40 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 			}
 		}
 	}
+}
+
+func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable, mainItems []string, queryText string) []string {
+	t.Helper()
+	engine, err := core.ReadSearchEngineForTest(ctx, database.Pool, queryText)
+	if err != nil {
+		t.Fatalf("read the query: %v", err)
+	}
+	mainItems = append([]string{}, mainItems...)
+	var added []string
+	if err := database.Pool.QueryRow(ctx, `
+		with items as (select unnest($1::text[]) as item)
+		select coalesce(array_agg(i.item order by i.item), '{}')
+		  from items i
+		 where i.item like 'issue/%'
+		   and i.item <> all($4::text[])
+		   and exists (select 1 from artifacts a
+		                join search_items s on s.kind = 'document' and s.id = a.id::text
+		               where a.kind = 'doc' and a.issue_key is not null
+		                 and 'issue/' || a.issue_key = i.item
+		                 and `+testserver.SearchPresentMatches("s", "$2", "$3")+`)
+		   and not exists (select from search_items s
+		                    where s.kind || '/' || s.id = i.item
+		                      and `+testserver.SearchPresentMatches("s", "$2", "$3")+`)`,
+		reachable, core.SearchEngineRankedForTest(&engine), core.SearchEngineConditionsForTest(&engine), mainItems).Scan(&added); err != nil {
+		t.Fatalf("read which issues of %v RE9 adds: %v", reachable, err)
+	}
+	return added
+}
+
+func requireWholeAnswer(t *testing.T, whole apitest.StatementAnswer) {
+	t.Helper()
+	if int64(len(whole.Items)) != whole.Reachable {
+		t.Errorf("the whole answer holds %d rows, but its reachable says %d", len(whole.Items), whole.Reachable)
+	}
+	apitest.RequireNoItemTwice(t, "the whole answer", whole.Items)
 }

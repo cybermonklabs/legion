@@ -5,9 +5,11 @@ package documents_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,7 +18,8 @@ import (
 
 func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	logged, logger := apitest.ServerLog()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	upload := func(t *testing.T, name, markdown string) *httptest.ResponseRecorder {
 		return apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}, name, "text/markdown", []byte(markdown), "alice")
@@ -89,10 +92,15 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 		if want := baseForm(t, linkedImages(104, escaped)+prose+"\n"); want != stored {
 			t.Fatalf("the head's base form renders %d bytes, want the base's %d", len(want), len(stored))
 		}
+		before := len(apitest.AccessLines(t, logged))
 		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+edited+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": prose}},
 		}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("the edit past the bound with the links: status=%d body=%.400s, want 200", response.Code, response.Body.String())
+		}
+		line := apitest.OneAccessLogLine(t, logged, before)
+		if size := accesslogtest.Field(line, "edit_document_bytes"); size != strconv.Itoa(len(stored)) {
+			t.Errorf("the edit's request line has edit_document_bytes %q, want the %d bytes stored without the links:\n%s", size, len(stored), line)
 		}
 		if got := testserver.DocumentMarkdown(t, handler, edited); got != stored {
 			t.Errorf("after the edit /text reads %d bytes opening %.80q, want the base's %d bytes opening %.80q", len(got), got, len(stored), stored)

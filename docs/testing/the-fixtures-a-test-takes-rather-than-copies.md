@@ -41,6 +41,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A collateral line names waits alone, never a test that spent the time on work and passed.
   So where several tests of a run give up together, read the durations of its `--- PASS` lines too, first those of the tests with no `t.Parallel()`, which all run before the parallel ones.
   The repair is less work in such a test, not a longer limit for the tests that gave up.
+  Where the work of such a test is what it checks, such as a census at production's scale or a model over many seeded histories, it runs in a target of its own instead, so that no other test shares its binary's deadline: the shards of `packages/envoy/internal/dispatch/delivery`'s `delivery_test` skip three such tests, which run as `delivery_window_reads_test`, `delivery_window_census_test` and `delivery_unique_strings_test`.
   A loop that is not a wait-for keeps its body:
   one that sends or serves on a tick, one that drives a stand-in process's own main loop, and one that retries a compare-and-set.
   In `packages/daemon`, a check that something does not happen for a whole span takes `testwait.Holds`, with that event as its condition.
