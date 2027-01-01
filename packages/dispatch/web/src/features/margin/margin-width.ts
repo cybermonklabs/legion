@@ -1,5 +1,4 @@
 export const DEFAULT_MARGIN_WIDTH = 384;
-export const DEFAULT_DRAWER_WIDTH = 344;
 export const MIN_MARGIN_WIDTH = 280;
 export const MARGIN_WIDTH_STEP = 24;
 

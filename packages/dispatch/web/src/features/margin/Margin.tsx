@@ -39,7 +39,6 @@ import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
 import {
   clampMarginWidth,
-  DEFAULT_DRAWER_WIDTH,
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
@@ -459,7 +458,7 @@ function DetailsResizeHandle({
       aria-valuenow={width}
       className={`${docked ? "absolute top-0 -left-1 h-full" : "fixed top-0 h-dvh"} w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       style={docked ? undefined : { right: `${width - 4}px` }}
-      onDoubleClick={() => onWidthChange(DEFAULT_DRAWER_WIDTH)}
+      onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
           return;

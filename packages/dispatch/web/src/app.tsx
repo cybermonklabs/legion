@@ -75,7 +75,7 @@ import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
-import { DEFAULT_DRAWER_WIDTH, DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
+import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { LinkClickHost } from "./features/refs/link-open";
@@ -572,11 +572,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     (stored) => stored === "hidden",
     (hidden) => (hidden ? "hidden" : "shown")
   );
-  const [storedMarginWidth, setMarginWidth] = useUserPreference<number | null>(
+  const [marginWidth, setMarginWidth] = useUserPreference(
     "shell.margin-width",
     (storedWidth) => {
       const parsedWidth = Number(storedWidth);
-      return storedWidth !== null && Number.isInteger(parsedWidth) ? parsedWidth : null;
+      return storedWidth !== null && Number.isInteger(parsedWidth)
+        ? parsedWidth
+        : DEFAULT_MARGIN_WIDTH;
     },
     String
   );
@@ -598,8 +600,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const detailsIssue = parseIssuePath(location.pathname)?.key;
   const drawerState = useMarginDrawerState(detailsIssue);
   const detailsDrawer = issueFrame ? drawerState : undefined;
-  const marginWidth =
-    storedMarginWidth ?? (issueFrame ? DEFAULT_DRAWER_WIDTH : DEFAULT_MARGIN_WIDTH);
   const conversationHere = useConversationHere(location.pathname, location.search);
   const hasMargin = routeHasMargin(
     location.pathname,
