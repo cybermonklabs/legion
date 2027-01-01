@@ -358,7 +358,7 @@ function movesInto(
     const px = to - from;
     const canFollowHeight = measure === "height" || measure === "answer" || measure === "options";
     const step =
-      px !== 0 && measureTransition && canFollowHeight && after.heightMotion !== undefined
+      measureTransition && canFollowHeight && after.heightMotion !== undefined
         ? movementWithHeightTransition(px, after.heightMotion)
         : px;
     return [{ at, measure, px: Math.round(step * 10) / 10 }];
