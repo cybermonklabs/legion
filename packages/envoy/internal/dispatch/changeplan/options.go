@@ -65,10 +65,10 @@ func (p *planner) meaning(key string) string {
 
 func (p *planner) relatives(except string) map[string]string {
 	options := map[string]string{}
-	for _, key := range append(slices.Clone(p.named), p.request.Issue) {
+	for _, key := range append(slices.Clone(p.named), p.request.Page.Issue) {
 		if key != except && p.issues[key] != nil {
 			options[key] = "The existing issue " + key + ": " + p.issues[key].Title
-			if key == p.request.Issue {
+			if key == p.request.Page.Issue {
 				options[key] += ". It is the open page's issue, which `request` can call this or it"
 			}
 		}

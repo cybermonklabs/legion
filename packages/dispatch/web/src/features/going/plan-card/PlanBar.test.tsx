@@ -1,10 +1,11 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import { screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { act, screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
-import { ApiError } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import type { SearchResult } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { searchAnswer } from "../../search/search-fixture";
 import { appKeymap } from "../../shell/keymap";
 import { panelState, resetPanel } from "../panel/panel-store";
 import {
@@ -185,13 +186,29 @@ test("an issue whose title is the words leads the hits and is chosen, with Do be
   }
 });
 
+function slowSearch(hits: readonly SearchResult[]): { readonly answer: () => Promise<void> } {
+  const searched = Promise.withResolvers<void>();
+  (api.search as unknown as Mock<typeof api.search>).mockImplementation(async () => {
+    await searched.promise;
+    return searchAnswer([...hits]);
+  });
+  return {
+    answer: async () => {
+      await act(async () => searched.resolve());
+      await flush();
+    },
+  };
+}
+
 test("an exact issue title arriving after the Do row led takes the top and the choice, and Enter opens it", async () => {
   const bar = openBar({ hits: [drawer] });
+  const search = slowSearch([drawer]);
   try {
     await pasteWords(bar, "close the sextant drawer");
+    await tick(600, 50);
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
-    await tick(600, 50);
+    await search.answer();
     const options = screen.getAllByRole("option");
     expect(options[0]?.textContent).toContain("DEMO-4");
     expect(options[0]?.getAttribute("aria-selected")).toBe("true");
@@ -207,12 +224,14 @@ test("an exact issue title arriving after the Do row led takes the top and the c
 
 test("a Do row picked with an arrow key stays picked while hits arrive", async () => {
   const bar = openBar({ hits: [drawer] });
+  const search = slowSearch([drawer]);
   try {
     await pasteWords(bar, "close the sextant drawer");
+    await tick(600, 50);
     await bar.user.keyboard("{ArrowDown}{ArrowUp}");
     expect(screen.getAllByRole("option")[0]?.id).toBe(DO_ROW);
     expect(screen.getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
-    await tick(600, 50);
+    await search.answer();
     expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
     await bar.user.keyboard("{Enter}");
     await flush();
@@ -1035,8 +1054,7 @@ test("a question marks the Ask line on top, and Enter hands it to the panel", as
 test("searched words put the first hit on top: Enter opens it, and the arrows reach Ask below", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   try {
-    await bar.user.click(box());
-    await bar.user.paste("astrolabe");
+    await typeWords(bar, "astrolabe");
     await flush();
     const options = screen.getAllByRole("option").map((one) => one.id);
     expect(options[0]).toBe("search-option-issue-DEMO-3");

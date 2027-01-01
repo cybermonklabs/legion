@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -82,7 +83,7 @@ func TestAnAnswerToAnAskTakesItsRevisionFromTheAskAndItsOptionFromTheWords(t *te
 				reads:   map[string]string{askPath: tc.record},
 				notes:   &[]string{},
 			}, tc.prose)
-			outcome, err := PlanChosen(t.Context(), source, Request{Words: "answer the ask " + askID + ": for each person", Project: "DEMO"}, askCatalogue(t, askCopied()))
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "answer the ask " + askID + ": for each person", Page: going.Page{Project: "DEMO"}}, askCatalogue(t, askCopied()))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +200,7 @@ func TestAnUpdateThatChangesNoMemberAsksWhatShouldChange(t *testing.T) {
 				yes:     map[string]bool{"touch:" + tc.member: tc.touched},
 				notes:   &[]string{},
 			}, tc.prose)
-			outcome, err := PlanChosen(t.Context(), source, Request{Words: "change " + tc.id, Project: "DEMO"}, catalogue)
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "change " + tc.id, Page: going.Page{Project: "DEMO"}}, catalogue)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -262,7 +263,7 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAno
 				reads:   map[string]string{"/api/v2/issues/OPS-9/asks": tc.asks},
 				notes:   &[]string{},
 			}, `{"body":"`+said+`"}`)
-			request := Request{Words: "reply on the cert ask that production waits until the freeze ends on Nov 23", Project: "OPS", Issue: "OPS-9", Path: "/issues/OPS-9"}
+			request := Request{Words: "reply on the cert ask that production waits until the freeze ends on Nov 23", Page: going.Page{Project: "OPS", Issue: "OPS-9", Path: "/issues/OPS-9"}}
 			outcome, err := PlanChosen(t.Context(), source, request, catalogue)
 			if err != nil {
 				t.Fatal(err)

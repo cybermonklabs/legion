@@ -100,6 +100,13 @@ async function pick(bar: Bar, at: number, field: string, choice: string): Promis
   await flush();
 }
 
+async function pickPerson(bar: Bar, at: number, person: string): Promise<void> {
+  await bar.user.click(row(at).getByRole("button", { name: /^Assignee /u }));
+  await screen.findByRole("combobox", { name: "Search people" });
+  await bar.user.click(await screen.findByRole("option", { name: person }));
+  await flush();
+}
+
 async function retype(bar: Bar, at: number, field: string, words: string): Promise<void> {
   const box = row(at).getByRole("textbox", { name: field });
   await bar.user.clear(box);
@@ -288,6 +295,42 @@ test("a labels row opens the label picker with the labels the row sets", async (
   }
 });
 
+test("a label whose name holds a comma stays one label, proposed or picked", async () => {
+  const set = planRow(0, {
+    after: { labels: ["needs, review"] },
+    arguments: {
+      body: { labels: ["needs, review"] },
+      method: "PATCH",
+      path: "/api/v2/issues/DEMO-15",
+    },
+    editable: ["labels"],
+    before: { labels: [] },
+    fields: ["labels"],
+    tool: "dispatch",
+  });
+  const bar = openBar();
+  const labels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["needs, review", "rota", "wait, then ship"],
+  });
+  try {
+    await planSeen(bar, changePlan([set]));
+    await openEditors(bar, 0);
+    const group = within(row(0).getByRole("group", { name: "Labels" }));
+    expect(group.getByText("needs, review")).toBeTruthy();
+    await pickLabel(bar, 0, "Labels", "wait, then ship");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [{ row: 0, tick: true, values: { labels: ["needs, review", "wait, then ship"] } }],
+      }),
+    ]);
+  } finally {
+    labels.mockRestore();
+    bar.restore();
+  }
+});
+
 test("a row the person edited says Edited, a row they did not edit does not, and a value put back takes the mark away", async () => {
   const people = spyOn(api, "listUsers").mockResolvedValue([
     { login: "ada@example.com" },
@@ -302,7 +345,7 @@ test("a row the person edited says Edited, a row they did not edit does not, and
     expect(row(0).getByText("Edited")).toBeTruthy();
     expect(row(1).queryByText("Edited")).toBeNull();
     await openEditors(bar, 1);
-    await pick(bar, 1, "Assignee", "grace@example.com");
+    await pickPerson(bar, 1, "grace@example.com");
     expect(row(1).getByText("Edited")).toBeTruthy();
     await pick(bar, 0, "Status", "In progress");
     expect(row(0).queryByText("Edited")).toBeNull();
@@ -389,9 +432,9 @@ test("the assignee picker lists the people of Dispatch, and Unassigned clears th
   try {
     await planSeen(bar, changePlan([assigned]));
     await openEditors(bar, 1);
-    await pick(bar, 1, "Assignee", "grace@example.com");
+    await pickPerson(bar, 1, "grace@example.com");
     expect(planRowElement(1).textContent).toContain("grace@example.com");
-    await pick(bar, 1, "Assignee", "Unassigned");
+    await pickPerson(bar, 1, "Unassigned");
     await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
     await flush();
     expect(reviewed(bar)).toEqual([

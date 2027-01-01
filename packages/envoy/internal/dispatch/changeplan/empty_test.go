@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"context"
+	"github.com/sjawhar/envoy/going"
 	"slices"
 	"strings"
 	"testing"
@@ -204,7 +205,7 @@ func TestAnEmptyGroupIsSaidAndNeverReplacedByTheIssueItHangsOn(t *testing.T) {
 				issues: board(issues...), listed: tc.listed, yes: yes, choices: tc.choices, scores: tc.scores, notes: &notes,
 				under: map[string][]Issue{"DEMO-2": tc.children},
 			}, hidden: hidden}
-			if got := planned(t, source, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Issue: tc.page, Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 			for _, note := range tc.notes {

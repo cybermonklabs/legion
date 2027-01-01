@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 )
 
@@ -40,7 +41,7 @@ func TestReadLineReadsWhatTheWordsWriteAndWhatTheyWantInOneDecision(t *testing.T
 		return found, err
 	}
 	var kept survivals
-	request := Request{Words: "close DEMO-4 and say why it slipped", Project: "DEMO"}
+	request := Request{Words: "close DEMO-4 and say why it slipped", Page: going.Page{Project: "DEMO"}}
 	got, found := ReadLine(t.Context(), decide, request, kept.survive)
 	if len(calls) != 1 {
 		t.Fatalf("the line asked %d decisions, want one", len(calls))
@@ -104,7 +105,7 @@ func TestReadLineAsksNoDecisionOfAKeyOrAQuotedPhrase(t *testing.T) {
 func TestAskLineReadsAnswersThatMissAQuestionAsUnread(t *testing.T) {
 	t.Parallel()
 	source := scripted{yes: map[string]bool{"op:status": true, "asks": true}}
-	request := Request{Words: "close DEMO-4 and say why it slipped", Project: "DEMO"}
+	request := Request{Words: "close DEMO-4 and say why it slipped", Page: going.Page{Project: "DEMO"}}
 	ask := AskLine(request)
 	state, err := json.Marshal(ask.State)
 	if err != nil {
@@ -135,40 +136,40 @@ func TestTheFirstLineReadsThePageOnlyWhereItShowsADocument(t *testing.T) {
 		request Request
 		page    string
 	}{
-		{Request{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}, "the page /issues/DEMO-9/spec"},
-		{Request{Path: "/issues/DEMO-9/artifacts/plan-md", Issue: "DEMO-9", Project: "DEMO"}, "the document plan-md of issue DEMO-9"},
-		{Request{Path: "/projects/DEMO/documents/style-guide", Project: "DEMO"}, "the page /projects/DEMO/documents/style-guide"},
+		{Request{Page: going.Page{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}}, "the page /issues/DEMO-9/spec"},
+		{Request{Page: going.Page{Path: "/issues/DEMO-9/artifacts/plan-md", Issue: "DEMO-9", Project: "DEMO"}}, "the document plan-md of issue DEMO-9"},
+		{Request{Page: going.Page{Path: "/projects/DEMO/documents/style-guide", Project: "DEMO"}}, "the page /projects/DEMO/documents/style-guide"},
 	} {
 		row.request.Words = words
 		if page, _ := AskLine(row.request).State["this_page"].(string); page != row.page {
-			t.Errorf("on %s the first line read the page as %q, want %q: the document the words were typed on", row.request.Path, page, row.page)
+			t.Errorf("on %s the first line read the page as %q, want %q: the document the words were typed on", row.request.Page.Path, page, row.page)
 		}
 	}
 	for _, request := range []Request{
-		{Path: "/projects/OPS/issues", Project: "OPS"},
-		{Path: "/projects/OPS", Project: "OPS"},
-		{Path: "/issues/DEMO-9", Issue: "DEMO-9", Project: "DEMO"},
-		{Path: "/projects/DEMO/documents", Project: "DEMO"},
-		{Path: "/agents"},
-		{Path: "/"},
+		{Page: going.Page{Path: "/projects/OPS/issues", Project: "OPS"}},
+		{Page: going.Page{Path: "/projects/OPS", Project: "OPS"}},
+		{Page: going.Page{Path: "/issues/DEMO-9", Issue: "DEMO-9", Project: "DEMO"}},
+		{Page: going.Page{Path: "/projects/DEMO/documents", Project: "DEMO"}},
+		{Page: going.Page{Path: "/agents"}},
+		{Page: going.Page{Path: "/"}},
 		{},
 	} {
 		request.Words = "Alert: disk use over 90 percent on the backup host"
 		without := request
-		without.Path = ""
+		without.Page.Path = ""
 		got, want := AskLine(request).State, AskLine(without).State
 		if page, held := got["this_page"]; held {
-			t.Errorf("on %q the first line read the page as %v, want no page: it shows no document", request.Path, page)
+			t.Errorf("on %q the first line read the page as %v, want no page: it shows no document", request.Page.Path, page)
 		}
 		if !reflect.DeepEqual(got, want) {
-			t.Errorf("on %q the first line's state is %v, want %v: a page that shows no document is asked as the bounds were set", request.Path, got, want)
+			t.Errorf("on %q the first line's state is %v, want %v: a page that shows no document is asked as the bounds were set", request.Page.Path, got, want)
 		}
 	}
 }
 
 func TestTheFirstLineGivesTheDocumentPageAfterTheWords(t *testing.T) {
 	t.Parallel()
-	request := Request{Words: "add the label pdf to this issue", Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}
+	request := Request{Words: "add the label pdf to this issue", Page: going.Page{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}}
 	state, err := json.Marshal(AskLine(request).State)
 	if err != nil {
 		t.Fatal(err)
@@ -182,28 +183,28 @@ func TestTheFirstLineGivesTheDocumentPageAfterTheWords(t *testing.T) {
 func TestTheFirstLineNamesTheIssueOfItsPageAfterTheWords(t *testing.T) {
 	t.Parallel()
 	for _, request := range []Request{
-		{Words: "make this depend on DEMO-3", Path: "/issues/DEMO-9", Issue: "DEMO-9", Project: "DEMO"},
-		{Words: "make this depend on DEMO-3", Path: "/issues/DEMO-9/children", Issue: "DEMO-9", Project: "DEMO"},
+		{Words: "make this depend on DEMO-3", Page: going.Page{Path: "/issues/DEMO-9", Issue: "DEMO-9", Project: "DEMO"}},
+		{Words: "make this depend on DEMO-3", Page: going.Page{Path: "/issues/DEMO-9/children", Issue: "DEMO-9", Project: "DEMO"}},
 	} {
 		ask := AskLine(request)
 		if issue := ask.State["this_issue"]; issue != "DEMO-9" {
-			t.Errorf("on %s the first line's state names the issue %v, want DEMO-9: words such as this or it mean the issue of the page", request.Path, issue)
+			t.Errorf("on %s the first line's state names the issue %v, want DEMO-9: words such as this or it mean the issue of the page", request.Page.Path, issue)
 		}
 		state, err := json.Marshal(ask.State)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if words, issue := strings.Index(string(state), `"request":`), strings.Index(string(state), `"this_issue":`); words < 0 || issue < words {
-			t.Errorf("on %s the first line's state is %s, want the issue after the words", request.Path, state)
+			t.Errorf("on %s the first line's state is %s, want the issue after the words", request.Page.Path, state)
 		}
 	}
 	for _, request := range []Request{
-		{Words: "make this depend on DEMO-3", Path: "/projects/DEMO", Project: "DEMO"},
-		{Words: "make this depend on DEMO-3", Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"},
-		{Words: "make this depend on DEMO-3", Path: "/"},
+		{Words: "make this depend on DEMO-3", Page: going.Page{Path: "/projects/DEMO", Project: "DEMO"}},
+		{Words: "make this depend on DEMO-3", Page: going.Page{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}},
+		{Words: "make this depend on DEMO-3", Page: going.Page{Path: "/"}},
 	} {
 		if issue, held := AskLine(request).State["this_issue"]; held {
-			t.Errorf("on %s the first line's state names the issue %v, want none: the page shows no issue, or a document whose page words name it", request.Path, issue)
+			t.Errorf("on %s the first line's state names the issue %v, want none: the page shows no issue, or a document whose page words name it", request.Page.Path, issue)
 		}
 	}
 }

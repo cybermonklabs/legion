@@ -94,12 +94,11 @@ func (w *Work) settle(ctx context.Context, reading question.Reading) (string, qu
 	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
 }
 
-// lineRequest is the run's words on its page, as the command bar's line route reads them.
+// lineRequest is the run's words on its page, as the command bar's line route reads them: with no
+// earlier turn and no ticked issue, which that route is not given.
 func (w *Work) lineRequest() changeplan.Request {
-	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
-	if page := w.run.Page; page != nil {
-		request.Issue, request.Project, request.Path, request.Block, request.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
-	}
+	request := w.runRequest()
+	request.Earlier, request.Selected = nil, nil
 	return request
 }
 
@@ -200,15 +199,11 @@ func (w *Work) callsRemain() bool {
 }
 
 func (w *Work) answerWith(ctx context.Context, request question.Request) (string, error) {
-	request.Words, request.Now, request.Shown, request.Level, request.Looked = w.run.Words, w.a.now(), w.run.Shown, w.run.Level, w.looked
-	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
+	asked := w.runRequest()
+	request.Words, request.Now, request.Shown, request.Level, request.Looked = w.run.Words, asked.Now, w.run.Shown, w.run.Level, w.looked
+	request.Issue, request.Project, request.Path = asked.Page.Issue, asked.Page.Project, asked.Page.Path
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})
-		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words})
-	}
-	if page := w.run.Page; page != nil {
-		request.Issue, request.Project, request.Path = page.Issue, page.Project, page.Path
-		asked.Issue, asked.Project, asked.Path, asked.Block, asked.Session = page.Issue, page.Project, page.Path, page.Block, page.Session
 	}
 	if w.a.Catalogue != nil {
 		request.Reads = changeplan.QuestionReads(*w.a.Catalogue, asked)

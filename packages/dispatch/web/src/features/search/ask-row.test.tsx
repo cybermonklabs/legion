@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
 import { screen } from "@testing-library/react";
 
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { astrolabe, box, flush, openBar, runsStarted } from "../going/plan-card/plan-bar-fixture";
 import { resetKeptRun } from "../going/plan-card/run-store";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -21,7 +21,7 @@ afterEach(() => {
 
 const QUESTION = "what is left of the astrolabe history";
 
-test("until the server says it answers questions, a question draws no Ask row and Enter opens the first hit", async () => {
+test("until the server says it answers questions, a question draws no Ask row, and an Enter kept until the line is named opens the first hit", async () => {
   const bar = openBar({ asks: true, canAnswer: false, hits: [astrolabe] });
   try {
     await bar.user.click(box());
@@ -29,8 +29,11 @@ test("until the server says it answers questions, a question draws no Ask row an
     await flush();
     expect(document.getElementById("search-option-ask")).toBeNull();
     expect(screen.queryByText(`Ask: ${QUESTION}`)).toBeNull();
-    expect(box()).toHaveAttribute("aria-activedescendant", "search-option-issue-DEMO-3");
+    expect(box().getAttribute("aria-activedescendant"), "no row chosen before the line").toBeNull();
     await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.onClose).not.toHaveBeenCalled();
+    await tick(600, 50);
     await flush();
     expect(runsStarted(bar)).toEqual([]);
     expect(bar.onClose).toHaveBeenCalled();

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 func TestNewTitlesOffersTheRestOfTheRequest(t *testing.T) {
@@ -101,7 +102,7 @@ func TestItMeansAnIssueThatAnEarlierDoneRequestChangedWhenThePageShowsNone(t *te
 			choices := map[string]string{"assignee:OPS-5": "ana@example.com", "assignee:OPS-6": "ana@example.com"}
 			maps.Copy(choices, tc.choices)
 			source := scripted{issues: issues, people: people, yes: map[string]bool{"this": true, "op:assignee": true}, choices: choices, notes: &[]string{}}
-			got := planned(t, source, Request{Words: "Now assign it to me.", Project: "OPS", Earlier: tc.earlier})
+			got := planned(t, source, Request{Words: "Now assign it to me.", Page: going.Page{Project: "OPS"}, Earlier: tc.earlier})
 			if !slices.Equal(got, []string{tc.want}) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
@@ -132,7 +133,7 @@ func TestAnAnsweredQuestionNamesTheIssueButIsNoPartOfTheRequest(t *testing.T) {
 		yes:     map[string]bool{"op:status": true, "this": true},
 		choices: map[string]string{"status:DEMO-1": "done"},
 	}, requests: &[]string{}}
-	request := Request{Words: "close it", Project: "DEMO", Earlier: []Turn{{Words: "Who owns DEMO-1?", Reply: "Nobody owns DEMO-1.", Question: true}}}
+	request := Request{Words: "close it", Page: going.Page{Project: "DEMO"}, Earlier: []Turn{{Words: "Who owns DEMO-1?", Reply: "Nobody owns DEMO-1.", Question: true}}}
 	if got, want := planned(t, source, request), []string{`PATCH DEMO-1 {"status":"done"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s: the issue the answered question names", got, want)
 	}

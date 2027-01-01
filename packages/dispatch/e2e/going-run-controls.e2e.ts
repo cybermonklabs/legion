@@ -93,6 +93,10 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   await expect(controls).toContainText("Approvals: Auto-review");
 
   await box(page).fill(words);
+  await expect(
+    bar(page).getByRole("option").first(),
+    "the Do row, once the server names the line"
+  ).toHaveId("search-option-do");
   await box(page).press("Enter");
   await expect.poll(() => sent.length).toBe(1);
   expect(sent[0]).toEqual(expect.objectContaining({ level: "deep", mode: "auto_review", words }));
