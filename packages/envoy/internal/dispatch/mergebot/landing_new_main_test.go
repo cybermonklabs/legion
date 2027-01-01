@@ -110,6 +110,23 @@ func (w *waitingLanding) landAfter(t *testing.T, d time.Duration) {
 	w.landSteps(t, w.g, 1)
 }
 
+// squashOnAMovedMain is GitHub moving main just before it makes the squash of #number: the squash is
+// on another commit than the main that the bot read before its merge call.
+type squashOnAMovedMain struct {
+	*landingGitHub
+	number int
+	moved  string
+}
+
+func (s *squashOnAMovedMain) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
+	if number == s.number && s.moved == "" {
+		s.mu.Lock()
+		s.moved = outsidePush(s.landingGitHub)
+		s.mu.Unlock()
+	}
+	return s.landingGitHub.SquashMerge(ctx, repo, number, head, message, workflows)
+}
+
 // untestedTreeAlarm is the message of the bot's ERROR line for a tree difference. The alarm that pages
 // for it matches this message at severity ERROR (infra/aws/rendering/metricfilters.go).
 const untestedTreeAlarm = "dispatch: merge bot: a merge gave an untested tree"
@@ -347,22 +364,27 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			t.Fatalf("calls = %v; want the read that shows #2 merged before #3's merge", w.g.calls)
 		}
 	})
+	// GitHub moves main just before it makes #2's squash, and loses the answer. The bot finds #2 merged
+	// at its tested head, on the moved main, and counts that merge as its own.
 	t.Run("found_merged_at_tested_head", func(t *testing.T) {
 		t.Parallel()
 		r, g := newLandingRig(t)
 		withLandingGit(r, g)
+		g.pushMain()
+		squash := &squashOnAMovedMain{landingGitHub: g, number: 2}
+		r.b.Writes = squash
 		g.lose[2] = true
-		g.onMerge = func() {
-			if g.applied[len(g.applied)-1] == 2 {
-				g.onMerge = nil
-				outsidePush(g)
-			}
-		}
-		landUntilLanded(t, r, g, 6)
+		landUntilLanded(t, r, g, 8)
 		requireLanded(t, r, g, all...)
 		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
-		if err != nil || len(actions) != 4 || actions[1].ConfirmedAt.IsZero() || actions[1].Layers[0].Commit != g.pulls[2].mergeCommit {
-			t.Fatalf("journal = %+v, %v; want #2's merge at its tested head confirmed as the bot's", actions, err)
+		if err != nil || len(actions) != 4 || actions[1].ConfirmedAt.IsZero() {
+			t.Fatalf("journal = %+v, %v; want #2's merge confirmed as the bot's", actions, err)
+		}
+		layer, before := actions[1].Layers[0], actions[1].Main
+		if layer.Number != 2 || layer.Commit != g.pulls[2].mergeCommit || squash.moved == "" || layer.Parent != squash.moved ||
+			before != g.pulls[1].mergeCommit || layer.Parent == before {
+			t.Fatalf("#2's merge = %+v on main_before %s; want its squash %s at the tested head on %s, where main moved after the bot read %s",
+				layer, before, g.pulls[2].mergeCommit, squash.moved, g.pulls[1].mergeCommit)
 		}
 	})
 	// GitHub merges #2 at a head that the group did not test, after a push to main. That merge is not
