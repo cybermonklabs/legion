@@ -567,6 +567,7 @@ go_test(
     embed = [":loadtest_lib"],
     env = LOADTEST_ENV,  # keep
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,
     tools = [
         "tar",
