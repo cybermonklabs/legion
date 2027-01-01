@@ -53,14 +53,15 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 		return err
 	})
 	asked = writer.Count()
-	writer.Say("Dispatch holds no answer to this.")
-	testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "and when", Line: "ask", Continues: second})
-	input := writer.Since(asked)
-	if strings.Contains(input, "4242") || strings.Contains(input, "east gate") {
-		t.Fatalf("a follow-up after bob lost %s was given what its earlier answer read there:\n%s", vault, input)
+	before := apitest.CountRows(t, w.Db, `select count(*) from going_runs`)
+	res := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns,
+		apiMoveGoing.GoingRunInputForTest{Words: "and when", Line: "ask", Continues: second}, "")
+	requireRunNotFoundWithout(t, "bob, who lost "+vault+", follows up the conversation that read it", res, vault, "VAULT", "4242", "east gate")
+	if after := apitest.CountRows(t, w.Db, `select count(*) from going_runs`); after != before {
+		t.Errorf("%d runs began as follow-ups of a conversation whose project bob lost", after-before)
 	}
-	if !strings.Contains(input, "what is "+vault+" about") {
-		t.Fatalf("the follow-up lost bob's own earlier words:\n%s", input)
+	if input := writer.Since(asked); input != "" {
+		t.Errorf("a follow-up after bob lost %s reached the writer:\n%s", vault, input)
 	}
 }
 
