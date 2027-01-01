@@ -7,6 +7,7 @@ import { type ProxyFailure, proxySession } from "../../lib/failure-report.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
 import { queueFailureForWake } from "../../lib/report-wake-queue.ts";
+import { WakeDeadlineExceeded, withWakeDeadline } from "../../lib/wake-deadline.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
 import { readAsDispatchOwner } from "../dispatch/transport.ts";
 import { committedFollowFailure, reconcileCommittedFollowReports } from "./committed-reports.ts";
@@ -50,10 +51,12 @@ async function followCommand(args: string[], configPath?: string) {
     return { current: currentConfig(), records: await ledger.readDays() };
   }
 
-  async function queueNotice(failure: Omit<ProxyFailure, "at" | "session"> & { key: string }) {
+  async function queueNotice(
+    failure: Omit<ProxyFailure, "at" | "session"> & { key: string; at?: string }
+  ) {
     const queued = await queueFailureForWake(currentConfig(), {
       ...failure,
-      at: new Date().toISOString(),
+      at: failure.at ?? new Date().toISOString(),
       session,
     });
     if (!queued) throw new Error("Could not queue the follow-through notice for report_to");
@@ -86,13 +89,13 @@ async function followCommand(args: string[], configPath?: string) {
           if (effectiveMode(current, records, decision.kind, decision.project) === "off") return;
           return readAsDispatchOwner(current, path);
         },
-        async reportCommitted(write) {
+        async reportCommitted(write, at) {
           reportingWrite = true;
           try {
             if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
             await recordDispatchCommittedUnattributed(ledger, { ...write, session });
           } finally {
-            await queueNotice(committedFollowFailure(write));
+            await queueNotice({ ...committedFollowFailure(write), at });
           }
         },
         reportUnknown(write) {
@@ -125,7 +128,7 @@ async function followCommand(args: string[], configPath?: string) {
       id
     );
   } catch (error) {
-    if (reportingWrite) throw error;
+    if (reportingWrite || error instanceof WakeDeadlineExceeded) throw error;
     const records = await ledger.readDays();
     const entry = records.find(
       (row) => row.id === id && (row.type === "next_due" || row.type === "follow_claim")
@@ -177,12 +180,14 @@ export function registerFollowCommand() {
           : unknownFollowWrite(write);
       if (hasFollowNotice(state.records, failure.key)) continue;
       try {
-        await state.report(failure);
+        await state.report({ ...failure, at: entry.at });
       } catch (error) {
         await unreadable(failure.key, error);
       }
     }
     return prepareFollowWork(state, config);
   });
-  registerCommand("follow", followCommand);
+  registerCommand("follow", (args, configPath) =>
+    withWakeDeadline({}, () => followCommand(args, configPath))
+  );
 }

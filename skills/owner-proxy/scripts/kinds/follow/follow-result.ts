@@ -87,7 +87,10 @@ export async function recordFollowStall(
     await runtime.append(dueFields(next, mode), followed.id);
     if (committedWrite) {
       const { key, item, operation } = committedWrite;
-      await runtime.reportCommitted?.({ key: `follow-through:${key}`, item, operation });
+      await runtime.reportCommitted?.(
+        { key: `follow-through:${key}`, item, operation },
+        followed.at
+      );
     }
   }
   return { state: followed ? state : "inactive", entry: followed?.id };

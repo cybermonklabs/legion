@@ -35,7 +35,7 @@ export interface FollowRuntime {
     fields: { kind: string; type: string; [key: string]: unknown },
     ifLatest?: string
   ): Promise<FollowRecord | undefined>;
-  reportCommitted?(fields: FollowWrite): Promise<void>;
+  reportCommitted?(fields: FollowWrite, at: string): Promise<void>;
   reportUnknown?(fields: FollowWrite): Promise<void>;
   reportReadFailure?(pending: FollowDue, error: unknown): Promise<void>;
 }

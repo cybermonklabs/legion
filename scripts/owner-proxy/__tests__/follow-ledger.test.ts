@@ -270,6 +270,7 @@ test.each(["terminal row", "ledger report", "private journal", "queued notice"])
          await ledger.append(newEntry({
            kind: decision.kind, item: decision.item, project: decision.project, revision: null,
            type: "followed", state: "committed_unattributed", session, actor: session, mode: "shadow",
+           at: decision.at,
            follow: { decision, step: "asker_action", since: decision.at, due: decision.at, stalls: 0 },
            action_key: actionKey, action_item: decision.item, action_operation: "follow_comment",
          }));
@@ -309,6 +310,7 @@ test.each(["terminal row", "ledger report", "private journal", "queued notice"])
           failure: expect.objectContaining({
             type: "dispatch_committed_unattributed",
             item,
+            at,
             batchMembers: [expect.any(String)],
           }),
         }),
