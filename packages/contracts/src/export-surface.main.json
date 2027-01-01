@@ -615,7 +615,6 @@
     "TmuxPlace": "type",
     "ToolArgumentsShape": "type",
     "UnparsedOpeners": "type",
-    "UpdateAgentTokenScopesInput": "type",
     "UpdateIssueInput": "type",
     "UserAgentState": "type",
     "UserAgentStateInput": "type",
