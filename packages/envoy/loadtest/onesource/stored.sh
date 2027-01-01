@@ -138,12 +138,12 @@ if [ -n "${MIX:-}" ]; then
   start broker "${base[@]}" "$B/loadgen" stub-broker -listen 127.0.0.1:17703 -token-file "$W/broker-token" -introspections "$W/credentials/introspections.json" -no-record 'made-up rows' -latency 5ms
   within 30 curl -sS --max-time 2 -o /dev/null http://127.0.0.1:17703/
   printf '%s\n' DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:17703 "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$W/broker-token" >>"$W/environment"
-  jq -n --arg loadgen "$B/loadgen" --arg w "$W" --arg nats "$LEGION_TEST_NATS_URL" --arg rate "${RATE:-1}" --arg sessions "${SESSIONS:-1}" --args '
+  jq -n --arg loadgen "$B/loadgen" --arg w "$W" --arg nats "$LEGION_TEST_NATS_URL" --arg monitor "${LEGION_TEST_NATS_MONITOR_URL:-http://127.0.0.1:8222}" --arg rate "${RATE:-1}" --arg sessions "${SESSIONS:-1}" --args '
     def step: "{dir}/steps/{name}";
     {load: ([$loadgen, "run", "-source", "mix", "-allow-foreign", "-live-resume", "-name", "{name}", "-out", step, "-events", "0", "-requests", "0",
         "-mix", "\($w)/mix.json", "-copy", "\($w)/copy/copy.json", "-mix-hour", "peak", "-rate-multiple", $rate, "-session-multiple", $sessions,
         "-duration", "{hour}", "-warmup", "{warm}", "-grace", "20s", "-rng-seed", "1", "-build-commit", "{name}",
-        "-url", "{server}", "-metrics", "{server}", "-listener", "http://127.0.0.1:17701", "-nats", $nats, "-pg-file", "\($w)/{clone}",
+        "-url", "{server}", "-metrics", "{server}", "-listener", "http://127.0.0.1:17701", "-nats", $nats, "-nats-mon", $monitor, "-pprof", "{server}", "-pg-file", "\($w)/{clone}",
         "-token-file", "\($w)/agent", "-listener-token-file", "\($w)/listener-token", "-personal-token-file", "\($w)/credentials/personal-token",
         "-broker-token-file", "\($w)/credentials/broker-token", "-broker-key-file", "\($w)/credentials/broker-key.pem",
         "-daemon-broker-tokens-file", "\($w)/credentials/daemon-broker-tokens.json"] + $ARGS.positional),
